@@ -458,6 +458,21 @@ pub(super) fn candidates(
                 }
             }
         }
+        EntryStyle::RampBeforePass { ramp_angle } => {
+            if let Some(frame) = frame {
+                for rise in ramp_rises()? {
+                    let length = rise / ramp_angle.tan();
+                    if let Some(motion) = Motion::line(
+                        raised(target, rise).tip - frame.tangent.get() * length,
+                        target.tip,
+                        target.axis,
+                        MoveKind::Ramp,
+                    ) {
+                        add(vec![motion]);
+                    }
+                }
+            }
+        }
         EntryStyle::RampFollowingPass { ramp_angle } => {
             for rise in ramp_rises()? {
                 if let Some(moves) = ramp_following_pass(pass, target, rise, *ramp_angle) {

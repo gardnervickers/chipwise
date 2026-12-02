@@ -116,8 +116,8 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // The top-face flat finish now generates because facing leaves it stock.
-        const EXPECTED_PATHS: usize = 15;
+        // Both top faces still finish. The enclosed bottom floor has no safe one-way entry.
+        const EXPECTED_PATHS: usize = 14;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -136,6 +136,15 @@ mod tests {
                 .map(|setup| setup.toolpaths.len())
                 .sum();
             assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
+            let floor = plan
+                .operation_outcomes
+                .iter()
+                .find(|outcome| {
+                    outcome["setup"] == "bottom" && outcome["name"] == "Finish floor Z-9"
+                })
+                .expect("bottom floor finish");
+            assert_eq!(floor["status"], "disabled");
+            assert_eq!(floor["diagnostic"]["code"], "entry_blocked");
             assert!(plan.job.operations.iter().any(|operation| {
                 operation.setup == "top"
                     && operation.kind == "flat_finish"

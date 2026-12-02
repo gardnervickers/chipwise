@@ -1,11 +1,15 @@
 use chipwise_camcore::{
     axis::ObstacleKind as DecisionObstacle,
-    link::{EntryStyle, LeadStyle, LinkOptions, StandardLinker},
+    link::{
+        EntryStyle, LeadStyle, LinkOptions, PARTIAL_COVERAGE_NOTE, StandardLinker, StockLinking,
+    },
     pipeline::{DirectRetractLinker, Linker, Projection},
     select::{Avoid, AvoidGeometry, Selection},
 };
 use chipwise_contact::gouge;
-use chipwise_toolpath::Span;
+use chipwise_geom::Aabb3;
+use chipwise_stockview::{AnalyticStock, StockBlank};
+use chipwise_toolpath::{MachineEvent, Span};
 
 use super::*;
 
@@ -175,6 +179,106 @@ fn both_linkers_name_the_zone_when_the_selected_approach_is_blocked() {
 }
 
 #[test]
+fn finishing_omits_a_protected_face_entry_and_reports_partial_coverage() {
+    let mut coupon = Coupon::new(DQuat::IDENTITY);
+    let mut vertices = coupon.floor.vertices().to_vec();
+    let offset = vertices.len() as u32;
+    vertices
+        .extend([[-2., -2.], [2., -2.], [2., 2.], [-2., 2.]].map(|[x, y]| Point3::new(x, y, 12.0)));
+    let mut triangles = coupon.floor.triangles().to_vec();
+    triangles.extend([
+        [offset, offset + 1, offset + 2],
+        [offset, offset + 2, offset + 3],
+    ]);
+    let mut faces = coupon.floor.faces().to_vec();
+    faces.push(FaceInfo {
+        id: FaceId(1),
+        hint: SurfaceHint::Freeform,
+    });
+    let mut face_of = coupon.floor.face_of().to_vec();
+    face_of.extend([FaceId(1); 2]);
+    coupon.floor = TriMesh::new(
+        vertices,
+        triangles,
+        face_of,
+        faces,
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let mut env = coupon.env(&bvh, &scene, &Admissible::All);
+    let policy = Fixed(Unit3::Z);
+    let pattern = |y| {
+        TraceCurve::new(
+            Polyline2::new(vec![Point2::new(-0.5, y), Point2::new(0.5, y)]).unwrap(),
+            0.05,
+        )
+    };
+    let blocked = pattern(0.0);
+    let clear = pattern(6.0);
+    let job = OpInput {
+        pattern: &blocked,
+        projection: Projection::CheckOnly,
+        depth: 0.05,
+        ..coupon.job(&policy, CollisionResponse::Fail)
+    };
+    let selection = Selection {
+        avoid: vec![Avoid {
+            name: "finished roof".into(),
+            geometry: AvoidGeometry::ProtectedFaces(vec![FaceId(1)]),
+            clearance: 0.01,
+        }],
+        ..Selection::default()
+    };
+    let selected = job.with_selection(&selection);
+    let mut passes = resolve(&selected.as_input(), &env).unwrap().passes;
+    assert_eq!(passes.len(), 1);
+    let clear = OpInput {
+        pattern: &clear,
+        ..job.clone()
+    };
+    let clear = clear.with_selection(&selection);
+    let mut clear = resolve(&clear.as_input(), &env).unwrap().passes.remove(0);
+    clear.info.id = 1;
+    passes.push(clear);
+    // Check both a blocked approach over an air entry and a target whose
+    // incoming stock makes that approach unavailable in the first place.
+    for stock_top in [0.0, 0.1] {
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::new(-5.0, -5.0, -1.0),
+                max: Point3::new(5.0, 5.0, stock_top),
+            }),
+            BUDGET.total(),
+        )
+        .unwrap();
+        let linker = StandardLinker::new(
+            LinkOptions {
+                stock_linking: StockLinking::Incoming,
+                allow_partial_coverage: true,
+                stock_margin: 0.0,
+                entry: vec![EntryStyle::Plunge],
+                ..LinkOptions::default()
+            },
+            Some(&stock),
+        );
+        let (spans, report) = linker
+            .link_with_report(&passes, &selected.as_input(), &mut env)
+            .unwrap();
+        assert_eq!(report.pieces.len(), 1);
+        assert_eq!(report.pieces[0].pass_id, 1);
+        assert!(
+            matches!(&spans[0], Span::Event(MachineEvent::Comment(note)) if note.starts_with(PARTIAL_COVERAGE_NOTE))
+        );
+        let refused = linker
+            .link(&passes[..1], &selected.as_input(), &mut env)
+            .unwrap_err();
+        assert_eq!(refused.kind, PlanErrorKind::NoAdmissibleEntry);
+    }
+}
+
+#[test]
 fn protected_face_respects_requested_cutting_clearance() {
     let mut coupon = Coupon::new(DQuat::IDENTITY);
     let mut vertices = coupon.floor.vertices().to_vec();
@@ -230,6 +334,24 @@ fn protected_face_respects_requested_cutting_clearance() {
     let result = resolve(&selected.as_input(), &env).unwrap();
     assert_eq!(result.passes.len(), 2, "{result:?}");
     assert_eq!(result.passes[0].split_after, Some(SplitReason::Avoid));
+    let mut protection = selection;
+    protection.avoid[0].geometry = AvoidGeometry::ProtectedFaces(vec![FaceId(1)]);
+    job.collision_response = CollisionResponse::Fail;
+    let selected = job.with_selection(&protection);
+    let result = resolve(&selected.as_input(), &env).unwrap();
+    assert_eq!(result.passes.len(), 2, "{result:?}");
+    assert_eq!(result.passes[0].split_after, Some(SplitReason::Avoid));
+
+    // A cutter that clears the face may still travel over its chart shadow.
+    let raised_pattern = TraceCurve::new(coupon.pattern.chart_polyline.clone(), 2.0);
+    let raised = OpInput {
+        depth: 2.0,
+        pattern: &raised_pattern,
+        ..job
+    };
+    let raised = raised.with_selection(&protection);
+    assert_eq!(resolve(&raised.as_input(), &env).unwrap().passes.len(), 1);
+
     let face = chipwise_geom::region::restrict_faces(&coupon.floor, &[FaceId(1)])
         .materialize(&coupon.floor)
         .unwrap();

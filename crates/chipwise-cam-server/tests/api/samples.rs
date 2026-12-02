@@ -491,7 +491,25 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
         .await;
     let finish_id = added["op"]["id"].as_str().unwrap();
     assert!(uuid::Uuid::parse_str(finish_id).is_ok());
-    let planned = job.plan(rev(&added)).await;
+    let overlapping = job.plan(rev(&added)).await;
+    let finish = op_by_id(&overlapping, finish_id);
+    assert_eq!(finish["status"], "refused", "{finish}");
+    assert!(
+        finish["reason"]
+            .as_str()
+            .unwrap()
+            .contains("assigned to enabled flat finish operations"),
+        "{finish}"
+    );
+    let disabled = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"enabled":false}),
+            rev(&overlapping),
+        )
+        .await;
+    let planned = job.plan(rev(&disabled)).await;
     let finish = op_by_id(&planned, finish_id);
     assert_eq!(finish["status"], "generated", "{finish}");
     assert_eq!(finish["targets"], targets);

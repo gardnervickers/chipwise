@@ -10,7 +10,7 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{BoundingCylinder, ProfilePoint, SegmentRole};
 use chipwise_geom::{
-    Aabb3, Curve3, Point2, Point3, Polyline3, Unit3,
+    Aabb3, Curve3, FaceId, Point2, Point3, Polyline3, Unit3,
     tolerance::{ToleranceBudget, ToleranceStage, ToleranceUse},
 };
 use chipwise_toolpath::{CompensationSide, Contact, Feed, MoveKind, MoveTag, PoseSample};
@@ -1711,6 +1711,17 @@ impl PassResolver<'_, '_, '_> {
                 pieces.split(SplitReason::OffTarget);
                 continue;
             }
+            if AVOID
+                && !located.explicit
+                && sample.contact.is_some()
+                && let [face] = sample.tag.source.as_slice()
+                && self
+                    .avoids
+                    .is_some_and(|zones| zones.protects_contact(FaceId(*face)))
+            {
+                pieces.split(SplitReason::Avoid);
+                continue;
+            }
             let tip_only = FILTER && (check_only || (located.explicit && sample.contact.is_none()));
             if FILTER
                 && let Some(reason) =
@@ -1841,6 +1852,10 @@ impl PassResolver<'_, '_, '_> {
             } else {
                 None
             };
+            if avoid.is_some_and(|hit| hit.trim_pass) {
+                pieces.split(SplitReason::Avoid);
+                continue;
+            }
             let mut lift = None;
             let mut recovered = false;
             let mut incoming_contact = None;
@@ -2021,7 +2036,7 @@ impl PassResolver<'_, '_, '_> {
                     None
                 };
                 if let Some(hit) = avoid {
-                    if !super::collision::trims(job) {
+                    if !hit.trim_pass && !super::collision::trims(job) {
                         return Err(hit.error(job, Stage::Clearance, Some(work.info.id)));
                     }
                     pieces.split(SplitReason::Avoid);

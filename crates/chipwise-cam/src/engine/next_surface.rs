@@ -3,13 +3,19 @@
 use chipwise_camcore::{
     axis::Fixed,
     chart::PlaneChart,
-    link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking},
+    link::{
+        EntryProbe, EntryStyle, LinkOptions, OrderingMode, PARTIAL_COVERAGE_NOTE, StockLinking,
+    },
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
-    select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
+    select::{
+        Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
+    },
 };
 use chipwise_geom::{
-    Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Polyline3, Rigid, plane2d::Region2,
+    Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Polyline3, Rigid,
+    plane2d::Region2,
+    tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
@@ -133,8 +139,11 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
+        let partial_coverage =
+            geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
             options.spline_stay_down = spline_stay_down;
+            options.allow_partial_coverage = partial_coverage;
             let job = OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
@@ -155,6 +164,11 @@ impl NextPlanner for FinishingPlanner {
             chain(&selected.as_input(), options)
         };
         let submit = |pattern: &dyn Pattern, prefix: &dyn Pattern, limit, options: LinkOptions| {
+            if partial_coverage {
+                return run(pattern, options).map_err(|err| {
+                    finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
+                });
+            }
             let probe = EntryProbe::default();
             let attempt = run(
                 &EntryPrefix {
@@ -323,6 +337,18 @@ impl NextPlanner for FinishingPlanner {
             )?
         };
         if let Some(path) = &mut planned.path {
+            if let Some(Span::Event(MachineEvent::Comment(note))) = path.spans.first()
+                && note.starts_with(PARTIAL_COVERAGE_NOTE)
+            {
+                planned
+                    .execution
+                    .get_or_insert_with(|| OperationExecution {
+                        readouts: json!({}),
+                        notes: Vec::new(),
+                    })
+                    .notes
+                    .push(note.clone());
+            }
             path.spans.insert(
                 0,
                 Span::Event(MachineEvent::Spindle {
@@ -463,7 +489,7 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
 pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
     // Generated finish geometry also carries target_faces for display. Only
     // the resolver's authored face set restricts cutting contact.
-    let target = if input.geometry["selected_floor_z"].is_number()
+    let mut target = if input.geometry["selected_floor_z"].is_number()
         || crate::operation_targets::rest_kind(&input.operation.kind)
             && input.geometry["target_faces"].is_array()
     {
@@ -475,7 +501,40 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
     } else {
         Target::WholePart
     };
-    selection_for_target(input, target)
+    let mut flat_protection = input
+        .geometry
+        .get("flat_finish_protection")
+        .map(|value| serde_json::from_value::<Vec<Avoid>>(value.clone()))
+        .transpose()
+        .map_err(|err| input_error(input.operation, format!("Flat finish faces: {err}")))?
+        .unwrap_or_default();
+    if let Target::Faces(faces) = &mut target
+        && !flat_protection.is_empty()
+    {
+        faces.retain(|face| {
+            !flat_protection.iter().any(|zone| {
+                matches!(&zone.geometry, AvoidGeometry::ProtectedFaces(ids) if ids.contains(face))
+            })
+        });
+        if faces.is_empty() {
+            return Err(input_error(
+                input.operation,
+                "The selected faces are assigned to enabled flat finish operations.",
+            ));
+        }
+    }
+    let mut selection = selection_for_target(input, target)?;
+    if !flat_protection.is_empty() {
+        let post_deviation = ToleranceBudget::finishing()
+            .scaled_to(input.job.finish_tolerance_mm)
+            .map_err(|err| input_error(input.operation, err.to_string()))?
+            .share(ToleranceStage::Post);
+        for zone in &mut flat_protection {
+            zone.clearance += post_deviation;
+        }
+        selection.avoid.extend(flat_protection);
+    }
+    Ok(selection)
 }
 
 pub(super) fn selection_for_target(
