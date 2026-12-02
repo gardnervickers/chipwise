@@ -191,6 +191,11 @@ impl DexelStock {
             .get_or_init(|| self.state.sim.material_fingerprint())
     }
 
+    /// Identity of the lateral cuts available to continuous stock checks.
+    pub fn cutting_fingerprint(&self) -> [u8; 32] {
+        self.state.sim.cutting_fingerprint()
+    }
+
     /// Use the current material as the initial stock of an independent replay.
     pub fn simulation_transfer(
         &self,
@@ -391,13 +396,16 @@ impl DexelStock {
                 detail,
             })?;
             profile_bound_mm = bound;
+            let cutting_inset = (!path.uses_wear_compensation())
+                .then(|| replay.chord_bound + bound + options.budget.share(ToleranceStage::Post));
             let result = timed("sweep", || {
-                planning::sweep(
+                planning::sweep_with_cutting_inset(
                     &replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>(),
                     shape(self.state.blank),
                     &BTreeMap::from([(1, slabs)]),
                     self.state.settings,
                     Some(&self.state.sim),
+                    cutting_inset,
                 )
             })
             .map_err(StockError::Simulation)?;
@@ -524,6 +532,13 @@ impl Model for DexelStock {
         self.state
             .sim
             .excludes_box(bounds.min.to_array(), bounds.max.to_array())
+    }
+
+    fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
+        self.cache
+            .cutting_history
+            .get_or_init(|| self.state.sim.cutting_replay())
+            .covers_box(bounds.min.to_array(), bounds.max.to_array())
     }
 
     fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {

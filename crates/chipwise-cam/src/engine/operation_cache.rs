@@ -347,11 +347,14 @@ fn operation_key(
                 .find(|setup| setup.id == operation.setup)?,
         )
     };
-    let stock_key = if inputs.production {
-        stock.material_key()?
-    } else {
-        // Custom planners can inspect replay history through the stock view.
+    let finish_stock = matches!(operation.kind.as_str(), "flat_finish" | "wall_finish");
+    let stock_key = if !inputs.production {
+        // Custom planners can inspect the full replay history.
         digest(stock.key()?)?
+    } else if finish_stock {
+        stock.finishing_key()?
+    } else {
+        stock.material_key()?
     };
     digest((
         inputs.cache_scope?,

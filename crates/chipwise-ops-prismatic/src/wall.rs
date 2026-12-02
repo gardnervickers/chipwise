@@ -97,6 +97,8 @@ pub struct CornerFillet {
 pub struct WallFinish {
     bands: Vec<WallBand>,
     options: WallOptions,
+    mesh_reserve_mm: f64,
+    radial_step_limit_mm: Option<f64>,
     report: OnceLock<WallReport>,
 }
 
@@ -106,8 +108,22 @@ impl WallFinish {
         Self {
             bands,
             options,
+            mesh_reserve_mm: 0.0,
+            radial_step_limit_mm: None,
             report: OnceLock::new(),
         }
+    }
+
+    /// Keep an analytic wall contour clear of the tessellation error.
+    pub const fn with_mesh_reserve(mut self, reserve_mm: f64) -> Self {
+        self.mesh_reserve_mm = reserve_mm;
+        self
+    }
+
+    /// Limit the spacing of radial passes without changing the stock check.
+    pub const fn with_radial_step_limit(mut self, limit_mm: f64) -> Self {
+        self.radial_step_limit_mm = Some(limit_mm);
+        self
     }
 
     /// Report the first successful pattern generation.
@@ -115,7 +131,7 @@ impl WallFinish {
         self.report.get()
     }
 
-    /// Use checked tangent approaches from air and immutable incoming stock.
+    /// Use checked tangent approaches from air and replay between wall passes.
     pub fn link_options(&self) -> LinkOptions {
         let arc = LeadStyle::TangentArc {
             radius: self.options.lead_radius_mm,
@@ -131,7 +147,7 @@ impl WallFinish {
             lead_out: vec![arc, line],
             lead_side: self.options.direction.clear_side(),
             require_lateral_leads: true,
-            stock_linking: StockLinking::Incoming,
+            stock_linking: StockLinking::Rolling,
             local_stock_clearance: true,
             finish_stock: Some(FinishStockLimits {
                 // Only the operation tolerance is available for axial stock.
@@ -188,9 +204,16 @@ impl WallFinish {
         ]
         .into_iter()
         .all(|value| value.is_finite() && value > 0.0)
-            || ![options.radial_allowance_mm, options.floor_clearance_mm]
-                .into_iter()
-                .all(|value| value.is_finite() && value >= 0.0)
+            || self
+                .radial_step_limit_mm
+                .is_some_and(|value| !value.is_finite() || value <= 0.0)
+            || ![
+                options.radial_allowance_mm,
+                options.floor_clearance_mm,
+                self.mesh_reserve_mm,
+            ]
+            .into_iter()
+            .all(|value| value.is_finite() && value >= 0.0)
         {
             return Err(invalid(
                 "Supply positive stepdown, radial stock limit, flute length and lead radius, and nonnegative allowances.",
@@ -205,8 +228,11 @@ impl WallFinish {
                 "Use a radial stock limit smaller than the cutter radius by at least the planning tolerance.",
             ));
         }
-        let radial_steps =
-            (options.radial_allowance_mm / options.max_radial_stock_mm).ceil() as usize;
+        let radial_step = self
+            .radial_step_limit_mm
+            .unwrap_or(options.max_radial_stock_mm)
+            .min(options.max_radial_stock_mm);
+        let radial_steps = (options.radial_allowance_mm / radial_step).ceil() as usize;
         let passes_per_level = radial_steps.saturating_add(1 + usize::from(options.spring_pass));
         let mut passes = Vec::new();
         let mut reports = Vec::with_capacity(self.bands.len());
@@ -250,14 +276,15 @@ impl WallFinish {
                 depths.push(depth);
                 steps.extend((0..=radial_steps).rev().map(|remaining| Level {
                     depth,
-                    finish_stock: options.radial_allowance_mm
-                        * (remaining as f64 / radial_steps.max(1) as f64),
+                    finish_stock: self.mesh_reserve_mm
+                        + options.radial_allowance_mm
+                            * (remaining as f64 / radial_steps.max(1) as f64),
                     finishing: remaining == 0,
                 }));
                 if options.spring_pass {
                     steps.push(Level {
                         depth,
-                        finish_stock: 0.0,
+                        finish_stock: self.mesh_reserve_mm,
                         finishing: true,
                     });
                 }

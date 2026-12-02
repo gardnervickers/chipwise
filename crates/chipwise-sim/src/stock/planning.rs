@@ -2,6 +2,7 @@
 use super::*;
 use crate::tool::{CircularRadius, Component};
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 
 // Planning has no dense part-classification lattice. Bound its three ray
 // grids instead, including a thin blank that would pass a voxel-only limit.
@@ -26,7 +27,7 @@ fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
 mod boundary;
 mod clearance;
 mod engagement;
-pub use engagement::EngagementReplay;
+pub use engagement::{CuttingReplay, EngagementReplay};
 
 /// Radial law of one axial slab. All dimensions are in millimetres.
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +135,24 @@ pub fn sweep(
     settings: Settings,
     previous: Option<&PlanningStock>,
 ) -> Result<PlanningSweep, String> {
+    sweep_with_cutting_inset(moves, shape, slabs, settings, previous, Some(0.0))
+}
+
+/// Continue a sweep with an inward margin for proving material removal from
+/// lowered cutting motion. The margin accounts for any error between this
+/// replay's profiles and moves and the committed cutting geometry. Use
+/// `None` when the replay cannot certify an interior of its cutting sweep.
+pub fn sweep_with_cutting_inset(
+    moves: &[PoseMove],
+    shape: StockShape,
+    slabs: &BTreeMap<u32, Vec<ProfileSlab>>,
+    settings: Settings,
+    previous: Option<&PlanningStock>,
+    cutting_inset_mm: Option<f64>,
+) -> Result<PlanningSweep, String> {
+    if cutting_inset_mm.is_some_and(|inset| !inset.is_finite() || inset < 0.0) {
+        return Err("Planning cutting inset must be finite and nonnegative".into());
+    }
     let starts_as_uncut_box = previous.map_or(matches!(shape, StockShape::Box { .. }), |stock| {
         stock.uncut_box
     });
@@ -324,6 +343,8 @@ pub fn sweep(
             previous: prior_geometry,
             moves: moves.to_vec(),
             layers,
+            cutting_inset_mm: cutting_inset_mm.filter(|_| collisions.is_empty()),
+            cutting_fingerprint: OnceLock::new(),
         }))
     };
     Ok(PlanningSweep {
@@ -362,6 +383,8 @@ struct MotionBlock {
     previous: Option<Arc<Self>>,
     moves: Vec<PoseMove>,
     layers: BTreeMap<u32, Vec<Layer>>,
+    cutting_inset_mm: Option<f64>,
+    cutting_fingerprint: OnceLock<[u8; 32]>,
 }
 
 impl Drop for MotionBlock {
@@ -637,9 +660,10 @@ impl PlanningStock {
         })
     }
 
-    /// Certify that the open box has no material. Each possible solid point
-    /// needs an uncut vote, so a box with no overlapping uncut interval on
-    /// any of its projected rays is empty. A false result is inconclusive.
+    /// Certify that the open box has no material. For a rectangular blank,
+    /// two projections without an uncut interval prove two removed votes
+    /// everywhere in the query. For other blanks, where absent votes can
+    /// coexist with removed votes, check all three projections.
     pub fn excludes_box(&self, min: Point, max: Point) -> bool {
         let sim = &self.stock;
         let grid = sim.grid;
@@ -651,21 +675,26 @@ impl PlanningStock {
         }
         let first = grid.coord_index(min);
         let last = grid.coord_index(max);
+        let mut needed = if self.box_blank { 2 } else { 3 };
         for axis in 0..3 {
             let (u, v) = axes(axis);
-            if (last[u] - first[u] + 1) * (last[v] - first[v] + 1) > 4096 {
+            let range = Range::new(min[axis], max[axis]);
+            let small_projection = (last[u] - first[u] + 1) * (last[v] - first[v] + 1) <= 4096;
+            if small_projection
+                && (first[v]..=last[v]).all(|y| {
+                    (first[u]..=last[u])
+                        .all(|x| !sim.rays[axis][x + y * grid.dims[u]].has_material(range))
+                })
+            {
+                needed -= 1;
+                if needed == 0 {
+                    return true;
+                }
+            } else if needed > 2 - axis {
                 return false;
             }
-            let range = Range::new(min[axis], max[axis]);
-            for y in first[v]..=last[v] {
-                for x in first[u]..=last[u] {
-                    if sim.rays[axis][x + y * grid.dims[u]].has_material(range) {
-                        return false;
-                    }
-                }
-            }
         }
-        true
+        false
     }
 
     /// Surface of final stock on the native voxel-centre lattice, without
@@ -680,6 +709,11 @@ impl PlanningStock {
     /// projection. Rapids and non-cutting layers participate in removal.
     pub fn engagement_replay(&self) -> EngagementReplay {
         EngagementReplay::new(self)
+    }
+
+    /// Index prior fixed-axis cylinder cuts for conservative box clearance.
+    pub fn cutting_replay(&self) -> CuttingReplay {
+        CuttingReplay::new(self)
     }
 }
 
@@ -742,6 +776,71 @@ mod contains_tests {
         assert_eq!(left.material_fingerprint(), slower.material_fingerprint());
         assert_eq!(left.remaining_mm3(), right.remaining_mm3());
         assert_ne!(left.material_fingerprint(), right.material_fingerprint());
+    }
+
+    #[test]
+    fn cutting_fingerprint_tracks_lateral_clearance_evidence() {
+        let shape = StockShape::Box {
+            min: [-2.0; 3],
+            max: [2.0; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.5),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 2.0],
+                radius: SlabRadius::Linear {
+                    low: 0.75,
+                    high: 0.75,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let cut = |from, to, t0, t1| PoseMove {
+            from: Pose {
+                tip: from,
+                axis: [0.0, 0.0, 1.0],
+            },
+            to: Pose {
+                tip: to,
+                axis: [0.0, 0.0, 1.0],
+            },
+            rapid: false,
+            tool: Some(1),
+            op: Some(0),
+            line: 1,
+            t0,
+            t1,
+        };
+        let run = |motion, previous, inset| {
+            sweep_with_cutting_inset(&[motion], shape, &slabs, settings, previous, Some(inset))
+                .unwrap()
+                .stock
+        };
+        let lateral = cut([-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], 0.0, 1.0);
+        let before = run(lateral, None, 0.01);
+        let axial = cut([0.0, 1.0, 2.0], [0.0, 1.0, -1.0], 1.0, 2.0);
+        let after = run(axial, Some(&before), 0.02);
+        assert_ne!(before.material_fingerprint(), after.material_fingerprint());
+        assert_eq!(before.cutting_fingerprint(), after.cutting_fingerprint());
+        let evidence = after.cutting_replay();
+        assert!(evidence.covers_box([-0.1, -1.1, -0.1], [0.1, -0.9, 0.1]));
+        assert!(!evidence.covers_box([-0.1, 0.9, -0.1], [0.1, 1.1, 0.1]));
+
+        let slower = run(PoseMove { t1: 3.0, ..lateral }, None, 0.01);
+        let shifted = run(
+            cut([-0.8, -1.0, -1.0], [1.2, -1.0, -1.0], 0.0, 1.0),
+            None,
+            0.01,
+        );
+        let inset = run(lateral, None, 0.05);
+        assert_eq!(before.cutting_fingerprint(), slower.cutting_fingerprint());
+        assert_ne!(before.cutting_fingerprint(), shifted.cutting_fingerprint());
+        assert_ne!(before.cutting_fingerprint(), inset.cutting_fingerprint());
+        assert_eq!(before.material_fingerprint(), inset.material_fingerprint());
     }
 
     fn shapes() -> [StockShape; 2] {

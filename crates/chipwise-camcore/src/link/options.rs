@@ -48,7 +48,7 @@ pub enum StockLinking {
     Incoming,
 }
 
-/// Engagement limits for fixed-axis finishing against the incoming stock.
+/// Engagement limits for fixed-axis finishing against the chosen stock snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinishStockLimits {
@@ -359,7 +359,7 @@ impl LinkOptions {
                         .is_some_and(|style| *style != LeadStyle::None)
                 }))
             && self.finish_stock.is_none_or(|limit| {
-                self.stock_linking == StockLinking::Incoming
+                (self.stock_linking == StockLinking::Incoming || self.finish_wall_stock)
                     && nonnegative(limit.skin_mm)
                     && (positive(limit.max_depth_mm)
                         || (self.finish_wall_stock && limit.max_depth_mm == 0.0))

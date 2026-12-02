@@ -290,6 +290,7 @@ impl<'a> StandardLinker<'a> {
             )
         };
         let rolling = self.options.stock_linking == StockLinking::Rolling;
+        let rolling_wall_finish = rolling && self.options.finish_wall_stock;
         let schedule = if probe.is_some() {
             if rolling || self.options.prefer_local_link {
                 return Err(inconclusive());
@@ -331,21 +332,6 @@ impl<'a> StandardLinker<'a> {
             .stock
             .zip(local_scope)
             .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
-        let finish_stock = self
-            .options
-            .finish_stock
-            .map(|limits| {
-                finish_stock::Check::new(
-                    job,
-                    env,
-                    self.stock,
-                    local_incoming.as_ref(),
-                    limits,
-                    self.options.finish_wall_stock,
-                    witness,
-                )
-            })
-            .transpose()?;
         let probe_stock = self.stock.filter(|_| {
             probe.is_some()
                 && !self.local_stock
@@ -450,7 +436,11 @@ impl<'a> StandardLinker<'a> {
             tools.insert(job.tool.clone(), env.assembly.clone());
         }
 
-        let batch_size = if rolling && local_scope.is_some() && self.options.prefer_local_link {
+        let batch_size = if rolling_wall_finish {
+            // Each wall pass must satisfy the finishing limits against the
+            // stock left by its already accepted predecessors.
+            1
+        } else if rolling && local_scope.is_some() && self.options.prefer_local_link {
             // A scoped stock checker can retry as soon as the available
             // snapshot blocks an entry. Amortize commits while it stays useful.
             LOCAL_BATCH_PIECES
@@ -476,6 +466,21 @@ impl<'a> StandardLinker<'a> {
                 } else {
                     local_incoming.as_ref()
                 };
+                let finish_stock = self
+                    .options
+                    .finish_stock
+                    .map(|limits| {
+                        finish_stock::Check::new(
+                            job,
+                            env,
+                            successor.or(self.stock),
+                            scoped,
+                            limits,
+                            self.options.finish_wall_stock,
+                            witness,
+                        )
+                    })
+                    .transpose()?;
                 let local_view = successor
                     .or(self.stock)
                     .filter(|_| self.local_stock || scoped.is_some());
@@ -622,6 +627,11 @@ impl<'a> StandardLinker<'a> {
                 if cursor == schedule.len() {
                     state.finish(&checks, surface)?;
                 }
+                if let Some(check) = &finish_stock {
+                    // Check every emitted cutting approach and departure before
+                    // it can contribute to the next stock snapshot.
+                    check.entries(&state.spans[from..])?;
+                }
                 if let (Some(total), Some(stock)) = (&mut local_profile, &local_successor) {
                     add_local_stats(total, stock);
                 }
@@ -676,9 +686,6 @@ impl<'a> StandardLinker<'a> {
             }
         }
 
-        if let Some(check) = &finish_stock {
-            check.entries(&state.spans)?;
-        }
         if let Some(mut work) = local_profile {
             if let Some(stock) = &local_incoming {
                 add_local_stats(&mut work, stock);
