@@ -13,7 +13,7 @@ use crate::format::{
 use crate::input::ProgramParam as P;
 use crate::input::{
     self, Job, Note, Op, OperationHeights, Origin, Param, PostResult, Problem, ReportInput, Setup,
-    Stock, Tool,
+    Stock, Tool, WorkholdingAdequacy,
 };
 
 mod program;
@@ -130,6 +130,8 @@ pub struct SetupPage {
     pub steps_title: String,
     pub steps: Vec<String>,
     pub hold: Vec<Fact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workholding_adequacy: Option<WorkholdingAdequacy>,
     pub top_svg: String,
     pub front_svg: String,
     pub caption: String,
@@ -2187,6 +2189,7 @@ fn setup_page(
             steps_title,
             steps,
             hold,
+            workholding_adequacy: setup.workholding_adequacy.clone(),
             top_svg: drawing.top,
             front_svg: drawing.front,
             caption: drawing.caption,

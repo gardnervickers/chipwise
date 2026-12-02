@@ -461,6 +461,19 @@ pub(crate) fn snapshot(
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});
+            if !stale && let Some(assessment) = native.get("workholding_adequacy") {
+                let mut assessment = assessment.clone();
+                if let Some(summary) = assessment["summary"].as_str() {
+                    assessment["summary"] = json!(labels.text(summary));
+                }
+                if let Some(name) = assessment["heaviestOperation"]["id"]
+                    .as_str()
+                    .and_then(|id| labels.operation(id))
+                {
+                    assessment["heaviestOperation"]["name"] = json!(name);
+                }
+                view["workholdingAdequacy"] = assessment;
+            }
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
             }
@@ -512,7 +525,11 @@ pub(crate) fn snapshot(
                     .filter(|blocker| {
                         matches!(
                             blocker["kind"].as_str(),
-                            Some("missing_predecessor_stock" | "flip_workholding_refused")
+                            Some(
+                                "missing_predecessor_stock"
+                                    | "flip_workholding_refused"
+                                    | "workholding_adequacy_refused"
+                            )
                         )
                     })
                     .cloned(),
@@ -649,6 +666,7 @@ pub(crate) fn snapshot(
                                 "coolant_fallback"
                                     | "flip_needed"
                                     | "flip_workholding_refused"
+                                    | "workholding_adequacy_warning"
                                     | "chip_evacuation"
                                     | "rubbing"
                             )
@@ -737,6 +755,7 @@ pub(crate) fn snapshot(
                 | "limit"
                 | "missing_predecessor_stock"
                 | "flip_workholding_refused"
+                | "workholding_adequacy_refused"
                 | "flip_leftover"
         );
         let problem_id = &blocker["target"]["problem"];
@@ -752,6 +771,16 @@ pub(crate) fn snapshot(
             });
         blocker["safetyCritical"] = json!(critical);
         blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
+    }
+    for finding in blockers.iter_mut().chain(&mut notes).filter(|finding| {
+        matches!(
+            finding["kind"].as_str(),
+            Some("workholding_adequacy_refused" | "workholding_adequacy_warning")
+        )
+    }) {
+        if let Some(message) = finding["text"].as_str() {
+            finding["text"] = json!(labels.text(message));
+        }
     }
 
     let program_empty = !working && planned.is_some_and(|plan| !plan.has_toolpaths());
@@ -847,11 +876,14 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                 name.to_owned(),
             )
         });
-        let cavity_op = (kind == "chip_evacuation")
-            .then(|| note["target"]["op"].as_str().map(str::to_owned))
-            .flatten();
+        let scope = match kind.as_str() {
+            "chip_evacuation" => note["target"]["op"].as_str(),
+            "workholding_adequacy_warning" => note["target"]["setup"].as_str(),
+            _ => None,
+        }
+        .map(str::to_owned);
         groups
-            .entry((kind, region, fixture, wall, cavity_op))
+            .entry((kind, region, fixture, wall, scope))
             .or_default()
             .push(note);
     }

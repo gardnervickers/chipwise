@@ -67,6 +67,45 @@ async fn default_mold_flip_finishes_the_outside_band() {
     ] {
         assert!(instructions.contains(text), "{instructions}");
     }
+
+    let flip = &plan["setups"][1];
+    let adequacy = &flip["workholdingAdequacy"];
+    assert_eq!(adequacy["classification"], "WARN", "{adequacy}");
+    let contact = adequacy["supportContactMm2"].as_f64().unwrap();
+    let percent = adequacy["supportPercent"].as_f64().unwrap();
+    assert!((contact - 144.).abs() < 0.02, "{adequacy}");
+    assert!((percent - 1.64).abs() < 0.02, "{adequacy}");
+    assert!(adequacy["cogMarginMm"].as_f64().unwrap() > 0., "{adequacy}");
+    assert!(adequacy["overhangMm"].as_f64().unwrap() > 45., "{adequacy}");
+    assert!(
+        adequacy["axialOverhangMm"].as_f64().unwrap() > 0.,
+        "{adequacy}"
+    );
+    assert!(
+        adequacy["safetyFactor"].as_f64().unwrap() >= 1.,
+        "{adequacy}"
+    );
+    let operation = &adequacy["heaviestOperation"];
+    let heaviest = op_by_id(&plan, operation["id"].as_str().unwrap());
+    assert_eq!(operation["name"], heaviest["name"]);
+    let finding = plan["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| {
+            note["kind"] == "workholding_adequacy_warning" && note["target"]["setup"] == flip["id"]
+        })
+        .expect("Mold flip workholding warning");
+    assert_eq!(finding["severity"], "warning");
+    assert_eq!(finding["target"]["op"], heaviest["id"]);
+    assert!(
+        finding["text"]
+            .as_str()
+            .unwrap()
+            .contains(heaviest["name"].as_str().unwrap()),
+        "{finding}"
+    );
+    assert_eq!(&sheet["setups"][1]["workholding_adequacy"], adequacy);
 }
 
 #[tokio::test]

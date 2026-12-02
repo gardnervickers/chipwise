@@ -23,6 +23,7 @@ mod problems;
 mod settings;
 pub mod timing;
 pub mod verification;
+mod workholding;
 
 pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
@@ -672,6 +673,7 @@ fn plan_with_assemblies(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
+    let mut carried_centers = HashMap::new();
     let mut predecessor_setup: Option<&Value> = None;
     let chain_geometry = engine::ChainGeometry::default();
     let outline = matches!(scope, PlanScope::Outline);
@@ -719,24 +721,38 @@ fn plan_with_assemblies(
             } else {
                 None
             };
+            let center = carried_stock
+                .as_ref()
+                .and_then(|stock| workholding::carried_center(setup, stock));
+            if let Some(center) = center {
+                carried_centers.insert(setup_id.clone(), center);
+            }
             let blocker = match (carried_stock, predecessor_setup) {
-                (Some(stock), Some(primary)) => fixtures::verify_flip_preparation(
-                    setup, primary, &cutting_operations, job.finish_tolerance_mm,
+                (Some(stock), Some(primary)) => match fixtures::verify_flip_preparation(
+                    setup,
+                    primary,
+                    &cutting_operations,
+                    job.finish_tolerance_mm,
                 )
-                    .and_then(|()| fixtures::verify_flip_seating(setup, &stock, job.finish_tolerance_mm))
-                    .err()
-                    .map(|refusal| {
+                .and_then(|()| {
+                    fixtures::verify_flip_seating(setup, &stock, job.finish_tolerance_mm, center)
+                }) {
+                    Ok(()) => None,
+                    Err(refusal) => {
                         let diagnostic = json!(refusal);
                         let text = format!(
                             "Setup {setup_id}: {} Restore the primary locating cuts or use a soft-jaw nest or a screwed plate.",
-                            diagnostic["detail"].as_str().unwrap_or("Cannot seat the carried stock."),
+                            diagnostic["detail"]
+                                .as_str()
+                                .unwrap_or("Cannot seat the carried stock."),
                         );
-                        json!({
+                        Some(json!({
                             "kind":"flip_workholding_refused", "severity":"error", "text":text,
                             "target":{"setup":setup_id, "fixture":diagnostic["fixture"], "faces":refusal.face.into_iter().collect::<Vec<_>>()},
                             "diagnostic":diagnostic,
-                        })
-                    }),
+                        }))
+                    }
+                },
                 _ => {
                     let face = &setup["automatic_flip"]["seat_face"];
                     Some(json!({
@@ -785,6 +801,8 @@ fn plan_with_assemblies(
         let mut authorized_removal = BTreeMap::new();
         let mut rotary_indexes = BTreeMap::new();
         let mut incoming_stock = BTreeMap::new();
+        let mut measure_carried_center =
+            predecessor_setup.is_some() && setup["automatic_flip"].is_null();
         let mut near = [0.0; 6];
         let mount = rotary
             .then(|| engine::environment::setup_mount(setup))
@@ -1065,6 +1083,12 @@ fn plan_with_assemblies(
                     }
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
+                    }
+                    if std::mem::take(&mut measure_carried_center)
+                        && let Some(stock) = job_stock.query_view()
+                        && let Some(center) = workholding::carried_center(setup, &stock)
+                    {
+                        carried_centers.insert(setup_id.clone(), center);
                     }
                     // The first operation sees the carried material after the last
                     // pending sweep and before this setup removes anything.
@@ -1496,11 +1520,53 @@ fn plan_with_assemblies(
             blockers.push(blocker);
         }
     }
+    let mut adequacy_notes = Vec::new();
+    if !outline {
+        for (setup, program) in geometry["setups"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .zip(&programs)
+        {
+            let Some(assessment) = workholding::assess(
+                setup,
+                program,
+                &operations,
+                &library,
+                &job.material,
+                carried_centers.get(&program.setup).copied(),
+            ) else {
+                continue;
+            };
+            let text = format!(
+                "Setup {} workholding. {}",
+                program.setup, assessment.summary
+            );
+            let mut target = json!({"setup":program.setup});
+            if let Some(load) = &assessment.heaviest_operation {
+                target["op"] = json!(load.id);
+            }
+            match assessment.classification {
+                workholding::Classification::Ok => {},
+                workholding::Classification::Warn => adequacy_notes.push(json!({
+                    "kind":"workholding_adequacy_warning", "severity":"warning", "text":text, "target":target,
+                })),
+                workholding::Classification::Refuse => {
+                    blocking_reasons.push(text.clone());
+                    blockers.push(json!({
+                        "kind":"workholding_adequacy_refused", "severity":"error", "text":text, "target":target,
+                    }));
+                }
+            }
+            setup["workholding_adequacy"] = json!(assessment);
+        }
+    }
     let export = ExportEligibility {
         eligible: blocking_reasons.is_empty(),
         blocking_reasons,
     };
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    notes.extend(adequacy_notes);
     let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)
         && dialect.coolant_code(CoolantMode::Air, &tcp_options) == Some("M7");
     notes.extend(job.operations.iter().filter_map(|op| {
