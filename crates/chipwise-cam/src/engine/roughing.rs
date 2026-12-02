@@ -148,7 +148,7 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let region = if !pocket
+        let approach_region = if !pocket
             && input.chain.stock.is_some()
             && input.geometry["generated_rest"] != true
             && input.geometry["roughing_bores"].is_null()
@@ -157,12 +157,14 @@ impl NextPlanner for Planner {
             // open end. On the blank, keep the picked footprint so a narrow
             // pocket uses a ramp inside the material it needs to remove.
             region
+                .clone()
                 .map(|region| extend_open_mouth(region, input.operation_setup))
                 .transpose()
                 .map_err(|error| invalid(format!("Extending the open floor approach: {error}")))?
         } else {
-            region
+            None
         };
+        let clearing_region = approach_region.as_ref().or(region.as_ref());
         let setup = environment::setup_mount(input.operation_setup).map_err(invalid)?;
         let [xx, xy, xz, tx, yx, yy, yz, ty, zx, zy, zz, tz, ..] = setup.work_from_part;
         let x = Vec3::new(xx, xy, xz);
@@ -201,7 +203,8 @@ impl NextPlanner for Planner {
             } else {
                 Vec::new()
             };
-        let reserved = planar.with_features(&reservations, &floor_levels);
+        let picked_floor = approach_region.as_ref().and(region.as_ref());
+        let reserved = planar.with_features(&reservations, &floor_levels, picked_floor);
         let levels: &dyn LevelFamily = match &picked {
             Some(picked) => picked,
             None => &reserved,
@@ -240,7 +243,7 @@ impl NextPlanner for Planner {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool_id.into()),
                 chart: &chart,
-                region: region.as_ref(),
+                region: clearing_region,
                 pattern,
                 policy: &axis,
                 projection: Projection::CheckOnly,

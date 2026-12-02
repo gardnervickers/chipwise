@@ -130,25 +130,29 @@ struct WithFeatures<'a> {
     planar: &'a PlanarLevels<'a>,
     bores: &'a [PlanarBore],
     floors: &'a [PlanarFloor],
+    picked_floor: Option<&'a Region2>,
 }
 
 impl PlanarLevels<'_> {
     /// Keep stock within dedicated cylindrical bore regions.
     pub fn reserving_bores<'a>(&'a self, bores: &'a [PlanarBore]) -> impl LevelFamily + 'a {
-        self.with_features(bores, &[])
+        self.with_features(bores, &[], None)
     }
 
     /// Reserve dedicated bore stock and land at the bottom allowance above
-    /// each intermediate flat floor, given in the operation chart.
+    /// each intermediate flat floor, given in the operation chart. A picked
+    /// floor bounds cutter fit when the operation region also includes air access.
     pub fn with_features<'a>(
         &'a self,
         bores: &'a [PlanarBore],
         floors: &'a [PlanarFloor],
+        picked_floor: Option<&'a Region2>,
     ) -> impl LevelFamily + 'a {
         WithFeatures {
             planar: self,
             bores,
             floors,
+            picked_floor,
         }
     }
 }
@@ -236,6 +240,7 @@ impl LevelFamily for WithFeatures<'_> {
                     params,
                     self.bores,
                     self.floors,
+                    None,
                 )?;
                 let radius = ctx.cutter.profile().max_radius();
                 let extent = shelf
@@ -300,8 +305,14 @@ impl LevelFamily for WithFeatures<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        self.planar
-            .section_with_features(ctx, level, params, self.bores, self.floors)
+        self.planar.section_with_features(
+            ctx,
+            level,
+            params,
+            self.bores,
+            self.floors,
+            self.picked_floor,
+        )
     }
 }
 
@@ -438,7 +449,7 @@ impl LevelFamily for PlanarLevels<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        self.section_with_features(ctx, level, params, &[], &[])
+        self.section_with_features(ctx, level, params, &[], &[], None)
     }
 }
 
@@ -450,6 +461,7 @@ impl PlanarLevels<'_> {
         params: &RoughingParams,
         bores: &[PlanarBore],
         floors: &[PlanarFloor],
+        picked_floor: Option<&Region2>,
     ) -> Result<AdaptiveSection, PlanError> {
         let started = std::time::Instant::now();
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -557,7 +569,7 @@ impl PlanarLevels<'_> {
             expand(&shadow, radius + params.radial_allowance + reserve)?,
             radius,
         )?;
-        if let Some(extent) = ctx.region
+        if let Some(extent) = picked_floor.or(ctx.region)
             && level.depth == params.floor + params.bottom_allowance
             && combine(extent, &cutter_keep_out, BooleanOp::Difference)?
                 .components()
