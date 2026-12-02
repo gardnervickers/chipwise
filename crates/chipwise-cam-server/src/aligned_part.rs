@@ -1,0 +1,202 @@
+use std::{error::Error, fs, io::Write, path::Path};
+
+use chipwise_cam::{Part, Planned};
+use chipwise_geom::glam::DVec3;
+use chipwise_sim::motion::numbered_comment_operations;
+use serde_json::json;
+
+use crate::{
+    WorkFrameMesh,
+    geometry::{Frame, display_frame, simulation_face_ids},
+    output, plan_for_part,
+    presentation::DiagnosticLabels,
+    read_job_with_draft,
+    setup_context::SetupContext,
+    simulation::{flip_stock::cleanup_scope, simulation_tools},
+    work_frame_mesh,
+};
+
+/// Write the part and replay metadata for each setup that has a LinuxCNC program.
+pub fn write_aligned_parts(
+    part: &Part,
+    planned: &Planned,
+    out: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let labels = DiagnosticLabels::new(None, Some(planned));
+    write_alignment(part, planned, &labels, out)
+}
+
+/// Plan an engine or saved workbench job and preserve its posted display labels.
+pub fn write_aligned_job_parts(
+    part: &Part,
+    filename: &str,
+    job_file: &[u8],
+    out: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let (job, draft) = read_job_with_draft(part, job_file)?;
+    let planned = plan_for_part(part, filename, job)?;
+    let labels = DiagnosticLabels::new(draft.as_ref(), Some(&planned));
+    write_alignment(part, &planned, &labels, out)
+}
+
+fn write_alignment(
+    part: &Part,
+    planned: &Planned,
+    labels: &DiagnosticLabels,
+    out: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let setups = planned.plan["setups"]
+        .as_array()
+        .ok_or("Missing planned setups")?;
+    let mut alignment = Vec::with_capacity(setups.len());
+    fs::create_dir_all(out)?;
+    let dialect = output::lookup("linuxcnc")?;
+    let options = output::tcp_options(planned, None)?;
+    let mut previous: Option<Frame> = None;
+    let mut face_ids = None;
+    for (index, setup) in setups.iter().enumerate() {
+        let id = setup["id"].as_str().ok_or("Missing setup ID")?;
+        if id.is_empty() || id.contains(['/', '\\']) || id.chars().any(char::is_control) {
+            return Err(format!("Setup ID {id:?} cannot be used as an STL filename").into());
+        }
+        let Some(program) = planned
+            .programs
+            .iter()
+            .find(|program| program.setup == id && !program.toolpaths.is_empty())
+        else {
+            alignment.push(json!({
+                "id": id, "index": index, "skipped": true, "reason": "No toolpaths to post",
+            }));
+            continue;
+        };
+        let context = SetupContext::find(planned, id)
+            .ok_or_else(|| format!("Could not resolve setup context for {id}"))?;
+        let frame = display_frame(planned, Some(id))?;
+        let model_to_work = frame.model_to_work()?;
+        let to_previous = previous.map(|other| frame.transform_into(other));
+        previous = Some(frame);
+        let number = output::program_number(planned.effective_post_options.program_number, index)?;
+        let (posted, lowered) = output::post_setup_with_lowering(
+            part,
+            planned,
+            program,
+            dialect.as_ref(),
+            &options,
+            output::PostHeader {
+                number,
+                labels,
+                override_comments: &[],
+            },
+        )?;
+        let mut operations = Vec::new();
+        let mut last_number = 0;
+        for (post_number, label, _) in numbered_comment_operations(&posted.text) {
+            if post_number <= last_number || label.is_empty() {
+                return Err(
+                    format!("Ambiguous posted operation {post_number} in setup {id}").into(),
+                );
+            }
+            last_number = post_number;
+            let op_id = &lowered
+                .lowering
+                .lowered
+                .ops
+                .get(post_number - 1)
+                .ok_or_else(|| format!("Unknown posted operation {post_number} in setup {id}"))?
+                .0;
+            let authorized_removal = program
+                .authorized_removal
+                .get(op_id)
+                .map(|volumes| {
+                    volumes.transformed(&model_to_work).ok_or_else(|| {
+                        format!("Could not transform authorized removal for {op_id}")
+                    })
+                })
+                .transpose()?
+                .unwrap_or_default();
+            operations.push(json!({
+                "opId": op_id, "postNumber": post_number, "label": label,
+                "authorizedRemoval": authorized_removal,
+            }));
+        }
+        if operations.is_empty() {
+            return Err(format!("No posted operation comments in setup {id}").into());
+        }
+        let tools: Vec<_> = simulation_tools(&lowered)?
+            .into_values()
+            .map(|tool| {
+                let mut input = json!(tool);
+                // The playback view omits these fields. Keep the complete tool
+                // input for stock replay, including fallback profile geometry.
+                input["tipAngle"] = json!(tool.tip_angle);
+                input["tipDiameter"] = json!(tool.tip_diameter);
+                input["neckDiameter"] = json!(tool.neck_diameter);
+                input["neckLength"] = json!(tool.neck_length);
+                input
+            })
+            .collect();
+        let offset = output::post_work_offset(planned, program)?;
+        let stock = context
+            .stock()
+            .ok_or_else(|| format!("Setup {id} has no incoming stock bounds"))?;
+        let stock_size = context
+            .stock_size()
+            .ok_or_else(|| format!("Setup {id} has no incoming stock size"))?;
+        let stl = format!("{id}.stl");
+        let mesh = work_frame_mesh(part, planned, id)?;
+        let cleanup = if setup["automatic_flip"].is_object() {
+            if face_ids.is_none() {
+                face_ids = Some(simulation_face_ids(part, mesh.triangles.len())?);
+            }
+            Some(cleanup_scope(setup, planned)?)
+        } else {
+            None
+        };
+        crate::write_atomic(&out.join(&stl), &ascii_stl(&mesh)?)?;
+        alignment.push(json!({
+            "id": id,
+            "index": context.index(),
+            "workOffset": offset.code(),
+            "stockMin": stock.min,
+            "stockMax": stock.max,
+            "stockSize": stock_size,
+            "stl": stl,
+            "operations": operations,
+            "tools": tools,
+            "toPrevious": to_previous,
+            "flipCleanup": cleanup,
+        }));
+    }
+    crate::write_atomic(
+        &out.join("alignment.json"),
+        &serde_json::to_vec_pretty(&json!({
+            "finishToleranceMm": planned.job.finish_tolerance_mm,
+            "meshDeflectionMm": part.mesh["deflection_mm"].as_f64().unwrap_or_default(),
+            "setups": alignment,
+            "faceIds": face_ids,
+        }))?,
+    )?;
+    Ok(())
+}
+
+fn ascii_stl(mesh: &WorkFrameMesh) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut stl = b"solid part\n".to_vec();
+    for &[a, b, c] in &mesh.triangles {
+        let vertex = |index: u32| {
+            mesh.vertices
+                .get(index as usize)
+                .copied()
+                .ok_or("Invalid STEP mesh vertex index")
+        };
+        let points = [vertex(a)?, vertex(b)?, vertex(c)?];
+        let [a, b, c] = points.map(DVec3::from_array);
+        let [nx, ny, nz] = (b - a).cross(c - a).normalize_or_zero().to_array();
+        writeln!(stl, "  facet normal {nx} {ny} {nz}\n    outer loop")?;
+        for [x, y, z] in points {
+            writeln!(stl, "      vertex {x} {y} {z}")?;
+        }
+        stl.extend_from_slice(b"    endloop\n  endfacet\n");
+    }
+    stl.extend_from_slice(b"endsolid part\n");
+    Ok(stl)
+}

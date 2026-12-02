@@ -32,7 +32,7 @@ use crate::{
     geometry, presentation::DiagnosticLabels, program::LoweredSetup, sessions::log_timing,
 };
 
-mod flip_stock;
+pub(crate) mod flip_stock;
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
 
@@ -525,7 +525,7 @@ fn operations(program: &SetupProgram, motion: &MotionProgram) -> Vec<Operation> 
         .collect()
 }
 
-fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, String> {
+pub(crate) fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, String> {
     lowered
         .definitions
         .iter()

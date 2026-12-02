@@ -144,23 +144,24 @@ nix develop -c python cam/acceptance/trials/score_trial.py \
   --stock=-62,-42,-27,62,42,0
 ```
 
-Use the actual stock bounds in the posted coordinate frame for geometry-sensitive checks. If omitted, the checker uses nominal sample bounds or the generated spec, and the simulator takes the stock box from the program header when the post states the stock size and a stock-relative origin (`Z0 = stock top`, `X0 Y0 = front-left corner of stock` and similar). Flipped setups referenced to fixture surfaces still need an explicit box. Score each setup separately when its frame or stock differs, and retain its score files before scoring the next setup. `--tool-table` supplies LinuxCNC tool metadata for the checker.
+Supply `--tool-table` for LinuxCNC tool metadata in the checker. The checker uses nominal sample bounds or the generated part spec unless you supply `--stock`.
 
-To enable native simulation, build `chipwise-gcode` from the serving source and supply its executable and the setup's machine profile. The scorer also finds the executable on PATH or under this checkout's `target/`. An explicit `--stock` supplies the same box to both tools. Use `--sim-stock` instead to pass native stock JSON with `min` and `max` and optional tool assemblies. Supply an STL or STEP via `--sim-part` after aligning it to the posted work frame. The CLI reads the part's coordinates directly. Omitting it yields a stock-only run.
+For a saved job, score all of its posted programs together. The scorer finds the trial's sole `*.chipwise.json` automatically, or accepts `--job`. Build `chipwise-cam` and `chipwise-gcode` from the serving source and provide the machine profile. The scorer also finds the executables on PATH or under this checkout's `target/`.
 
 ```sh
-# In the serving checkout
-nix develop -c cargo build --locked --release -p chipwise-gcode-cli
-
-# In the harness checkout
+nix develop -c cargo build --locked --release -p chipwise-cam-server -p chipwise-gcode-cli
 nix develop -c python cam/acceptance/trials/score_trial.py \
-  /path/to/rounds/a3-r5/bracket-rosa bracket-setup1.ngc \
-  --simulator /path/to/serving-checkout/target/release/chipwise-gcode \
-  --machine generic-mill --sim-stock /path/to/setup1-stock.json \
-  --sim-part /path/to/setup1-aligned.stl
+  /path/to/rounds/a3-r5/bracket-rosa bracket-setup1.ngc bracket-setup2.ngc \
+  --machine generic-mill
 ```
 
-The native simulator can expose motion limits, stock collisions, gouges and leftover with appropriate input. Stock-only evidence covers stock and motion. Review profile, installed tooling, fixture clearance and controller offsets against the saved job and setup sheet. Missing simulation inputs or executable mean the simulator gate has no result. Record checker status, simulation scope and result, and links to fix packages in the summary. [Checker verdicts and limitations](../README.md)
+The scorer matches downloaded program headers to active setups and replays them in job order. Setups without toolpaths are recorded as skipped. A missing, duplicate, or ambiguous match produces an error. The replay verifies the posted operation numbers and labels before applying work-frame removal authorization. `gougeMaxMm` measures unauthorized removal and `authorizedGougeMaxMm` measures penetration covered by an operation's authorization.
+
+`finalLeftoverMaxMm` measures excess stock against the whole part after the last setup. When the last setup has an automatic flip cleanup scope, `finalLeftoverInScopeMaxMm` measures that scope and its excess can fail the replay. `perSetupLeftoverMaxMm` gives the whole-part measurement after each setup for diagnosis. `stockFit` compares the carried material's bounds to the next setup's expected incoming stock envelope. The replay preserves material outside that envelope and reports the mismatch.
+
+For an aligned job, a `--stock` or `--sim-stock` override sets the first replay's starting stock. `--sim-stock` also accepts tool assembly and simulator settings. For standalone replay, pass a work-frame target via `--sim-part`. When scoring without a saved job or target, the standalone simulator uses the stock box from a stock-relative program header if available, and reports stock and motion evidence. Setups with fixture-referenced origins can supply an explicit work-frame box via `--stock`.
+
+The native simulator can expose motion limits, stock collisions, gouges and leftover with appropriate input. Stock-only evidence covers stock and motion, with no target comparison. Review profile, installed tooling, fixture clearance and controller offsets against the saved job and setup sheet. Missing simulation inputs or executable mean the simulator gate has no result. Fill the summary with the persona verdict, checker status, simulation scope and result, and links to fix packages. [Checker verdicts and limitations](../README.md)
 
 ## Score the round
 

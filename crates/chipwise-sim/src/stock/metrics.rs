@@ -4,9 +4,29 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_kinematics::Point;
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{LEFTOVER, Material, NEVER_CANCELED, RecordedSweep, Simulation, profile_phase};
+
+/// Final-stock scope machined by an automatic flip setup.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlipCleanupScope {
+    pub bottom_z: f64,
+    pub bottom_faces: BTreeSet<usize>,
+    pub profile_floor_z: Option<f64>,
+    pub profile_faces: BTreeSet<usize>,
+}
+
+impl FlipCleanupScope {
+    pub fn contains(&self, point: Point, face: usize) -> bool {
+        point[2] > self.bottom_z + 1e-6
+            || self.bottom_faces.contains(&face)
+            || self
+                .profile_floor_z
+                .is_some_and(|floor| point[2] >= floor && self.profile_faces.contains(&face))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviationScope<'a> {
@@ -49,6 +69,7 @@ pub(super) struct Samples {
     leftover_max_mm: f64,
     gouge_count: usize,
     gouge_max_mm: f64,
+    pub(super) authorized_gouge_max_mm: f64,
     allowance_count: usize,
     witness: Witness,
 }
@@ -62,6 +83,10 @@ impl Samples {
             self.leftover_count += 1;
             self.leftover_max_mm = self.leftover_max_mm.max(distance);
         }
+    }
+
+    pub(super) fn observe_authorized_gouge(&mut self, distance: f64) {
+        self.authorized_gouge_max_mm = self.authorized_gouge_max_mm.max(distance);
     }
 
     fn metrics(self, voxel_volume: f64) -> DeviationMetrics {
@@ -99,6 +124,7 @@ impl Samples {
         self.leftover_max_mm = self.leftover_max_mm.max(other.leftover_max_mm);
         self.gouge_count += other.gouge_count;
         self.gouge_max_mm = self.gouge_max_mm.max(other.gouge_max_mm);
+        self.observe_authorized_gouge(other.authorized_gouge_max_mm);
         self.allowance_count += other.allowance_count;
         self.witness = self.witness.merge(other.witness);
     }

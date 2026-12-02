@@ -125,6 +125,14 @@ impl SetupContext {
         ))
     }
 
+    pub(crate) fn index(&self) -> usize {
+        self.index
+    }
+
+    pub(crate) fn stock(&self) -> Option<Bounds> {
+        self.stock
+    }
+
     fn reference(&self) -> &'static str {
         match self.origin.reference {
             Reference::Stock => "stock",
