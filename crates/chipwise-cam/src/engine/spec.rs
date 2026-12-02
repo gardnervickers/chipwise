@@ -11,6 +11,7 @@ use crate::chain::{PlanInput, plan_roughing};
 
 mod capabilities;
 mod cutting;
+pub(crate) mod naming;
 pub mod params;
 pub mod settings;
 pub mod targets;
@@ -372,6 +373,7 @@ pub struct StrategySpec {
     pub(crate) coolant: CoolantLookup,
     pub targets: TargetSpec,
     pub(crate) cutting: CuttingSpec,
+    naming: naming::NamingSpec,
 }
 
 impl StrategySpec {
@@ -400,6 +402,7 @@ impl StrategySpec {
             app_supported: capabilities::PLANAR_FIXED,
             targets: targets::NONE,
             cutting: CuttingSpec::UNSUPPORTED,
+            naming: naming::NamingSpec::Generic,
         }
     }
 
@@ -481,6 +484,7 @@ static SPECS: &[StrategySpec] = &[
         coolant: CoolantLookup::OverridesFirst,
         targets: targets::FACING_TARGETS,
         cutting: cutting::FACING,
+        naming: naming::FACING,
         ..StrategySpec::new(
             ui_kinds!("Face stock", Facing, targets::FACING),
             fields!(
@@ -517,6 +521,7 @@ static SPECS: &[StrategySpec] = &[
         coolant: CoolantLookup::ParamsFirst,
         targets: targets::ROUGHING_TARGETS,
         cutting: cutting::ROUGHING,
+        naming: naming::ROUGHING,
         ..StrategySpec::new(
             ui_kinds!("3D roughing", Roughing, targets::ROUGHING),
             fields!(
@@ -546,6 +551,7 @@ static SPECS: &[StrategySpec] = &[
         chain: Chain::Finishing,
         targets: targets::SURFACE,
         cutting: cutting::PARALLEL,
+        naming: naming::PARALLEL,
         ..StrategySpec::new(
             ui_kinds!("3D parallel finishing", Finishing, "parallel_finish"),
             fields!(
@@ -566,6 +572,7 @@ static SPECS: &[StrategySpec] = &[
         chain: Chain::Finishing,
         targets: targets::SURFACE,
         cutting: cutting::WATERLINE,
+        naming: naming::WATERLINE,
         ..StrategySpec::new(
             ui_kinds!("3D waterline finishing", Finishing, "waterline_finish"),
             fields!(
@@ -586,6 +593,7 @@ static SPECS: &[StrategySpec] = &[
         app_supported: capabilities::SETUP_FIXED,
         targets: targets::SWARF,
         cutting: cutting::SWARF,
+        naming: naming::SWARF,
         ..StrategySpec::new(
             ui_kinds!("Swarf flank finishing", Finishing, "swarf_finish"),
             fields!(
@@ -615,6 +623,7 @@ static SPECS: &[StrategySpec] = &[
         chain: Chain::Finishing,
         targets: targets::SURFACE,
         cutting: cutting::SCALLOP,
+        naming: naming::SCALLOP,
         ..StrategySpec::new(
             ui_kinds!("3D scallop finishing", Finishing, "scallop_finish"),
             fields!(
@@ -634,6 +643,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::FLAT_FINISH,
         targets: targets::FLAT,
         cutting: cutting::FLAT,
+        naming: naming::FLAT,
         ..StrategySpec::new(
             ui_kinds!("Finish flat faces", Finishing, targets::FLAT_FINISH),
             fields!(
@@ -665,6 +675,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::OUTSIDE_PROFILE,
         targets: targets::CONTOUR,
         cutting: cutting::PROFILE,
+        naming: naming::PROFILE,
         ..StrategySpec::new(
             ui_kinds!("Outside profile", Profile, targets::OUTSIDE_PROFILE),
             fields!(
@@ -703,6 +714,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::SPOT,
         targets: targets::HOLE_TARGETS,
         cutting: cutting::SPOT,
+        naming: naming::SPOT,
         ..StrategySpec::hole(
             ui_kinds!("Spot drill", Holes, "spot", "spot_drill"),
             fields!(
@@ -718,6 +730,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::TAP,
         targets: targets::TAP,
         cutting: cutting::TAP,
+        naming: naming::TAP,
         ..StrategySpec::hole(
             ui_kinds!("Tap", Holes, "tap", "tapping"),
             fields!(
@@ -781,6 +794,7 @@ static SPECS: &[StrategySpec] = &[
         ],
         targets: targets::HOLE_TARGETS,
         cutting: cutting::HOLES,
+        naming: naming::HOLES,
         ..StrategySpec::hole(
             ui_kinds!("Drill or bore holes", Holes, targets::HOLES),
             fields!(COMMON_CUT, DRILL_CYCLE, BORE_CUT, CLEARANCE_LAST),
@@ -792,6 +806,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::BORE,
         targets: targets::COUNTERBORE,
         cutting: cutting::COUNTERBORE,
+        naming: naming::COUNTERBORE,
         ..StrategySpec::hole(
             ui_kinds!("Counterbore", Holes, "counterbore"),
             fields!(
@@ -812,6 +827,7 @@ static SPECS: &[StrategySpec] = &[
         coolant: CoolantLookup::Calculated,
         targets: targets::SLOT_TARGETS,
         cutting: cutting::SLOT,
+        naming: naming::SLOT,
         ..StrategySpec::new(
             ui_kinds!("Mill slot", Roughing, targets::SLOT),
             fields!(
@@ -837,6 +853,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::THREAD_MILL,
         targets: targets::THREAD_TARGETS,
         cutting: cutting::THREAD,
+        naming: naming::THREAD,
         ..StrategySpec::hole(
             ui_kinds!("Thread mill", Holes, targets::THREAD, "thread_mill"),
             fields!(COMMON_CUT, TOOL_PLUNGE, THREAD_PASSES, CLEARANCE_LAST),
@@ -848,6 +865,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::WALL_FINISH,
         targets: targets::WALL,
         cutting: cutting::WALL,
+        naming: naming::WALL,
         ..StrategySpec::new(
             ui_kinds!("Finish walls", Finishing, targets::WALL_FINISH),
             fields!(
@@ -876,6 +894,7 @@ static SPECS: &[StrategySpec] = &[
         app_supported: capabilities::SETUP_FIXED,
         targets: targets::CHAMFER,
         cutting: cutting::CHAMFER,
+        naming: naming::CHAMFER,
         ..StrategySpec::new(
             ui_kinds!("Chamfer edges", Edges, "edge_chamfer"),
             fields!(
