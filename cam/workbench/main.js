@@ -729,18 +729,33 @@ function makeShop(manifest) {
     onUse: (section, record) => useRecord(section, record),
     onStore: (section, record, patch) => {
       const {store} = section;
-      const body = {[store.base]:record[store.base]};
+      const body = store.base ? {[store.base]:record[store.base]} : {};
       for (const f of store.fields) body[f] = record[f] ?? null;
       saveToShop(section, record.id, {...body, ...patch}, {reapply:shop.inJob(section).includes(record.id)});
     },
     onCopy: (section, record) => {
-      const id = `my-${record.id}-${Date.now().toString(36)}`;
-      saveToShop(section, id, {name:`${record.name} (mine)`, [section.store.base]:record.id}, {select:true});
+      const {store} = section;
+      const id = `my-${Date.now().toString(36)}`;
+      const body = {};
+      if (store.base) Object.assign(body, {name:`${record.name} (mine)`, [store.base]:record.id});
+      else for (const f of store.fields) if (record[f] != null && record[f] !== '') body[f] = record[f];
+      saveToShop(section, id, body, {select:true});
+    },
+    onAdd: (section, record) => {
+      if (!S.job || section.write?.route !== 'tool') return;
+      const toolId = `tool-${Date.now().toString(36)}`;
+      const body = {};
+      for (const f of section.store.fields) if (record[f] != null && record[f] !== '') body[f] = record[f];
+      enqueue(section.store.add, async (id) => {
+        const result = await api.saveTool(id, toolId, body);
+        shop.sel[section.id] = toolId;
+        return result;
+      });
     },
     onRemove: async (section, record) => {
       try {
         shop.setStore(await api.shopRemove(section.store.route.replace('{id}', encodeURIComponent(record.id))));
-        shop.sel[section.id] = record[section.store.base];
+        shop.sel[section.id] = section.store.base ? record[section.store.base] : undefined;
         shop.render();
       } catch (error) { toast(error.message); }
     },

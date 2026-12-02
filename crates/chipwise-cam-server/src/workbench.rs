@@ -347,8 +347,12 @@ fn shop_sections() -> Value {
         },
         {
             "id": "tools", "label": "Tools", "new": "New tool",
-            "list": {"job": "toolLibrary"}, "title": "T{number} · {name}", "summary": "{description}",
+            "list": {"job": "toolLibrary", "store": "tools"}, "title": "T{number} · {name}", "summary": "{description}",
             "write": {"route": "tool"},
+            // Tools kept in the shop are not in any job until added to one.
+            "store": {"route": "/api/shop/tools/{id}", "fields": shop::TOOL_FIELDS, "title": "{name}",
+                "copy": "Keep in my shop", "add": "Add to this job", "delete": "Remove from the shop",
+                "heading": "In your shop", "mine": "Kept in your shop for any job. Adding it puts a copy in this job's library."},
             "drawing": "tool", "rack": true,
             "note": "Tools belong to this job's library. Toolpaths pick from here.",
             "groups": [
@@ -488,6 +492,27 @@ mod tests {
                     field["key"]
                 );
                 assert_eq!(field["editable"], json!(!write.is_null()));
+            }
+        }
+    }
+
+    #[test]
+    fn the_shop_store_keeps_every_field_the_tools_form_edits() {
+        let tools = shop_sections()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| {
+                s["store"]["route"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("/tools/"))
+            })
+            .cloned()
+            .unwrap();
+        for group in tools["groups"].as_array().unwrap() {
+            for field in group["fields"].as_array().unwrap() {
+                let key = field["key"].as_str().unwrap();
+                assert!(shop::TOOL_FIELDS.contains(&key), "{key}");
             }
         }
     }

@@ -280,6 +280,7 @@ details>.fields,details>.stack{margin-top:10px}
 .rack button{flex:none;width:92px;padding:6px 4px 8px;border-radius:10px;text-align:center;position:relative}
 .rack button:hover{background:var(--glass-2)} .rack button[aria-pressed=true]{background:rgba(143,214,255,.12)}
 .rack svg{display:block;width:84px;height:150px;margin:0 auto}
+.rack .rackhead{flex:none;writing-mode:vertical-rl;transform:rotate(180deg);align-self:stretch;margin:0 6px 0 12px;padding:8px 0 0;border-right:1px solid var(--hair);font:600 10px var(--f-label);letter-spacing:.12em;text-transform:uppercase;color:var(--amber-ink)}
 .rack b{display:block;font:500 12px var(--f-num)} .rack small{display:block;color:var(--ink-2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rack i{position:absolute;right:10px;top:8px;width:7px;height:7px;border-radius:50%;background:var(--cyan)}
 .rack .snew{width:92px;height:150px;margin:22px 0 0;text-align:center}

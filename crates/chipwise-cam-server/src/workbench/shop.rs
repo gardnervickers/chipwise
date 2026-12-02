@@ -1,4 +1,5 @@
-//! The shop store: records the operator keeps across jobs. A saved machine
+//! The shop store: records the operator keeps across jobs. A saved tool is
+//! a cutter and its holder, ready to add to any job's tool library. A saved machine
 //! is a library machine with the overrides a job can carry (spindle power,
 //! speed range, maximum feed, rigid tapping) and a name of its own. Using
 //! one for a job writes its base profile and overrides into the job's
@@ -22,6 +23,23 @@ use axum::{
 use serde_json::{Map, Value, json};
 
 use crate::{ApiError, JsonInput, presentation, sessions::App, write_atomic};
+
+/// Fields a saved tool keeps: what a job's tool library accepts for a cutter
+/// and its holder.
+pub(crate) const TOOL_FIELDS: &[&str] = &[
+    "name",
+    "type",
+    "diameter",
+    "flutes",
+    "flute_length",
+    "corner_radius",
+    "point_angle",
+    "stickout",
+    "overall_length",
+    "shank_diameter",
+    "holder_diameter",
+    "holder_length",
+];
 
 /// Machine fields a saved machine may change; the job's machine overrides.
 pub(crate) const MACHINE_OVERRIDES: &[&str] =
@@ -49,7 +67,7 @@ fn load(workspace: Option<&FsPath>) -> Value {
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .filter(Value::is_object)
-        .unwrap_or_else(|| json!({"machines": []}))
+        .unwrap_or_else(|| json!({"machines": [], "tools": []}))
 }
 
 /// Runs `change` on the store under its lock and saves the result.
@@ -112,7 +130,7 @@ async fn remove(
 }
 
 fn records<'a>(store: &'a mut Value, section: &str) -> Result<&'a mut Vec<Value>, ApiError> {
-    if section != "machines" {
+    if !matches!(section, "machines" | "tools") {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             format!("The shop keeps no {section}"),
@@ -148,21 +166,65 @@ fn view(store: &Value) -> Value {
             Some(shown)
         })
         .collect();
-    json!({"machines": machines})
+    let tools: Vec<Value> = store["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|tool| {
+            let mut shown = tool.clone();
+            shown["mine"] = json!(true);
+            shown
+        })
+        .collect();
+    json!({"machines": machines, "tools": tools})
+}
+
+fn validate_tool(id: &str, body: &Value) -> Result<Value, String> {
+    let fields = body.as_object().ok_or("Send the tool as an object")?;
+    let mut record = Map::new();
+    record.insert("id".into(), json!(id));
+    for (key, value) in fields {
+        if matches!(key.as_str(), "id" | "mine") || value.is_null() {
+            continue;
+        }
+        if !TOOL_FIELDS.contains(&key.as_str()) {
+            return Err(format!("A saved tool cannot keep {key}"));
+        }
+        let ok = match key.as_str() {
+            "name" | "type" => value.as_str().is_some_and(|text| !text.trim().is_empty()),
+            "diameter" => value.as_f64().is_some_and(|n| n.is_finite() && n > 0.),
+            _ => value.as_f64().is_some_and(|n| n.is_finite() && n >= 0.),
+        };
+        if !ok {
+            return Err(format!("{key} is not a valid value"));
+        }
+        record.insert(key.clone(), value.clone());
+    }
+    for required in ["name", "type", "diameter"] {
+        if !record.contains_key(required) {
+            return Err(format!("A saved tool needs a {required}"));
+        }
+    }
+    Ok(Value::Object(record))
 }
 
 fn validate(section: &str, id: &str, body: &Value) -> Result<Value, String> {
-    if section != "machines" {
-        return Err(format!("The shop keeps no {section}"));
-    }
     if id.is_empty()
         || id.len() > 64
         || !id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err("A saved machine id uses letters, digits, - and _".into());
+        return Err("A saved record id uses letters, digits, - and _".into());
     }
+    match section {
+        "machines" => validate_machine(id, body),
+        "tools" => validate_tool(id, body),
+        _ => Err(format!("The shop keeps no {section}")),
+    }
+}
+
+fn validate_machine(id: &str, body: &Value) -> Result<Value, String> {
     if library_machine(id).is_some() {
         return Err(format!("{id} is a library machine. Save it under a new id"));
     }
@@ -244,6 +306,18 @@ mod tests {
     }
 
     #[test]
+    fn saved_tools_keep_cutter_and_holder_fields() {
+        let tool = validate(
+            "tools",
+            "my-6mm",
+            &json!({"name":"6 mm flat","type":"end_mill","diameter":6,"stickout":24,"corner_radius":0}),
+        )
+        .unwrap();
+        assert_eq!(tool["stickout"], 24);
+        assert_eq!(view(&json!({"tools":[tool]}))["tools"][0]["mine"], true);
+    }
+
+    #[test]
     fn rejects_what_a_job_cannot_carry() {
         let b = base();
         let bad = [
@@ -267,6 +341,13 @@ mod tests {
             ("machines", "bad id", json!({"name":"A","base":b})),
             ("machines", b.as_str(), json!({"name":"A","base":b})),
             ("tools", "t1", json!({"name":"A"})),
+            ("tools", "t1", json!({"name":"A","type":"x","diameter":0})),
+            (
+                "tools",
+                "t1",
+                json!({"name":"A","type":"x","diameter":6,"holder":"BT30"}),
+            ),
+            ("posts", "p1", json!({"name":"A"})),
         ];
         for (section, id, body) in bad {
             assert!(

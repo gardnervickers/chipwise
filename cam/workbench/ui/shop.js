@@ -7,7 +7,7 @@ import { get, h, num, sentence, template } from '../format.js';
 const n1 = (x) => num(x, 1);
 
 export class Shop {
-  constructor(el, {manifest, onUse, onSave, onCreate, onClose, onStore, onCopy, onRemove}) {
+  constructor(el, {manifest, onUse, onSave, onCreate, onClose, onStore, onCopy, onRemove, onAdd}) {
     this.el = el;
     this.manifest = manifest;
     this.sections = manifest.data.shop ?? [];
@@ -24,6 +24,7 @@ export class Shop {
       else if (b.dataset.create != null) onCreate(this.section, this.current());
       else if (b.dataset.copy != null) onCopy?.(this.section, this.current());
       else if (b.dataset.remove != null) onRemove?.(this.section, this.current());
+      else if (b.dataset.add != null) onAdd?.(this.section, this.current());
       else if (b.id === 'shopx') onClose();
     });
     el.addEventListener('change', (e) => {
@@ -65,7 +66,7 @@ export class Shop {
   records(section = this.section) {
     const mine = section.list?.store ? this.store[section.list.store] ?? [] : [];
     if (section.list?.library) return [...mine, ...this.manifest.library(section.list.library)];
-    if (section.list?.job) return get(this.job, section.list.job) ?? [];
+    if (section.list?.job) return [...get(this.job, section.list.job) ?? [], ...mine];
     return mine;
   }
 
@@ -102,6 +103,11 @@ export class Shop {
     return this.records(section).filter((r) => r.mine && r[section.use.base] === id && same(r)).map((r) => r.id).slice(0, 1);
   }
 
+  title(section, record) {
+    const pattern = record.mine && section.store?.title ? section.store.title : section.title;
+    return template(pattern, record) || record.name || record.id;
+  }
+
   usedBy(record) {
     const out = [];
     for (const setup of this.job?.setups ?? []) for (const op of setup.ops) if (op.toolId === record.id) out.push(op);
@@ -123,13 +129,16 @@ export class Shop {
     const cur = this.current();
     const used = new Set(this.inJob(section));
     const tabs = this.sections.map((s) => `<button data-tab="${h(s.id)}" aria-pressed="${s.id === section.id}">${h(s.label)}</button>`).join('');
-    const label = (r) => template(section.title, r) || r.name || r.id;
+    const label = (r) => this.title(section, r);
     const badge = (r) => used.has(r.id) ? '<em class="injob">IN THIS JOB</em>' : '';
     let picker;
     if (section.rack) {
-      picker = `<div class="spane rack">${list.map((r) => `<button data-pick="${h(r.id)}" aria-pressed="${r === cur}" aria-label="${h(label(r))}">
-        ${used.has(r.id) ? '<i title="In this job"></i>' : ''}<b>T${h(r.number ?? '')}</b>${rackSvg(r)}<small>${h(r.name ?? '')}</small></button>`).join('')}
-        ${section.new ? `<button class="snew" data-create>${h(section.new)}</button>` : ''}</div>`;
+      const slot = (r) => `<button data-pick="${h(r.id)}" aria-pressed="${r === cur}" aria-label="${h(label(r))}">
+        ${used.has(r.id) ? '<i title="In this job"></i>' : ''}<b>${r.mine ? '&nbsp;' : `T${h(r.number ?? '')}`}</b>${rackSvg(r)}<small>${h(r.name ?? '')}</small></button>`;
+      const kept = list.filter((r) => r.mine);
+      picker = `<div class="spane rack">${list.filter((r) => !r.mine).map(slot).join('')}
+        ${section.new ? `<button class="snew" data-create>${h(section.new)}</button>` : ''}
+        ${kept.length ? `<span class="rackhead">${h(section.store?.heading ?? '')}</span>${kept.map(slot).join('')}` : ''}</div>`;
     } else {
       picker = `<div class="spane slist">${list.map((r) => `<button class="sitem" data-pick="${h(r.id)}" aria-pressed="${r === cur}">
         <b>${h(label(r))}${r.mine ? '<em class="mine">YOURS</em>' : ''}${badge(r)}</b><small>${h(template(section.summary, r))}</small></button>`).join('')}</div>`;
@@ -149,10 +158,11 @@ export class Shop {
     const store = section.store;
     const editable = Boolean(section.write);
     const canEdit = (f) => editable || Boolean(record.mine && store?.fields?.includes(f.key));
-    let out = `<h2>${h(template(section.title, record) || record.name)}${inJob ? '<em class="injob">IN THIS JOB</em>' : ''}</h2>
+    let out = `<h2>${h(this.title(section, record))}${inJob ? '<em class="injob">IN THIS JOB</em>' : ''}</h2>
       <div class="sub">${h(template(section.summary, record))}</div>`;
     const acts = [];
     if (section.use && !inJob) acts.push(`<button class="btn primary" data-use>${h(section.use.label ?? 'Use for this job')}</button>`);
+    if (store?.add && record.mine) acts.push(`<button class="btn primary" data-add>${h(store.add)}</button>`);
     if (store?.copy && !record.mine) acts.push(`<button class="btn" data-copy>${h(store.copy)}</button>`);
     if (store?.delete && record.mine) acts.push(`<button class="btn danger" data-remove>${h(store.delete)}</button>`);
     if (acts.length) out += `<div class="sec"><div class="acts">${acts.join('')}</div></div>`;
@@ -162,7 +172,7 @@ export class Shop {
       if (!fields.length) continue;
       out += `<div class="sec"><span class="label">${h(group.label)}</span><div class="fields">${fields.map((f) => field(section, f, record, canEdit(f), this.records(section))).join('')}</div></div>`;
     }
-    if (section.rack) {
+    if (section.rack && !record.mine) {
       const ops = this.usedBy(record);
       out += `<div class="sec"><span class="label">Used in this job</span>${ops.length
         ? `<div class="chips">${ops.map((op) => `<span class="chip" style="cursor:default">${h(op.n)} · ${h(op.name)}</span>`).join('')}</div>`
