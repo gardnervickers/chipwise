@@ -60,7 +60,7 @@
   "crates/chipwise-cam/src/job.rs": 31,
   "crates/chipwise-cam/src/job_policy.rs": 8,
   "crates/chipwise-cam/src/lib.rs": 48,
-  "crates/chipwise-cam/src/operation_metadata.rs": 36,
+  "crates/chipwise-cam/src/operation_metadata.rs": 1,
   "crates/chipwise-cam/src/operation_settings.rs": 4,
   "crates/chipwise-cam/src/operation_targets.rs": 14,
   "crates/chipwise-cam/src/operation_targets/edge_loop.rs": 2,
