@@ -5,6 +5,7 @@ mod leads;
 mod motion;
 #[cfg(test)]
 mod tests;
+mod verify;
 
 use std::collections::VecDeque;
 
@@ -13,6 +14,7 @@ use serde::Serialize;
 use crate::section::{Level, MoveKind, PathPoint, Point, bounds, segments};
 use grid::{Lattice, Mask};
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
+pub(crate) use verify::{FinishStretch, Verification};
 
 const ANGLE_STEP: f64 = 0.5;
 const ANGLE_BINS: usize = 360;
@@ -23,6 +25,9 @@ const REVERSAL_DOT: f64 = -0.848_048_096_156_426; // cos(148 degrees)
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub(crate) struct Metrics {
     pub cut_mm: f64,
+    pub low_load_cut_mm: f64,
+    pub low_load_cut_fraction: f64,
+    pub wall_contour_mm: f64,
     pub link_mm: f64,
     pub rapid_mm: f64,
     pub pass_count: usize,
@@ -132,6 +137,10 @@ impl Load {
     }
 
     fn finish(&self, metrics: &mut Metrics) {
+        let roughing_cut = metrics.cut_mm - metrics.wall_contour_mm;
+        if roughing_cut > 0.0 {
+            metrics.low_load_cut_fraction = metrics.low_load_cut_mm / roughing_cut;
+        }
         let engaged: f64 = self.bins[1..].iter().sum();
         metrics.engaged_cut_mm = engaged;
         if engaged > 0.0 {
@@ -439,7 +448,7 @@ fn count_station_returns(motions: &[Motion], level: &Level, result: &mut Evaluat
         }
         let arrival = &motions[next - 1];
         if let Some(departure) = motions.get(next)
-            && departure.kind == MoveKind::Cut
+            && departure.kind.is_cut_pass()
             && departure.planar > EPS
             && departure
                 .active_interval(depth)
@@ -456,7 +465,7 @@ fn count_station_returns(motions: &[Motion], level: &Level, result: &mut Evaluat
                 let Some((start, end)) = motion.active_interval(depth) else {
                     break;
                 };
-                if motion.kind != MoveKind::Cut || motion.planar <= EPS || start > EPS {
+                if !motion.kind.is_cut_pass() || motion.planar <= EPS || start > EPS {
                     break;
                 }
                 let fraction = end.min(remaining / motion.planar);
@@ -491,6 +500,26 @@ fn unscored_stroke(result: &mut Evaluation, motion: &Motion, start: f64, end: f6
 }
 
 pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, String> {
+    replay(level, path, None)
+}
+
+pub(crate) fn evaluate_after(
+    level: &Level,
+    path: &[PathPoint],
+    finish: &[FinishStretch],
+    finish_mm: f64,
+) -> Result<(Evaluation, Verification), String> {
+    let mut verifier = verify::Verifier::new(&level.section, finish);
+    let evaluation = replay(level, path, Some(&mut verifier))?;
+    let checks = verifier.finish(finish_mm, evaluation.metrics.cut_mm);
+    Ok((evaluation, checks))
+}
+
+fn replay(
+    level: &Level,
+    path: &[PathPoint],
+    mut verifier: Option<&mut verify::Verifier<'_>>,
+) -> Result<Evaluation, String> {
     level.validate(path)?;
     let radius = level.tool_radius;
     let aim = level.max_engagement_rad.to_degrees();
@@ -541,8 +570,17 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
         let (start, end) = interval.unwrap_or((0.0, 0.0));
         let duration = motion.duration(0.0, 1.0);
         let lateral = motion.planar * (end - start);
-        let is_cut = cutting(motion.kind) && lateral > EPS;
-        let is_pass = is_cut && motion.kind == MoveKind::Cut;
+        let is_cut = cutting(motion.kind)
+            && (motion.kind != MoveKind::Lead || verifier.is_none())
+            && lateral > EPS;
+        let is_pass = is_cut && motion.kind.is_cut_pass();
+        let finishing = if let Some(verifier) = verifier.as_deref_mut()
+            && let Some((start, end)) = interval
+        {
+            verifier.chord(motion, start, end, &material, radius)
+        } else {
+            false
+        };
         let is_lift = motion.lifts(level.depth);
         if is_lift && !is_cut && !in_lift {
             lift_groups += 1;
@@ -555,7 +593,11 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
         if !is_cut || start > EPS {
             run.finish(&mut result.metrics, radius, cell_area, level.stepdown());
             curvature.break_run();
-            if motion.is_level_link(level.depth) {
+            if motion.is_level_link(level.depth)
+                || (verifier.is_some()
+                    && motion.kind == MoveKind::Lead
+                    && motion.is_planar_at(level.depth))
+            {
                 reversal.link(motion.planar);
             } else {
                 reversal.break_run();
@@ -575,6 +617,9 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
             result.metrics.rapid_s += duration;
         } else {
             result.metrics.cut_mm += cutting_length;
+            if motion.kind == MoveKind::WallContour {
+                result.metrics.wall_contour_mm += cutting_length;
+            }
             result.metrics.cut_s += cutting_time;
             result.metrics.link_mm += motion.planar - cutting_length;
             result.metrics.link_s += (duration - cutting_time).max(0.0);
@@ -623,11 +668,17 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
                     pitch,
                 );
                 let angle = result.load.observe(right, left, weight, aim);
+                if let Some(verifier) = verifier.as_deref_mut() {
+                    verifier.load(point, left, angle, aim, weight, finishing);
+                }
                 if left > 0 && right > 0 && left.abs_diff(right) <= 4 {
                     result.metrics.straddled_mm += weight;
                 }
                 if angle < 0.5 * aim {
                     result.metrics.under_load_s += motion.duration(previous_t, t);
+                }
+                if motion.kind != MoveKind::WallContour && angle < 0.25 * aim {
+                    result.metrics.low_load_cut_mm += weight;
                 }
                 run.removed += material.stamp(point, radius);
                 recent.stamp(point);
@@ -669,7 +720,10 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
             }
         } else {
             if let Some((start, end)) = interval {
-                if motion.kind == MoveKind::Plunge || cutting(motion.kind) {
+                if motion.kind == MoveKind::Plunge
+                    || (cutting(motion.kind)
+                        && (motion.kind != MoveKind::Lead || verifier.is_none()))
+                {
                     // A purely axial entry stamps a footprint without
                     // inventing a lateral heading or engagement sample.
                     let point = motion.point(end);
@@ -686,7 +740,7 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
                     }
                 }
             }
-            let kind = if rapid(motion.kind) {
+            let kind = if rapid(motion.kind) || motion.kind == MoveKind::Lead {
                 motion.kind
             } else if is_lift {
                 MoveKind::Retract
@@ -720,6 +774,8 @@ pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
     for evaluation in evaluations {
         let m = evaluation.metrics;
         metrics.cut_mm += m.cut_mm;
+        metrics.low_load_cut_mm += m.low_load_cut_mm;
+        metrics.wall_contour_mm += m.wall_contour_mm;
         metrics.link_mm += m.link_mm;
         metrics.rapid_mm += m.rapid_mm;
         metrics.pass_count += m.pass_count;

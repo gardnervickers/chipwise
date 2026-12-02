@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "sample": "bracket",
   "kernel_threads": 1,
   "kernel_profile": "release",
@@ -11,6 +11,9 @@
       "depth": -4.199999999999999,
       "before": {
         "cut_mm": 2648.6182978981265,
+        "low_load_cut_mm": 306.2301941683005,
+        "low_load_cut_fraction": 0.11561884715941013,
+        "wall_contour_mm": 0.0,
         "link_mm": 657.3746344935423,
         "rapid_mm": 3357.336093418692,
         "pass_count": 488,
@@ -55,52 +58,55 @@
         "finish_stretch_fraction": 0.0
       },
       "after": {
-        "cut_mm": 9269.317064013288,
-        "link_mm": 0.0,
-        "rapid_mm": 83.68001459319683,
-        "pass_count": 3,
+        "cut_mm": 2711.85103196587,
+        "low_load_cut_mm": 425.412754847239,
+        "low_load_cut_fraction": 0.1819684502500383,
+        "wall_contour_mm": 374.0130481687339,
+        "link_mm": 1857.3907637206964,
+        "rapid_mm": 285.8610505958671,
+        "pass_count": 27,
         "short_passes": 0,
         "short_runs_project": 0,
         "short_run_s": 0.0,
         "in_cut_reversals": 0,
-        "station_returns": 0,
-        "station_return_s": 0.0,
+        "station_returns": 2,
+        "station_return_s": 1.7894564460669198,
         "crossing_leads": 0,
-        "engaged_cut_mm": 8170.192212222694,
+        "engaged_cut_mm": 2363.2244393888345,
         "counter_flow_fraction": 0.0,
         "straddled_mm": 0.0,
-        "engagement_p50_deg": 3.5,
+        "engagement_p50_deg": 44.5,
         "engagement_p95_deg": 45.5,
         "engagement_max_deg": 50.0,
         "aim_deg": 45.5729959991943,
-        "engagement_mae_deg": 31.973317319019788,
+        "engagement_mae_deg": 9.654590136183915,
         "over_110_aim_fraction": 0.0,
         "over_125_aim_fraction": 0.0,
-        "under_half_aim_fraction": 0.7918067479502061,
-        "under_load_s": 146.81500304700157,
+        "under_half_aim_fraction": 0.32571511253117613,
+        "under_load_s": 17.77170176616362,
         "tight_radius_mm": 0.0,
-        "tight_turns": 4,
-        "lifts": 2,
-        "retract_groups": 2,
+        "tight_turns": 2,
+        "lifts": 4,
+        "retract_groups": 4,
         "gouge_mm": 0.0,
         "gouge_samples": 0,
-        "reachable_residue_mm2": 13.74609375,
-        "total_residue_mm2": 530.3232421875,
-        "est_cycle_s": 187.25987660984296,
-        "cut_s": 186.3677575481916,
-        "link_s": 0.0,
-        "rapid_s": 0.8921190616513455,
-        "air_cut_fraction": 0.11857668091406527,
-        "plan_wall_ms": 407.185166,
+        "reachable_residue_mm2": 13.3857421875,
+        "total_residue_mm2": 529.927734375,
+        "est_cycle_s": 95.9681207034925,
+        "cut_s": 55.91258300881117,
+        "link_s": 37.776412339854716,
+        "rapid_s": 2.279125354826614,
+        "air_cut_fraction": 0.128556690049534,
+        "plan_wall_ms": 350.278375,
         "plan_wall_ms_scope": "level",
         "plan_threads": 1,
         "plan_profile": "release",
         "stage_ms": {
-          "checks": 364.6454110000001,
+          "checks": 311.19274900000005,
           "engagement_control": 0.0,
-          "fields": 39.36846,
-          "links": 0.008955,
-          "tracing": 0.23166400000000006
+          "fields": 29.849335000000007,
+          "links": 0.11974700000000008,
+          "tracing": 0.16562500000000002
         },
         "gaps": [
           {
@@ -133,11 +139,11 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              7.921875,
+              8.015625,
               1.921875
             ],
             "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.017578125
+            "area_mm2": 0.0087890625
           },
           {
             "kind": "below_planning_raster_resolution",
@@ -178,17 +184,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              5.390625,
-              3.046875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              4.640625,
-              3.609375
+              5.109375,
+              3.234375
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -223,17 +220,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              3.609375,
-              4.640625
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              3.046875,
-              5.390625
+              3.234375,
+              5.109375
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -268,15 +256,6 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              1.921875,
-              7.921875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               1.828125,
               8.390625
             ],
@@ -295,11 +274,11 @@
           {
             "kind": "uncut_stock",
             "location": [
-              4.453125,
+              4.546875,
               41.953125
             ],
             "reason": "engagement above normal ceiling",
-            "area_mm2": 13.74609375
+            "area_mm2": 13.3857421875
           },
           {
             "kind": "unreachable_stock",
@@ -509,10 +488,69 @@
             "area_mm2": 0.017578125
           }
         ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              5.00061136034787,
+              -3.4443483464559734
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.627954945704709,
+              38.95322509070468
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.2403424670575443,
+              39.59644595078241
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.0187307064282094,
+              39.89976598039327
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.425359050217512,
+              79.06741047854122
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
         "finish_stretches": [],
         "finish_stretch_mm": 0.0,
         "finish_stretch_fraction": 0.0,
-        "spiral_revolutions": 21
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
       }
     },
     {
@@ -521,6 +559,9 @@
       "depth": -8.399999999999999,
       "before": {
         "cut_mm": 2662.84024683948,
+        "low_load_cut_mm": 305.6966197413177,
+        "low_load_cut_fraction": 0.11480096115572401,
+        "wall_contour_mm": 0.0,
         "link_mm": 1064.5539082627608,
         "rapid_mm": 3205.018675263926,
         "pass_count": 502,
@@ -565,52 +606,55 @@
         "finish_stretch_fraction": 0.0
       },
       "after": {
-        "cut_mm": 9269.297439858125,
-        "link_mm": 0.0,
-        "rapid_mm": 71.38004770369677,
-        "pass_count": 3,
+        "cut_mm": 2711.855296546605,
+        "low_load_cut_mm": 425.4148469886809,
+        "low_load_cut_fraction": 0.18196904499108907,
+        "wall_contour_mm": 374.0134564165256,
+        "link_mm": 1857.3876401262228,
+        "rapid_mm": 265.3613080480875,
+        "pass_count": 27,
         "short_passes": 0,
         "short_runs_project": 0,
         "short_run_s": 0.0,
         "in_cut_reversals": 0,
-        "station_returns": 0,
-        "station_return_s": 0.0,
+        "station_returns": 2,
+        "station_return_s": 1.7894533859582524,
         "crossing_leads": 0,
-        "engaged_cut_mm": 8170.173988652866,
+        "engaged_cut_mm": 2363.2256144030357,
         "counter_flow_fraction": 0.0,
         "straddled_mm": 0.0,
-        "engagement_p50_deg": 3.5,
+        "engagement_p50_deg": 44.5,
         "engagement_p95_deg": 45.5,
         "engagement_max_deg": 50.0,
         "aim_deg": 45.5729959991943,
-        "engagement_mae_deg": 31.97350609964543,
+        "engagement_mae_deg": 9.653832903259659,
         "over_110_aim_fraction": 0.0,
         "over_125_aim_fraction": 0.0,
-        "under_half_aim_fraction": 0.7918146917424257,
-        "under_load_s": 146.81618037694273,
+        "under_half_aim_fraction": 0.32570875188960646,
+        "under_load_s": 17.771384575902847,
         "tight_radius_mm": 0.0,
-        "tight_turns": 4,
-        "lifts": 2,
-        "retract_groups": 2,
+        "tight_turns": 2,
+        "lifts": 4,
+        "retract_groups": 4,
         "gouge_mm": 0.0,
         "gouge_samples": 0,
-        "reachable_residue_mm2": 13.763671875,
-        "total_residue_mm2": 326.3203125,
-        "est_cycle_s": 186.93467642950293,
-        "cut_s": 186.12136506510544,
-        "link_s": 0.0,
-        "rapid_s": 0.8133113643975056,
-        "air_cut_fraction": 0.11857678085500904,
-        "plan_wall_ms": 389.55037500000003,
+        "reachable_residue_mm2": 13.3857421875,
+        "total_residue_mm2": 325.9072265625,
+        "est_cycle_s": 95.42681588555779,
+        "cut_s": 55.5026683121879,
+        "link_s": 37.77634987948433,
+        "rapid_s": 2.147797693885556,
+        "air_cut_fraction": 0.1285576271666872,
+        "plan_wall_ms": 334.894917,
         "plan_wall_ms_scope": "level",
         "plan_threads": 1,
         "plan_profile": "release",
         "stage_ms": {
-          "checks": 350.261835,
+          "checks": 301.519921,
           "engagement_control": 0.0,
-          "fields": 36.245999,
-          "links": 0.007960000000000002,
-          "tracing": 0.23166699999999998
+          "fields": 24.467001000000003,
+          "links": 0.12875800000000004,
+          "tracing": 0.15633300000000003
         },
         "gaps": [
           {
@@ -636,15 +680,6 @@
             "location": [
               92.296875,
               1.828125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              7.921875,
-              1.921875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -688,17 +723,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              5.390625,
-              3.046875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              4.640625,
-              3.609375
+              5.109375,
+              3.234375
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -733,17 +759,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              3.609375,
-              4.640625
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              3.046875,
-              5.390625
+              3.234375,
+              5.109375
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -778,15 +795,6 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              1.921875,
-              7.921875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               1.828125,
               8.390625
             ],
@@ -805,11 +813,11 @@
           {
             "kind": "uncut_stock",
             "location": [
-              4.453125,
+              4.546875,
               41.953125
             ],
             "reason": "engagement above normal ceiling",
-            "area_mm2": 13.763671875
+            "area_mm2": 13.3857421875
           },
           {
             "kind": "unreachable_stock",
@@ -1019,10 +1027,69 @@
             "area_mm2": 0.017578125
           }
         ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              5.000879380248126,
+              -3.4450574433400165
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.62813283968806,
+              38.95288501635094
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.2405602370420112,
+              39.59612788145739
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.0189674259500814,
+              39.89946073692953
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.42544313552456,
+              79.06692541190705
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
         "finish_stretches": [],
         "finish_stretch_mm": 0.0,
         "finish_stretch_fraction": 0.0,
-        "spiral_revolutions": 21
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
       }
     },
     {
@@ -1031,6 +1098,9 @@
       "depth": -10.8,
       "before": {
         "cut_mm": 2604.263342396978,
+        "low_load_cut_mm": 1290.2156027491167,
+        "low_load_cut_fraction": 0.49542439957765383,
+        "wall_contour_mm": 0.0,
         "link_mm": 1186.1936479101405,
         "rapid_mm": 3248.453534712106,
         "pass_count": 361,
@@ -1074,62 +1144,65 @@
         "finish_stretch_fraction": 0.0
       },
       "after": {
-        "cut_mm": 6626.660211471993,
-        "link_mm": 3.0,
-        "rapid_mm": 73.39669190637707,
-        "pass_count": 3,
+        "cut_mm": 1572.4575140358,
+        "low_load_cut_mm": 283.79009693062596,
+        "low_load_cut_fraction": 0.23679883691902232,
+        "wall_contour_mm": 374.01371835249086,
+        "link_mm": 1416.7088449569424,
+        "rapid_mm": 73.40889042888274,
+        "pass_count": 17,
         "short_passes": 0,
         "short_runs_project": 0,
         "short_run_s": 0.0,
         "in_cut_reversals": 0,
-        "station_returns": 0,
-        "station_return_s": 0.0,
+        "station_returns": 2,
+        "station_return_s": 3.784328885245663,
         "crossing_leads": 0,
-        "engaged_cut_mm": 1154.387773087026,
+        "engaged_cut_mm": 1035.0490608217997,
         "counter_flow_fraction": 0.0,
         "straddled_mm": 0.0,
-        "engagement_p50_deg": 45.0,
+        "engagement_p50_deg": 46.0,
         "engagement_p95_deg": 46.0,
         "engagement_max_deg": 50.0,
         "aim_deg": 45.5729959991943,
-        "engagement_mae_deg": 9.512259038907478,
+        "engagement_mae_deg": 6.763690876856108,
         "over_110_aim_fraction": 0.0,
         "over_125_aim_fraction": 0.0,
-        "under_half_aim_fraction": 0.866178032081045,
-        "under_load_s": 114.82221250152239,
+        "under_half_aim_fraction": 0.4425493910525103,
+        "under_load_s": 13.982897597944774,
         "tight_radius_mm": 0.0,
-        "tight_turns": 4,
+        "tight_turns": 2,
         "lifts": 2,
         "retract_groups": 2,
         "gouge_mm": 0.0,
         "gouge_samples": 0,
-        "reachable_residue_mm2": 13.7548828125,
-        "total_residue_mm2": 325.9248046875,
-        "est_cycle_s": 134.2122870020756,
-        "cut_s": 133.30895340939617,
-        "link_s": 0.07613875597089677,
-        "rapid_s": 0.8271948367085513,
-        "air_cut_fraction": 0.8257964440234145,
-        "plan_wall_ms": 224.683541,
+        "reachable_residue_mm2": 13.3857421875,
+        "total_residue_mm2": 325.5556640625,
+        "est_cycle_s": 61.89721944610309,
+        "cut_s": 32.26511761310252,
+        "link_s": 28.804848533144686,
+        "rapid_s": 0.8272532998558848,
+        "air_cut_fraction": 0.34176341708247115,
+        "plan_wall_ms": 198.262417,
         "plan_wall_ms_scope": "level",
         "plan_threads": 1,
         "plan_profile": "release",
         "stage_ms": {
-          "checks": 198.12267099999997,
+          "checks": 174.683664,
           "engagement_control": 0.0,
-          "fields": 23.448001,
-          "links": 0.041998,
-          "tracing": 0.200873
+          "fields": 16.555667999999997,
+          "links": 0.037125000000000005,
+          "tracing": 0.157502
         },
         "gaps": [
           {
             "kind": "uncut_stock",
             "location": [
-              4.453125,
+              4.546875,
               41.953125
             ],
             "reason": "engagement above normal ceiling",
-            "area_mm2": 13.7548828125
+            "area_mm2": 13.3857421875
           },
           {
             "kind": "unreachable_stock",
@@ -1141,10 +1214,45 @@
             "area_mm2": 312.169921875
           }
         ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.4439102907632804,
+              39.28013003673436
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.0190409792512307,
+              39.8993658887859
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
         "finish_stretches": [],
         "finish_stretch_mm": 0.0,
         "finish_stretch_fraction": 0.0,
-        "spiral_revolutions": 15
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
       }
     },
     {
@@ -1153,6 +1261,9 @@
       "depth": -12.599999999999998,
       "before": {
         "cut_mm": 1449.4385899096976,
+        "low_load_cut_mm": 303.43695633049003,
+        "low_load_cut_fraction": 0.2093479216317779,
+        "wall_contour_mm": 0.0,
         "link_mm": 1354.8546590845615,
         "rapid_mm": 2372.074199959899,
         "pass_count": 379,
@@ -1197,10 +1308,13 @@
         "finish_stretch_fraction": 0.0
       },
       "after": {
-        "cut_mm": 4281.451900189531,
-        "link_mm": 0.0,
-        "rapid_mm": 12.672215200631815,
-        "pass_count": 1,
+        "cut_mm": 1531.5332927034378,
+        "low_load_cut_mm": 143.77279690420795,
+        "low_load_cut_fraction": 0.12854051410914863,
+        "wall_contour_mm": 413.03148881205914,
+        "link_mm": 720.0814239221872,
+        "rapid_mm": 96.16167401318896,
+        "pass_count": 10,
         "short_passes": 0,
         "short_runs_project": 0,
         "short_run_s": 0.0,
@@ -1208,41 +1322,41 @@
         "station_returns": 0,
         "station_return_s": 0.0,
         "crossing_leads": 0,
-        "engaged_cut_mm": 3944.007108169547,
+        "engaged_cut_mm": 1412.8001627103752,
         "counter_flow_fraction": 0.0,
         "straddled_mm": 0.0,
-        "engagement_p50_deg": 6.5,
-        "engagement_p95_deg": 45.5,
-        "engagement_max_deg": 46.5,
+        "engagement_p50_deg": 43.0,
+        "engagement_p95_deg": 44.0,
+        "engagement_max_deg": 48.5,
         "aim_deg": 45.5729959991943,
-        "engagement_mae_deg": 30.910283954911396,
+        "engagement_mae_deg": 14.809251254472379,
         "over_110_aim_fraction": 0.0,
         "over_125_aim_fraction": 0.0,
-        "under_half_aim_fraction": 0.7625887261409019,
-        "under_load_s": 65.32030838998207,
+        "under_half_aim_fraction": 0.39943690979976465,
+        "under_load_s": 12.268087891843733,
         "tight_radius_mm": 0.0,
         "tight_turns": 0,
-        "lifts": 0,
-        "retract_groups": 0,
+        "lifts": 1,
+        "retract_groups": 1,
         "gouge_mm": 0.0,
         "gouge_samples": 0,
         "reachable_residue_mm2": 0.0,
-        "total_residue_mm2": 0.333984375,
-        "est_cycle_s": 86.08282040549047,
-        "cut_s": 85.92362106377932,
-        "link_s": 0.0,
-        "rapid_s": 0.15919934171115038,
-        "air_cut_fraction": 0.0788155046200483,
-        "plan_wall_ms": 154.347,
+        "total_residue_mm2": 0.28125,
+        "est_cycle_s": 46.5798415720798,
+        "cut_s": 31.211762596048832,
+        "link_s": 14.605148718275316,
+        "rapid_s": 0.7629302577556548,
+        "air_cut_fraction": 0.0775256604336758,
+        "plan_wall_ms": 117.10125000000001,
         "plan_wall_ms_scope": "level",
         "plan_threads": 1,
         "plan_profile": "release",
         "stage_ms": {
-          "checks": 137.275999,
+          "checks": 104.61012599999998,
           "engagement_control": 0.0,
-          "fields": 16.740708,
-          "links": 0.0007920000000000001,
-          "tracing": 0.15345799999999998
+          "fields": 11.272710000000002,
+          "links": 0.035291,
+          "tracing": 0.09020900000000001
         },
         "gaps": [
           {
@@ -1259,15 +1373,6 @@
             "location": [
               8.390625,
               1.828125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              7.921875,
-              1.921875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1293,17 +1398,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              5.390625,
-              3.046875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              4.640625,
-              3.609375
+              5.109375,
+              3.234375
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1329,26 +1425,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              3.609375,
-              4.640625
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               3.234375,
               5.109375
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              3.046875,
-              5.390625
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1376,15 +1454,6 @@
             "location": [
               2.203125,
               7.078125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              1.921875,
-              7.921875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1457,15 +1526,6 @@
             "location": [
               3.046875,
               78.609375
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              3.234375,
-              78.890625
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1588,10 +1648,45 @@
             "area_mm2": 0.0087890625
           }
         ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              5.07478660775532,
+              -3.473682757433547
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.4626635028197805,
+              78.96896794814532
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
         "finish_stretches": [],
         "finish_stretch_mm": 0.0,
         "finish_stretch_fraction": 0.0,
-        "spiral_revolutions": 9
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
       }
     },
     {
@@ -1600,6 +1695,9 @@
       "depth": -16.799999999999997,
       "before": {
         "cut_mm": 1559.5627458314545,
+        "low_load_cut_mm": 315.2738998791354,
+        "low_load_cut_fraction": 0.20215531611140944,
+        "wall_contour_mm": 0.0,
         "link_mm": 1675.7954687993376,
         "rapid_mm": 2471.380419863909,
         "pass_count": 422,
@@ -1644,10 +1742,13 @@
         "finish_stretch_fraction": 0.0
       },
       "after": {
-        "cut_mm": 4281.453286349839,
-        "link_mm": 0.0,
-        "rapid_mm": 16.872215200631814,
-        "pass_count": 1,
+        "cut_mm": 1531.536306376672,
+        "low_load_cut_mm": 143.77461415822023,
+        "low_load_cut_fraction": 0.12854179556932296,
+        "wall_contour_mm": 413.03151560858157,
+        "link_mm": 720.0788075723925,
+        "rapid_mm": 104.56167401318896,
+        "pass_count": 10,
         "short_passes": 0,
         "short_runs_project": 0,
         "short_run_s": 0.0,
@@ -1655,41 +1756,41 @@
         "station_returns": 0,
         "station_return_s": 0.0,
         "crossing_leads": 0,
-        "engaged_cut_mm": 3943.9335944221534,
+        "engaged_cut_mm": 1412.8013831092408,
         "counter_flow_fraction": 0.0,
         "straddled_mm": 0.0,
-        "engagement_p50_deg": 6.5,
-        "engagement_p95_deg": 45.5,
-        "engagement_max_deg": 46.5,
+        "engagement_p50_deg": 43.0,
+        "engagement_p95_deg": 44.0,
+        "engagement_max_deg": 48.5,
         "aim_deg": 45.5729959991943,
-        "engagement_mae_deg": 30.910388081372055,
+        "engagement_mae_deg": 14.809078823532722,
         "over_110_aim_fraction": 0.0,
         "over_125_aim_fraction": 0.0,
-        "under_half_aim_fraction": 0.7625888386296132,
-        "under_load_s": 65.3203391636807,
+        "under_half_aim_fraction": 0.39943785594573444,
+        "under_load_s": 12.268140948428735,
         "tight_radius_mm": 0.0,
         "tight_turns": 0,
-        "lifts": 0,
-        "retract_groups": 0,
+        "lifts": 1,
+        "retract_groups": 1,
         "gouge_mm": 0.0,
         "gouge_samples": 0,
         "reachable_residue_mm2": 0.0,
-        "total_residue_mm2": 0.3251953125,
-        "est_cycle_s": 86.19134535853064,
-        "cut_s": 86.00764878697508,
-        "link_s": 0.0,
-        "rapid_s": 0.18369657155555089,
-        "air_cut_fraction": 0.07883297314104261,
-        "plan_wall_ms": 154.063333,
+        "total_residue_mm2": 0.2724609375,
+        "est_cycle_s": 46.79682377996485,
+        "cut_s": 31.379822869514282,
+        "link_s": 14.605096391049337,
+        "rapid_s": 0.8119045194012376,
+        "air_cut_fraction": 0.07752667878198857,
+        "plan_wall_ms": 118.605208,
         "plan_wall_ms_scope": "level",
         "plan_threads": 1,
         "plan_profile": "release",
         "stage_ms": {
-          "checks": 136.57679100000004,
+          "checks": 105.89412700000001,
           "engagement_control": 0.0,
-          "fields": 17.135624,
-          "links": 0.000834,
-          "tracing": 0.145961
+          "fields": 11.476958,
+          "links": 0.04313000000000001,
+          "tracing": 0.090667
         },
         "gaps": [
           {
@@ -1706,15 +1807,6 @@
             "location": [
               8.390625,
               1.828125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              7.921875,
-              1.921875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1740,17 +1832,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              5.390625,
-              3.046875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              4.640625,
-              3.609375
+              5.109375,
+              3.234375
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1776,26 +1859,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              3.609375,
-              4.640625
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               3.234375,
               5.109375
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              3.046875,
-              5.390625
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1823,15 +1888,6 @@
             "location": [
               2.203125,
               7.078125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              1.921875,
-              7.921875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -1904,15 +1960,6 @@
             "location": [
               3.046875,
               78.609375
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              3.234375,
-              78.890625
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2026,10 +2073,45 @@
             "area_mm2": 0.0087890625
           }
         ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              5.074468607891589,
+              -3.4738457773396014
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.4626217695922423,
+              78.969140547906
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
         "finish_stretches": [],
         "finish_stretch_mm": 0.0,
         "finish_stretch_fraction": 0.0,
-        "spiral_revolutions": 9
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
       }
     },
     {
@@ -2038,6 +2120,9 @@
       "depth": -17.8,
       "before": {
         "cut_mm": 1404.4609544718103,
+        "low_load_cut_mm": 844.3858171210862,
+        "low_load_cut_fraction": 0.6012170110052243,
+        "wall_contour_mm": 0.0,
         "link_mm": 1125.5084031198983,
         "rapid_mm": 2265.1388170825326,
         "pass_count": 231,
@@ -2081,10 +2166,13 @@
         "finish_stretch_fraction": 0.0
       },
       "after": {
-        "cut_mm": 3010.780757110193,
-        "link_mm": 3.0,
+        "cut_mm": 1001.799412400785,
+        "low_load_cut_mm": 130.50133983747608,
+        "low_load_cut_fraction": 0.22165195620063466,
+        "wall_contour_mm": 413.03249116798054,
+        "link_mm": 800.0195806559733,
         "rapid_mm": 17.872215200631818,
-        "pass_count": 1,
+        "pass_count": 7,
         "short_passes": 0,
         "short_runs_project": 0,
         "short_run_s": 0.0,
@@ -2092,18 +2180,18 @@
         "station_returns": 0,
         "station_return_s": 0.0,
         "crossing_leads": 0,
-        "engaged_cut_mm": 506.36535069936986,
+        "engaged_cut_mm": 564.7892891985236,
         "counter_flow_fraction": 0.0,
         "straddled_mm": 0.0,
-        "engagement_p50_deg": 43.5,
-        "engagement_p95_deg": 46.0,
-        "engagement_max_deg": 46.0,
+        "engagement_p50_deg": 42.5,
+        "engagement_p95_deg": 43.0,
+        "engagement_max_deg": 43.0,
         "aim_deg": 45.5729959991943,
-        "engagement_mae_deg": 8.824009741135436,
+        "engagement_mae_deg": 12.040372513234008,
         "over_110_aim_fraction": 0.0,
         "over_125_aim_fraction": 0.0,
-        "under_half_aim_fraction": 0.8546604744396518,
-        "under_load_s": 51.48447558409794,
+        "under_half_aim_fraction": 0.5751921603086952,
+        "under_load_s": 11.537043364294796,
         "tight_radius_mm": 0.0,
         "tight_turns": 0,
         "lifts": 0,
@@ -2112,27 +2200,45 @@
         "gouge_samples": 0,
         "reachable_residue_mm2": 0.0,
         "total_residue_mm2": 0.0,
-        "est_cycle_s": 60.87939893318099,
-        "cut_s": 60.614198202182685,
-        "link_s": 0.07613875597089677,
+        "est_cycle_s": 36.85175589762785,
+        "cut_s": 20.426501930014968,
+        "link_s": 16.23619199258547,
         "rapid_s": 0.1890619750274064,
-        "air_cut_fraction": 0.8318159336232992,
-        "plan_wall_ms": 45.179790999999994,
+        "air_cut_fraction": 0.43622517421427887,
+        "plan_wall_ms": 28.487708,
         "plan_wall_ms_scope": "level",
         "plan_threads": 1,
         "plan_profile": "release",
         "stage_ms": {
-          "checks": 35.454333000000005,
+          "checks": 20.37954,
           "engagement_control": 0.0,
-          "fields": 9.640041,
-          "links": 0.027667,
-          "tracing": 0.042541
+          "fields": 7.722791000000001,
+          "links": 0.00446,
+          "tracing": 0.102626
         },
         "gaps": [],
+        "fallbacks": [],
         "finish_stretches": [],
         "finish_stretch_mm": 0.0,
         "finish_stretch_fraction": 0.0,
-        "spiral_revolutions": 6
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
       }
     },
     {
@@ -2141,6 +2247,9 @@
       "depth": -19.8,
       "before": {
         "cut_mm": 922.0835927195646,
+        "low_load_cut_mm": 244.86714941461864,
+        "low_load_cut_fraction": 0.26555851481145554,
+        "wall_contour_mm": 0.0,
         "link_mm": 686.5446681400283,
         "rapid_mm": 663.910100600913,
         "pass_count": 217,
@@ -2185,10 +2294,13 @@
         "finish_stretch_fraction": 0.0
       },
       "after": {
-        "cut_mm": 2182.343959115518,
-        "link_mm": 0.0,
-        "rapid_mm": 29.900000000007548,
-        "pass_count": 1,
+        "cut_mm": 1039.2020393578982,
+        "low_load_cut_mm": 107.95858863264509,
+        "low_load_cut_fraction": 0.17610018001922315,
+        "wall_contour_mm": 426.1499197015736,
+        "link_mm": 254.65146401751664,
+        "rapid_mm": 100.40937565509385,
+        "pass_count": 6,
         "short_passes": 0,
         "short_runs_project": 0,
         "short_run_s": 0.0,
@@ -2196,47 +2308,56 @@
         "station_returns": 0,
         "station_return_s": 0.0,
         "crossing_leads": 0,
-        "engaged_cut_mm": 1834.1782101601063,
+        "engaged_cut_mm": 948.5039960392895,
         "counter_flow_fraction": 0.0,
         "straddled_mm": 0.0,
-        "engagement_p50_deg": 12.5,
-        "engagement_p95_deg": 40.0,
-        "engagement_max_deg": 41.0,
+        "engagement_p50_deg": 20.5,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 48.5,
         "aim_deg": 45.5729959991943,
-        "engagement_mae_deg": 28.018231382030823,
+        "engagement_mae_deg": 20.651474738443614,
         "over_110_aim_fraction": 0.0,
         "over_125_aim_fraction": 0.0,
-        "under_half_aim_fraction": 0.7497790040854696,
-        "under_load_s": 32.74608298273405,
+        "under_half_aim_fraction": 0.5605147905864595,
+        "under_load_s": 11.69090102532693,
         "tight_radius_mm": 0.0,
         "tight_turns": 0,
-        "lifts": 0,
-        "retract_groups": 0,
+        "lifts": 1,
+        "retract_groups": 1,
         "gouge_mm": 0.0,
         "gouge_samples": 0,
         "reachable_residue_mm2": 0.0,
-        "total_residue_mm2": 0.66796875,
-        "est_cycle_s": 44.53551793828515,
-        "cut_s": 44.28601793828511,
-        "link_s": 0.0,
-        "rapid_s": 0.24950000000003775,
-        "air_cut_fraction": 0.15953752271780117,
-        "plan_wall_ms": 79.666292,
+        "total_residue_mm2": 0.5361328125,
+        "est_cycle_s": 27.947808949627643,
+        "cut_s": 22.062318299099655,
+        "link_s": 5.093029280350333,
+        "rapid_s": 0.7924613701776542,
+        "air_cut_fraction": 0.0872766217574514,
+        "plan_wall_ms": 134.556708,
         "plan_wall_ms_scope": "level",
         "plan_threads": 1,
         "plan_profile": "release",
         "stage_ms": {
-          "checks": 66.62271,
+          "checks": 122.52253700000006,
           "engagement_control": 0.0,
-          "fields": 12.700916000000001,
-          "links": 0.000666,
-          "tracing": 0.14587699999999998
+          "fields": 10.058957,
+          "links": 0.05196000000000001,
+          "tracing": 0.099624
         },
         "gaps": [
           {
             "kind": "below_planning_raster_resolution",
             "location": [
               8.859375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              115.171875,
               1.734375
             ],
             "reason": "fine replay found residue between occupied planning samples",
@@ -2263,15 +2384,6 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              7.921875,
-              1.921875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               116.015625,
               1.921875
             ],
@@ -2281,25 +2393,7 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              116.953125,
-              2.203125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               6.609375,
-              2.390625
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              117.421875,
               2.390625
             ],
             "reason": "fine replay found residue between occupied planning samples",
@@ -2326,24 +2420,6 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              118.453125,
-              2.953125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              5.390625,
-              3.046875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               5.109375,
               3.234375
             ],
@@ -2362,26 +2438,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              4.640625,
-              3.609375
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               4.546875,
               3.703125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              119.578125,
-              3.796875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2398,26 +2456,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              120.140625,
-              4.359375
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               3.703125,
               4.546875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              3.609375,
-              4.640625
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2434,8 +2474,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              120.890625,
-              5.296875
+              3.234375,
+              5.109375
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2443,8 +2483,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              3.046875,
-              5.390625
+              120.890625,
+              5.296875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2470,6 +2510,15 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
+              121.453125,
+              6.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
               2.390625,
               6.609375
             ],
@@ -2488,35 +2537,8 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              2.296875,
-              6.796875
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              121.734375,
-              6.890625
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               2.203125,
               7.078125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              1.921875,
-              7.921875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2564,7 +2586,7 @@
               9.234375
             ],
             "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0263671875
+            "area_mm2": 0.017578125
           },
           {
             "kind": "below_planning_raster_resolution",
@@ -2573,22 +2595,13 @@
               74.671875
             ],
             "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.03515625
+            "area_mm2": 0.0263671875
           },
           {
             "kind": "below_planning_raster_resolution",
             "location": [
               1.734375,
               75.140625
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              122.203125,
-              75.515625
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2623,15 +2636,6 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
-              121.734375,
-              77.109375
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
               2.296875,
               77.203125
             ],
@@ -2643,6 +2647,15 @@
             "location": [
               2.390625,
               77.390625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              121.453125,
+              77.765625
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2729,15 +2742,6 @@
             "area_mm2": 0.0087890625
           },
           {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              119.578125,
-              80.203125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
             "kind": "uncut_stock",
             "location": [
               4.546875,
@@ -2758,6 +2762,15 @@
           {
             "kind": "below_planning_raster_resolution",
             "location": [
+              119.015625,
+              80.671875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
               5.109375,
               80.765625
             ],
@@ -2771,15 +2784,6 @@
               80.953125
             ],
             "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "uncut_stock",
-            "location": [
-              118.453125,
-              81.046875
-            ],
-            "reason": "the checked passes did not sweep this reachable stock",
             "area_mm2": 0.0087890625
           },
           {
@@ -2805,15 +2809,6 @@
             "location": [
               6.796875,
               81.703125
-            ],
-            "reason": "fine replay found residue between occupied planning samples",
-            "area_mm2": 0.0087890625
-          },
-          {
-            "kind": "below_planning_raster_resolution",
-            "location": [
-              116.953125,
-              81.796875
             ],
             "reason": "fine replay found residue between occupied planning samples",
             "area_mm2": 0.0087890625
@@ -2873,16 +2868,70 @@
             "area_mm2": 0.0087890625
           }
         ],
+        "fallbacks": [
+          {
+            "kind": "wall_patch",
+            "location": [
+              118.86609395150552,
+              87.4955080180709
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              127.47948953273908,
+              5.090901622687484
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              4.956029532166736,
+              -3.4288693791000706
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          },
+          {
+            "kind": "wall_patch",
+            "location": [
+              -3.4173351128295764,
+              79.08852095462751
+            ],
+            "reason": "localized partial wall approach reduced engagement"
+          }
+        ],
         "finish_stretches": [],
         "finish_stretch_mm": 0.0,
         "finish_stretch_fraction": 0.0,
-        "spiral_revolutions": 4
+        "spiral_revolutions": 1,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
       }
     }
   ],
   "totals": {
     "before": {
       "cut_mm": 13251.26777006711,
+      "low_load_cut_mm": 3610.1062394040655,
+      "low_load_cut_fraction": 0.27243478149002665,
+      "wall_contour_mm": 0.0,
       "link_mm": 7750.825389810269,
       "rapid_mm": 17583.311840901977,
       "pass_count": 2600,
@@ -2925,51 +2974,55 @@
       "finish_stretch_fraction": 0.0
     },
     "after": {
-      "cut_mm": 38921.30461810849,
-      "link_mm": 6.0,
-      "rapid_mm": 305.77339980517365,
-      "pass_count": 13,
+      "cut_mm": 12100.23489338707,
+      "low_load_cut_mm": 1660.6250382990952,
+      "low_load_cut_fraction": 0.17831354953202966,
+      "wall_contour_mm": 2787.2856382279456,
+      "link_mm": 7626.318524971931,
+      "rapid_mm": 943.6361879549409,
+      "pass_count": 104,
       "short_passes": 0,
       "short_runs_project": 0,
       "short_run_s": 0.0,
       "in_cut_reversals": 0,
-      "station_returns": 0,
-      "station_return_s": 0.0,
+      "station_returns": 6,
+      "station_return_s": 7.363238717270836,
       "crossing_leads": 0,
-      "engaged_cut_mm": 27723.238237413752,
+      "engaged_cut_mm": 10100.3939456711,
       "counter_flow_fraction": 0.0,
       "straddled_mm": 0.0,
-      "engagement_p50_deg": 6.0,
-      "engagement_p95_deg": 45.5,
+      "engagement_p50_deg": 43.0,
+      "engagement_p95_deg": 46.0,
       "engagement_max_deg": 50.0,
-      "aim_deg": 45.57299599919429,
-      "engagement_mae_deg": 30.051164452517334,
+      "aim_deg": 45.57299599919428,
+      "engagement_mae_deg": 11.966263936783694,
       "over_110_aim_fraction": 0.0,
       "over_125_aim_fraction": 0.0,
-      "under_half_aim_fraction": 0.8005483868687782,
-      "under_load_s": 623.3246020459615,
+      "under_half_aim_fraction": 0.4003786547834471,
+      "under_load_s": 97.29015716990543,
       "tight_radius_mm": 0.0,
-      "tight_turns": 12,
-      "lifts": 6,
-      "retract_groups": 6,
+      "tight_turns": 6,
+      "lifts": 13,
+      "retract_groups": 13,
       "gouge_mm": 0.0,
       "gouge_samples": 0,
-      "reachable_residue_mm2": 41.2646484375,
-      "total_residue_mm2": 1183.8955078125,
-      "est_cycle_s": 786.0959226769087,
-      "cut_s": 782.6295620139155,
-      "link_s": 0.15227751194179354,
-      "rapid_s": 3.314083151051548,
-      "air_cut_fraction": 0.28771045807865453,
-      "plan_wall_ms": 1454.675498,
+      "reachable_residue_mm2": 40.1572265625,
+      "total_residue_mm2": 1182.48046875,
+      "est_cycle_s": 411.46838623445353,
+      "cut_s": 248.7607746287793,
+      "link_s": 154.8970771347442,
+      "rapid_s": 7.8105344709300075,
+      "air_cut_fraction": 0.16527290299203462,
+      "plan_wall_ms": 1282.1865830000002,
       "plan_wall_ms_scope": "sum_of_levels",
       "finish_stretch_mm": 0.0,
-      "finish_stretch_fraction": 0.0
+      "finish_stretch_fraction": 0.0,
+      "spiral_revolutions": 5,
+      "reused_entry_chords": 0
     }
   },
   "image_levels": [
     3,
-    4,
-    6
+    4
   ]
 }

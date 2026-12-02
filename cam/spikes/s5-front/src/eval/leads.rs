@@ -13,7 +13,7 @@ struct Chord<'a> {
 }
 
 pub(super) fn crossings(motions: &[Motion], depth: f64) -> (usize, Vec<Point>) {
-    let is_cut = |motion: &Motion| motion.kind == MoveKind::Cut && motion.is_planar_at(depth);
+    let is_cut = |motion: &Motion| motion.kind.is_cut_pass() && motion.is_planar_at(depth);
     let is_transition = |motion: &Motion| {
         matches!(motion.kind, MoveKind::Lead | MoveKind::Link) && motion.is_planar_at(depth)
     };

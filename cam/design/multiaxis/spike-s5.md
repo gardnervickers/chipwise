@@ -155,3 +155,72 @@ nix develop -c cargo build --release --offline --locked -j 6
 target/release/s5 plan ../../../target/s5/bracket out/run2
 target/release/s5 compare ../../../target/s5/bracket out/run2
 ```
+
+---
+
+# Iteration 2 (continuous rings, residue, leads, fair timing, Manifold and Mold)
+
+Results and images: `s5/iter2/<sample>/` (paired before/after PNGs and `metrics.json`; for
+Bracket also every after level), plus Codex's full run report with gap coordinates in
+`s5/iter2/report.md`. Plan times are now fair: the kernel and the spike are both timed per
+level in release on one thread. The kernel figure is a separate production-chain run per
+level and excludes inter-level transitions.
+
+## Changes
+- Rings: the iteration-1 split came from the nominal 1.8 mm cut overshooting the wall offset
+  on faces with about 1.66 mm of stock. Centre-domain clipping then rejected 117 of 589 chords
+  on Bracket level 0, and the minimum-radius guard broke the remaining pieces at the corners.
+  Faces now advance independently and outside corners are rounded.
+- Spiral laps are used only while ≥ 50 % of aim holds over ≥ 90 % of a revolution. After
+  that, the remaining strip is cleared with evenly spaced one-way climb passes and down-links
+  through cleared stock. A first attempt that kept full laps tripled cut length: median
+  engagement 6°, see checkpoint commit 2818cca8.
+- A continuous final wall contour, a `crossing_leads` metric, and field updates limited to
+  the sweep band. The spike plan time on Bracket levels 0–1 fell from about 2.0 s to about
+  0.35 s.
+
+## Gate per sample (before = today's kernel)
+
+| Gate | Bracket | Manifold | Mold |
+|---|---|---|---|
+| In-cut reversals = 0 | 57 → 0 ✓ | 627 → 0 ✓ | 298 → 0 ✓ |
+| Short passes at least halved | 2417 → 0 ✓ | 5659 → 7 ✓ | 2648 → 12 ✓ |
+| Est. cycle down ≥ 20 % | 828 → 411 s (−50 %) ✓ | 1288 → 255 s (−80 %), only because pockets are not cut | 878 → 1301 s (+48 %) ✗ |
+| Residue no worse | reachable 46.2 → 40.2 mm², no level worse ✓ | 954 → 12,597 mm² ✗ | worse on base levels 3, 11, 12, 13 ✗ (see note) |
+| p95 within 5° of 45.6° aim | 46° ✓ | 43° ✓ | 46.5° ✓ |
+| Plan time no worse | 3.28 → 1.28 s ✓ | 4.37 → 1.57 s (meaningless, little is cut) | 6.58 → 10.36 s ✗ |
+| Lifts | 424 → 13 | 340 → 42 | 375 → 892 ✗ |
+| Crossing leads | 1025 → 0 | 4337 → 0 | 1449 → 0 |
+| Finishing allowance (1.25×) used | 0 % | 0 % | 0 % |
+
+**Bracket passes the whole gate.** It still has 6 station returns in the left notch, and
+13.4 mm² is left there on each of levels 0–2. Level 6 runs light (p50 20.5°).
+**Manifold and Mold fail.**
+
+## What breaks (Manifold, Mold)
+- **Enclosed pockets are not cleared.** The Manifold pockets around the island on levels
+  0–7 stay uncut: about 1,684 mm² per level near (33.8, 38.5). The 12 reused helix entries
+  leave only their footprints, 16 floor-entry sequences exceed the engagement ceiling, all
+  16 trochoid proposals fail (ridge geometry, entry clearance or right-side engagement), and
+  no spiral revolution is completed from an entry. This is the case the user's complaint is
+  about: today's path has 96–123 reversals per pocket level. The spike does not solve it yet.
+- **Mold.** Open regions clear with clean parallel climb passes (level 11 left side), but:
+  - a wedge between the centre island and the right region stays uncut: 1,201 mm² near
+    (47.4, 40.1) on level 11, plus 228 mm² around the oblong slot;
+  - level 12 leaves 400 and 427 mm² on the island flanks;
+  - every one-way pass returns with a lift instead of a down-link, giving 892 lifts;
+  - all 38 trochoid and 56 corner-arc proposals were rejected.
+- **Mold comparison is partly not like-for-like.** Its "additional" levels (0–2, 4, 5,
+  7–10) are the kernel's sloping-pocket refinement steps. They clear only locally, so the
+  dumped section's removable region overstates what the kernel means to cut there: before
+  ≈ 5,400 mm² of "residue" each. The spike clears much more on those levels, which explains
+  most of Mold's +48 % cycle time. Only base and floor levels 3, 6, 11–13, 15 and 16
+  compare fairly; on those the spike leaves more residue on 3, 11, 12 and 13.
+- **Today's 180° maximum** on Manifold and Mold comes from the kernel's ramp and helix
+  entries, which the evaluator scores as cutting.
+
+## Approximated
+- Kernel per-level time comes from separate production-chain runs per level. Work shared
+  between levels and the moves between levels are excluded.
+- "Give a strip to one front" still comes from candidate ordering.
+- Return lanes are the shortest verified among a finite set of tested lanes.

@@ -1,8 +1,8 @@
-//! An uninterrupted wrap for rectangular blanks with an exterior wall.
-//! Different faces can reach the wall at different turns of the spiral.
+//! Climb clearing for rectangular blanks with an exterior wall.
+//! Loaded wraps give way to one-way strips as faces reach the wall.
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use crate::section::{EdgeKind, Point, bounds, segments};
+use crate::section::{EdgeKind, MoveKind, Point, bounds, segments};
 
 use super::{
     Block, EPS, Join, LINK_MARGIN, MAX_PASSES, MAX_VERTICES, Planner, Shape, Stage, Trial,
@@ -29,13 +29,8 @@ impl Envelope {
         }
     }
 
-    fn towards(self, end: Self, step: f64) -> Self {
-        Self {
-            left: (self.left + step).min(end.left),
-            right: (self.right - step).max(end.right),
-            bottom: (self.bottom + step).min(end.bottom),
-            top: (self.top - step).max(end.top),
-        }
+    fn faces(self) -> [f64; 4] {
+        [self.right, -self.bottom, -self.left, self.top]
     }
 
     fn corners(self, r: f64) -> [Point; 4] {
@@ -52,70 +47,350 @@ impl Envelope {
         let y = p[1].clamp(self.bottom + r, self.top - r);
         distance(p, [x, y]) <= r
     }
+}
 
-    fn remaining(self, end: Self) -> f64 {
-        (end.left - self.left)
-            .max(self.right - end.right)
-            .max(end.bottom - self.bottom)
-            .max(self.top - end.top)
+pub(super) const LAP_LOAD_FRACTION: f64 = 0.5;
+pub(super) const LAP_LOADED_LENGTH: f64 = 0.90;
+
+#[derive(Clone, Copy)]
+struct Side {
+    outward: Point,
+    heading: Point,
+}
+
+const SIDES: [Side; 4] = [
+    Side {
+        outward: [1.0, 0.0],
+        heading: [0.0, -1.0],
+    },
+    Side {
+        outward: [0.0, -1.0],
+        heading: [-1.0, 0.0],
+    },
+    Side {
+        outward: [-1.0, 0.0],
+        heading: [0.0, 1.0],
+    },
+    Side {
+        outward: [0.0, 1.0],
+        heading: [1.0, 0.0],
+    },
+];
+
+impl Side {
+    fn point(self, across: f64, along: f64) -> Point {
+        add(scale(self.outward, across), scale(self.heading, along))
     }
 }
 
 impl Planner<'_> {
     pub(super) fn clear_ring(&mut self) -> bool {
-        let Some((mut outer, wall, radius, seam)) = self.exterior_envelopes() else {
+        let Some((wall, radius, seam)) = self.exterior_envelopes() else {
             return false;
         };
-        let start = [seam, outer.top];
-        let Some(mut join) = self.join(start) else {
+        let section = &self.level.section;
+        let Some((lo, hi)) = bounds(&section.removable_polylines) else {
             return false;
         };
-        let mut revolutions = 0;
-        let mut blocked = None;
+        let (blank_lo, blank_hi) = bounds(&section.stock_polylines).unwrap();
+        let surface = Envelope::new(lo, hi, self.radius);
+        let blank = Envelope::new(blank_lo, blank_hi, 0.0);
+        let mut target = surface;
+        let mut laps = [0; 4];
+        let mut step = [0.0; 4];
+        for (i, (from, to)) in surface.faces().into_iter().zip(wall.faces()).enumerate() {
+            let width = (from - to).max(0.0);
+            laps[i] = (width / self.step).ceil() as usize;
+            if laps[i] > 0 {
+                step[i] = width / laps[i] as f64;
+            }
+        }
+
+        // A full wrap must pay for the entire circuit in load. Recover a
+        // verified prefix only through the open-strip path below.
         for _ in 0..MAX_PASSES {
-            if outer.remaining(wall) <= EPS {
+            if laps.contains(&0) {
                 break;
             }
-            let mut take = None;
-            for fraction in [1.0, 0.72, 0.48, 0.25, 0.12] {
-                let inner = outer.towards(wall, self.step * fraction);
-                let timer = self.profile.measure(Stage::Tracing);
-                let Some(points) = revolution(outer, inner, radius, seam, self.spacing) else {
-                    break;
-                };
-                drop(timer);
-                match self.try_chain(points, join, false, Shape::Spiral) {
-                    Ok(trial) if trial.blocked.is_none() => {
-                        take = Some((trial, inner));
-                        break;
-                    }
-                    Ok(trial) => blocked = trial.blocked,
-                    Err(reason) => blocked = Some(reason),
-                }
-            }
-            let Some((mut trial, inner)) = take else {
+            let inner = Envelope {
+                left: target.left + step[2],
+                right: target.right - step[0],
+                bottom: target.bottom + step[1],
+                top: target.top - step[3],
+            };
+            let Some(points) = revolution(
+                if self.path.is_empty() { inner } else { target },
+                inner,
+                radius,
+                seam,
+                self.spacing,
+            ) else {
+                break;
+            };
+            let trial = if self.path.is_empty() {
+                self.enter_ring(points, seam, target)
+            } else {
+                self.try_chain(points, Join::Continue, false, Shape::Spiral)
+                    .ok()
+            };
+            let Some(mut trial) = trial.filter(|trial| {
+                trial.blocked.is_none() && trial.loaded >= LAP_LOADED_LENGTH * trial.length
+            }) else {
                 break;
             };
             trial.spiral = true;
             self.commit(trial);
-            outer = inner;
-            join = Join::Continue;
-            revolutions += 1;
+            target = inner;
+            laps.iter_mut().for_each(|n| *n -= 1);
         }
-        if revolutions == 0 {
-            return false;
-        }
-        if outer.remaining(wall) > EPS {
-            self.report_ring_stop(blocked);
-        } else {
-            if let Some(smoothing) = self.finish_exterior(seam, outer, radius) {
-                self.finish_notch(seam, smoothing);
+
+        let mut order = [0, 1, 2, 3];
+        order.sort_by_key(|&i| std::cmp::Reverse(laps[i]));
+        for i in order {
+            if laps[i] > 0 {
+                self.clear_side(i, blank, wall, laps[i], step[i]);
             }
+        }
+        if let Some(smoothing) = self.finish_exterior(seam, wall, radius) {
+            self.finish_notch(seam, smoothing);
         }
         true
     }
 
-    fn exterior_envelopes(&self) -> Option<(Envelope, Envelope, f64, f64)> {
+    fn enter_ring(&self, mut points: Vec<Point>, seam: f64, surface: Envelope) -> Option<Trial> {
+        let start = [seam - 3.0 * self.radius, surface.top + 2.0 * LINK_MARGIN];
+        let join = self.join(start)?;
+        let end = points[0];
+        let count = (distance(start, end) / self.spacing).ceil() as usize;
+        let mut ramp = Vec::with_capacity(count + points.len());
+        for i in 0..count {
+            let t = i as f64 / count as f64;
+            ramp.push([
+                start[0] + (end[0] - start[0]) * t,
+                start[1] + (end[1] - start[1]) * t * t * (3.0 - 2.0 * t),
+            ]);
+        }
+        ramp.append(&mut points);
+        self.try_chain(ramp, join, false, Shape::Spiral).ok()
+    }
+
+    fn clear_side(&mut self, i: usize, blank: Envelope, wall: Envelope, laps: usize, step: f64) {
+        let side = SIDES[i];
+        let guard = self.radius + LINK_MARGIN + 0.012;
+        let faces = blank.faces();
+        let inlet = -faces[(i + 3) % 4] - guard;
+        let outlet = faces[(i + 1) % 4] + guard;
+        let roll_radius = self.radius * 0.18;
+        let outer_lane = faces[i] + guard;
+        let margin = self.radius + LINK_MARGIN;
+        let mut last_out: Option<(Vec<Point>, f64)> = None;
+        for n in (0..laps).rev().take(MAX_PASSES) {
+            let across = wall.faces()[i] + n as f64 * step;
+            let from = side.point(across, inlet);
+            let to = side.point(across, outlet);
+            let lead = roll(
+                from,
+                side.heading,
+                roll_radius,
+                -FRAC_PI_2,
+                self.spacing * 0.5,
+            );
+            let exit = roll(to, side.heading, roll_radius, FRAC_PI_2, self.spacing * 0.5);
+            let at = lead[0];
+            let clear_chord = |a, b| {
+                self.legal(a, b) && self.clear_between(a, b, margin) && !self.crosses_link(a, b)
+            };
+            if !lead.windows(2).all(|p| clear_chord(p[0], p[1])) {
+                self.report_strip_stop(at, "open strip roll-in lacked swept clearance");
+                break;
+            }
+
+            let (join, link) = if let Some((out, previous_across)) = &last_out {
+                let Some(route) = self.strip_return(side, out, &lead, *previous_across, outer_lane)
+                else {
+                    self.report_strip_stop(at, "no swept-clear down return for open strip");
+                    break;
+                };
+                (Join::Down, route)
+            } else if let Some(join) = self.exterior_join(at) {
+                join
+            } else {
+                self.report_strip_stop(at, "no cleared first entry for open strip");
+                break;
+            };
+            let n = (distance(from, to) / self.spacing).ceil() as usize;
+            let points = (0..=n)
+                .map(|i| lerp(from, to, i as f64 / n as f64))
+                .collect();
+            match self.try_chain(points, join, false, Shape::Spiral) {
+                Ok(mut trial) if trial.blocked.is_none() && trial.engaged > self.spacing => {
+                    trial.lead = lead;
+                    trial.return_link = link;
+                    self.commit(trial);
+                    self.ring_stats.open_strip_passes += 1;
+                    self.ring_stats.open_strip_down_returns += usize::from(last_out.is_some());
+                    last_out = Some((exit, across));
+                }
+                Ok(trial) => {
+                    let block = trial.blocked.unwrap_or(Block {
+                        at: from,
+                        reason: "open strip had no sustained engagement",
+                    });
+                    self.report_strip_stop(block.at, block.reason);
+                    break;
+                }
+                Err(block) => {
+                    self.report_strip_stop(block.at, block.reason);
+                    break;
+                }
+            }
+        }
+        if let Some((exit, _)) = last_out
+            && exit.windows(2).all(|p| {
+                self.legal(p[0], p[1])
+                    && self.clear_between(p[0], p[1], margin)
+                    && !self.crosses_link(p[0], p[1])
+            })
+        {
+            for &point in &exit[1..] {
+                self.emit(point, self.level.depth, MoveKind::Lead);
+            }
+        }
+    }
+
+    fn strip_return(
+        &self,
+        side: Side,
+        exit: &[Point],
+        lead: &[Point],
+        previous_across: f64,
+        outer_lane: f64,
+    ) -> Option<Vec<Point>> {
+        use super::geometry::dot;
+
+        let at = lead[0];
+        let end = *exit.last()?;
+        let margin = self.radius + LINK_MARGIN;
+        let clear =
+            |a, b| self.legal(a, b) && self.clear_between(a, b, margin) && !self.crosses_link(a, b);
+        if !exit.windows(2).all(|p| clear(p[0], p[1])) {
+            return None;
+        }
+        // Try the direct chord and a set of shared headland lanes. Use
+        // the shortest clear candidate. The last lane is outside the blank.
+        let clearance = LINK_MARGIN + 2.0 * self.field.pitch;
+        let first = previous_across + clearance;
+        let along_end = dot(end, side.heading);
+        let along_at = dot(at, side.heading);
+        let candidates = std::iter::once(Vec::new())
+            .chain(
+                [first, dot(end, side.outward)]
+                    .into_iter()
+                    .map(|lane| vec![side.point(lane, along_end), side.point(lane, along_at)]),
+            )
+            .chain(std::iter::once(vec![
+                side.point(outer_lane - self.radius * 0.25, along_end),
+                side.point(outer_lane, along_end - self.radius * 0.25),
+                side.point(outer_lane, along_at + self.radius * 0.25),
+                side.point(outer_lane - self.radius * 0.25, along_at),
+            ]));
+        let length = |route: &[Point]| {
+            std::iter::once(end)
+                .chain(route.iter().copied())
+                .chain(std::iter::once(at))
+                .zip(route.iter().copied().chain(std::iter::once(at)))
+                .map(|(a, b)| distance(a, b))
+                .sum::<f64>()
+        };
+        let route = candidates
+            .filter(|route| {
+                std::iter::once(end)
+                    .chain(route.iter().copied())
+                    .zip(route.iter().copied().chain(std::iter::once(at)))
+                    .all(|(a, b)| clear(a, b))
+            })
+            .min_by(|a, b| length(a).total_cmp(&length(b)))?;
+        Some(exit[1..].iter().copied().chain(route).collect())
+    }
+
+    /// A small visibility graph of the blank's headlands. Each edge is
+    /// still independently checked against the live stock and centre domain.
+    fn exterior_join(&self, at: Point) -> Option<(Join, Vec<Point>)> {
+        let join = self.join(at)?;
+        let Some(current) = self.current().filter(|_| matches!(join, Join::Lift(None))) else {
+            return Some((join, Vec::new()));
+        };
+        let (lo, hi) = bounds(&self.level.section.stock_polylines)?;
+        let (x0, x1, y0, y1) = (lo[0], hi[0], lo[1], hi[1]);
+        let pad = 1.16 * self.radius + LINK_MARGIN;
+        let diagonal = pad * std::f64::consts::FRAC_1_SQRT_2;
+        let nodes = [
+            current,
+            at,
+            [x1, y1 + pad],
+            [x1 + diagonal, y1 + diagonal],
+            [x1 + pad, y1],
+            [x1 + pad, y0],
+            [x1 + diagonal, y0 - diagonal],
+            [x1, y0 - pad],
+            [x0, y0 - pad],
+            [x0 - diagonal, y0 - diagonal],
+            [x0 - pad, y0],
+            [x0 - pad, y1],
+            [x0 - diagonal, y1 + diagonal],
+            [x0, y1 + pad],
+        ];
+        let margin = self.radius + LINK_MARGIN;
+        let mut costs = [f64::INFINITY; 14];
+        let mut previous = [0; 14];
+        let mut visited = [false; 14];
+        costs[0] = 0.0;
+        for _ in 0..nodes.len() {
+            let Some(from) = (0..nodes.len())
+                .filter(|&i| !visited[i] && costs[i].is_finite())
+                .min_by(|&a, &b| costs[a].total_cmp(&costs[b]))
+            else {
+                break;
+            };
+            if from == 1 {
+                let mut path = Vec::new();
+                let mut i = previous[1];
+                while i != 0 {
+                    path.push(nodes[i]);
+                    i = previous[i];
+                }
+                path.reverse();
+                return Some((Join::Down, path));
+            }
+            visited[from] = true;
+            for to in 1..nodes.len() {
+                let a = nodes[from];
+                let b = nodes[to];
+                let cost = costs[from] + distance(a, b);
+                if !visited[to]
+                    && cost < costs[to]
+                    && self.legal(a, b)
+                    && self.clear_between(a, b, margin)
+                    && !self.crosses_link(a, b)
+                {
+                    costs[to] = cost;
+                    previous[to] = from;
+                }
+            }
+        }
+        Some((join, Vec::new()))
+    }
+
+    fn report_strip_stop(&mut self, at: Point, reason: &'static str) {
+        self.stops.push(Block { at, reason });
+        self.fallbacks.push(super::Notice {
+            kind: "open_strip_stopped",
+            location: at,
+            reason,
+        });
+    }
+
+    fn exterior_envelopes(&self) -> Option<(Envelope, f64, f64)> {
         if !self.path.is_empty() {
             return None;
         }
@@ -155,109 +430,178 @@ impl Planner<'_> {
         {
             return None;
         }
-        let (stock_lo, stock_hi) = bounds(&section.removable_polylines)?;
-        let stock = Envelope::new(
-            stock_lo,
-            stock_hi,
-            radius + LINK_MARGIN + self.field.pitch * 0.5,
-        );
-        let outer = Envelope {
-            left: stock.left.min(inner.left),
-            right: stock.right.max(inner.right),
-            bottom: stock.bottom.min(inner.bottom),
-            top: stock.top.max(inner.top),
-        };
-        Some((outer, inner, radius, (wall_lo[0] + wall_hi[0]) * 0.5))
+        Some((inner, radius, (wall_lo[0] + wall_hi[0]) * 0.5))
     }
 
     fn finish_exterior(&mut self, seam: f64, envelope: Envelope, radius: f64) -> Option<usize> {
-        let mut routes = [0, 2, 4, 6].into_iter().filter_map(|smoothing| {
-            self.wall_route(seam, smoothing, true)
-                .map(|route| (smoothing, route))
-        });
-        let (mut smoothing, mut contour) = routes.next()?;
-        let current = self.current().unwrap();
-        for (smooth, candidate) in std::iter::once((smoothing, contour.clone())).chain(routes) {
-            let mut direct = candidate.points.clone();
-            let shift = sub(current, direct[0]);
+        let routes: Vec<_> = [0, 2, 4, 6]
+            .into_iter()
+            .filter_map(|smoothing| {
+                self.wall_route(seam, smoothing, true)
+                    .map(|c| (smoothing, c))
+            })
+            .collect();
+        let start = [seam, envelope.top + 2.0 * self.field.pitch];
+        let mut failure = None;
+        for _ in 0..8 {
+            let continuing = self
+                .current()
+                .is_some_and(|p| distance(p, [seam, envelope.top]) <= EPS);
+            let Some((current, join, link)) = (if continuing {
+                self.current().map(|p| (p, Join::Continue, Vec::new()))
+            } else {
+                self.exterior_join(start)
+                    .map(|(join, route)| (start, join, route))
+            }) else {
+                failure = Some(Block {
+                    at: start,
+                    reason: "no cleared entrance for the wall contour",
+                });
+                break;
+            };
             let steps = (self.radius * 2.0 / (self.spacing * 0.5)).ceil() as usize;
-            if direct.len() <= steps {
+            let mut patch = None;
+            for (smoothing, contour) in &routes {
+                let mut direct = contour.points.clone();
+                if direct.len() <= steps {
+                    continue;
+                }
+                let shift = sub(current, direct[0]);
+                direct.extend_from_within(..=steps);
+                for (i, point) in direct.iter_mut().take(steps).enumerate() {
+                    let t = i as f64 / steps as f64;
+                    *point = add(*point, scale(shift, 1.0 - t * t * (3.0 - 2.0 * t)));
+                }
+                match self.try_chain(direct, join, false, Shape::Spiral) {
+                    Ok(mut trial) if trial.blocked.is_none() => {
+                        trial.wall_contour_start = Some(steps);
+                        trial.return_link = link;
+                        self.commit(trial);
+                        return Some(*smoothing);
+                    }
+                    Ok(trial) => {
+                        failure = trial.blocked;
+                        if let Some(block) = trial.blocked
+                            && block.reason == "engagement above normal ceiling"
+                        {
+                            patch = Some((contour, block.at));
+                        }
+                    }
+                    Err(block) => failure = Some(block),
+                }
+            }
+            if let Some((contour, location)) = patch
+                && self.clear_wall_patch(contour, envelope, radius, location)
+            {
                 continue;
             }
-            direct.extend_from_within(..=steps);
-            for (i, point) in direct.iter_mut().take(steps).enumerate() {
-                let t = i as f64 / steps as f64;
-                *point = add(*point, scale(shift, 1.0 - t * t * (3.0 - 2.0 * t)));
-            }
-            if let Ok(trial) = self.try_chain(direct, Join::Continue, false, Shape::Spiral)
-                && trial.blocked.is_none()
-            {
-                self.commit(trial);
-                return Some(smooth);
-            }
-            contour = candidate;
-            smoothing = smooth;
+            break;
         }
+        self.report_wall_stop(failure);
+        None
+    }
 
-        let interior = [seam, (envelope.top + envelope.bottom) * 0.5];
-        let outer: Vec<_> = contour
-            .points
+    /// Peel a short band around a loaded corner or reentrant cut before
+    /// rechecking the full contour. The end offsets taper into cleared space.
+    fn clear_wall_patch(
+        &mut self,
+        contour: &Contour,
+        envelope: Envelope,
+        radius: f64,
+        location: Point,
+    ) -> bool {
+        let points = &contour.points;
+        let n = points.len();
+        let Some((center, _)) = points
             .iter()
-            .map(|&wall| {
-                let direction = unit(sub(wall, interior));
+            .enumerate()
+            .min_by(|(_, a), (_, b)| distance(**a, location).total_cmp(&distance(**b, location)))
+        else {
+            return false;
+        };
+        let flank = ((self.radius * 2.7) / (self.spacing * 0.5)).ceil() as usize;
+        if 2 * flank >= n {
+            return false;
+        }
+        let taper = (flank / 2).max(1);
+        let interior = [
+            (envelope.left + envelope.right) * 0.5,
+            (envelope.bottom + envelope.top) * 0.5,
+        ];
+        let outer: Vec<_> = (0..=2 * flank)
+            .map(|j| {
+                let p = points[(center + n - flank + j) % n];
+                let direction = unit(sub(p, interior));
                 let mut low = 0.0;
                 let mut high = self.radius * 3.0;
                 for _ in 0..24 {
-                    let distance = (low + high) * 0.5;
-                    if envelope.contains(add(wall, scale(direction, distance)), radius) {
-                        low = distance;
+                    let offset = (low + high) * 0.5;
+                    if envelope.contains(add(p, scale(direction, offset)), radius) {
+                        low = offset;
                     } else {
-                        high = distance;
+                        high = offset;
                     }
                 }
-                add(wall, scale(direction, low))
+                add(p, scale(direction, low))
             })
             .collect();
-        let mut from = 0.0_f64;
-        let mut last_failure = None;
-        while from < 1.0 {
-            let mut take = None;
-            for fraction in [1.0, 0.5, 0.25, 0.125] {
-                let to = (from + fraction).min(1.0);
-                let mut points = wall_transition(&contour, &outer, from, to);
-                points[0] = self.current().unwrap();
-                match self.try_chain(points, Join::Continue, false, Shape::Spiral) {
-                    Ok(trial) if trial.blocked.is_none() => {
-                        take = Some((trial, to));
-                        break;
-                    }
-                    Ok(trial) => last_failure = trial.blocked,
-                    Err(block) => last_failure = Some(block),
-                }
-            }
-            let Some((mut trial, to)) = take else {
-                self.report_wall_stop(last_failure);
-                return None;
+        let residue: Vec<_> = self
+            .material
+            .residue_near(location, self.radius * 2.0)
+            .filter(|&p| self.field.can_reach(p, self.radius))
+            .collect();
+        let mut best: Option<(Trial, usize)> = None;
+        for (radial, fraction) in [
+            (true, 0.15),
+            (true, 0.30),
+            (true, 0.50),
+            (true, 0.70),
+            (true, 0.85),
+            (false, 0.05),
+            (false, 0.18),
+            (false, 0.35),
+            (false, 0.55),
+        ] {
+            let chain: Vec<_> = (0..=2 * flank)
+                .map(|j| {
+                    let i = (center + n - flank + j) % n;
+                    let t = (j.min(2 * flank - j) as f64 / taper as f64).min(1.0);
+                    let ramp = 1.0 - t * t * (3.0 - 2.0 * t);
+                    let tangent = unit(sub(points[(i + 1) % n], points[(i + n - 1) % n]));
+                    let point = if radial {
+                        lerp(points[i], outer[j], fraction)
+                    } else {
+                        points[i]
+                    };
+                    let shift = self.radius * (if radial { 0.0 } else { fraction } + 0.55 * ramp);
+                    add(point, scale(left(tangent), shift))
+                })
+                .collect();
+            let Some((join, link)) = self.exterior_join(chain[0]) else {
+                continue;
             };
-            trial.spiral = true;
-            self.commit(trial);
-            from = to;
+            let Ok(mut trial) = self.try_chain(chain, join, false, Shape::Spiral) else {
+                continue;
+            };
+            trial.return_link = link;
+            let swept = residue
+                .iter()
+                .filter(|&&p| !trial.material.occupied(p))
+                .count();
+            if swept >= 3 && best.as_ref().is_none_or(|(_, count)| swept > *count) {
+                best = Some((trial, swept));
+            }
         }
-        let mut points = contour.points;
-        points.push(points[0]);
-        match self.try_chain(points, Join::Continue, false, Shape::Spiral) {
-            Ok(trial) if trial.blocked.is_none() => {
-                self.commit(trial);
-                Some(smoothing)
-            }
-            Ok(trial) => {
-                self.report_wall_stop(trial.blocked);
-                None
-            }
-            Err(block) => {
-                self.report_wall_stop(Some(block));
-                None
-            }
+        if let Some((trial, _)) = best {
+            self.fallbacks.push(super::Notice {
+                kind: "wall_patch",
+                location,
+                reason: "localized partial wall approach reduced engagement",
+            });
+            self.commit(trial);
+            true
+        } else {
+            false
         }
     }
 
@@ -273,14 +617,14 @@ impl Planner<'_> {
     }
 
     fn finish_notch(&mut self, seam: f64, smoothing: usize) {
-        // Finish the local branch as part of the wrap if it can be reached
-        // continuously. A second approach stays at the same wall and uses
-        // the already cleared strip to offer a smaller remaining bite.
-        for local in [false, true, true] {
+        // Follow the local branch to the cusp. Re-enter only when the
+        // previous checked pass removed enough stock to change the bite.
+        for _ in 0..3 {
             let mut best = None;
-            let at = self.current().unwrap();
-            let extra = usize::from(local && smoothing != 0);
-            for smoothing in [smoothing, 0].into_iter().take(1 + extra) {
+            for smoothing in [smoothing, 0]
+                .into_iter()
+                .take(1 + usize::from(smoothing != 0))
+            {
                 let Some(route) = self.wall_route(seam, smoothing, false) else {
                     return;
                 };
@@ -294,52 +638,30 @@ impl Planner<'_> {
                 };
                 let mut points = route.points;
                 let tip = points[corner];
+                let lead_steps = (3.0 * self.radius / (0.5 * self.spacing)).ceil() as usize;
+                let start = corner
+                    .saturating_sub(lead_steps + (self.radius / self.spacing).ceil() as usize);
                 points.truncate(corner + 1);
-                let join = if local {
-                    let lead_steps = (3.0 * self.radius / (0.5 * self.spacing)).ceil() as usize;
-                    let start = corner
-                        .saturating_sub(lead_steps + (self.radius / self.spacing).ceil() as usize);
-                    points.drain(..start);
-                    if points.len() <= lead_steps {
-                        continue;
-                    }
-                    let outward = left(unit(sub(points[1], points[0])));
-                    let margin = self.radius * 0.45;
-                    for (i, point) in points.iter_mut().take(lead_steps).enumerate() {
-                        let t = i as f64 / lead_steps as f64;
-                        *point = add(
-                            *point,
-                            scale(outward, margin * (1.0 - t * t * (3.0 - 2.0 * t))),
-                        );
-                    }
-                    if !self
-                        .field
-                        .stock_clear(points[0], points[0], self.radius + LINK_MARGIN)
-                    {
-                        continue;
-                    }
-                    let Some(Join::Lift(air)) = self.join(points[0]) else {
-                        continue;
-                    };
-                    Join::Lift(air)
-                } else {
-                    let Some((start, _)) = points
-                        .iter()
-                        .enumerate()
-                        .min_by(|(_, a), (_, b)| distance(**a, at).total_cmp(&distance(**b, at)))
-                    else {
-                        return;
-                    };
-                    if start >= corner || distance(points[start], at) > self.spacing {
-                        continue;
-                    }
-                    points.drain(..start);
-                    points[0] = at;
-                    Join::Continue
-                };
-                let Ok(base) = self.try_chain(points, join, false, Shape::Spiral) else {
+                points.drain(..start);
+                if points.len() <= lead_steps {
+                    continue;
+                }
+                let outward = left(unit(sub(points[1], points[0])));
+                let margin = self.radius * 0.45;
+                for (i, point) in points.iter_mut().take(lead_steps).enumerate() {
+                    let t = i as f64 / lead_steps as f64;
+                    *point = add(
+                        *point,
+                        scale(outward, margin * (1.0 - t * t * (3.0 - 2.0 * t))),
+                    );
+                }
+                let Some((join, route)) = self.exterior_join(points[0]) else {
                     continue;
                 };
+                let Ok(mut base) = self.try_chain(points, join, false, Shape::Spiral) else {
+                    continue;
+                };
+                base.return_link = route;
                 let trial = self.finish_notch_arc(base);
                 if trial.work <= self.field.pitch.powi(2) {
                     continue;
@@ -357,14 +679,14 @@ impl Planner<'_> {
                     best = Some((trial, cut));
                 }
             }
-            if let Some((trial, _)) = best {
-                if let Some(block) = trial.blocked {
-                    self.stops.push(block);
-                }
-                self.commit(trial);
-            } else if local {
+            let Some((trial, _)) = best else {
                 break;
+            };
+            if let Some(block) = trial.blocked {
+                self.stops.push(block);
             }
+            self.commit(trial);
+            self.ring_stats.notch_cleanup_passes += 1;
         }
     }
 
@@ -387,6 +709,7 @@ impl Planner<'_> {
         ) else {
             return base;
         };
+        lead_up.return_link.clone_from(&base.return_link);
         if lead_up.blocked.is_some() {
             return base;
         }
@@ -504,17 +827,6 @@ impl Planner<'_> {
         }
         Some(contour)
     }
-
-    fn report_ring_stop(&mut self, blocked: Option<Block>) {
-        if let Some(block) = blocked {
-            self.stops.push(block);
-            self.fallbacks.push(super::Notice {
-                kind: "spiral_stopped",
-                location: block.at,
-                reason: block.reason,
-            });
-        }
-    }
 }
 
 /// Offset both flanks into free space by the fillet radius. Their intersection
@@ -574,17 +886,6 @@ fn round_wall_notches(points: &mut Vec<Point>, radius: f64, spacing: f64) {
         );
         i = a + count + 2;
     }
-}
-
-fn wall_transition(contour: &Contour, outer: &[Point], from: f64, to: f64) -> Vec<Point> {
-    let n = contour.points.len();
-    (0..=n)
-        .map(|i| {
-            let t = i as f64 / n as f64;
-            let blend = from + (to - from) * t * t * (3.0 - 2.0 * t);
-            lerp(outer[i % n], contour.points[i % n], blend)
-        })
-        .collect()
 }
 
 /// Corresponding straight and circular segments are parameterized together.

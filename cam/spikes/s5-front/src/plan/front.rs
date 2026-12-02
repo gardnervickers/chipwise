@@ -125,6 +125,29 @@ impl Planner<'_> {
             .collect()
     }
 
+    pub(super) fn wall_corners(&self, component: usize, near: Point) -> Vec<[Point; 3]> {
+        let mut corners = Vec::new();
+        for contour in self.wall_contours() {
+            let Some(contour) = contour.resample(self.spacing, MAX_VERTICES) else {
+                continue;
+            };
+            let points = contour.points;
+            let n = points.len();
+            for i in 0..n {
+                let [a, b, c] = [points[(i + n - 1) % n], points[i], points[(i + 1) % n]];
+                if signed_curvature(a, b, c) > 1.0 / self.minimum_radius(b)
+                    && (self.target_on_right(a, b, component)
+                        || self.target_on_right(b, c, component))
+                {
+                    corners.push([a, b, c]);
+                }
+            }
+        }
+        corners.sort_by(|a, b| distance(a[1], near).total_cmp(&distance(b[1], near)));
+        corners.truncate(3);
+        corners
+    }
+
     pub(super) fn minimum_radius(&self, p: Point) -> f64 {
         let gradient = unit(self.field.gradient(p));
         let front = sub(p, scale(gradient, self.field.sample_distance(p)));

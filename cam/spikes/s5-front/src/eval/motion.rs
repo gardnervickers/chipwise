@@ -122,7 +122,7 @@ pub(super) fn rapid(kind: MoveKind) -> bool {
 }
 
 pub(super) fn cutting(kind: MoveKind) -> bool {
-    matches!(kind, MoveKind::Cut | MoveKind::Lead | MoveKind::Ramp)
+    kind.is_cut_pass() || matches!(kind, MoveKind::Lead | MoveKind::Ramp)
 }
 
 pub(super) fn timed(path: &[PathPoint]) -> Vec<Motion> {

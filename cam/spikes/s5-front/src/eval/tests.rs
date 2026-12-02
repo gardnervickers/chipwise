@@ -108,3 +108,57 @@ fn a_short_planar_link_preserves_reversal_history_and_a_lift_breaks_it() {
     assert_eq!(m.station_returns, 0);
     assert_eq!(m.lifts, 1);
 }
+
+#[test]
+fn low_load_distinguishes_wall_contour_and_clear_lead() {
+    let level = level(rectangle([-8.0, 8.0], [-2.0, -1.8]));
+    let path = [
+        point(-6.0, 0.0, MoveKind::Lead),
+        point(-4.0, 0.0, MoveKind::Lead),
+        point(0.0, 0.0, MoveKind::Cut),
+        point(4.0, 0.0, MoveKind::WallContour),
+    ];
+    let (after, checks) = evaluate_after(&level, &path, &[], 0.0).unwrap();
+    assert!((after.metrics.low_load_cut_mm - 4.0).abs() < EPS);
+    assert_eq!(after.metrics.wall_contour_mm, 4.0);
+    assert_eq!(after.metrics.cut_mm, 8.0);
+    assert_eq!(after.metrics.link_mm, 2.0);
+    assert_eq!(after.metrics.pass_count, 1);
+    assert_eq!(checks.uncleared_link_chords, 0);
+}
+
+#[test]
+fn independent_replay_flags_a_link_inside_the_clearance_margin() {
+    let level = level(rectangle([-2.0, 2.0], [1.02, 1.04]));
+    let path = [
+        point(-4.0, 0.0, MoveKind::Link),
+        point(4.0, 0.0, MoveKind::Link),
+    ];
+    let (_, checks) = evaluate_after(&level, &path, &[], 0.0).unwrap();
+    assert_eq!(checks.uncleared_link_chords, 1);
+    assert_eq!(checks.illegal_centre_chords, 0);
+    assert_eq!(checks.protected_overlap_chords, 0);
+}
+
+#[test]
+fn independent_replay_checks_the_finishing_record_and_budget() {
+    let mut level = level(rectangle([-8.0, 8.0], [-2.0, 0.0]));
+    level.max_engagement_rad = 80.0_f64.to_radians();
+    let path = [
+        point(-4.0, 0.0, MoveKind::Cut),
+        point(4.0, 0.0, MoveKind::Cut),
+    ];
+    let (_, checks) = evaluate_after(&level, &path, &[], 0.0).unwrap();
+    assert!(checks.over_normal_unrecorded_mm > 0.0);
+    assert_eq!(checks.over_finishing_limit_mm, 0.0);
+
+    let stretch = FinishStretch {
+        from: path[0].xy(),
+        to: path[1].xy(),
+        length_mm: 8.0,
+    };
+    let (_, checks) = evaluate_after(&level, &path, &[stretch], 8.0).unwrap();
+    assert_eq!(checks.unmatched_finish_stretches, 0);
+    assert_eq!(checks.over_normal_unrecorded_mm, 0.0);
+    assert!(!checks.finish_budget_ok);
+}

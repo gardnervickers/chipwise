@@ -54,8 +54,7 @@ fn open_island_blends_complete_revolutions_and_independent_replay_checks_load() 
     assert!(first[0].hypot(first[1]) > 17.0 + level.tool_radius);
 }
 
-#[test]
-fn copies_enclosed_entry_with_the_original_incoming_kinds() {
+fn enclosed_entry() -> Level {
     let mut level = open_island();
     let mut hole = circle(9.0);
     hole.reverse();
@@ -76,11 +75,139 @@ fn copies_enclosed_entry_with_the_original_incoming_kinds() {
             kind: MoveKind::Plunge,
         },
     ];
+    level
+}
+
+#[test]
+fn copies_enclosed_entry_with_the_original_incoming_kinds() {
+    let level = enclosed_entry();
     let planned = plan(&level).unwrap();
     assert_eq!(planned.reused_entry_chords, 1);
     assert!(
         planned.after_path.iter().any(|p| {
             p.kind == MoveKind::Plunge && p.xy() == [0.0; 2] && p.z_chart_depth == -1.0
         })
+    );
+}
+
+#[test]
+fn rejects_a_ramp_that_slots_at_roughing_depth_without_stamping_the_entry() {
+    let mut level = enclosed_entry();
+    level.before_path.push(PathPoint {
+        x: 1.0,
+        y: 0.0,
+        z_chart_depth: level.depth,
+        kind: MoveKind::Ramp,
+    });
+    let planned = plan(&level).unwrap();
+    assert_eq!(planned.reused_entry_chords, 0);
+    assert!(planned.after_path.is_empty());
+    assert!(planned.fallbacks.iter().any(|notice| {
+        notice.kind == "enclosed_entry_blocked"
+            && notice.reason == "enclosed entry exceeds normal floor engagement ceiling"
+    }));
+}
+
+#[test]
+fn retains_a_descending_helix_and_finishes_axially_before_the_planar_orbit() {
+    let mut level = enclosed_entry();
+    level.before_path.truncate(1);
+    for i in 0..=5 {
+        let angle = i as f64 * 0.3;
+        level.before_path.push(PathPoint {
+            x: angle.cos(),
+            y: angle.sin(),
+            z_chart_depth: level.depth + 0.02 * (5 - i) as f64,
+            kind: MoveKind::Ramp,
+        });
+    }
+    let planned = plan(&level).unwrap();
+    assert_eq!(planned.reused_entry_chords, 5);
+    let landing = planned
+        .after_path
+        .windows(2)
+        .find(|p| p[1].kind == MoveKind::Plunge && p[1].z_chart_depth == level.depth)
+        .unwrap();
+    assert_eq!(landing[0].xy(), landing[1].xy());
+    assert!(
+        planned
+            .fallbacks
+            .iter()
+            .any(|notice| { notice.kind == "enclosed_entry_axial_finish" })
+    );
+}
+
+#[test]
+fn right_strip_uses_down_returns_and_reserves_the_closed_wall_contour() {
+    let mut level = open_island();
+    let rectangle = |lo: Point, hi: Point| vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+    let blank = rectangle([0.0, 0.0], [70.0, 45.0]);
+    let part = rectangle([0.8, 0.8], [54.0, 44.2]);
+    let wall_radius = 3.4;
+    let mut wall = Vec::new();
+    for (&corner, quarter) in part.iter().zip(2..6) {
+        for i in 0..=24 {
+            let angle = std::f64::consts::FRAC_PI_2 * (quarter as f64 + i as f64 / 24.0);
+            wall.push([
+                corner[0] + wall_radius * angle.cos(),
+                corner[1] + wall_radius * angle.sin(),
+            ]);
+        }
+    }
+    wall.reverse();
+    level.section = Section {
+        orientation: Orientation::CcwOuterCwHoles,
+        stock_polylines: vec![blank.clone()],
+        approach_stock_polylines: None,
+        removable_polylines: vec![rectangle([54.0, 2.0], [70.0, 43.0])],
+        centre_domain_polylines: vec![rectangle([-4.5, -4.5], [74.5, 49.5]), wall.clone()],
+        wall_offset_polylines: vec![wall],
+        protected_polylines: vec![part],
+        edges: blank
+            .iter()
+            .zip(blank.iter().cycle().skip(1))
+            .map(|(&a, &b)| Edge {
+                kind: EdgeKind::Open,
+                points: vec![a, b],
+            })
+            .collect(),
+    };
+
+    let planned = plan(&level).unwrap();
+    assert_eq!(planned.spiral_revolutions, 0);
+    assert!(planned.ring_stats.open_strip_passes > 1);
+    assert_eq!(
+        planned.ring_stats.open_strip_down_returns + 1,
+        planned.ring_stats.open_strip_passes,
+    );
+    let first = planned
+        .after_path
+        .iter()
+        .position(|p| p.kind == MoveKind::WallContour)
+        .unwrap_or_else(|| {
+            panic!(
+                "missing wall contour: {:?}",
+                planned
+                    .fallbacks
+                    .iter()
+                    .map(|notice| (notice.location, notice.reason))
+                    .collect::<Vec<_>>()
+            )
+        });
+    let last = planned
+        .after_path
+        .iter()
+        .rposition(|p| p.kind == MoveKind::WallContour)
+        .unwrap();
+    assert!(
+        planned.after_path[first..=last]
+            .iter()
+            .all(|p| p.kind == MoveKind::WallContour)
+    );
+    assert!(
+        distance(
+            planned.after_path[first - 1].xy(),
+            planned.after_path[last].xy()
+        ) < EPS
     );
 }

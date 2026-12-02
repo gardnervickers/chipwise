@@ -139,27 +139,13 @@ impl Mask {
         left: usize,
         right: usize,
     ) -> impl Iterator<Item = (&mut u64, u64)> {
-        let first = left / 64;
-        let end = if left < right {
-            right.div_ceil(64)
-        } else {
-            first
-        };
         let row_start = row * self.lattice.words;
-        let left_mask = u64::MAX << (left % 64);
-        let right_mask = u64::MAX >> ((64 - right % 64) % 64);
-        self.bits[row_start + first..row_start + end]
+        let bits = &mut self.bits[row_start..row_start + self.lattice.words];
+        let first = left / 64;
+        let count = words_in_span(left, right).count();
+        bits[first..first + count]
             .iter_mut()
-            .enumerate()
-            .map(move |(i, bits)| {
-                let low = if i == 0 { left_mask } else { u64::MAX };
-                let high = if first + i + 1 == end {
-                    right_mask
-                } else {
-                    u64::MAX
-                };
-                (bits, low & high)
-            })
+            .zip(words_in_span(left, right).map(|(_, mask)| mask))
     }
 
     pub(super) fn stamp(&mut self, at: Point, radius: f64) -> usize {
@@ -189,12 +175,53 @@ impl Mask {
     }
 
     fn add_capsule(&mut self, a: Point, b: Point, radius: f64) {
+        for (row, left, right) in self.lattice.capsule_spans(a, b, radius) {
+            self.set_span(row, left, right);
+        }
+    }
+
+    pub(super) fn intersects_capsule(&self, a: Point, b: Point, radius: f64) -> bool {
+        self.lattice
+            .capsule_spans(a, b, radius)
+            .any(|(row, left, right)| {
+                let row_start = row * self.lattice.words;
+                words_in_span(left, right)
+                    .any(|(word, mask)| self.bits[row_start + word] & mask != 0)
+            })
+    }
+}
+
+fn words_in_span(left: usize, right: usize) -> impl ExactSizeIterator<Item = (usize, u64)> {
+    let first = left / 64;
+    let end = if left < right {
+        right.div_ceil(64)
+    } else {
+        first
+    };
+    let left_mask = u64::MAX << (left % 64);
+    let right_mask = u64::MAX >> ((64 - right % 64) % 64);
+    (first..end).map(move |word| {
+        let low = if word == first { left_mask } else { u64::MAX };
+        let high = if word + 1 == end {
+            right_mask
+        } else {
+            u64::MAX
+        };
+        (word, low & high)
+    })
+}
+
+impl Lattice {
+    fn capsule_spans(
+        self,
+        a: Point,
+        b: Point,
+        radius: f64,
+    ) -> impl Iterator<Item = (usize, usize, usize)> {
         let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-        let (bottom, top) =
-            self.lattice
-                .range(1, a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, true);
-        for row in bottom..top {
-            let y = self.lattice.centre(1, row) - a[1];
+        let (bottom, top) = self.range(1, a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, true);
+        (bottom..top).map(move |row| {
+            let y = self.centre(1, row) - a[1];
             let extent = |t: f64| (radius * radius - (y - dy * t).powi(2)).max(0.0).sqrt();
             let (left, right) = if dy.abs() > f64::EPSILON {
                 // Extreme horizontal positions occur on a circular end cap
@@ -206,8 +233,8 @@ impl Mask {
             } else {
                 (dx.min(0.0) - extent(0.0), dx.max(0.0) + extent(0.0))
             };
-            let (left, right) = self.lattice.range(0, a[0] + left, a[0] + right, true);
-            self.set_span(row, left, right);
-        }
+            let (left, right) = self.range(0, a[0] + left, a[0] + right, true);
+            (row, left, right)
+        })
     }
 }

@@ -8,7 +8,7 @@ use super::{
     Block, Candidate, EPS, Finish, Join, LINK_MARGIN, Planner, Shape, Stage, Trial,
     contour::signed_curvature,
     geometry::{ChordBounds, add, distance, dot, left, lerp, proper_crossing, scale, sub, unit},
-    material::Material,
+    ring::LAP_LOADED_LENGTH,
 };
 
 const CHORDS_PER_BLOCK: usize = 16;
@@ -24,18 +24,30 @@ impl Planner<'_> {
         let start = candidate.start;
         let length = if c.closed { n + 1 } else { n - start };
         let points: Vec<_> = (0..length).map(|i| c.points[(i + start) % n]).collect();
+        let mut prefix = None;
         if c.closed
             && let Some(blend) = self.blend(&points)
             && let Ok(mut trial) = self.try_chain(blend, Join::Continue, finishing, Shape::Closed)
+            && trial.loaded >= LAP_LOADED_LENGTH * trial.length
         {
-            trial.spiral = trial.blocked.is_none();
-            return Ok(trial);
+            if trial.blocked.is_none() {
+                trial.spiral = true;
+                return Ok(trial);
+            }
+            prefix = Some(trial);
         }
-        self.approach(
+        let direct = self.approach(
             &points,
             finishing,
             if c.closed { Shape::Closed } else { Shape::Open },
-        )
+        );
+        match (prefix, direct) {
+            (Some(trial), Ok(other)) if other.blocked.is_some() && trial.work > other.work => {
+                Ok(trial)
+            }
+            (Some(trial), Err(_)) => Ok(trial),
+            (_, direct) => direct,
+        }
     }
 
     fn blend(&self, points: &[Point]) -> Option<Vec<Point>> {
@@ -51,19 +63,21 @@ impl Planner<'_> {
             return None;
         }
         let n = points.len() - 1;
+        let run_in = (2.0 * self.radius / self.spacing).max(0.10 * n as f64);
+        let seam = sub(delta, scale(normal, shift));
         let mut out = Vec::with_capacity(points.len());
         out.push(current);
         for i in 1..=n {
             let before = points[i - 1];
             let after = points[if i == n { 1 } else { i + 1 }];
             let dir = left(unit(sub(after, before)));
-            let t = i as f64 / n as f64;
-            // Linear width blend for one revolution, with the tangential
-            // seam error distributed through the first few chords.
-            let seam = sub(delta, scale(normal, shift));
+            let t = (i as f64 / run_in).min(1.0);
+            // Complete the one-step advance near the seam. A blend spread
+            // around the entire lap spends too much of it recutting air.
+            let blend = 1.0 - t * t * (3.0 - 2.0 * t);
             out.push(add(
-                add(points[i], scale(dir, shift * (1.0 - t))),
-                scale(seam, (1.0 - i as f64 / 8.0).max(0.0)),
+                add(points[i], scale(dir, shift * blend)),
+                scale(seam, blend),
             ));
         }
         Some(out)
@@ -177,7 +191,7 @@ impl Planner<'_> {
             .map(|at| Join::Lift(Some(at)))
     }
 
-    fn crosses_link(&self, a: Point, b: Point) -> bool {
+    pub(super) fn crosses_link(&self, a: Point, b: Point) -> bool {
         self.path.windows(2).any(|pair| {
             matches!(pair[1].kind, MoveKind::Lead | MoveKind::Link)
                 && pair
@@ -216,16 +230,19 @@ impl Planner<'_> {
         let mut trial = Trial {
             chain: vec![chain[0]],
             lead: Vec::new(),
+            return_link: Vec::new(),
             chord_bounds: Vec::new(),
             join,
             material: self.material.clone(),
             engaged: 0.0,
+            loaded: 0.0,
             work: 0.0,
             length: 0.0,
             finish: Vec::new(),
             blocked: None,
             corner: None,
             spiral: false,
+            wall_contour_start: None,
             shape,
             peak: 0.0,
         };
@@ -305,6 +322,7 @@ impl Planner<'_> {
         let samples = (length / trial.material.pitch).ceil() as usize;
         let d = unit(sub(b, a));
         let mut engaged = 0.0;
+        let mut loaded = 0.0;
         let mut peak = 0.0_f64;
         let mut work = 0.0;
         let probe = trial.material.may_probe(a, b, d);
@@ -328,6 +346,9 @@ impl Planner<'_> {
             if sides[0] > 0 {
                 engaged += length / samples as f64;
             }
+            if engagement >= super::ring::LAP_LOAD_FRACTION * self.aim {
+                loaded += length / samples as f64;
+            }
             peak = peak.max(engagement);
             work += self.radius * (1.0 - engagement.to_radians().cos()) * length / samples as f64;
             Ok(())
@@ -347,6 +368,7 @@ impl Planner<'_> {
         trial.chain.push(b);
         trial.length += length;
         trial.engaged += engaged;
+        trial.loaded += loaded;
         trial.work += work;
         trial.peak = trial.peak.max(peak);
         Ok(())
@@ -354,14 +376,6 @@ impl Planner<'_> {
 
     pub(super) fn clear_between(&self, a: Point, b: Point, r: f64) -> bool {
         self.field.stock_clear(a, b, r) || self.field.clear_link(a, b, r)
-    }
-}
-
-pub(super) fn stamp_material(material: &mut Material, a: Point, b: Point) {
-    let samples = (distance(a, b) / material.pitch).ceil() as usize;
-    material.stamp(a);
-    for i in 1..=samples {
-        material.stamp(lerp(a, b, i as f64 / samples as f64));
     }
 }
 

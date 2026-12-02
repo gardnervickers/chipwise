@@ -1,4 +1,88 @@
-# S5 run 3
+# S5 front-following spike
+
+## Run 4
+
+Run from the workspace root. The Bracket dump from run 3 is reused. This run
+regenerated the default top roughing dumps for Manifold and Mold.
+
+```sh
+export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
+for sample in manifold mold; do
+  S5_SAMPLE="$sample" RAYON_NUM_THREADS=1 RUST_TEST_THREADS=1 \
+    nix develop -c cargo test --release -j 6 -p chipwise-cam --lib s5_section_dump -- --ignored --nocapture
+done
+nix develop -c cargo build --release --offline -j 6 --manifest-path cam/spikes/s5-front/Cargo.toml
+nix develop -c cargo test --release --offline -j 6 --manifest-path cam/spikes/s5-front/Cargo.toml plan::
+nix develop -c cargo test --release --offline -j 6 --manifest-path cam/spikes/s5-front/Cargo.toml eval::
+s5=cam/spikes/s5-front/target/release/s5
+out=cam/spikes/s5-front/out/run4
+for sample in bracket manifold mold; do
+  "$s5" plan "target/s5/$sample" "$out/$sample"
+  "$s5" compare "target/s5/$sample" "$out/$sample"
+done
+```
+
+[Run 4 report](out/run4/report.md) gives the per-level metrics, totals and gap
+locations. Each `metrics.json` includes the independent after replay. Each
+`level-*-after.json` includes the emitted path, stage timings, allowances and
+planner diagnostics. Paired PNGs rank the later levels by baseline reversals,
+then baseline station returns, then ascending level index. The number of
+omitted early levels is the schedule length divided by three, rounded up,
+for schedules of at least three levels.
+
+The planner requires at least half aim over 90% of a spiral revolution.
+Rectangular exterior blanks use equal divisions of each band's width.
+When the bands lose their full wrap, the passes run one way with checked
+tangent arcs. The shortest clear route among the tested return lanes holds
+depth between passes. The planner checks the inflated cutter capsule
+against remaining stock and rejects crossings with earlier transition
+chords. Short local wall approaches reduce corner bites before the checked
+continuous contour. The contour is tagged separately from its approach.
+`low_load_cut_mm` counts cutting below one quarter of aim, with the tagged
+wall contour reported as `wall_contour_mm`. The baseline path carries no
+final wall tag. After-path `Lead` moves are checked as clear travel.
+
+The section replay independently checks centre-domain containment, protected
+overlap, swept clearance with a 0.05 mm margin, planar climb and the normal
+and finishing engagement ceilings. The replay checks the entire finishing
+record against the strict 1% cut-length limit. The same parameters apply
+across all three samples. The limits apply at the dumped cutting plane.
+A reused helical entry uses the source descent wherever it passes the
+section geometry checks. If its floor orbit saturates engagement, the
+planner can replace the final at-most-0.05 mm of descent with stationary
+axial motion at the last verified XY and leave the rest of the pocket as a
+gap. Linear ramps that fail the floor check are recorded as blocked.
+
+- **Bracket.** Five loaded revolutions and 63 strip passes, including 57
+  consecutive down returns. Every level has one continuous wall contour,
+  zero reversals and zero crossing leads. Total cut is about 12,100 mm
+  against 10,920 mm of baseline engaged cut. Estimated cycle falls from
+  828 to 411 s and every level is faster. Reachable and total residue hold
+  or improve on every level. The remaining 13.39 mm² notch lobe on each of
+  levels 0–2 is near chart (4.55, 41.95). The narrow enclosed slot on level 0
+  lies outside the cutter's reachable footprint. Level 6 median is 20.5°
+  including its low-load final contour, against 43° across the operation.
+- **Manifold.** Twelve shortened helices and five committed corner arcs.
+  The floor orbit fails near chart (37.36, 37.00) on level 0, where the largest
+  uncut patch is 2,029 mm² near (43.27, 37.36). The level 5 and 6 images show
+  two seed footprints beside the island and a large uncut pocket. Level 4
+  emits no floor motion and level 7 has entries without planar clearing.
+  The cycle estimate falls as reachable residue rises from 954 to
+  12,597 mm².
+- **Mold.** Twelve shortened helices and three loaded revolutions. Level 6
+  clears the isolated round region fully. The generic exterior passes
+  repeatedly lift and leave broad patches beside the left island on levels
+  7–12. Level 11 leaves 1,201 mm² near chart (47.39, 40.08) and an uncut
+  strip in the oblong pocket. Level 12 leaves two flank patches near
+  (49.36, 24.14) and (49.55, 60.80). The cycle estimate rises from 878 to
+  1,301 s as the after path clears more stock in several thin baseline
+  levels. Reachable residue falls from 47,823 to 13,489 mm² overall.
+- **Both enclosed samples.** No trochoid passed the clearance and load
+  checks. Mold corner proposals stayed blocked. The after paths have zero
+  independent verification violations across the 36 section levels.
+  The section replays and cycle model cover the dumped top roughing ops.
+
+## Run 3
 
 Run from the workspace root.
 

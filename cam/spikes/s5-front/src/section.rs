@@ -15,8 +15,15 @@ pub enum MoveKind {
     Plunge,
     Ramp,
     Cut,
+    WallContour,
     Link,
     Retract,
+}
+
+impl MoveKind {
+    pub fn is_cut_pass(self) -> bool {
+        matches!(self, Self::Cut | Self::WallContour)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

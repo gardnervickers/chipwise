@@ -1,0 +1,4782 @@
+{
+  "schema_version": 3,
+  "sample": "manifold",
+  "kernel_threads": 1,
+  "kernel_profile": "release",
+  "kernel_level_scope": "isolated operation from section request through linking; shared full-schedule work and inter-level transitions are excluded",
+  "levels": [
+    {
+      "level": 0,
+      "top": 0.0,
+      "depth": -4.199999999999999,
+      "before": {
+        "cut_mm": 3480.083557540239,
+        "low_load_cut_mm": 505.0964898005974,
+        "low_load_cut_fraction": 0.14513918457682237,
+        "wall_contour_mm": 0.0,
+        "link_mm": 2499.7160862261835,
+        "rapid_mm": 2672.6092885270155,
+        "pass_count": 910,
+        "short_passes": 865,
+        "short_runs_project": 855,
+        "short_run_s": 32.32549328964368,
+        "in_cut_reversals": 54,
+        "station_returns": 370,
+        "station_return_s": 28.93894336687117,
+        "crossing_leads": 489,
+        "engaged_cut_mm": 3237.3901760855165,
+        "counter_flow_fraction": 0.0002649497930922504,
+        "straddled_mm": 16.493884846731326,
+        "engagement_p50_deg": 34.5,
+        "engagement_p95_deg": 44.0,
+        "engagement_max_deg": 180.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.819111348382878,
+        "over_110_aim_fraction": 0.009080941298159754,
+        "over_125_aim_fraction": 0.008936621024622211,
+        "under_half_aim_fraction": 0.20849725291818968,
+        "under_load_s": 25.63779701099418,
+        "tight_radius_mm": 33.0,
+        "tight_turns": 115,
+        "lifts": 91,
+        "retract_groups": 91,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 40.2890625,
+        "total_residue_mm2": 118.212890625,
+        "est_cycle_s": 191.3608838352291,
+        "cut_s": 84.3815031675462,
+        "link_s": 85.8793923210711,
+        "rapid_s": 21.09998834661181,
+        "air_cut_fraction": 0.06973780296993769,
+        "plan_wall_ms": 507.953459,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 66.158542,
+        "kernel_level_ms": 507.953459,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 807.8470111141643,
+        "low_load_cut_mm": 50.34988799358152,
+        "low_load_cut_fraction": 0.06232601878930034,
+        "wall_contour_mm": 0.0,
+        "link_mm": 93.68016029904685,
+        "rapid_mm": 852.6076024399282,
+        "pass_count": 12,
+        "short_passes": 2,
+        "short_runs_project": 2,
+        "short_run_s": 0.2722467651899445,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 782.162585442201,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 35.0,
+        "engagement_p95_deg": 45.5,
+        "engagement_max_deg": 49.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 11.863091180918476,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.11414953190247415,
+        "under_load_s": 2.0161396991752567,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 2,
+        "lifts": 11,
+        "retract_groups": 11,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 2779.0751953125,
+        "total_residue_mm2": 2877.4423828125,
+        "est_cycle_s": 28.64678610365744,
+        "cut_s": 20.302170191491633,
+        "link_s": 1.8939030110939832,
+        "rapid_s": 6.450712901071823,
+        "air_cut_fraction": 0.031793675434331155,
+        "plan_wall_ms": 398.195167,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 99.5726639999999,
+          "engagement_control": 163.58912299999997,
+          "fields": 54.150044,
+          "links": 52.95271199999993,
+          "tracing": 23.06062299999999
+        },
+        "gaps": [
+          {
+            "kind": "uncut_stock",
+            "location": [
+              51.984375,
+              1.640625
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 9.3955078125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.234375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              1.640625,
+              33.046875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 5.8271484375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.890625,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              43.265625,
+              37.359375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 2029.2451171875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.109375,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              79.359375,
+              23.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.380859375
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              84.515625,
+              36.984375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 359.490234375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              89.578125,
+              23.765625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              79.359375,
+              50.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.2314453125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              89.578125,
+              50.203125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.796875,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.203125,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              64.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.234375,
+              64.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              64.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              3.890625,
+              65.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 2.9443359375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              12.515625,
+              65.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.25390625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              51.984375,
+              66.890625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 407.8212890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              91.453125,
+              65.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.21875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              100.078125,
+              65.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 2.91796875
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.046875,
+              64.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.015625,
+              64.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              101.859375,
+              64.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              3.421875,
+              65.484375
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.474609375
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              101.671875,
+              64.546875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.03515625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              100.734375,
+              65.296875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.263671875
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              99.984375,
+              66.046875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              99.890625,
+              66.140625
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              99.796875,
+              66.328125
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.03515625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              99.609375,
+              66.515625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              99.515625,
+              66.609375
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              66.890625
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.03515625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              99.328125,
+              66.796875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              99.421875,
+              66.796875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              4.734375,
+              66.984375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              99.328125,
+              66.984375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.734375,
+              67.078125
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              92.765625,
+              67.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              99.234375,
+              67.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              11.203125,
+              67.171875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              99.234375,
+              67.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.828125,
+              67.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              99.140625,
+              67.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.921875,
+              67.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              99.046875,
+              67.546875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              5.765625,
+              68.671875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.6767578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              98.953125,
+              67.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              98.765625,
+              68.015625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              98.671875,
+              68.109375
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              98.109375,
+              68.671875
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              98.015625,
+              68.765625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              97.734375,
+              68.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              97.546875,
+              69.046875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              97.359375,
+              69.140625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              97.078125,
+              69.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              96.796875,
+              69.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              95.953125,
+              69.421875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0791015625
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              37.35562959558824,
+              36.999931640625
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              37.31869461737365,
+              36.53062824550431
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              84.447371875,
+              28.947537890625
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              63.6269301948466,
+              50.25372698677115
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              63.25387347114614,
+              50.62678371047161
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              63.6269301948466,
+              23.393642880338227
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              63.6269301948466,
+              48.76150009196932
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              107.32227657942703,
+              75.47638341858487
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              3.2535683008218506,
+              75.41100903591654
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              94.68532407793909,
+              75.39864320419466
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              109.1969094133666,
+              1.498920746882657
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              -2.496218742485932,
+              -3.638419940067608
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              87.64692926662968,
+              70.40469278169282
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc",
+            "location": [
+              104.24950364936916,
+              70.60156952553568
+            ],
+            "reason": "progressive radius-limited concave corner cut"
+          },
+          {
+            "kind": "corner_arc",
+            "location": [
+              -1.4931046192393191,
+              69.33269745923405
+            ],
+            "reason": "progressive radius-limited concave corner cut"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              87.64692926662968,
+              70.40469278169282
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              104.56447963802938,
+              69.99004634002581
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              16.48605790188936,
+              70.3747150820502
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              90.0973281183705,
+              74.70000544122107
+            ],
+            "reason": "drifting circles did not meet the target on the right"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              85.12708644484661,
+              28.599849343436087
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              84.61338488632884,
+              28.373235820778394
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              83.87306980515339,
+              28.373235820778394
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              85.12708644484661,
+              28.599849343436087
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 199,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 1,
+      "top": -4.199999999999999,
+      "depth": -6.8,
+      "before": {
+        "cut_mm": 2412.657593767886,
+        "low_load_cut_mm": 1733.064234762141,
+        "low_load_cut_fraction": 0.7183216711889842,
+        "wall_contour_mm": 0.0,
+        "link_mm": 1595.4273451314994,
+        "rapid_mm": 2306.4529861862343,
+        "pass_count": 451,
+        "short_passes": 428,
+        "short_runs_project": 426,
+        "short_run_s": 13.929798890645785,
+        "in_cut_reversals": 23,
+        "station_returns": 187,
+        "station_return_s": 13.268069236446154,
+        "crossing_leads": 159,
+        "engaged_cut_mm": 791.0531475597893,
+        "counter_flow_fraction": 0.0007193256864657775,
+        "straddled_mm": 0.15272727272727019,
+        "engagement_p50_deg": 35.5,
+        "engagement_p95_deg": 44.5,
+        "engagement_max_deg": 67.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 15.338569347995433,
+        "over_110_aim_fraction": 0.0005291007543792344,
+        "over_125_aim_fraction": 0.0005291007543792344,
+        "under_half_aim_fraction": 0.763770354470564,
+        "under_load_s": 42.7468342266997,
+        "tight_radius_mm": 12.0,
+        "tight_turns": 19,
+        "lifts": 52,
+        "retract_groups": 52,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 2.548828125,
+        "total_residue_mm2": 18.4130859375,
+        "est_cycle_s": 127.73591168347983,
+        "cut_s": 54.99189391546753,
+        "link_s": 56.2448966787273,
+        "rapid_s": 16.499121089284998,
+        "air_cut_fraction": 0.6721237403919256,
+        "plan_wall_ms": 615.220667,
+        "plan_wall_ms_scope": "level",
+        "kernel_level_ms": 615.220667,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 457.17626116111506,
+        "low_load_cut_mm": 116.84658258557137,
+        "low_load_cut_fraction": 0.2555832236101014,
+        "wall_contour_mm": 0.0,
+        "link_mm": 150.17070922309554,
+        "rapid_mm": 646.2957628164592,
+        "pass_count": 12,
+        "short_passes": 5,
+        "short_runs_project": 4,
+        "short_run_s": 0.6857939845352798,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 385.61385462650844,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 35.0,
+        "engagement_p95_deg": 44.5,
+        "engagement_max_deg": 47.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.252008281609196,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.35168814533968445,
+        "under_load_s": 3.3738546351238465,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 10,
+        "lifts": 11,
+        "retract_groups": 11,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 379.212890625,
+        "total_residue_mm2": 401.30859375,
+        "est_cycle_s": 20.072283466064633,
+        "cut_s": 11.754702940369986,
+        "link_s": 3.0249367945251886,
+        "rapid_s": 5.292643731169459,
+        "air_cut_fraction": 0.15653132634851916,
+        "plan_wall_ms": 140.25283299999998,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 42.355295,
+          "engagement_control": 37.182498,
+          "fields": 14.954125000000001,
+          "links": 31.04012500000023,
+          "tracing": 12.813705999999994
+        },
+        "gaps": [
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              3.890625,
+              65.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 2.9443359375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              12.515625,
+              65.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.25390625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              52.078125,
+              66.796875
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 385.4443359375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              91.453125,
+              65.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.21875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              100.078125,
+              65.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 2.91796875
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              2.015625,
+              64.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              101.859375,
+              64.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              3.421875,
+              65.484375
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.474609375
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              101.671875,
+              64.546875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.03515625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              100.265625,
+              65.765625
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.544921875
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.546875,
+              66.890625
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.03515625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              99.328125,
+              66.796875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              4.734375,
+              66.984375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              4.734375,
+              67.078125
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              92.765625,
+              67.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              99.234375,
+              67.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              11.203125,
+              67.171875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              99.234375,
+              67.171875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.828125,
+              67.265625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              99.140625,
+              67.359375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              4.921875,
+              67.453125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              99.046875,
+              67.546875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              98.953125,
+              67.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              98.765625,
+              68.015625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              98.671875,
+              68.109375
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              98.578125,
+              68.296875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              98.203125,
+              68.671875
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 0.140625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              97.734375,
+              68.953125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              97.546875,
+              69.046875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              97.359375,
+              69.140625
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              97.078125,
+              69.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              96.796875,
+              69.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.017578125
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              37.35562959558824,
+              36.999931640625
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              37.31869461737365,
+              36.53062824550431
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              3.494728452633785,
+              75.4356629978223
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              -4.489806043540511,
+              67.85865387692964
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              87.64692926662968,
+              70.40469278169282
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc",
+            "location": [
+              104.0623895794125,
+              70.9648498904941
+            ],
+            "reason": "progressive radius-limited concave corner cut"
+          },
+          {
+            "kind": "corner_arc",
+            "location": [
+              104.24950364936916,
+              70.60156952553568
+            ],
+            "reason": "progressive radius-limited concave corner cut"
+          },
+          {
+            "kind": "corner_arc",
+            "location": [
+              -1.4931046192393191,
+              69.33269745923405
+            ],
+            "reason": "progressive radius-limited concave corner cut"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              87.64692926662968,
+              70.40469278169282
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              104.56447963802938,
+              69.99004634002581
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              16.48605790188936,
+              70.3747150820502
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              89.7882891378645,
+              74.70017453655025
+            ],
+            "reason": "drifting circles did not meet the target on the right"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 319,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 2,
+      "top": -4.199999999999999,
+      "depth": -8.399999999999999,
+      "before": {
+        "cut_mm": 2903.2705444810736,
+        "low_load_cut_mm": 660.3360011068971,
+        "low_load_cut_fraction": 0.22744556216510806,
+        "wall_contour_mm": 0.0,
+        "link_mm": 3082.1295028421914,
+        "rapid_mm": 1172.1800119163152,
+        "pass_count": 983,
+        "short_passes": 950,
+        "short_runs_project": 940,
+        "short_run_s": 48.43060714888389,
+        "in_cut_reversals": 119,
+        "station_returns": 361,
+        "station_return_s": 28.337198492304772,
+        "crossing_leads": 708,
+        "engaged_cut_mm": 2521.5626078311834,
+        "counter_flow_fraction": 0.00045546899178895267,
+        "straddled_mm": 17.266264563178012,
+        "engagement_p50_deg": 27.0,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 180.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 20.351365987679007,
+        "over_110_aim_fraction": 0.01618750043636149,
+        "over_125_aim_fraction": 0.015821974565319245,
+        "under_half_aim_fraction": 0.36120047676614986,
+        "under_load_s": 32.04967243571769,
+        "tight_radius_mm": 69.0,
+        "tight_turns": 256,
+        "lifts": 58,
+        "retract_groups": 58,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 184.53515625,
+        "total_residue_mm2": 265.271484375,
+        "est_cycle_s": 188.64377878556624,
+        "cut_s": 75.89244967753429,
+        "link_s": 101.47118458142053,
+        "rapid_s": 11.28014452661141,
+        "air_cut_fraction": 0.13147515217807218,
+        "plan_wall_ms": 613.8412079999999,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 99.07291599999999,
+        "kernel_level_ms": 613.8412079999999,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 560.8905876697975,
+        "low_load_cut_mm": 39.77023325130775,
+        "low_load_cut_fraction": 0.07090551013974392,
+        "wall_contour_mm": 0.0,
+        "link_mm": 338.0017843955541,
+        "rapid_mm": 281.1604189040004,
+        "pass_count": 6,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 543.5479468614357,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 35.0,
+        "engagement_p95_deg": 38.0,
+        "engagement_max_deg": 48.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.713559184016283,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.10560853220152591,
+        "under_load_s": 1.2831129017018688,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 5,
+        "retract_groups": 5,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 2030.9765625,
+        "total_residue_mm2": 2123.1650390625,
+        "est_cycle_s": 22.279893289928673,
+        "cut_s": 12.796069120300231,
+        "link_s": 6.805107666660603,
+        "rapid_s": 2.678716502967836,
+        "air_cut_fraction": 0.030919828554110962,
+        "plan_wall_ms": 226.92795800000002,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 46.62083599999996,
+          "engagement_control": 108.64270800000001,
+          "fields": 40.947666,
+          "links": 10.787368000000008,
+          "tracing": 15.353042999999996
+        },
+        "gaps": [
+          {
+            "kind": "uncut_stock",
+            "location": [
+              51.984375,
+              1.640625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 9.3955078125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.234375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              1.640625,
+              37.078125
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 6.5654296875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.890625,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              33.796875,
+              38.484375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 1684.494140625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              17.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 5.0009765625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.109375,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              79.359375,
+              23.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.380859375
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              84.515625,
+              36.984375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 359.4814453125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              89.578125,
+              23.765625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              28.359375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.9072265625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.171875,
+              28.828125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.890625,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.109375,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              46.453125,
+              29.953125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              34.921875,
+              41.390625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              35.671875,
+              42.421875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.796875,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.203125,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.078125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              43.828125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              45.703125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.916015625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              79.359375,
+              50.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.240234375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              89.578125,
+              50.203125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.796875,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.203125,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              56.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.7373046875
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              102.046875,
+              72.421875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.1845703125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              72.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              27.927766831341913,
+              28.965349264705882
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              27.890831853127324,
+              28.49604586958519
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              62.08027401194853,
+              45.03465073529412
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              62.04333903373394,
+              44.56534734017343
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              84.447371875,
+              28.947371875
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153396,
+              50.33235963105745
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.827059731287303,
+              50.62776851107191
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153396,
+              23.372913555153392
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              20.372913555153396,
+              40.597004103647656
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              85.12708644484661,
+              28.59968332781109
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              84.61338488632884,
+              28.373069805153396
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              83.87306980515339,
+              28.373069805153396
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              85.12708644484661,
+              28.59968332781109
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              108.36003371225947,
+              80.66379576210579
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              -5.213280017319405,
+              78.08568142312754
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              109.20153755235314,
+              1.5863787497956772
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              -2.494442079166399,
+              -3.6399672337889593
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              90.18699981084178,
+              -4.386404738574392
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 718,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 3,
+      "top": -8.399999999999999,
+      "depth": -12.599999999999998,
+      "before": {
+        "cut_mm": 2922.483437485329,
+        "low_load_cut_mm": 683.6834898782103,
+        "low_load_cut_fraction": 0.2339392179640513,
+        "wall_contour_mm": 0.0,
+        "link_mm": 3355.147524156691,
+        "rapid_mm": 1048.046842841811,
+        "pass_count": 917,
+        "short_passes": 888,
+        "short_runs_project": 875,
+        "short_run_s": 46.83585992299421,
+        "in_cut_reversals": 123,
+        "station_returns": 316,
+        "station_return_s": 28.68991839429296,
+        "crossing_leads": 728,
+        "engaged_cut_mm": 2511.913045945151,
+        "counter_flow_fraction": 0.0005528367761376841,
+        "straddled_mm": 17.31524264100918,
+        "engagement_p50_deg": 27.0,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 180.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 20.295040070592762,
+        "over_110_aim_fraction": 0.01606163186405124,
+        "over_125_aim_fraction": 0.015717919660576857,
+        "under_half_aim_fraction": 0.36338728495909245,
+        "under_load_s": 31.55839680105361,
+        "tight_radius_mm": 85.5,
+        "tight_turns": 282,
+        "lifts": 46,
+        "retract_groups": 46,
+        "gouge_mm": 0.06545454545454558,
+        "gouge_samples": 1,
+        "reachable_residue_mm2": 190.6962890625,
+        "total_residue_mm2": 271.494140625,
+        "est_cycle_s": 194.08504454810728,
+        "cut_s": 75.01361439712396,
+        "link_s": 109.53327490379328,
+        "rapid_s": 9.53815524719002,
+        "air_cut_fraction": 0.14048681551923545,
+        "plan_wall_ms": 624.416709,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 92.72712499999999,
+        "kernel_level_ms": 624.416709,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 560.8905876697975,
+        "low_load_cut_mm": 39.77023325130775,
+        "low_load_cut_fraction": 0.07090551013974392,
+        "wall_contour_mm": 0.0,
+        "link_mm": 526.3036141423755,
+        "rapid_mm": 311.5604127872922,
+        "pass_count": 6,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 543.5479468614357,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 35.0,
+        "engagement_p95_deg": 38.0,
+        "engagement_max_deg": 48.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.713559184016283,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.10560853220152591,
+        "under_load_s": 1.2831129017018688,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 5,
+        "retract_groups": 5,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 2030.87109375,
+        "total_residue_mm2": 2123.068359375,
+        "est_cycle_s": 26.684916621092537,
+        "cut_s": 13.235377632630103,
+        "link_s": 10.574968021231937,
+        "rapid_s": 2.8745709672304964,
+        "air_cut_fraction": 0.030919828554110962,
+        "plan_wall_ms": 224.567833,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 46.40811399999999,
+          "engagement_control": 107.77900000000002,
+          "fields": 39.841499999999996,
+          "links": 10.854096000000023,
+          "tracing": 14.546541999999999
+        },
+        "gaps": [
+          {
+            "kind": "uncut_stock",
+            "location": [
+              51.984375,
+              1.640625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 9.3955078125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.234375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              1.640625,
+              37.078125
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 6.5654296875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.890625,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              33.796875,
+              38.484375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 1684.3623046875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              17.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 5.0185546875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.109375,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              79.359375,
+              23.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.380859375
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              84.515625,
+              36.984375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 359.4814453125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              89.578125,
+              23.765625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              28.359375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.916015625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.171875,
+              28.828125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.890625,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.109375,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.609375,
+              29.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              46.453125,
+              29.953125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              34.265625,
+              33.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              46.640625,
+              43.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.796875,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.203125,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.078125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              43.828125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              45.703125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.916015625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              79.359375,
+              50.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.240234375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              89.578125,
+              50.203125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.796875,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.203125,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              56.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.7373046875
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              102.046875,
+              72.421875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.1845703125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              72.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              27.92777458639706,
+              28.965349264705882
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              27.890839608182475,
+              28.49604586958519
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              62.080281767003676,
+              45.03465073529412
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              62.04334678878909,
+              44.56534734017343
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              84.447371875,
+              28.947371875
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153396,
+              50.32956010249577
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.8241824404304,
+              50.62776476078921
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153396,
+              23.372913555153392
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              20.372913555153396,
+              40.595215515955466
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              85.12708644484661,
+              28.59968332781109
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              84.61338488632884,
+              28.373069805153396
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              83.87306980515339,
+              28.373069805153396
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              85.12708644484661,
+              28.59968332781109
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              108.36003371225947,
+              80.66379576210579
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              -5.213280017319405,
+              78.08568142312754
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              109.20153755235314,
+              1.5863787497956772
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              -2.494442079166399,
+              -3.6399672337889593
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              90.18699981084178,
+              -4.386404738574392
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 1118,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 4,
+      "top": -12.599999999999998,
+      "depth": -15.8,
+      "before": {
+        "cut_mm": 95.32864311726556,
+        "low_load_cut_mm": 41.56873211641118,
+        "low_load_cut_fraction": 0.43605710473898907,
+        "wall_contour_mm": 0.0,
+        "link_mm": 519.9851042652083,
+        "rapid_mm": 17.660674478315656,
+        "pass_count": 41,
+        "short_passes": 39,
+        "short_runs_project": 39,
+        "short_run_s": 1.0784676235362123,
+        "in_cut_reversals": 15,
+        "station_returns": 7,
+        "station_return_s": 2.10502024660999,
+        "crossing_leads": 45,
+        "engaged_cut_mm": 81.90901385353185,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 15.28255252449392,
+        "engagement_p50_deg": 22.5,
+        "engagement_p95_deg": 180.0,
+        "engagement_max_deg": 180.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 48.03733259415195,
+        "over_110_aim_fraction": 0.17234830051909528,
+        "over_125_aim_fraction": 0.17234830051909528,
+        "under_half_aim_fraction": 0.5856832983954987,
+        "under_load_s": 1.4761573239093402,
+        "tight_radius_mm": 1.5,
+        "tight_turns": 1,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 22.9306640625,
+        "total_residue_mm2": 49.271484375,
+        "est_cycle_s": 14.811500922144653,
+        "cut_s": 2.447565418341708,
+        "link_s": 12.109982305879727,
+        "rapid_s": 0.25395319792321597,
+        "air_cut_fraction": 0.1407722676512442,
+        "plan_wall_ms": 94.60925,
+        "plan_wall_ms_scope": "level",
+        "kernel_level_ms": 94.60925,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 0.0,
+        "low_load_cut_mm": 0.0,
+        "low_load_cut_fraction": 0.0,
+        "wall_contour_mm": 0.0,
+        "link_mm": 0.0,
+        "rapid_mm": 0.0,
+        "pass_count": 0,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 0.0,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 0.0,
+        "engagement_p95_deg": 0.0,
+        "engagement_max_deg": 0.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 0.0,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.0,
+        "under_load_s": 0.0,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 357.2841796875,
+        "total_residue_mm2": 384.3369140625,
+        "est_cycle_s": 0.0,
+        "cut_s": 0.0,
+        "link_s": 0.0,
+        "rapid_s": 0.0,
+        "air_cut_fraction": 0.0,
+        "plan_wall_ms": 9.601166,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 0.046668,
+          "engagement_control": 1.668917,
+          "fields": 5.827958,
+          "links": 0.38795699999999944,
+          "tracing": 1.4716219999999998
+        },
+        "gaps": [
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              79.359375,
+              23.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.380859375
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              84.515625,
+              36.984375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 359.4814453125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              89.578125,
+              23.765625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              79.359375,
+              50.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.240234375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              89.578125,
+              50.203125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              84.447371875,
+              28.947371875
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              85.12708644484661,
+              45.6269301948466
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              84.38677136367116,
+              45.6269301948466
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              83.87306980515339,
+              45.40031667218891
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              85.12708644484661,
+              45.6269301948466
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 5,
+      "top": -12.599999999999998,
+      "depth": -16.799999999999997,
+      "before": {
+        "cut_mm": 2788.6276171353225,
+        "low_load_cut_mm": 556.1669670478275,
+        "low_load_cut_fraction": 0.19944110272391333,
+        "wall_contour_mm": 0.0,
+        "link_mm": 3137.6328641573405,
+        "rapid_mm": 1040.9033854557963,
+        "pass_count": 896,
+        "short_passes": 869,
+        "short_runs_project": 860,
+        "short_run_s": 48.58058805346421,
+        "in_cut_reversals": 110,
+        "station_returns": 324,
+        "station_return_s": 28.8296847048067,
+        "crossing_leads": 734,
+        "engaged_cut_mm": 2465.135322842537,
+        "counter_flow_fraction": 0.0003586506807083048,
+        "straddled_mm": 1.633424571023126,
+        "engagement_p50_deg": 27.0,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 180.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 19.36388680921843,
+        "over_110_aim_fraction": 0.010971817205560083,
+        "over_125_aim_fraction": 0.01058031066575549,
+        "under_half_aim_fraction": 0.3383187894741265,
+        "under_load_s": 28.921939378789574,
+        "tight_radius_mm": 61.5,
+        "tight_turns": 260,
+        "lifts": 44,
+        "retract_groups": 44,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 154.79296875,
+        "total_residue_mm2": 209.2412109375,
+        "est_cycle_s": 192.5983477486074,
+        "cut_s": 72.31190035987423,
+        "link_s": 110.9268351238807,
+        "rapid_s": 9.359612264852467,
+        "air_cut_fraction": 0.11600412055912203,
+        "plan_wall_ms": 568.484208,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 51.802583,
+        "kernel_level_ms": 568.484208,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 560.8905876697975,
+        "low_load_cut_mm": 39.77023325130775,
+        "low_load_cut_fraction": 0.07090551013974392,
+        "wall_contour_mm": 0.0,
+        "link_mm": 676.9450779398496,
+        "rapid_mm": 345.1622217820085,
+        "pass_count": 6,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 543.5479468614357,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 35.0,
+        "engagement_p95_deg": 38.0,
+        "engagement_max_deg": 48.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.713559184016283,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.10560853220152591,
+        "under_load_s": 1.2831129017018688,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 5,
+        "retract_groups": 5,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 1673.4375,
+        "total_residue_mm2": 1738.599609375,
+        "est_cycle_s": 30.39396921512135,
+        "cut_s": 13.739516230755026,
+        "link_s": 13.592350314655999,
+        "rapid_s": 3.0621026697103235,
+        "air_cut_fraction": 0.030919828554110962,
+        "plan_wall_ms": 197.693958,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 44.506418000000004,
+          "engagement_control": 87.03854300000002,
+          "fields": 38.428208,
+          "links": 10.283460000000009,
+          "tracing": 12.445582000000003
+        },
+        "gaps": [
+          {
+            "kind": "uncut_stock",
+            "location": [
+              51.984375,
+              1.640625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 9.3955078125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.234375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              1.640625,
+              37.078125
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 6.5654296875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.890625,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              33.796875,
+              38.484375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 1684.2568359375
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              17.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 5.0185546875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.109375,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              28.359375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.916015625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.171875,
+              28.828125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.890625,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.109375,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.609375,
+              29.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              46.453125,
+              29.953125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              34.265625,
+              33.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.796875,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.203125,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.078125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              43.828125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              45.703125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.8720703125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.796875,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.203125,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              56.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.763671875
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              102.046875,
+              72.421875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.1845703125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              72.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              27.925766027113973,
+              28.965349264705882
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              27.888831048899384,
+              28.49604586958519
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              62.08028952205882,
+              45.03465073529412
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              62.04335454384423,
+              44.56534734017343
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153396,
+              50.30971277483447
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.80378385977619,
+              50.62770787502179
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153396,
+              23.372913555153392
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              20.372913555153396,
+              40.58253527883853
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              108.36003371225947,
+              80.66379576210579
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              -5.213280017319405,
+              78.08568142312754
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              109.20153755235314,
+              1.5863787497956772
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              -2.494442079166399,
+              -3.6399672337889593
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              90.18699981084178,
+              -4.386404738574392
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 1438,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 6,
+      "top": -16.799999999999997,
+      "depth": -20.999999999999996,
+      "before": {
+        "cut_mm": 2693.185955587514,
+        "low_load_cut_mm": 553.6616942278577,
+        "low_load_cut_fraction": 0.20557870988417407,
+        "wall_contour_mm": 0.0,
+        "link_mm": 3353.3335327849304,
+        "rapid_mm": 915.9730867780406,
+        "pass_count": 909,
+        "short_passes": 887,
+        "short_runs_project": 877,
+        "short_run_s": 47.74553965893526,
+        "in_cut_reversals": 96,
+        "station_returns": 371,
+        "station_return_s": 30.025874685443654,
+        "crossing_leads": 726,
+        "engaged_cut_mm": 2399.1744226806363,
+        "counter_flow_fraction": 0.00029682291359303475,
+        "straddled_mm": 1.8945470060241583,
+        "engagement_p50_deg": 27.0,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 180.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 19.556771493920646,
+        "over_110_aim_fraction": 0.011327975304564567,
+        "over_125_aim_fraction": 0.010954999491352915,
+        "under_half_aim_fraction": 0.34720672218952475,
+        "under_load_s": 28.912512378789053,
+        "tight_radius_mm": 63.0,
+        "tight_turns": 247,
+        "lifts": 32,
+        "retract_groups": 32,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 188.2880859375,
+        "total_residue_mm2": 242.8857421875,
+        "est_cycle_s": 190.52885157499293,
+        "cut_s": 70.59065543699413,
+        "link_s": 112.24867197392427,
+        "rapid_s": 7.68952416407453,
+        "air_cut_fraction": 0.1091686715121826,
+        "plan_wall_ms": 552.0676249999999,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 41.517582999999995,
+        "kernel_level_ms": 552.0676249999999,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 560.8905876697975,
+        "low_load_cut_mm": 39.77023325130775,
+        "low_load_cut_fraction": 0.07090551013974392,
+        "wall_contour_mm": 0.0,
+        "link_mm": 827.5865417373235,
+        "rapid_mm": 378.7633746194201,
+        "pass_count": 6,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 543.5479468614357,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 35.0,
+        "engagement_p95_deg": 38.0,
+        "engagement_max_deg": 48.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 14.713559184016283,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.10560853220152591,
+        "under_load_s": 1.2831129017018688,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 5,
+        "retract_groups": 5,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 1673.3759765625,
+        "total_residue_mm2": 1738.5556640625,
+        "est_cycle_s": 34.0851478757202,
+        "cut_s": 14.243603307352517,
+        "link_s": 16.60977936265689,
+        "rapid_s": 3.2317652057107953,
+        "air_cut_fraction": 0.030919828554110962,
+        "plan_wall_ms": 198.285667,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 44.44346099999998,
+          "engagement_control": 87.16000099999998,
+          "fields": 37.894168,
+          "links": 10.592037999999997,
+          "tracing": 12.921287
+        },
+        "gaps": [
+          {
+            "kind": "uncut_stock",
+            "location": [
+              51.984375,
+              1.640625
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link",
+            "area_mm2": 9.3955078125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.234375,
+              1.734375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.828125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              1.640625,
+              37.078125
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 6.5654296875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.890625,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              33.796875,
+              38.484375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 1684.212890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              17.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 5.0185546875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.109375,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              28.359375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.916015625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.171875,
+              28.828125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.890625,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.109375,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.609375,
+              29.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.515625,
+              44.953125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.796875,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.203125,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.078125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              43.828125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              45.703125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.8720703125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.796875,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.203125,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              56.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.7724609375
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              102.046875,
+              72.421875
+            ],
+            "reason": "no admissible continuation at the minimum stepover",
+            "area_mm2": 0.1845703125
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.734375,
+              72.234375
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.828125,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              27.92447868795956,
+              28.965349264705882
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              27.887543709744975,
+              28.49604586958519
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              62.08023523667279,
+              45.03465073529412
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              62.0433002584582,
+              44.56534734017343
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153396,
+              50.301533931080506
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.7953778217253,
+              50.62770465507364
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153396,
+              23.372913555153392
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              20.372913555153396,
+              40.577309906440156
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              108.36003371225947,
+              80.66379576210579
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "smaller_stepover",
+            "location": [
+              -5.213280017319405,
+              78.08568142312754
+            ],
+            "reason": "the wider contour could not make a sustained cut within the guards"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              109.20153755235314,
+              1.5863787497956772
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "wall_pass",
+            "location": [
+              -2.494442079166399,
+              -3.6399672337889593
+            ],
+            "reason": "finishing rail on the legal side of the wall"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              90.18699981084178,
+              -4.386404738574392
+            ],
+            "reason": "no legal drifting-circle ridge along the failed cut"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 1758,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 7,
+      "top": -20.999999999999996,
+      "depth": -22.8,
+      "before": {
+        "cut_mm": 2094.6071437997316,
+        "low_load_cut_mm": 335.00884798589925,
+        "low_load_cut_fraction": 0.15993874984030415,
+        "wall_contour_mm": 0.0,
+        "link_mm": 3059.3567253606548,
+        "rapid_mm": 294.4829548261325,
+        "pass_count": 751,
+        "short_passes": 733,
+        "short_runs_project": 731,
+        "short_run_s": 43.43559258686108,
+        "in_cut_reversals": 87,
+        "station_returns": 238,
+        "station_return_s": 24.249827467711338,
+        "crossing_leads": 748,
+        "engaged_cut_mm": 1856.9489184805288,
+        "counter_flow_fraction": 0.00008518372078390435,
+        "straddled_mm": 2.069335195767482,
+        "engagement_p50_deg": 26.5,
+        "engagement_p95_deg": 42.5,
+        "engagement_max_deg": 180.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 20.28064011464539,
+        "over_110_aim_fraction": 0.014565302529881051,
+        "over_125_aim_fraction": 0.014085740897100005,
+        "under_half_aim_fraction": 0.3014475602944054,
+        "under_load_s": 20.25662362767396,
+        "tight_radius_mm": 67.5,
+        "tight_turns": 264,
+        "lifts": 17,
+        "retract_groups": 17,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 170.3671875,
+        "total_residue_mm2": 211.1484375,
+        "est_cycle_s": 150.97701134425995,
+        "cut_s": 55.76343366583747,
+        "link_s": 91.99801981170994,
+        "rapid_s": 3.215557866712545,
+        "air_cut_fraction": 0.1134619568269002,
+        "plan_wall_ms": 632.8033330000001,
+        "plan_wall_ms_scope": "level",
+        "kernel_level_ms": 632.8033330000001,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 0.0,
+        "low_load_cut_mm": 0.0,
+        "low_load_cut_fraction": 0.0,
+        "wall_contour_mm": 0.0,
+        "link_mm": 902.9072736360606,
+        "rapid_mm": 86.38274063234537,
+        "pass_count": 0,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 0.0,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 0.0,
+        "engagement_p95_deg": 0.0,
+        "engagement_max_deg": 0.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 0.0,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.0,
+        "under_load_s": 0.0,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 1673.208984375,
+        "total_residue_mm2": 1722.3662109375,
+        "est_cycle_s": 18.93117747498026,
+        "cut_s": 0.09092838293003416,
+        "link_s": 18.117920896986313,
+        "rapid_s": 0.7223281950639118,
+        "air_cut_fraction": 0.0,
+        "plan_wall_ms": 41.289542,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 0.301374,
+          "engagement_control": 4.161709999999999,
+          "fields": 29.618374,
+          "links": 2.295261,
+          "tracing": 1.7586669999999995
+        },
+        "gaps": [
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.890625,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "uncut_stock",
+            "location": [
+              33.796875,
+              38.484375
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling",
+            "area_mm2": 1684.212890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              17.859375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 5.0185546875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.109375,
+              18.890625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.1611328125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              28.359375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.916015625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.171875,
+              28.828125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.890625,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.109375,
+              28.921875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.609375,
+              29.015625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.515625,
+              44.953125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              39.796875,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              44.203125,
+              45.046875
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              40.078125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              43.828125,
+              45.140625
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 0.017578125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              45.703125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 1.8720703125
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              15.796875,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              68.203125,
+              55.078125
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 6.0732421875
+          },
+          {
+            "kind": "unreachable_stock",
+            "location": [
+              42.046875,
+              56.109375
+            ],
+            "reason": "no legal centre can reach this stock with the cutter footprint",
+            "area_mm2": 4.7724609375
+          }
+        ],
+        "fallbacks": [
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              27.92456916360294,
+              28.965349264705882
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              27.88763418538835,
+              28.49604586958519
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "enclosed_entry_blocked",
+            "location": [
+              62.08066176470588,
+              45.03465073529412
+            ],
+            "reason": "enclosed entry exceeds normal floor engagement ceiling"
+          },
+          {
+            "kind": "enclosed_entry_axial_finish",
+            "location": [
+              62.04372678649129,
+              44.56534734017343
+            ],
+            "reason": "reused descent with a stationary finish of at most 0.05 mm"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153392,
+              50.30004491228106
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.793847443102838,
+              50.627702298231874
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "corner_arc_blocked",
+            "location": [
+              20.372913555153392,
+              23.372913555153392
+            ],
+            "reason": "no corner fillet passed the centre, entry, and load checks"
+          },
+          {
+            "kind": "trochoid_blocked",
+            "location": [
+              20.372913555153392,
+              40.57635858887384
+            ],
+            "reason": "no cleared tangential entry or swept-clearance link"
+          }
+        ],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 1918,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 8,
+      "top": -20.999999999999996,
+      "depth": -25.199999999999996,
+      "before": {
+        "cut_mm": 386.6510719695179,
+        "low_load_cut_mm": 12.241286759460147,
+        "low_load_cut_fraction": 0.03165977711404148,
+        "wall_contour_mm": 0.0,
+        "link_mm": 63.54428459855812,
+        "rapid_mm": 25.20000004,
+        "pass_count": 1,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 384.49329975298417,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 39.5,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 43.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 7.0078840465154775,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.09224618372826504,
+        "under_load_s": 0.7383417164726095,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 15.9609375,
+        "est_cycle_s": 9.752045888332432,
+        "cut_s": 7.758021439390372,
+        "link_s": 1.768024448742059,
+        "rapid_s": 0.2260000002,
+        "air_cut_fraction": 0.005580670462229575,
+        "plan_wall_ms": 29.331166999999997,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 2.122875,
+        "kernel_level_ms": 29.331166999999997,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 796.3669155789864,
+        "low_load_cut_mm": 59.21891028418502,
+        "low_load_cut_fraction": 0.14217391867076168,
+        "wall_contour_mm": 379.842486641209,
+        "link_mm": 79.75984570537139,
+        "rapid_mm": 25.20000004,
+        "pass_count": 5,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 1,
+        "station_return_s": 1.455959958451765,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 569.3918998437223,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 42.5,
+        "engagement_p95_deg": 43.0,
+        "engagement_max_deg": 43.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 16.836308076240435,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.5623823333203675,
+        "under_load_s": 8.9820130254875,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 0.03515625,
+        "est_cycle_s": 18.39996298991039,
+        "cut_s": 16.476667032603736,
+        "link_s": 1.6972959571066528,
+        "rapid_s": 0.2260000002,
+        "air_cut_fraction": 0.28501311555646797,
+        "plan_wall_ms": 33.550917,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 27.48304,
+          "engagement_control": 0.0,
+          "fields": 5.951751,
+          "links": 0.00875,
+          "tracing": 0.07379000000000001
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.921875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              72.046875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.046875,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 9,
+      "top": -25.199999999999996,
+      "depth": -29.399999999999995,
+      "before": {
+        "cut_mm": 386.6510719695179,
+        "low_load_cut_mm": 12.241286759460147,
+        "low_load_cut_fraction": 0.03165977711404148,
+        "wall_contour_mm": 0.0,
+        "link_mm": 6.683349609375,
+        "rapid_mm": 29.40000004,
+        "pass_count": 1,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 384.49329975298417,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 39.5,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 43.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 7.0078840465154775,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.09224618372826504,
+        "under_load_s": 0.7383417164726095,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 15.9609375,
+        "est_cycle_s": 8.683827188548769,
+        "cut_s": 7.758021439390372,
+        "link_s": 0.6788057489583967,
+        "rapid_s": 0.24700000020000001,
+        "air_cut_fraction": 0.005580670462229575,
+        "plan_wall_ms": 28.660333,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 2.04,
+        "kernel_level_ms": 28.660333,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 796.3669155789864,
+        "low_load_cut_mm": 59.21891028418502,
+        "low_load_cut_fraction": 0.14217391867076168,
+        "wall_contour_mm": 379.842486641209,
+        "link_mm": 79.75984570537139,
+        "rapid_mm": 29.40000004,
+        "pass_count": 5,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 1,
+        "station_return_s": 1.455959958451765,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 569.3918998437223,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 42.5,
+        "engagement_p95_deg": 43.0,
+        "engagement_max_deg": 43.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 16.836308076240435,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.5623823333203675,
+        "under_load_s": 8.9820130254875,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 0.03515625,
+        "est_cycle_s": 18.5049629899104,
+        "cut_s": 16.560667032603746,
+        "link_s": 1.6972959571066528,
+        "rapid_s": 0.24700000020000001,
+        "air_cut_fraction": 0.28501311555646797,
+        "plan_wall_ms": 33.703292000000005,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 27.621335000000002,
+          "engagement_control": 0.0,
+          "fields": 5.974540999999999,
+          "links": 0.008,
+          "tracing": 0.07216600000000001
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.921875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              72.046875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.046875,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 10,
+      "top": -29.399999999999995,
+      "depth": -33.599999999999994,
+      "before": {
+        "cut_mm": 386.6510719695179,
+        "low_load_cut_mm": 12.241286759460147,
+        "low_load_cut_fraction": 0.03165977711404148,
+        "wall_contour_mm": 0.0,
+        "link_mm": 6.683349609375,
+        "rapid_mm": 33.60000004,
+        "pass_count": 1,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 384.49329975298417,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 39.5,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 43.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 7.0078840465154775,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.09224618372826504,
+        "under_load_s": 0.7383417164726095,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 15.9609375,
+        "est_cycle_s": 8.788827188548769,
+        "cut_s": 7.758021439390372,
+        "link_s": 0.7628057489583968,
+        "rapid_s": 0.26800000020000003,
+        "air_cut_fraction": 0.005580670462229575,
+        "plan_wall_ms": 31.082124999999998,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 4.1613750000000005,
+        "kernel_level_ms": 31.082124999999998,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 796.3669155789864,
+        "low_load_cut_mm": 59.21891028418502,
+        "low_load_cut_fraction": 0.14217391867076168,
+        "wall_contour_mm": 379.842486641209,
+        "link_mm": 79.75984570537139,
+        "rapid_mm": 33.60000004,
+        "pass_count": 5,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 1,
+        "station_return_s": 1.455959958451765,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 569.3918998437223,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 42.5,
+        "engagement_p95_deg": 43.0,
+        "engagement_max_deg": 43.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 16.836308076240435,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.5623823333203675,
+        "under_load_s": 8.9820130254875,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 0.03515625,
+        "est_cycle_s": 18.609962989910407,
+        "cut_s": 16.644667032603753,
+        "link_s": 1.6972959571066528,
+        "rapid_s": 0.26800000020000003,
+        "air_cut_fraction": 0.28501311555646797,
+        "plan_wall_ms": 34.150208,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 27.511332999999997,
+          "engagement_control": 0.0,
+          "fields": 6.537417,
+          "links": 0.007665,
+          "tracing": 0.066082
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.921875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              72.046875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.046875,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    },
+    {
+      "level": 11,
+      "top": -33.599999999999994,
+      "depth": -34.5,
+      "before": {
+        "cut_mm": 386.6510719695179,
+        "low_load_cut_mm": 12.241286759460147,
+        "low_load_cut_fraction": 0.03165977711404148,
+        "wall_contour_mm": 0.0,
+        "link_mm": 6.683349609375,
+        "rapid_mm": 44.60000000000641,
+        "pass_count": 1,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 0,
+        "station_return_s": 0.0,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 384.49329975298417,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 39.5,
+        "engagement_p95_deg": 43.5,
+        "engagement_max_deg": 43.5,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 7.0078840465154775,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.09224618372826504,
+        "under_load_s": 0.7339110944580579,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 15.9609375,
+        "est_cycle_s": 9.725592649073793,
+        "cut_s": 7.753590817375821,
+        "link_s": 1.5573751277438455,
+        "rapid_s": 0.41462670395412504,
+        "air_cut_fraction": 0.005580670462229575,
+        "plan_wall_ms": 31.122125,
+        "plan_wall_ms_scope": "level",
+        "section_wall_ms": 4.161667,
+        "kernel_level_ms": 31.122125,
+        "kernel_total_ms": 4372.341665999999,
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0
+      },
+      "after": {
+        "cut_mm": 796.3669155789864,
+        "low_load_cut_mm": 59.21891028418502,
+        "low_load_cut_fraction": 0.14217391867076168,
+        "wall_contour_mm": 379.842486641209,
+        "link_mm": 79.75984570537139,
+        "rapid_mm": 44.60000000000641,
+        "pass_count": 5,
+        "short_passes": 0,
+        "short_runs_project": 0,
+        "short_run_s": 0.0,
+        "in_cut_reversals": 0,
+        "station_returns": 1,
+        "station_return_s": 1.455959958451765,
+        "crossing_leads": 0,
+        "engaged_cut_mm": 569.3918998437223,
+        "counter_flow_fraction": 0.0,
+        "straddled_mm": 0.0,
+        "engagement_p50_deg": 42.5,
+        "engagement_p95_deg": 43.0,
+        "engagement_max_deg": 43.0,
+        "aim_deg": 45.5729959991943,
+        "engagement_mae_deg": 16.836308076240435,
+        "over_110_aim_fraction": 0.0,
+        "over_125_aim_fraction": 0.0,
+        "under_half_aim_fraction": 0.5623823333203675,
+        "under_load_s": 8.9820130254875,
+        "tight_radius_mm": 0.0,
+        "tight_turns": 0,
+        "lifts": 0,
+        "retract_groups": 0,
+        "gouge_mm": 0.0,
+        "gouge_samples": 0,
+        "reachable_residue_mm2": 0.0,
+        "total_residue_mm2": 0.03515625,
+        "est_cycle_s": 18.884962988910587,
+        "cut_s": 16.8646670318039,
+        "link_s": 1.6972959571066528,
+        "rapid_s": 0.32300000000003204,
+        "air_cut_fraction": 0.28501311555646797,
+        "plan_wall_ms": 34.601208,
+        "plan_wall_ms_scope": "level",
+        "plan_threads": 1,
+        "plan_profile": "release",
+        "stage_ms": {
+          "checks": 28.332833,
+          "engagement_control": 0.0,
+          "fields": 6.162167,
+          "links": 0.007375,
+          "tracing": 0.072375
+        },
+        "gaps": [
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              1.921875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.328125,
+              72.046875
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              1.921875,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          },
+          {
+            "kind": "below_planning_raster_resolution",
+            "location": [
+              102.046875,
+              72.328125
+            ],
+            "reason": "fine replay found residue between occupied planning samples",
+            "area_mm2": 0.0087890625
+          }
+        ],
+        "fallbacks": [],
+        "finish_stretches": [],
+        "finish_stretch_mm": 0.0,
+        "finish_stretch_fraction": 0.0,
+        "spiral_revolutions": 0,
+        "reused_entry_chords": 0,
+        "verification": {
+          "illegal_centre_chords": 0,
+          "protected_overlap_chords": 0,
+          "uncleared_link_chords": 0,
+          "non_climb_mm": 0.0,
+          "over_normal_unrecorded_mm": 0.0,
+          "over_finishing_limit_mm": 0.0,
+          "unmatched_finish_stretches": 0,
+          "finish_budget_ok": true,
+          "first_illegal_centre_at": null,
+          "first_protected_overlap_at": null,
+          "first_uncleared_link_at": null,
+          "first_non_climb_at": null,
+          "first_over_normal_unrecorded_at": null,
+          "first_over_finishing_limit_at": null
+        }
+      }
+    }
+  ],
+  "totals": {
+    "before": {
+      "cut_mm": 20936.848780792432,
+      "low_load_cut_mm": 5117.551603963683,
+      "low_load_cut_fraction": 0.24442797755976298,
+      "wall_contour_mm": 0.0,
+      "link_mm": 20686.323018351384,
+      "rapid_mm": 9601.109231129665,
+      "pass_count": 5862,
+      "short_passes": 5659,
+      "short_runs_project": 5603,
+      "short_run_s": 282.3619471749643,
+      "in_cut_reversals": 627,
+      "station_returns": 2174,
+      "station_return_s": 184.44453659448675,
+      "crossing_leads": 4337,
+      "engaged_cut_mm": 17403.059854290797,
+      "counter_flow_fraction": 0.0003285845399995935,
+      "straddled_mm": 72.10797862095447,
+      "engagement_p50_deg": 28.5,
+      "engagement_p95_deg": 43.5,
+      "engagement_max_deg": 180.0,
+      "aim_deg": 45.5729959991943,
+      "engagement_mae_deg": 17.78037537633351,
+      "over_110_aim_fraction": 0.011217470931072218,
+      "over_125_aim_fraction": 0.010946718021697657,
+      "under_half_aim_fraction": 0.3528426197022722,
+      "under_load_s": 214.50886942750296,
+      "tight_radius_mm": 393.0,
+      "tight_turns": 1444,
+      "lifts": 340,
+      "retract_groups": 340,
+      "gouge_mm": 0.06545454545454558,
+      "gouge_samples": 1,
+      "reachable_residue_mm2": 954.4482421875,
+      "total_residue_mm2": 1449.7822265625,
+      "est_cycle_s": 1287.6916233568916,
+      "cut_s": 522.4206711742663,
+      "link_s": 685.1792687748097,
+      "rapid_s": 80.09168340781513,
+      "air_cut_fraction": 0.16878322824508796,
+      "plan_wall_ms": 4372.341665999999,
+      "plan_wall_ms_scope": "operation",
+      "kernel_total_ms": 4372.341665999999,
+      "finish_stretch_mm": 0.0,
+      "finish_stretch_fraction": 0.0
+    },
+    "after": {
+      "cut_mm": 6694.0532852704155,
+      "low_load_cut_mm": 563.1530447211239,
+      "low_load_cut_fraction": 0.1088285036707181,
+      "wall_contour_mm": 1519.369946564836,
+      "link_mm": 3834.6345441947915,
+      "rapid_mm": 3034.7325341014603,
+      "pass_count": 68,
+      "short_passes": 7,
+      "short_runs_project": 6,
+      "short_run_s": 0.9580407497252243,
+      "in_cut_reversals": 0,
+      "station_returns": 4,
+      "station_return_s": 5.82383983380706,
+      "crossing_leads": 0,
+      "engaged_cut_mm": 5619.535826889344,
+      "counter_flow_fraction": 0.0,
+      "straddled_mm": 0.0,
+      "engagement_p50_deg": 35.0,
+      "engagement_p95_deg": 43.0,
+      "engagement_max_deg": 49.5,
+      "aim_deg": 45.5729959991943,
+      "engagement_mae_deg": 15.14547995606969,
+      "over_110_aim_fraction": 0.0,
+      "over_125_aim_fraction": 0.0,
+      "under_half_aim_fraction": 0.34080829592082723,
+      "under_load_s": 46.450498043056584,
+      "tight_radius_mm": 0.0,
+      "tight_turns": 12,
+      "lifts": 42,
+      "retract_groups": 42,
+      "gouge_mm": 0.0,
+      "gouge_samples": 0,
+      "reachable_residue_mm2": 12597.4423828125,
+      "total_residue_mm2": 13108.9833984375,
+      "est_cycle_s": 255.4940260052069,
+      "cut_s": 152.70903593544466,
+      "link_s": 77.40814989623752,
+      "rapid_s": 25.37684017352468,
+      "air_cut_fraction": 0.16051821110319411,
+      "plan_wall_ms": 1572.819749,
+      "plan_wall_ms_scope": "sum_of_levels",
+      "finish_stretch_mm": 0.0,
+      "finish_stretch_fraction": 0.0,
+      "spiral_revolutions": 0,
+      "reused_entry_chords": 7468
+    }
+  },
+  "image_levels": [
+    5,
+    6
+  ]
+}

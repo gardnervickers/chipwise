@@ -14,10 +14,13 @@ struct AfterPath {
     #[serde(default)]
     gaps: Vec<Gap>,
     #[serde(default)]
-    finish_stretches: Vec<FinishStretch>,
+    fallbacks: Vec<Gap>,
+    #[serde(default)]
+    finish_stretches: Vec<eval::FinishStretch>,
     #[serde(default)]
     finish_stretch_mm: f64,
     spiral_revolutions: Option<usize>,
+    reused_entry_chords: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -32,13 +35,6 @@ struct Gap {
     reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     area_mm2: Option<f64>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct FinishStretch {
-    from: section::Point,
-    to: section::Point,
-    length_mm: f64,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -81,11 +77,17 @@ struct TimedMetrics {
     #[serde(skip_serializing_if = "Option::is_none")]
     gaps: Option<Vec<Gap>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    finish_stretches: Option<Vec<FinishStretch>>,
+    fallbacks: Option<Vec<Gap>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finish_stretches: Option<Vec<eval::FinishStretch>>,
     finish_stretch_mm: f64,
     finish_stretch_fraction: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     spiral_revolutions: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reused_entry_chords: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification: Option<eval::Verification>,
 }
 
 #[derive(Serialize)]
@@ -141,8 +143,13 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
         let planned: AfterPath = read_json(&planned_file)?;
         let before = eval::evaluate(&level, &level.before_path)
             .map_err(|err| format!("{}: {err}", file.display()))?;
-        let after = eval::evaluate(&level, &planned.after_path)
-            .map_err(|err| format!("{}: {err}", planned_file.display()))?;
+        let (after, verification) = eval::evaluate_after(
+            &level,
+            &planned.after_path,
+            &planned.finish_stretches,
+            planned.finish_stretch_mm,
+        )
+        .map_err(|err| format!("{}: {err}", planned_file.display()))?;
         render::render_pair(&level, &before, &after, &before_dir, &after_dir)?;
         levels.push(LevelComparison {
             level: index,
@@ -170,6 +177,7 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
                     plan_profile: planned.plan_profile,
                     stage_ms: planned.stage_ms,
                     gaps: Some(planned.gaps),
+                    fallbacks: Some(planned.fallbacks),
                     finish_stretches: Some(planned.finish_stretches),
                     finish_stretch_mm: planned.finish_stretch_mm,
                     finish_stretch_fraction: fraction(
@@ -177,6 +185,8 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
                         after.metrics.cut_mm,
                     ),
                     spiral_revolutions: planned.spiral_revolutions,
+                    reused_entry_chords: planned.reused_entry_chords,
+                    verification: Some(verification),
                     ..TimedMetrics::default()
                 },
             },
@@ -185,7 +195,12 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
         after_evaluations.push(after);
         println!("Compared level {index}");
     }
-    let mut ranked: Vec<_> = levels.iter().skip(levels.len().div_ceil(3)).collect();
+    let first_third = if levels.len() >= 3 {
+        levels.len().div_ceil(3)
+    } else {
+        0
+    };
+    let mut ranked: Vec<_> = levels.iter().skip(first_third).collect();
     ranked.sort_by_key(|level| {
         let before = &level.comparison.before.metrics;
         (
@@ -194,7 +209,7 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
             level.level,
         )
     });
-    let image_levels: Vec<_> = ranked.iter().take(3).map(|level| level.level).collect();
+    let image_levels: Vec<_> = ranked.iter().take(2).map(|level| level.level).collect();
     for &level in &image_levels {
         let name = format!("level-{level}.png");
         render::side_by_side(
@@ -227,11 +242,19 @@ pub(super) fn run(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
             plan_wall_ms_scope: PlanTimeScope::SumOfLevels,
             finish_stretch_mm,
             finish_stretch_fraction: fraction(finish_stretch_mm, after.cut_mm),
+            spiral_revolutions: levels
+                .iter()
+                .map(|level| level.comparison.after.spiral_revolutions)
+                .sum(),
+            reused_entry_chords: levels
+                .iter()
+                .map(|level| level.comparison.after.reused_entry_chords)
+                .sum(),
             ..TimedMetrics::default()
         },
     };
     let report = Report {
-        schema_version: 2,
+        schema_version: 3,
         sample,
         kernel_timing: kernel_timing.unwrap_or_default(),
         levels,

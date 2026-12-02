@@ -457,7 +457,10 @@ fn draw_title(canvas: &mut Canvas, level: &Level, metrics: &Metrics) {
             format!("LIFTS {}", metrics.lifts),
             format!("REACHABLE RESIDUE {:.2} MM2", metrics.reachable_residue_mm2),
             format!("TOTAL RESIDUE {:.2} MM2", metrics.total_residue_mm2),
-            format!("AIR CUT {:.1}%", 100.0 * metrics.air_cut_fraction),
+            format!(
+                "LOW CUT {:.0} MM / WALL {:.0} MM",
+                metrics.low_load_cut_mm, metrics.wall_contour_mm
+            ),
         ],
     ];
     for (column, lines) in columns.iter().enumerate() {
