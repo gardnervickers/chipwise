@@ -21,6 +21,56 @@ pub(crate) const DEFAULT_FLOOR_SKIN_MM: f64 = 0.2;
 /// Largest authored stepdown for a flat finish, before stock-query tolerance.
 pub const FLAT_FINISH_MAX_STEPDOWN_MM: f64 = 0.6;
 
+macro_rules! cut_kinds {
+    ($($variant:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum CutKind { $($variant),+ }
+
+        impl CutKind {
+            pub(crate) fn from_wire(kind: &str) -> Option<Self> {
+                match kind {
+                    $($name => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            pub(crate) const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+        }
+    };
+}
+
+// Spellings shared by the calculator JSON and the feeds profile catalog.
+cut_kinds! {
+    Facing => "facing",
+    Roughing => "roughing",
+    Adaptive => "adaptive",
+    AdaptivePocket => "adaptive_pocket",
+    Pocket => "pocket",
+    Slot => "slot",
+    Bore => "bore",
+    Contour => "contour",
+    Swarf => "swarf",
+    Flat => "flat",
+    Parallel => "parallel",
+    Waterline => "waterline",
+    Scallop => "scallop",
+    Chamfer => "chamfer",
+    Drilling => "drilling",
+    Reaming => "reaming",
+    BoringCycle => "boring_cycle",
+    Tapping => "tapping",
+    ThreadMill => "thread_mill",
+}
+
+// The standalone calculator also accepts a clearing mode in its JSON input.
+fn adaptive_clearing(operation: &Value) -> bool {
+    operation["clearing"]["kind"] == CutKind::Adaptive.as_str()
+}
+
 /// The stepover must fit within the overlapping flat portion of the cutter.
 pub fn flat_finish_max_stepover_mm(tool: &Value) -> Option<f64> {
     let diameter = tool["diameter"].as_f64()?;
@@ -60,9 +110,11 @@ fn power_explanation(power: f64) -> Explanation {
     }
 }
 
-fn long_roughing(tool: &ToolProfile, kind: &str) -> bool {
-    matches!(kind, "roughing" | "adaptive" | "adaptive_pocket")
-        && tool.stickout_mm > 4. * tool.diameter_mm
+fn long_roughing(tool: &ToolProfile, kind: CutKind) -> bool {
+    matches!(
+        kind,
+        CutKind::Roughing | CutKind::Adaptive | CutKind::AdaptivePocket
+    ) && tool.stickout_mm > 4. * tool.diameter_mm
 }
 
 #[derive(Deserialize)]
@@ -161,6 +213,7 @@ pub(crate) fn through_drill_room(
 }
 
 pub(crate) fn chamfer_slope(tool: &Value) -> Result<f64, String> {
+    // The catalog uses different angle fields for chamfer mills and drills.
     let field = match tool["type"].as_str() {
         Some("chamfer_mill") => "angle",
         Some("spot_drill" | "drill") => "point_angle",
@@ -261,6 +314,7 @@ pub(crate) fn validate_material(material: &str) -> Result<(), String> {
 
 pub(crate) struct CutData {
     pub values: Value,
+    kind: CutKind,
     model: Option<(RecommendationRequest, CutResult, f64)>,
     tap: Option<TapLoad>,
 }
@@ -287,21 +341,24 @@ impl CutData {
             let (readouts, exceeds) = self.holemaking_readouts(op, overrides);
             return (readouts, exceeds, None);
         };
-        let kind = op["kind"].as_str().unwrap_or("");
+        use CutKind::*;
+
+        let kind = self.kind;
         let stepdown = op["stepdown_mm"].as_f64().unwrap_or(base.doc_mm);
         let doc = match kind {
             // A contour's geometric span may include air above the faced part.
-            "contour" if overrides.get("stepdown_mm").is_none() => stepdown.min(base.doc_mm),
-            "contour" | "facing" | "roughing" | "adaptive" | "adaptive_pocket" | "bore"
-            | "pocket" | "slot" => stepdown,
+            Contour if overrides.get("stepdown_mm").is_none() => stepdown.min(base.doc_mm),
+            Contour | Facing | Roughing | Adaptive | AdaptivePocket | Bore | Pocket | Slot => {
+                stepdown
+            }
             // Surface-finishing pass spacing does not set axial stock engagement.
             _ => base.doc_mm,
         };
-        let width = if kind == "adaptive_pocket" {
+        let width = if kind == AdaptivePocket {
             op["max_engagement_deg"].as_f64().map(|angle| {
                 request.profiles.tool.diameter_mm * (1. - (angle.to_radians() / 2.).cos()) / 2.
             })
-        } else if kind == "contour" {
+        } else if kind == Contour {
             // The width here is the incoming wall stock, independent of pass spacing.
             None
         } else {
@@ -319,8 +376,8 @@ impl CutData {
         let mut values = readouts(&result, machine);
         let check_deflection = long_roughing(&request.profiles.tool, kind);
         let mut exceeds = exceeds_load(&result, check_deflection);
-        let opens_slot = matches!(kind, "bore" | "pocket" | "slot")
-            || (kind == "roughing" && op["clearing"]["kind"] != "adaptive");
+        let opens_slot =
+            matches!(kind, Bore | Pocket | Slot) || (kind == Roughing && !adaptive_clearing(op));
         if opens_slot && width < base.woc_mm {
             // Adjacent passes see the programmed stepover. A new passage still
             // has to open at full width, so keep its separate limit check.
@@ -492,10 +549,11 @@ pub fn calculate(
     tool: &Value,
     operation: &Value,
 ) -> Result<Value, String> {
-    let cut = calculate_for_job(
+    let cut = calculate_with_kind(
         material,
         machine_profile(machine_id)?,
         tool,
+        operation["kind"].as_str().and_then(CutKind::from_wire),
         operation,
         CoolantMode::Flood,
     )?;
@@ -514,6 +572,18 @@ pub(crate) fn calculate_for_job(
     material: &str,
     machine: MachineProfile,
     tool: &Value,
+    kind: CutKind,
+    operation: &Value,
+    coolant: CoolantMode,
+) -> Result<CutData, String> {
+    calculate_with_kind(material, machine, tool, Some(kind), operation, coolant)
+}
+
+fn calculate_with_kind(
+    material: &str,
+    machine: MachineProfile,
+    tool: &Value,
+    kind: Option<CutKind>,
     operation: &Value,
     coolant: CoolantMode,
 ) -> Result<CutData, String> {
@@ -521,7 +591,7 @@ pub(crate) fn calculate_for_job(
     let mut profile = profiles().materials[material].clone();
     if material == "titanium"
         && tool["tool_material"].as_str().unwrap_or("carbide") == "carbide"
-        && !matches!(operation["kind"].as_str(), Some("drilling" | "tapping"))
+        && !matches!(kind, Some(CutKind::Drilling | CutKind::Tapping))
     {
         let diameter = required_number(tool, "diameter")?;
         let carbide = profile
@@ -538,10 +608,26 @@ pub(crate) fn calculate_for_job(
         let scale = (0.6 + 0.4 * (diameter / 12.).sqrt()).clamp(0.7, 1.2);
         carbide.chipload_ratio = carbide.chipload_ratio.scaled(scale);
     }
-    let mut cut = if operation["kind"] == "contour" {
+    let Some(kind) = kind else {
+        // Preserve standalone input errors in the order they were validated.
+        let input = operation["kind"]
+            .as_str()
+            .ok_or("operation kind must be a string")?;
+        resolve_tool(tool)?;
+        return Err(format!("no cutting profile for operation kind {input:?}"));
+    };
+    let mut cut = if kind == CutKind::Contour {
         calculate_contour(profile, machine, tool, operation, coolant)?
     } else {
-        calculate_cut(profile, machine, tool, operation, coolant)?
+        calculate_cut(
+            profile,
+            machine,
+            tool,
+            kind,
+            operation,
+            coolant,
+            adaptive_clearing(operation),
+        )?
     };
     if material == "titanium" {
         let value = cut.values["spindle_rpm"].as_f64().expect("calculated RPM");
@@ -564,26 +650,45 @@ fn calculate_contour(
     operation: &Value,
     coolant: CoolantMode,
 ) -> Result<CutData, String> {
-    let mut finish = calculate_cut(material.clone(), machine.clone(), tool, operation, coolant)?;
+    let mut finish = calculate_cut(
+        material.clone(),
+        machine.clone(),
+        tool,
+        CutKind::Contour,
+        operation,
+        coolant,
+        adaptive_clearing(operation),
+    )?;
     // Resolve opening and side cuts with the roughing models, using the same
     // selected assembly and material as the wall finishing cut.
-    for (prefix, clearing, material, machine) in [
-        ("roughing", "adaptive", material.clone(), machine.clone()),
-        ("slotting", "offset", material, machine),
+    for (prefix, adaptive, material, machine) in [
+        (
+            CutKind::Roughing.as_str(),
+            true,
+            material.clone(),
+            machine.clone(),
+        ),
+        ("slotting", false, material, machine),
     ] {
         let roughing = json!({
-            "kind":"roughing",
-            "clearing":{"kind":clearing},
             "top_z_mm":operation["top_z_mm"],
             "floor_z_mm":operation["floor_z_mm"],
             "engagement_doc_mm":operation["engagement_doc_mm"],
         });
-        match calculate_cut(material, machine, tool, &roughing, coolant) {
+        match calculate_cut(
+            material,
+            machine,
+            tool,
+            CutKind::Roughing,
+            &roughing,
+            coolant,
+            adaptive,
+        ) {
             Ok(data) => {
                 for field in ["stepdown_mm", "feed_mm_min", "plunge_mm_min", "spindle_rpm"] {
                     finish.values[format!("{prefix}_{field}")] = data.values[field].clone();
                 }
-                if prefix == "roughing" {
+                if adaptive {
                     finish.values["roughing_stepover_mm"] = data.values["stepover_mm"].clone();
                 }
             }
@@ -597,20 +702,21 @@ fn calculate_cut(
     material: MaterialProfile,
     machine: MachineProfile,
     tool: &Value,
+    kind: CutKind,
     operation: &Value,
     coolant: CoolantMode,
+    adaptive_clearing: bool,
 ) -> Result<CutData, String> {
-    let kind = operation["kind"]
-        .as_str()
-        .ok_or("operation kind must be a string")?;
-    if kind == "tapping" {
+    use CutKind::*;
+
+    if kind == Tapping {
         return tapping(&machine, &material, tool, operation, coolant);
     }
     // A spot or twist drill used laterally engages its conical point. The
     // chamfer feed model sizes this engagement using the effective diameter.
     // Keep the original catalog row for physical assembly and tool reporting.
     let (family_name, family, tool_profile) =
-        if kind == "chamfer" && matches!(tool["type"].as_str(), Some("spot_drill" | "drill")) {
+        if kind == Chamfer && matches!(tool["type"].as_str(), Some("spot_drill" | "drill")) {
             let family = &profiles().tool_families["chamfer_mill"];
             let mut cone = tool_profile(tool, family)?;
             cone.tip_diameter_mm.get_or_insert(0.0);
@@ -621,29 +727,30 @@ fn calculate_cut(
         } else {
             resolve_tool(tool)?
         };
-    let adaptive = matches!(kind, "adaptive" | "adaptive_pocket")
-        || operation["clearing"]["kind"] == "adaptive";
-    let floor_finish = kind == "flat"
-        || (kind == "parallel"
+    let adaptive = matches!(kind, Adaptive | AdaptivePocket) || adaptive_clearing;
+    let floor_finish = kind == Flat
+        || (kind == Parallel
             && operation["selected_finish_flat"] == true
             && matches!(
                 family_name,
                 "flat_endmill" | "single_flute_endmill" | "bullnose_endmill"
             ));
-    let full_width_roughing = kind == "roughing" && !adaptive;
-    let (cutting_profile, strategy) = match kind {
-        "facing" => ("facing", "facing"),
-        "roughing" if full_width_roughing => ("slotting", "slotting"),
-        "roughing" | "adaptive" | "adaptive_pocket" => ("roughing", "adaptive_roughing"),
-        "pocket" | "slot" => ("slotting", "slotting"),
-        "bore" => ("boring", "slotting"),
-        "contour" | "swarf" => ("wall_finishing", "profile_finishing"),
-        "flat" | "parallel" if floor_finish => ("floor_finishing", "pocket_finishing"),
-        "parallel" | "waterline" | "scallop" => ("surface_finishing", "profile_finishing"),
-        "chamfer" => ("chamfering", "profile_finishing"),
-        "drilling" | "reaming" | "boring_cycle" => ("drilling", "standard"),
-        "thread_mill" => ("thread_milling", "profile_finishing"),
-        _ => return Err(format!("no cutting profile for operation kind {kind:?}")),
+    let full_width_roughing = kind == Roughing && !adaptive;
+    let engagement_kind = if floor_finish { Flat } else { kind };
+    // Keys in the feeds catalog's cutting and strategy profile tables.
+    let (cutting_profile, strategy) = match engagement_kind {
+        Facing => ("facing", "facing"),
+        Roughing if full_width_roughing => ("slotting", "slotting"),
+        Roughing | Adaptive | AdaptivePocket => ("roughing", "adaptive_roughing"),
+        Pocket | Slot => ("slotting", "slotting"),
+        Bore => ("boring", "slotting"),
+        Contour | Swarf => ("wall_finishing", "profile_finishing"),
+        Flat => ("floor_finishing", "pocket_finishing"),
+        Parallel | Waterline | Scallop => ("surface_finishing", "profile_finishing"),
+        Chamfer => ("chamfering", "profile_finishing"),
+        Drilling | Reaming | BoringCycle => ("drilling", "standard"),
+        ThreadMill => ("thread_milling", "profile_finishing"),
+        Tapping => unreachable!("handled by the tapping calculator"),
     };
     let snapshot = ProfileSnapshot {
         machine,
@@ -653,7 +760,7 @@ fn calculate_cut(
         strategy: Some(profiles().strategies[strategy].clone()),
         provenance: BTreeMap::new(),
     };
-    if kind == "thread_mill" {
+    if kind == ThreadMill {
         return thread_milling(&snapshot, operation, coolant);
     }
 
@@ -671,14 +778,14 @@ fn calculate_cut(
             .filter(|depth| *depth > 0.0)
     });
     let fixed_width = operation["engagement_woc_mm"].as_f64();
-    let full_depth_finish = kind == "contour" && operation["full_depth_finish"] == true;
+    let full_depth_finish = kind == Contour && operation["full_depth_finish"] == true;
     if full_depth_finish && let Some(depth) = depth.filter(|depth| *depth > reach + 1e-7) {
         return Err(format!(
             "Full-depth wall finishing needs {depth:.2} mm of axial engagement, but the selected tool has {reach:.2} mm of usable flute length at its mounted reach."
         ));
     }
 
-    if matches!(kind, "drilling" | "reaming" | "boring_cycle") {
+    if matches!(kind, Drilling | Reaming | BoringCycle) {
         let depth = top - required_number(operation, "depth_z_mm")?;
         if depth <= 0.0 {
             return Err("drilling depth must be below the hole entry plane".into());
@@ -701,27 +808,27 @@ fn calculate_cut(
                 )
                 .map_err(|error| error.to_string())
             })?;
-        let mut cut = summarize(result, request, notes, explanations, diameter, 1.0);
+        let mut cut = summarize(kind, result, request, notes, explanations, diameter, 1.0);
         let tip_travel = if operation["depth_reference"] == "full_diameter" {
             depth + drill_tip_length(tool)?
         } else {
             depth
         };
         cut.values["peck_mm"] = json!(
-            (kind == "drilling" && tip_travel + 1e-7 >= 3.0 * diameter)
+            (kind == Drilling && tip_travel + 1e-7 >= 3.0 * diameter)
                 .then_some(diameter.min(depth))
         );
         return Ok(cut);
     }
 
-    let (max_doc, fixed_doc, max_woc, fixed_woc) = match kind {
-        "facing" => (
+    let (max_doc, fixed_doc, max_woc, fixed_woc) = match engagement_kind {
+        Facing => (
             depth.unwrap_or(0.5).min(reach).min(diameter * 0.2),
             None,
             Some(diameter * 0.5),
             None,
         ),
-        "roughing" if full_width_roughing => (
+        Roughing if full_width_roughing => (
             depth
                 .unwrap_or(reach)
                 .min(reach)
@@ -735,7 +842,7 @@ fn calculate_cut(
             None,
             None,
         ),
-        "roughing" | "adaptive" | "adaptive_pocket" => (
+        Roughing | Adaptive | AdaptivePocket => (
             depth.unwrap_or(reach).min(reach).min(diameter * 1.75).min(
                 operation["axial_step_limit_mm"]
                     .as_f64()
@@ -750,31 +857,31 @@ fn calculate_cut(
             ),
             fixed_width,
         ),
-        "pocket" | "slot" => (
+        Pocket | Slot => (
             depth.unwrap_or(reach).min(reach).min(diameter * 0.25),
             None,
             None,
             None,
         ),
-        "bore" => (
+        Bore => (
             depth.unwrap_or(reach).min(reach).min(diameter * 0.12),
             None,
             None,
             None,
         ),
-        "contour" => (
+        Contour => (
             depth.unwrap_or(reach).min(reach),
             full_depth_finish.then_some(depth.unwrap_or(reach).min(reach)),
             None,
             Some(fixed_width.unwrap_or(0.3).min(diameter)),
         ),
-        "swarf" => (
+        Swarf => (
             reach,
             Some(reach),
             None,
             Some(fixed_width.unwrap_or(0.2).min(diameter)),
         ),
-        "flat" | "parallel" if floor_finish => {
+        Flat => {
             let allowance = operation["engagement_doc_mm"]
                 .as_f64()
                 .unwrap_or(DEFAULT_FLOOR_SKIN_MM);
@@ -787,7 +894,7 @@ fn calculate_cut(
                 Some((diameter * 0.6).min(overlap_width)),
             )
         }
-        "parallel" | "waterline" | "scallop" => {
+        Parallel | Waterline | Scallop => {
             let allowance = operation["engagement_doc_mm"].as_f64().unwrap_or(0.2);
             (
                 allowance,
@@ -796,12 +903,14 @@ fn calculate_cut(
                 fixed_width,
             )
         }
-        "chamfer" => {
+        Chamfer => {
             let width = required_number(operation, "width_mm")?;
             let depth = width / chamfer_slope(tool)?;
             (depth, Some(depth), Some(width), Some(width))
         }
-        _ => unreachable!("operation kind checked above"),
+        Drilling | Reaming | BoringCycle | Tapping | ThreadMill => {
+            unreachable!("handled by the holemaking calculators")
+        }
     };
     let face_overrides = if family_name == "face_mill" {
         snapshot
@@ -825,7 +934,7 @@ fn calculate_cut(
         (adaptive && !long && fixed_doc.is_none()).then_some(max_doc.min(diameter * 1.5))
     };
     let options = ProfiledOptions {
-        operation: kind.into(),
+        operation: kind.as_str().into(),
         cutting_profile: cutting_profile.into(),
         cut_load_percent: 100.0,
         min_doc_mm,
@@ -852,7 +961,7 @@ fn calculate_cut(
         adaptive && options.fixed_doc_mm.is_none() && options.fixed_woc_mm.is_none();
     let (result, request, mut notes, mut explanations) =
         budgeted_cut(&snapshot, coolant, can_reduce_width, recommend)?;
-    let mut stepover = if full_width_roughing || matches!(kind, "bore" | "pocket" | "slot") {
+    let mut stepover = if full_width_roughing || matches!(kind, Bore | Pocket | Slot) {
         result.woc_mm.min(diameter / 2.0)
     } else {
         result.woc_mm
@@ -877,7 +986,7 @@ fn calculate_cut(
     }
     let mut conversion_ratio = 1.0;
     let mut bore_ramp_feed = None;
-    if kind == "bore" {
+    if kind == Bore {
         let target = required_number(operation, "diameter_mm")?
             - 2.0 * operation["radial_allowance_mm"].as_f64().unwrap_or(0.0);
         let planned_bore = operation.get("bore_finish_allowance_mm").is_some();
@@ -923,6 +1032,7 @@ fn calculate_cut(
         }
     }
     let mut cut = summarize(
+        kind,
         result,
         request,
         notes,
@@ -1036,6 +1146,7 @@ fn budgeted_cut(
 }
 
 fn summarize(
+    kind: CutKind,
     result: CutResult,
     request: RecommendationRequest,
     notes: Vec<String>,
@@ -1044,6 +1155,7 @@ fn summarize(
     conversion: f64,
 ) -> CutData {
     CutData {
+        kind,
         values: json!({
             "spindle_rpm": result.rpm,
             "feed_mm_min": result.feed_mm_min * conversion,
@@ -1132,6 +1244,7 @@ fn tapping(
         explanations.push(hint);
     }
     Ok(CutData {
+        kind: CutKind::Tapping,
         values: json!({
             "spindle_rpm": result.rpm,
             "feed_mm_min": result.feed_mm_min,
@@ -1194,6 +1307,7 @@ fn thread_milling(
         explanations.push(hint);
     }
     Ok(CutData {
+        kind: CutKind::ThreadMill,
         values: json!({
             "spindle_rpm": result.rpm,
             "feed_mm_min": result.tool_center_feed_mm_min,
@@ -1229,7 +1343,7 @@ mod tests {
             .find(|tool| tool["id"] == "em12")
             .unwrap();
         let cut = json!({
-            "kind": "contour", "top_z_mm": -1.0, "floor_z_mm": -31.0,
+            "kind": CutKind::Contour.as_str(), "top_z_mm": -1.0, "floor_z_mm": -31.0,
             "full_depth_finish": true,
         });
         for limit in ["flute_length", "stickout"] {
@@ -1258,7 +1372,7 @@ mod tests {
             &job.material,
             &job.machine,
             tool,
-            &json!({"kind": "chamfer", "width_mm": 0.25}),
+            &json!({"kind": CutKind::Chamfer.as_str(), "width_mm": 0.25}),
         )
         .unwrap();
         assert!(values["spindle_rpm"].as_f64().is_some_and(|rpm| rpm > 0.0));
