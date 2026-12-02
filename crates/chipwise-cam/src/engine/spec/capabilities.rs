@@ -9,13 +9,16 @@ use super::{
 
 type Cell = (ChartKind, AxisMode, Machine);
 
-const PLANAR_FIXED: &[Cell] = &[
+pub(super) const PLANAR_FIXED: &[Cell] = &[
     (Plane, Fixed, Xyz),
     (Plane, Fixed, XyzaTable),
     (Plane, Fixed, XyzacTableTable),
     (Tilted, Fixed, XyzaTable),
     (Tilted, Fixed, XyzacTableTable),
 ];
+
+// Adapters that resolve their frame from the physical setup keep its axis.
+pub(super) const SETUP_FIXED: &[Cell] = PLANAR_FIXED.split_at(3).0;
 
 const ALL_CHARTS: &[Cell] = &[
     (Plane, Fixed, Xyz),
