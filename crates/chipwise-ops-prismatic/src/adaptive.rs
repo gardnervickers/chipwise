@@ -10,7 +10,7 @@ pub use levels::{
     AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
 };
 
-use std::{cmp::Reverse, f64::consts::PI};
+use std::{f64::consts::PI, sync::OnceLock};
 
 use chipwise_camcore::{
     link::LinkOptions,
@@ -126,27 +126,38 @@ impl Pattern for Adaptive<'_> {
                 })
                 .collect::<Vec<_>>()
         };
-        // Shelf passes only need the schedule. Prepare and cut them while
-        // building base sections, which also feed the cavity refinement.
+        let mut base_results: Vec<_> = schedule.iter().map(|_| None).collect();
+        let base_sections: Vec<_> = schedule.iter().map(|_| OnceLock::new()).collect();
+        // Start each base kernel as soon as its section is ready. Only the
+        // cavity refinement needs the complete set of base sections.
         let (base, shelves) = rayon::join(
             || {
-                let sections: Vec<_> = schedule
-                    .par_iter()
-                    .map(|&level| self.levels.section(ctx, level, &params))
-                    .collect();
-                let sections: Vec<_> = sections.into_iter().collect::<Result<_, _>>()?;
-                let (base, refined) = rayon::join(
-                    || self.generate_base_levels(ctx, &schedule, top, &sections),
-                    || {
-                        if self.levels.refines_sloping_pockets() {
-                            refinement::levels(ctx, self, &schedule, &sections)
-                                .map(generate_additional)
-                        } else {
-                            Ok(Vec::new())
-                        }
-                    },
-                );
-                Ok::<_, PlanError>((base, refined, sections))
+                rayon::scope_fifo(|scope| {
+                    let sections: Vec<_> = schedule
+                        .par_iter()
+                        .zip(&base_sections)
+                        .zip(&mut base_results)
+                        .map(|((&level, slot), result)| {
+                            let section = slot
+                                .get_or_init(|| self.levels.section(ctx, level, &params))
+                                .as_ref()
+                                .map_err(Clone::clone)?;
+                            scope.spawn_fifo(move |_| {
+                                *result =
+                                    Some(self.generate_level(ctx, level, top, section, false));
+                            });
+                            Ok(section)
+                        })
+                        .collect();
+                    let sections: Vec<_> =
+                        sections.into_iter().collect::<Result<_, PlanError>>()?;
+                    let refined = if self.levels.refines_sloping_pockets() {
+                        refinement::levels(ctx, self, &schedule, &sections).map(generate_additional)
+                    } else {
+                        Ok(Vec::new())
+                    };
+                    Ok::<_, PlanError>((refined, sections))
+                })
             },
             || {
                 self.levels
@@ -154,8 +165,13 @@ impl Pattern for Adaptive<'_> {
                     .map(generate_additional)
             },
         );
-        let (mut results, refined, sections) = base?;
+        let (refined, sections) = base?;
         // Restore depth order before consuming results and assigning pass IDs.
+        let mut results: Vec<_> = schedule
+            .iter()
+            .zip(base_results)
+            .map(|(level, result)| (level.depth, result.unwrap()))
+            .collect();
         results.extend(shelves?);
         results.extend(refined?);
         results.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -199,34 +215,6 @@ impl Pattern for Adaptive<'_> {
 }
 
 impl Adaptive<'_> {
-    fn generate_base_levels(
-        &self,
-        ctx: &PatternCtx<'_>,
-        schedule: &[RoughingLevel],
-        top: f64,
-        sections: &[AdaptiveSection],
-    ) -> Vec<(f64, Result<Vec<Pass>, PlanError>)> {
-        let mut results: Vec<_> = (0..schedule.len()).map(|_| None).collect();
-        let mut work: Vec<_> = schedule.iter().zip(sections).zip(&mut results).collect();
-        // Empty pockets and open-only levels can finish in a fraction of the
-        // time an enclosed group needs for entry, steering and recovery.
-        // Start multi-component levels first and let workers claim one level
-        // at a time. Output order still follows depth.
-        work.sort_by_key(|((_, section), _)| Reverse(section.centre_domain.components().len()));
-        rayon::scope_fifo(|scope| {
-            for ((&level, section), result) in work {
-                scope.spawn_fifo(move |_| {
-                    *result = Some(self.generate_level(ctx, level, top, section, false));
-                });
-            }
-        });
-        schedule
-            .iter()
-            .zip(results)
-            .map(|(level, result)| (level.depth, result.unwrap()))
-            .collect()
-    }
-
     fn generate_level(
         &self,
         ctx: &PatternCtx<'_>,

@@ -1,6 +1,6 @@
 //! Deterministic broad phase over planar segments and other bounded features.
 
-use super::contour::{LineProjection, norm};
+use super::contour::{ArcWinding, LineProjection, norm};
 use super::{Region2, Seg2};
 use crate::{Aabb2, Point2, Vec2};
 use std::ops::Range;
@@ -85,6 +85,13 @@ impl BoundsIndex {
         self.visit_where(|b| b.min.y <= y && y <= b.max.y, visit);
     }
 
+    fn visit_line_ray(&self, point: Point2, visit: impl FnMut(usize) -> bool) {
+        self.visit_where(
+            |bounds| bounds.min.y <= point.y && point.y <= bounds.max.y && point.x <= bounds.max.x,
+            visit,
+        );
+    }
+
     fn visit_where(
         &self,
         take: impl Fn(Aabb2) -> bool,
@@ -131,17 +138,17 @@ impl BoundsIndex {
         match &node.children {
             Children::Leaf(entries) => {
                 for entry in &self.entries[entries.clone()] {
-                    if lower_bound(entry.bounds, p) <= *best {
+                    if within_distance(lower_bound_squared(entry.bounds, p), *best) {
                         *best = best.min(distance(entry.index));
                     }
                 }
             }
             Children::Branch(children) => {
                 let nodes = children.map(|index| &self.nodes[index]);
-                let bounds = nodes.map(|node| lower_bound(node.bounds, p));
+                let bounds = nodes.map(|node| lower_bound_squared(node.bounds, p));
                 let near = usize::from(bounds[1] < bounds[0]);
                 for i in [near, 1 - near] {
-                    if bounds[i] <= *best {
+                    if within_distance(bounds[i], *best) {
                         self.nearest_node(nodes[i], p, distance, best);
                     }
                 }
@@ -150,20 +157,16 @@ impl BoundsIndex {
     }
 }
 
-fn lower_bound(bounds: Aabb2, p: Point2) -> f64 {
+fn lower_bound_squared(bounds: Aabb2, p: Point2) -> f64 {
     let delta = (bounds.min - p).max(p - bounds.max).max(Vec2::ZERO);
-    let squared = delta.length_squared();
-    let distance = if delta.min_element() == 0.0 {
-        delta.max_element()
-    } else if squared.is_normal() {
-        squared.sqrt()
-    } else {
-        // Avoid spurious zeroes or infinities at exponent extremes.
-        norm(delta)
-    };
-    // Round the pruning bound downward for subtraction, squaring and
-    // the norm. Winning segment distances still use the original norm.
-    distance * (1.0 - 8.0 * f64::EPSILON)
+    // Round the squared bound down for subtraction, squaring and the
+    // comparison with a squared winning distance. Only prune at normal scale.
+    delta.length_squared() * (1.0 - 32.0 * f64::EPSILON)
+}
+
+fn within_distance(lower_squared: f64, best: f64) -> bool {
+    let best_squared = best * best;
+    !lower_squared.is_normal() || !best_squared.is_normal() || lower_squared <= best_squared
 }
 
 pub(super) fn segment_bounds(segment: Seg2) -> Aabb2 {
@@ -190,10 +193,63 @@ pub(super) fn segment_bounds(segment: Seg2) -> Aabb2 {
 #[derive(Debug)]
 pub(super) struct ClearanceIndex {
     segments: Vec<(Seg2, usize)>,
-    lines: Vec<Option<LineProjection>>,
+    prepared: Vec<PreparedSegment>,
+    arc_windings: Vec<ArcWinding>,
     rings: Vec<(Aabb2, usize)>,
     index: BoundsIndex,
+    winding_bands: Option<WindingBands>,
     components: usize,
+}
+
+#[derive(Debug)]
+struct WindingBands {
+    origin: f64,
+    extent: f64,
+    bins: Vec<Vec<usize>>,
+}
+
+impl WindingBands {
+    fn new(bounds: &[Aabb2]) -> Option<Self> {
+        if bounds.len() < 64 {
+            return None;
+        }
+        let range = bounds
+            .iter()
+            .fold(Aabb2::empty(), |all, item| all.union(item));
+        let extent = range.max.y - range.min.y;
+        if !extent.is_normal() || extent <= 0.0 {
+            return None;
+        }
+        let mut bands = Self {
+            origin: range.min.y,
+            extent,
+            bins: vec![Vec::new(); 64],
+        };
+        let mut entries = 0;
+        for (i, item) in bounds.iter().enumerate() {
+            let first = bands.bin(item.min.y);
+            let last = bands.bin(item.max.y);
+            entries += last - first + 1;
+            if entries > 8 * bounds.len() {
+                return None;
+            }
+            for bin in &mut bands.bins[first..=last] {
+                bin.push(i);
+            }
+        }
+        Some(bands)
+    }
+
+    fn bin(&self, height: f64) -> usize {
+        (((height - self.origin) / self.extent * self.bins.len() as f64) as usize)
+            .min(self.bins.len() - 1)
+    }
+}
+
+#[derive(Debug)]
+enum PreparedSegment {
+    Line(LineProjection),
+    Arc(usize),
 }
 
 impl ClearanceIndex {
@@ -206,31 +262,40 @@ impl ClearanceIndex {
                 rings.push((contour.bounds(), i));
             }
         }
-        let index = BoundsIndex::new(segments.iter().map(|&(s, _)| segment_bounds(s)));
-        // Dense polygon queries visit many of the same segments. Prepare their
-        // projection once and retain the exact nearest-point arithmetic.
-        let lines = segments
+        let bounds: Vec<_> = segments.iter().map(|&(s, _)| segment_bounds(s)).collect();
+        let index = BoundsIndex::new(bounds.iter().copied());
+        let winding_bands = WindingBands::new(&bounds);
+        // Dense queries revisit the same line projections and arc crossings.
+        // Keep the larger crossing records in a separate arc-only array.
+        let mut arc_windings = Vec::new();
+        let prepared = segments
             .iter()
             .map(|&(segment, _)| match segment {
-                Seg2::Line { from, to } => Some(LineProjection::new(from, to)),
-                Seg2::Arc { .. } => None,
+                Seg2::Line { from, to } => PreparedSegment::Line(LineProjection::new(from, to)),
+                Seg2::Arc { center, ccw, .. } => {
+                    let index = arc_windings.len();
+                    arc_windings.push(ArcWinding::new(segment, center, ccw));
+                    PreparedSegment::Arc(index)
+                }
             })
             .collect();
         Self {
             segments,
-            lines,
+            prepared,
+            arc_windings,
             rings,
             index,
+            winding_bands,
             components: region.components().len(),
         }
     }
 
     pub(super) fn clearance_and_component(&self, p: Point2, limit: f64) -> (f64, Option<usize>) {
         let distance = self.index.nearest_distance(p, limit, |i| {
-            let closest = self.lines[i].map_or_else(
-                || self.segments[i].0.closest_point(p),
-                |line| line.closest(p),
-            );
+            let closest = match self.prepared[i] {
+                PreparedSegment::Line(line) => line.closest(p),
+                PreparedSegment::Arc(_) => self.segments[i].0.closest_point(p),
+            };
             norm(closest - p)
         });
         let mut local = [0; 8];
@@ -241,14 +306,26 @@ impl ClearanceIndex {
             overflow = vec![0; self.components];
             &mut overflow
         };
-        self.index.visit_band(p.y, |i| {
+        let mut count_crossing = |i: usize| {
             let (segment, ring) = self.segments[i];
             let (bounds, component) = self.rings[ring];
             if bounds.contains_point(p) {
-                winding[component] += segment.winding(p);
+                winding[component] += match self.prepared[i] {
+                    PreparedSegment::Line(_) => segment.winding(p),
+                    PreparedSegment::Arc(index) => self.arc_windings[index].at(segment, p),
+                };
             }
             true
-        });
+        };
+        if let Some(bands) = &self.winding_bands {
+            for &index in &bands.bins[bands.bin(p.y)] {
+                count_crossing(index);
+            }
+        } else if self.arc_windings.is_empty() {
+            self.index.visit_line_ray(p, &mut count_crossing);
+        } else {
+            self.index.visit_band(p.y, &mut count_crossing);
+        }
         if let Some(label) = winding.iter().rposition(|n| *n > 0) {
             (distance, Some(label))
         } else {
@@ -271,8 +348,11 @@ mod tests {
             for direction in [Vec2::X, Vec2::new(0.75, -1.0)] {
                 let point = direction * scale;
                 let exact = norm(point);
-                let bound = lower_bound(bounds, point);
-                assert!(bound <= exact && bound >= exact * (1.0 - 16.0 * f64::EPSILON));
+                let bound = lower_bound_squared(bounds, point);
+                assert!(within_distance(bound, exact));
+                if bound.is_normal() {
+                    assert!(!within_distance(bound, exact * 0.99));
+                }
             }
         }
     }
