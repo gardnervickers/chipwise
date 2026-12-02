@@ -746,6 +746,13 @@ impl State {
                         || checks
                             .stock_bounds
                             .is_none_or(|b| !b.intersects(&chord.curve.bounds()));
+                    let mut tag = tag.clone();
+                    let allowed_rapid = if allowed_rapid && checks.options.rapid_air_links {
+                        tag.rapid_clearance_certified = checks.air_rapid(chord)?;
+                        tag.rapid_clearance_certified
+                    } else {
+                        allowed_rapid
+                    };
                     connection.add(
                         [Motion {
                             kind: if allowed_rapid {
@@ -756,7 +763,7 @@ impl State {
                             ..chord
                         }],
                         checks,
-                        tag,
+                        &tag,
                     );
                 }
             }
@@ -840,6 +847,11 @@ impl State {
             b
         };
         let shift = Motion::line(a.tip, b.tip, from.axis, MoveKind::Link);
+        if shift.is_some() && checks.options.minimum_transfer_plane_point.is_some() {
+            // When a local entry needs a lateral lift, use the operation's
+            // full transfer plane. Direct and stay-down paths were tried first.
+            return Ok(None);
+        }
         if let Some(motion) = shift
             && !checks.exterior_transfer(&[motion])?
         {
@@ -854,8 +866,12 @@ impl State {
         };
         let mut connection = Connection::new(LinkKind::MinimumLift);
         connection.add(withdrawal, checks, tag);
+        let mut shift_tag = tag.clone();
         let shift = match shift {
-            Some(motion) if checks.options.rapid_air_links && checks.air_rapid(motion)? => {
+            Some(motion)
+                if checks.options.rapid_air_links && checks.lateral_air_rapid(motion)? =>
+            {
+                shift_tag.rapid_clearance_certified = true;
                 Some(Motion {
                     kind: MoveKind::Rapid,
                     ..motion
@@ -863,7 +879,7 @@ impl State {
             }
             motion => motion,
         };
-        connection.add(shift, checks, tag);
+        connection.add(shift, checks, &shift_tag);
         connection.add(approach, checks, tag);
         connection.add(access.moves.iter().copied(), checks, tag);
         connection.entry = Some(access.selection);
