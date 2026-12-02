@@ -1,4 +1,4 @@
-use chipwise_cam::{Job, Planner, Workholding, analyse_step, plan};
+use chipwise_cam::{Job, Planner, Stock, Workholding, analyse_step, plan};
 use serde_json::json;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
@@ -56,4 +56,100 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
         assert!(setup["vise"].is_null() && setup["vise_lowest_side_z"].is_null());
         assert_eq!(setup["fixtures"], json!([]));
     }
+}
+
+#[test]
+fn default_sample_workholding_adequacy() {
+    let samples = [
+        ("Bracket", BRACKET, ["OK", "WARN"]),
+        (
+            "Manifold",
+            include_bytes!("../../../cam/samples/manifold.step").as_slice(),
+            ["OK", "OK"],
+        ),
+        (
+            "Mold",
+            include_bytes!("../../../cam/samples/mold.step").as_slice(),
+            ["OK", "WARN"],
+        ),
+    ];
+    for (name, bytes, classes) in samples {
+        let part = analyse_step(bytes).unwrap();
+        let planned = plan(&part, Job::default()).unwrap();
+        let setups = planned.plan["setups"].as_array().unwrap();
+        assert_eq!(setups.len(), classes.len(), "{name}");
+        for (setup, class) in setups.iter().zip(classes) {
+            let adequacy = &setup["workholding_adequacy"];
+            eprintln!("{name} {} {adequacy}", setup["id"]);
+            assert_eq!(adequacy["classification"], class, "{name} {adequacy}");
+            assert!(adequacy["safetyFactor"].as_f64().unwrap() >= 1.);
+        }
+        if name == "Mold" {
+            let flip = &setups[1]["workholding_adequacy"];
+            assert_eq!(flip["supportContactMm2"], 144.);
+            assert_eq!(flip["footprintMm2"], 8_800.);
+            for (key, expected, tolerance) in [
+                ("supportPercent", 1.6364, 0.001),
+                ("cogMarginMm", 2.74, 0.05),
+                ("overhangMm", 65.00, 0.1),
+                ("axialOverhangMm", 65.00, 0.1),
+                ("safetyFactor", 1.78, 0.02),
+            ] {
+                assert!(
+                    (flip[key].as_f64().unwrap() - expected).abs() < tolerance,
+                    "{key} {flip}"
+                );
+            }
+            assert_eq!(flip["heaviestOperation"]["name"], "Mill outside profile");
+        }
+    }
+}
+
+#[test]
+fn tiny_vise_workholding_refuses_facing() {
+    let part = analyse_step(BRACKET).unwrap();
+    let job = Job {
+        fixtures: serde_json::from_value(json!({"vise":{"gripDepth":0.05}})).unwrap(),
+        stock: Stock::Offsets {
+            min: [2., 2., 1.],
+            max: [2., 2., 3.],
+        },
+        setups: vec![Default::default()],
+        ..Job::default()
+    };
+    let mut planner = Planner::default();
+    let mut job = planner
+        .outline(&part, job, chipwise_cam::engine::NextRegistry::production())
+        .unwrap()
+        .job;
+    for op in &mut job.operations {
+        op.enabled = op.kind == "facing";
+    }
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let assessment = &planned.plan["setups"][0]["workholding_adequacy"];
+    assert_eq!(assessment["classification"], "REFUSE", "{assessment}");
+    assert!(assessment["safetyFactor"].as_f64().unwrap() < 1.);
+    let heaviest = &assessment["heaviestOperation"];
+    assert_eq!(
+        planned
+            .job
+            .operations
+            .iter()
+            .find(|op| heaviest["id"] == op.id)
+            .unwrap()
+            .kind,
+        "facing"
+    );
+    assert_eq!(planned.readiness["state"], "blocked");
+    assert!(!planned.export.eligible);
+    assert!(
+        planned.readiness["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["kind"] == "workholding_adequacy_refused"
+                    && finding["target"]["op"] == heaviest["id"]
+            })
+    );
 }

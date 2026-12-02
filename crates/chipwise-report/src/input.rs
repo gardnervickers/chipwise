@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Default, Deserialize)]
@@ -335,6 +335,7 @@ pub struct Setup {
     pub wcs: String,
     pub origin: Option<Origin>,
     pub fixtures: Option<Fixtures>,
+    pub workholding_adequacy: Option<WorkholdingAdequacy>,
     pub remaining_stock: Option<[f64; 3]>,
     /// Native stock envelope size in this setup's work axes, when available.
     pub stock_size: Option<[f64; 3]>,
@@ -351,6 +352,23 @@ pub struct Setup {
     pub tool_change_time: Option<f64>,
     pub features: Vec<Feature>,
     pub ops: Vec<Op>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct WorkholdingAdequacy {
+    pub classification: WorkholdingClassification,
+    pub summary: String,
+    /// Preserve the planner's numeric evidence in the JSON sheet.
+    #[serde(flatten)]
+    pub evidence: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum WorkholdingClassification {
+    Ok,
+    Warn,
+    Refuse,
 }
 
 #[derive(Debug, Default, Deserialize)]
