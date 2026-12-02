@@ -118,7 +118,7 @@ impl SetupContext {
         self.index
     }
 
-    pub(crate) fn stock(&self) -> Bounds {
+    pub(crate) fn stock(&self) -> Option<Bounds> {
         self.stock
     }
 

@@ -136,7 +136,12 @@ fn write_alignment(
             })
             .collect();
         let offset = output::post_work_offset(planned, program)?;
-        let stock = context.stock();
+        let stock = context
+            .stock()
+            .ok_or_else(|| format!("Setup {id} has no incoming stock bounds"))?;
+        let stock_size = context
+            .stock_size()
+            .ok_or_else(|| format!("Setup {id} has no incoming stock size"))?;
         let stl = format!("{id}.stl");
         let mesh = work_frame_mesh(part, planned, id)?;
         let cleanup = if setup["automatic_flip"].is_object() {
@@ -154,7 +159,7 @@ fn write_alignment(
             "workOffset": offset.code(),
             "stockMin": stock.min,
             "stockMax": stock.max,
-            "stockSize": context.stock_size,
+            "stockSize": stock_size,
             "stl": stl,
             "operations": operations,
             "tools": tools,
