@@ -1,225 +1,104 @@
 {
-  "state": {
-    "job": {
-      "rev": 2,
-      "planRevision": 2,
-      "setups": [
+  "job": {
+    "readiness": {
+      "state": "blocked",
+      "notes": [
         {
-          "ops": [
+          "kind": "fillet",
+          "count": 4,
+          "targets": [
             {
-              "enabled": true
-            },
-            {
-              "enabled": true
-            },
-            {
-              "enabled": false,
-              "switchedOff": "The cutter cannot reach a finishing pass with a clear approach or withdrawal. Incoming stock stands 1.8 mm above the tool tip at this entry point. Rough an entry opening before finishing and check clearance around the cutter and holder. Change the pass angle to approach from an open edge, or raise Floor Z. Check near setup X54.00, Y23.64, Z-11.00 mm."
-            },
-            {
-              "enabled": false,
-              "switchedOff": "The cutter cannot reach a finishing pass with a clear approach or withdrawal. Incoming stock stands 2.4 mm above the tool tip at this entry point. Rough an entry opening before finishing and check clearance around the cutter and holder. Raise Floor Z to finish a shallower band. Check near setup X74.98, Y15.59, Z-3.20 mm."
-            },
-            {
-              "enabled": true
-            },
-            {
-              "enabled": false,
-              "switchedOff": "Incoming stock stands 4.15 mm above the floor at setup X29.00, Y34.81, Z-5.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
-            },
-            {
-              "enabled": false,
-              "switchedOff": "Incoming stock stands 1.82 mm above the floor at setup X51.95, Y3.00, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
-            },
-            {
-              "enabled": false,
-              "switchedOff": "Incoming stock stands 3.40 mm above the floor at setup X94.54, Y20.00, Z-13.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
-            },
-            {
-              "enabled": true
-            },
-            {
-              "enabled": false,
-              "switchedOff": "The cutter cannot reach a finishing pass with a clear approach or withdrawal. Rough an entry opening before finishing and check clearance around the cutter and holder. Change the pass angle to approach from an open edge, or raise Floor Z. Check near setup X54.00, Y23.64, Z-11.00 mm."
-            },
-            {
-              "enabled": true
+              "feature": 1
             }
           ]
+        },
+        {
+          "kind": "freeform_surface",
+          "count": 1,
+          "targets": [
+            {
+              "feature": 1
+            }
+          ]
+        },
+        {
+          "kind": "left",
+          "count": 16
+        },
+        {
+          "kind": "riser",
+          "count": 1,
+          "targets": [
+            {
+              "feature": 1
+            }
+          ]
+        },
+        {
+          "kind": "step_level",
+          "count": 3,
+          "targets": [
+            {
+              "feature": 1
+            }
+          ]
+        },
+        {
+          "kind": "switchedOff",
+          "count": 6
         }
       ],
-      "readiness": {
-        "state": "blocked",
-        "blockers": [
-          {
-            "kind": "unsupported_coolant",
-            "text": "Face stock: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-            "target": {
-              "problem": 1
-            }
-          },
-          {
-            "kind": "unsupported_coolant",
-            "text": "Rough stock: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-            "target": {
-              "problem": 2
-            }
-          },
-          {
-            "kind": "unsupported_coolant",
-            "text": "Finish top face Z-1: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-            "target": {
-              "problem": 3
-            }
-          },
-          {
-            "kind": "unsupported_coolant",
-            "text": "Cross finish surface: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-            "target": {
-              "problem": 4
-            }
-          },
-          {
-            "kind": "unsupported_coolant",
-            "text": "Mill outside profile: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-            "target": {
-              "problem": 5
-            }
-          }
-        ],
-        "notes": [
-          {
-            "kind": "fillet",
-            "count": 4,
-            "target": {
-              "feature": "fillets:7"
-            },
-            "targets": [
-              {
-                "feature": "fillets:7"
-              },
-              {
-                "feature": "fillets:21"
-              },
-              {
-                "feature": "fillets:20"
-              },
-              {
-                "feature": "fillets:6"
-              }
-            ]
-          },
-          {
-            "kind": "flip_workholding_refused",
-            "count": 1,
-            "target": {},
-            "targets": [
-              {}
-            ]
-          },
-          {
-            "kind": "freeform_surface",
-            "count": 1,
-            "target": {
-              "feature": "freeform_surfaces:26"
-            },
-            "targets": [
-              {
-                "feature": "freeform_surfaces:26"
-              }
-            ]
-          },
-          {
-            "kind": "riser",
-            "count": 1,
-            "target": {
-              "feature": "risers:23"
-            },
-            "targets": [
-              {
-                "feature": "risers:23"
-              }
-            ]
-          },
-          {
-            "kind": "step_level",
-            "count": 3,
-            "target": {
-              "feature": "step_levels:10"
-            },
-            "targets": [
-              {
-                "feature": "step_levels:10"
-              },
-              {
-                "feature": "step_levels:4"
-              },
-              {
-                "feature": "step_levels:13"
-              }
-            ]
-          },
-          {
-            "kind": "switchedOff",
-            "count": 6,
-            "target": {},
-            "targets": [
-              {},
-              {},
-              {},
-              {},
-              {},
-              {}
-            ]
-          }
-        ]
-      },
-      "verification": {
-        "error": null,
-        "current": true
-      }
+      "blockers": [
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        }
+      ],
+      "blockerGroups": [],
+      "switchedOffCount": 6,
+      "leftoverCount": 16
     },
+    "planFailed": false,
     "verification": {
-      "rev": 2,
       "current": true,
-      "problems": [
-        {
-          "accepted": false
-        },
-        {
-          "accepted": false
-        },
-        {
-          "accepted": false
-        },
-        {
-          "accepted": false
-        },
-        {
-          "accepted": false
-        }
-      ],
-      "problemGroups": []
-    },
-    "verified": true,
-    "blocked": true,
-    "postResult": {
-      "rev": 2,
-      "export": {
-        "eligible": false,
-        "blockedReasons": [
-          "Cross finish surface: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-          "Face stock: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-          "Finish top face Z-1: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-          "Mill outside profile: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-          "Rough stock: The LinuxCNC TCP (switchkins) post does not declare air blast. Select a supported coolant mode.",
-          "Setup top: operation Face stock, lowered item 1, span 2, item 0: The dialect does not declare this coolant output (Air) at [-70.100000, -50.000000, 43.100000] mm"
-        ]
-      }
+      "error": false
     }
+  },
+  "verification": {
+    "current": true,
+    "verified": true,
+    "stockReviewChanged": false
+  },
+  "post": {
+    "eligible": false,
+    "blockedReasonCount": 7
   },
   "sheet": {
     "statusLabel": "NOT READY — DO NOT RUN",
-    "unfinished": "0 places with material left"
+    "unfinished": "16 places with material left"
   }
 }

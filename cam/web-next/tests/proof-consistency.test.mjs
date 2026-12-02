@@ -25,32 +25,82 @@ const sheetStates = new Map([
 const KNOWN_GAPS = [];
 const gapKey = ({ case: name, check }) => `${name}/${check}`;
 
+function claimInput({ job, verification, post }) {
+  const rev = 1;
+  const { notes, switchedOffCount, blockerGroups } = job.readiness;
+  const blockers = [...job.readiness.blockers];
+  let problem = 0;
+  const problemGroups = blockerGroups.map((members, id) => ({
+    id,
+    kind: 'left',
+    locations: members.map((blocker) => {
+      const target = { problem: ++problem };
+      blockers.push({ ...blocker, target });
+      return target;
+    }),
+  }));
+  return {
+    job: {
+      rev,
+      planRevision: job.planFailed ? null : rev,
+      setups: [{ ops: Array.from({ length: switchedOffCount }, () => ({
+        enabled: false, switchedOff: true,
+      })) }],
+      readiness: { notes, blockers },
+      verification: {
+        current: job.verification.current,
+        error: job.verification.error ? 'Verification failed' : '',
+      },
+    },
+    verified: verification.verified,
+    verification: {
+      rev,
+      current: verification.current,
+      problemGroups,
+      problems: verification.stockReviewChanged ? [{ stockReviewChanged: true, accepted: false }] : [],
+    },
+    blocked: job.readiness.state === 'blocked',
+    postResult: {
+      rev,
+      export: { eligible: post.eligible, blockedReasons: Array(post.blockedReasonCount).fill('Blocked') },
+    },
+  };
+}
+
 test('workbench ready claims agree with the setup sheets and post export decisions', () => {
   const files = readdirSync(fixtures).filter((name) => name.endsWith('.json')).sort();
   assert.deepEqual(files, cases.map((name) => `${name}.json`).sort());
 
   const observed = [];
   for (const name of cases) {
-    const { state, sheet } = JSON.parse(readFileSync(new URL(`${name}.json`, fixtures), 'utf8'));
-    const { eligible } = state.postResult.export;
+    const fixture = JSON.parse(readFileSync(new URL(`${name}.json`, fixtures), 'utf8'));
+    const { job, verification, post: { eligible }, sheet } = fixture;
     assert.equal(typeof eligible, 'boolean', name);
-    assert.equal(state.postResult.rev, state.job.rev, name);
-    assert.equal(state.verification.rev, state.job.rev, name);
-    assert.equal(typeof state.verified, 'boolean', name);
+    assert.equal(typeof verification.verified, 'boolean', name);
+    const { switchedOffCount } = job.readiness;
+    assert.ok(Number.isSafeInteger(switchedOffCount) && switchedOffCount >= 0, name);
     assert.equal(typeof sheet.unfinished, 'string', name);
 
     const sheetState = sheetStates.get(sheet.statusLabel);
     assert.ok(sheetState, `${name}: unknown setup sheet status ${sheet.statusLabel}`);
-    const claim = readyClaim(state);
+    const claim = readyClaim(claimInput(fixture));
     const gap = (check, sheetValue, otherValue) => {
       observed.push({ case: name, check, sheetValue, otherValue });
     };
     if (claim.state !== sheetState) {
       gap('sheet-state', sheet.statusLabel, claim.state);
     }
-    if ((sheetState === 'incomplete' || claim.state === 'incomplete') &&
-        claim.detail !== sheet.unfinished) {
+    // Blocked sheets have a separate material-left sentence. The claim's
+    // blocked detail is reserved for verification or post errors.
+    if ((sheetState !== 'blocked' || claim.state !== 'blocked') && claim.detail !== sheet.unfinished) {
       gap('unfinished-detail', sheet.unfinished, claim.detail);
+    }
+    if (sheetState === 'blocked' && claim.state === 'blocked' &&
+        !job.verification.error && !job.planFailed && claim.detail !== '') {
+      gap('blocked-detail', '', claim.detail);
+    }
+    if (sheetState === 'incomplete' && claim.label !== `Part incomplete · ${sheet.unfinished}`) {
+      gap('incomplete-label', sheet.statusLabel, claim.label);
     }
     if (!eligible && claim.state !== 'blocked') {
       gap('export-blocked', sheet.statusLabel, { eligible, claimState: claim.state });
