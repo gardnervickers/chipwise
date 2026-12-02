@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
+    spec::params::{self, Param},
 };
+use crate::Operation;
 
 #[derive(Deserialize)]
 struct ResolvedSlot {
@@ -51,27 +53,19 @@ impl NextPlanner for Planner {
             .ok_or_else(|| invalid("The slot cutter needs a positive diameter.".into()))?;
         let geometry: ResolvedSlot = serde_json::from_value(input.geometry.clone())
             .map_err(|err| invalid(format!("Select a resolved straight slot. {err}")))?;
-        let parameter = |key: &str| {
-            op.overrides
-                .get(key)
-                .or_else(|| op.params[key].get("value"))
-                .or_else(|| calculated.get(key))
-                .filter(|value| !value.is_null())
-        };
-        let optional_number = |key: &str| {
-            parameter(key)
+        let optional_number = |param: &Param<f64>| {
+            parameter(op, param)
                 .map(|value| {
-                    value
-                        .as_f64()
-                        .filter(|n| n.is_finite())
-                        .ok_or_else(|| invalid(format!("{key} must be finite.")))
+                    param
+                        .decode(Some(value))
+                        .ok_or_else(|| invalid(format!("{} must be finite.", param.key())))
                 })
                 .transpose()
         };
-        let positive = |key: &str| {
-            optional_number(key)?
+        let positive = |param: &Param<f64>| {
+            optional_number(param)?
                 .filter(|n| *n > 0.0)
-                .ok_or_else(|| invalid(format!("{key} must be positive.")))
+                .ok_or_else(|| invalid(format!("{} must be positive.", param.key())))
         };
         let stock_top = input.operation_setup["stock"]["max"][2]
             .as_f64()
@@ -83,21 +77,21 @@ impl NextPlanner for Planner {
             top: geometry.rim_z.unwrap_or(geometry.top_z),
             floor: geometry
                 .floor_z
-                .max(optional_number("floor_z_mm")?.unwrap_or(geometry.floor_z)),
+                .max(optional_number(&params::FLOOR_Z)?.unwrap_or(geometry.floor_z)),
             ends: geometry.ends.unwrap_or([SlotEnd::Round; 2]),
         };
-        let chip_clearance = parameter("chip_clearance").map_or(Ok(true), |value| {
-            value
-                .as_bool()
+        let chip_clearance = parameter(op, &params::CHIP_CLEARANCE).map_or(Ok(true), |value| {
+            params::CHIP_CLEARANCE
+                .decode(Some(value))
                 .ok_or_else(|| invalid("Slot chip clearance must be true or false.".into()))
         })?;
         let options = SlotOptions {
-            stepdown_mm: positive("stepdown_mm")?,
-            stepover_mm: positive("stepover_mm")?,
+            stepdown_mm: positive(&params::STEPDOWN)?,
+            stepover_mm: positive(&params::STEPOVER)?,
             rough_wall_allowance_mm: input.job.prefs.finish_allowance.values().0,
-            radial_allowance_mm: optional_number("radial_allowance_mm")?.unwrap_or(0.0),
-            bottom_allowance_mm: optional_number("bottom_allowance_mm")?.unwrap_or(0.0),
-            extra_clearance_mm: optional_number("clearance_z_mm")?
+            radial_allowance_mm: optional_number(&params::LEAVE_WALLS)?.unwrap_or(0.0),
+            bottom_allowance_mm: optional_number(&params::LEAVE_FLOORS)?.unwrap_or(0.0),
+            extra_clearance_mm: optional_number(&params::CLEARANCE)?
                 .map_or(0.0, |z| (z - stock_top).max(0.0)),
             chip_clearance,
         };
@@ -106,9 +100,9 @@ impl NextPlanner for Planner {
         let resolved = input.frame.clone().map_err(invalid)?;
         let frame = resolved.frame;
         let chart = resolved.chart();
-        let feed = positive("feed_mm_min")?;
-        let plunge = positive("plunge_mm_min")?;
-        let rpm = positive("spindle_rpm")?;
+        let feed = positive(&params::FEED)?;
+        let plunge = positive(&params::PLUNGE)?;
+        let rpm = positive(&params::SPINDLE_RPM)?;
         let mut planned = chain(
             &OpInput {
                 op: OpId(op.id.clone()),
@@ -166,6 +160,15 @@ impl NextPlanner for Planner {
         });
         Ok(planned)
     }
+}
+
+fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
+    operation
+        .overrides
+        .get(param.key())
+        .or_else(|| param.get_resolved(&operation.params))
+        .or_else(|| param.get(operation.calculated.as_ref()?))
+        .filter(|value| !value.is_null())
 }
 
 #[cfg(test)]
