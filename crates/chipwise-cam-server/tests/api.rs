@@ -1001,6 +1001,36 @@ fn assert_posted_sheet_heights(nc: &str, setup: &Value, text: &str, label: &str)
                 .iter()
                 .filter(|move_| (start..=end).contains(&move_.line))
         };
+        if matches!(
+            op["name"].as_str(),
+            Some("Mill 6 mm slot" | "Mill 12 mm slot")
+        ) {
+            for motion in motions() {
+                let mode = program
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|event| event.kind == EventKind::PathControl && event.line <= motion.line)
+                    .expect("posted slot path control");
+                if motion.is_rapid()
+                    || motion.arc.is_some()
+                    || (motion.end_work[2] - motion.start_work[2]).abs() > EPSILON
+                {
+                    assert_eq!(
+                        mode.code.as_deref(),
+                        Some("G61"),
+                        "{label}: line {}",
+                        motion.line
+                    );
+                } else if mode.code.as_deref() == Some("G64") {
+                    assert!(
+                        mode.path_tolerance_mm
+                            .is_some_and(|p| p > 0.0 && p <= 0.005)
+                    );
+                    assert_eq!(mode.naive_cam_tolerance_mm, Some(0.0));
+                }
+            }
+        }
         let clearance = motions()
             .filter(|move_| {
                 move_.is_rapid()
@@ -3439,8 +3469,24 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         .iter()
         .find(|kind| kind["id"] == "slot")
         .unwrap();
-    assert_eq!(slot["available"], false);
-    assert_eq!(slot["reason"], "No strategy available yet.");
+    assert_ne!(slot["available"], false, "slot has a strategy");
+    let fields = slot["editableParams"].as_array().unwrap();
+    for key in [
+        "stepdown",
+        "stepover",
+        "leaveWalls",
+        "leaveFloors",
+        "floorZ",
+        "chipClearance",
+    ] {
+        assert!(fields.iter().any(|field| field == key), "{key}: {fields:?}");
+    }
+    for key in ["radialEngagementPct", "cutDirection"] {
+        assert!(
+            !fields.iter().any(|field| field == key),
+            "{key}: {fields:?}"
+        );
+    }
     let profile = kinds
         .as_array()
         .unwrap()
@@ -3491,6 +3537,48 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
             .unwrap()
             .contains("Face 9999")
     );
+}
+
+#[tokio::test]
+async fn slot_strategy_reports_corners_and_accepts_allowance_edits() {
+    let (job, snapshot) = bracket().await;
+    let slot = ops(&snapshot)
+        .find(|op| op["kind"] == "slot" && op["name"] == "Mill 12 mm slot")
+        .unwrap();
+    assert_eq!(slot["status"], "generated", "{slot}");
+    let id = slot["id"].as_str().unwrap();
+    let corners = slot["readouts"]["slot"]["leftovers"].as_array().unwrap();
+    assert_eq!(corners.len(), 2, "{slot}");
+    for corner in corners {
+        assert!(corner["remainingMm"].as_f64().is_some_and(|mm| mm > 0.0));
+        assert!(
+            snapshot["readiness"]["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| {
+                    note["kind"] == "left"
+                        && note["target"]["op"] == id
+                        && note["target"]["wallLeftover"] == corner["name"]
+                }),
+            "{corner}"
+        );
+    }
+
+    let params = json!({"leaveFloors":0.10,"chipClearance":false});
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":params}),
+            rev(&snapshot),
+        )
+        .await;
+    let snapshot = job.plan(rev(&edit)).await;
+    let slot = op_by_id(&snapshot, id);
+    assert_eq!(slot["status"], "generated", "{slot}");
+    assert_params(slot, &params);
+    assert_eq!(slot["readouts"]["slot"]["floorAllowanceMm"], 0.10);
 }
 
 #[tokio::test]
@@ -3620,7 +3708,7 @@ fn cli_post_refuses_operations_without_a_strategy() {
     job.operations.push(chipwise_cam::Operation {
         id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
         setup: job.setups[0].id.clone(),
-        kind: "slot".into(),
+        kind: "test_unknown_operation".into(),
         targets: Some(Default::default()),
         ..Default::default()
     });
@@ -3662,17 +3750,21 @@ async fn old_job_engine_fields_are_ignored_on_restore() {
 async fn readiness_names_operations_without_a_strategy_until_disabled() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
-    let added = job
-        .edit(
-            "POST",
-            "/ops",
-            json!({"kind":"slot","setup":initial["setups"][0]["id"],"enabled":false}),
-            rev(&initial),
-        )
-        .await;
-    let id = added["op"]["id"].as_str().unwrap();
+    let id = "3c1275d1-1008-407e-ba03-abb216640731";
+    let mut saved = get(&job.path("/file")).await;
+    saved["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": id,
+            "setup": initial["setups"][0]["id"],
+            "kind": "test_unknown_operation",
+            "targets": {},
+            "enabled": false,
+        }));
+    let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
     let route = format!("/ops/{id}");
-    let initial = job.plan(rev(&added)).await;
+    let initial = job.plan(rev(&restored)).await;
     assert_eq!(op_by_id(&initial, id)["status"], "disabled");
     let enabled = job
         .edit("PATCH", &route, json!({"enabled": true}), rev(&initial))

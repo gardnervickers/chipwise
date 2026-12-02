@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use chipwise_cam::{
-    CancellationToken, Job, PLAN_CANCELED, Planner, analyse_step, engine::NextRegistry, plan,
+    CancellationToken, Job, Operation, PLAN_CANCELED, Planner, analyse_step, engine::NextRegistry,
+    plan,
 };
 use chipwise_toolpath::{CoolantMode, MachineEvent, Span};
 use serde_json::json;
@@ -126,10 +127,14 @@ fn operations_without_a_strategy_block_export_until_disabled() {
     assert!(defaults.has_toolpaths());
     assert!(defaults.export.eligible);
     let mut job = defaults.job;
-    let setup = job.setups[0].id.clone();
-    let unsupported = job
-        .add_operation("slot", &setup, Default::default(), None, Default::default())
-        .unwrap();
+    let unsupported = "3c1275d1-1008-407e-ba03-abb216640731";
+    job.operations.push(Operation {
+        id: unsupported.into(),
+        setup: job.setups[0].id.clone(),
+        kind: "test_unknown_operation".into(),
+        targets: Some(Default::default()),
+        ..Default::default()
+    });
     let planned = plan(&part, job).unwrap();
     assert!(!planned.export.eligible);
     assert_eq!(planned.readiness["state"], "blocked");
@@ -140,7 +145,7 @@ fn operations_without_a_strategy_block_export_until_disabled() {
         .filter(|blocker| blocker["kind"] == "unavailable")
         .map(|blocker| blocker["target"]["op"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(blocked, [unsupported.as_str()]);
+    assert_eq!(blocked, [unsupported]);
 
     let mut job = planned.job;
     job.operations
