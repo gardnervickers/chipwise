@@ -876,7 +876,13 @@ pub(crate) fn assess(
             .then(|| Holding::clamps(setup, stock, material, id))
             .flatten();
         let holding = vise.as_ref().or(clamps.as_ref());
-        let demand = paths.demand(path, &op.readouts, radius, op.kind == "facing", holding);
+        let demand = paths.demand(
+            path,
+            &op.readouts,
+            radius,
+            crate::spec::targets::face_mills(&op.kind),
+            holding,
+        );
         if demand.has_cut {
             has_cut = true;
             missing_load |= demand.missing_load;
