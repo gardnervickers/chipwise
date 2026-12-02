@@ -150,6 +150,7 @@ fn columns(cells: Vec<String>, widths: Vec<i32>) -> Result<String, Error> {
 }
 
 fn label(text: &str, width: usize) -> String {
+    let width = width.max(text.len() + 1);
     format!("{text:<width$}")
 }
 

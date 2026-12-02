@@ -1046,9 +1046,8 @@ fn plan_with_assemblies(
         } else {
             None
         };
-        if let Some(bounds) = plan::stock_bounds(stock, setup, false) {
-            setup["incoming_stock"] = json!(bounds);
-        }
+        let mut entry_stock = plan::stock_bounds(stock, setup, false);
+        let mut capture_entry_stock = predecessor_setup.is_some();
         let setup_inputs = cutting_setup(setup);
         let cut_context = job::CutContext {
             tools: &tools,
@@ -1351,6 +1350,15 @@ fn plan_with_assemblies(
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
                     }
+                    // The first operation sees the carried material after the last
+                    // pending sweep and before this setup removes anything.
+                    if std::mem::take(&mut capture_entry_stock)
+                        && let Some(snapshot) = job_stock.query_view()
+                    {
+                        entry_stock = snapshot.material_extents().and_then(|(min, max)| {
+                            plan::stock_bounds(Bounds { min, max }, setup, false)
+                        });
+                    }
                     let (result, activity) = cache.operations.plan(
                         planner,
                         operation,
@@ -1580,6 +1588,7 @@ fn plan_with_assemblies(
                 planning,
             });
         }
+        setup["incoming_stock"] = json!(entry_stock);
         setup["operations"] = setup_operations;
         predecessor_setup = Some(setup);
         programs.push(SetupProgram {

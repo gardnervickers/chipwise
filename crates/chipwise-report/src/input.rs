@@ -340,6 +340,7 @@ pub struct Setup {
     pub stock_size: Option<[f64; 3]>,
     pub(crate) stock_bounds: Option<crate::diagram::Bounds>,
     pub(crate) part_bounds: Option<crate::diagram::Bounds>,
+    pub(crate) entry_jaw_top: Option<f64>,
     pub touch_off: String,
     pub touch_off_labels: Option<[String; 3]>,
     pub operator_note: String,

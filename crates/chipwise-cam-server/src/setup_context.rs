@@ -12,9 +12,9 @@ pub(crate) struct SetupContext {
     previous_side: Option<String>,
     side: String,
     wcs: String,
-    pub stock_size: [f64; 3],
-    stock: Bounds,
+    stock: Option<Bounds>,
     part: Bounds,
+    grip_depth: Option<f64>,
     flip_note: Option<String>,
     flip_touch_off: Option<String>,
     flip_touch_off_labels: Option<[String; 3]>,
@@ -33,7 +33,7 @@ impl SetupContext {
             .as_array()?
             .iter()
             .find(|setup| setup["id"] == id)?;
-        let stock: Bounds = serde_json::from_value(geometry["incoming_stock"].clone()).ok()?;
+        let stock = Option::<Bounds>::deserialize(&geometry["incoming_stock"]).ok()?;
         let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
         let flip = &geometry["automatic_flip"];
         let touch = &flip["touch_off"];
@@ -66,14 +66,30 @@ impl SetupContext {
                 .map(|previous| planned.job.setups[previous].side.clone()),
             side: setup.side.clone(),
             wcs: geometry["work_offset"].as_str()?.into(),
-            stock_size: std::array::from_fn(|axis| stock.max[axis] - stock.min[axis]),
             stock,
             part,
+            grip_depth: geometry["vise"]["gripDepth"].as_f64(),
             flip_note: flip["operator_note"].as_str().map(str::to_owned),
             flip_touch_off,
             flip_touch_off_labels: <[String; 3]>::deserialize(&touch["labels"]).ok(),
             flip_jaws,
         })
+    }
+
+    pub(crate) fn stock_size(&self) -> Option<[f64; 3]> {
+        self.stock
+            .map(|stock| std::array::from_fn(|axis| stock.max[axis] - stock.min[axis]))
+    }
+
+    pub(crate) fn entry_jaw_top(&self) -> Option<f64> {
+        if self.index == 0 {
+            return None;
+        }
+        if let Some(jaws) = self.flip_jaws {
+            return Some(jaws[0].max[2]);
+        }
+        let (stock, grip) = self.stock.zip(self.grip_depth)?;
+        (grip > 0.0 && grip <= stock.max[2] - stock.min[2]).then_some(stock.min[2] + grip)
     }
 
     pub(crate) fn operator_note(&self, wcs: &str) -> Option<String> {
@@ -153,13 +169,17 @@ impl SetupContext {
             "bottom" => format!("{reference} bottom"),
             _ => format!("{reference} top"),
         };
-        let z = if selected_z == "stockTop" && self.stock.max[2].abs() > 0.001 {
-            format!("Touch {z} at Z{:.3} mm", self.stock.max[2])
-        } else if selected_z == "bottom"
-            && self.origin.reference == Reference::Stock
-            && self.stock.min[2].abs() > 0.001
+        let z = if let Some(stock) = self.stock
+            && selected_z == "stockTop"
+            && stock.max[2].abs() > 0.001
         {
-            format!("Stock underside is Z{:.3} mm", self.stock.min[2])
+            format!("Touch {z} at Z{:.3} mm", stock.max[2])
+        } else if let Some(stock) = self.stock
+            && selected_z == "bottom"
+            && self.origin.reference == Reference::Stock
+            && stock.min[2].abs() > 0.001
+        {
+            format!("Stock underside is Z{:.3} mm", stock.min[2])
         } else {
             format!("Z0 = {z}")
         };
@@ -180,9 +200,12 @@ impl SetupContext {
         if let Some(custom) = self.origin.custom {
             setup["origin"]["custom"] = json!(custom);
         }
-        setup["stockSize"] = json!(self.stock_size);
+        setup["stockSize"] = json!(self.stock_size());
         setup["stockBounds"] = json!(self.stock);
         setup["partBounds"] = json!(self.part);
+        if let Some(z) = self.entry_jaw_top() {
+            setup["entryJawTop"] = json!(z);
+        }
         setup["frame"] = json!({"originModel":self.origin_model, "rotation":self.rotation});
         setup["wcs"] = json!(self.wcs);
         setup["touchOff"] = json!(self.touch_off());
