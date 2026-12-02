@@ -1,0 +1,370 @@
+{
+  "state": {
+    "job": {
+      "rev": 1,
+      "planRevision": 1,
+      "setups": [
+        {
+          "ops": [
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 1.81 mm above the floor at setup X109.70, Y2.03, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Incoming stock stands 10.15 mm above the floor at setup X15.25, Y42.00, Z-11.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify that incoming stock stays within the 0.30 mm finishing depth limit along this cut. Check at setup X118.80, Y3.60, Z-18.00 mm. Rough this area first by adding or enabling a roughing operation."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify the 0.40 mm radial stock limit along this wall. Rough this first. Check setup X98.30, Y82.00, Z-10.95 mm."
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Could not verify the 0.40 mm radial stock limit along this wall. Rough this first. Check setup X118.30, Y82.00, Z-17.95 mm."
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "No strategy available yet."
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            }
+          ]
+        },
+        {
+          "ops": [
+            {
+              "enabled": true
+            },
+            {
+              "enabled": true
+            },
+            {
+              "enabled": false,
+              "switchedOff": "Prepare the wall and top at this edge before chamfering."
+            }
+          ]
+        }
+      ],
+      "readiness": {
+        "state": "ready",
+        "blockers": [],
+        "notes": [
+          {
+            "kind": "left",
+            "count": 1,
+            "target": {},
+            "targets": [
+              {}
+            ]
+          },
+          {
+            "kind": "left",
+            "count": 1,
+            "target": {},
+            "targets": [
+              {}
+            ]
+          },
+          {
+            "kind": "left",
+            "count": 1,
+            "target": {},
+            "targets": [
+              {}
+            ]
+          },
+          {
+            "kind": "left",
+            "count": 1,
+            "target": {},
+            "targets": [
+              {}
+            ]
+          },
+          {
+            "kind": "left",
+            "count": 1,
+            "target": {},
+            "targets": [
+              {}
+            ]
+          },
+          {
+            "kind": "left",
+            "count": 1,
+            "target": {},
+            "targets": [
+              {}
+            ]
+          },
+          {
+            "kind": "pocket",
+            "count": 2,
+            "target": {
+              "feature": "pockets:30.31.32.33.34"
+            },
+            "targets": [
+              {
+                "feature": "pockets:30.31.32.33.34"
+              },
+              {
+                "feature": "pockets:4.8"
+              }
+            ]
+          },
+          {
+            "kind": "riser",
+            "count": 1,
+            "target": {
+              "feature": "risers:26"
+            },
+            "targets": [
+              {
+                "feature": "risers:26"
+              }
+            ]
+          },
+          {
+            "kind": "step_level",
+            "count": 3,
+            "target": {
+              "feature": "step_levels:22"
+            },
+            "targets": [
+              {
+                "feature": "step_levels:22"
+              },
+              {
+                "feature": "step_levels:25"
+              },
+              {
+                "feature": "step_levels:27"
+              }
+            ]
+          },
+          {
+            "kind": "switchedOff",
+            "count": 7,
+            "target": {},
+            "targets": [
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {}
+            ]
+          },
+          {
+            "kind": "through_step",
+            "count": 2,
+            "target": {
+              "feature": "through_steps:27.28"
+            },
+            "targets": [
+              {
+                "feature": "through_steps:27.28"
+              },
+              {
+                "feature": "through_steps:25.26"
+              }
+            ]
+          }
+        ]
+      },
+      "verification": {
+        "error": null,
+        "current": true
+      }
+    },
+    "verification": {
+      "rev": 1,
+      "current": true,
+      "problems": [
+        {
+          "accepted": false
+        },
+        {
+          "accepted": false
+        },
+        {
+          "accepted": false
+        },
+        {
+          "accepted": false
+        },
+        {
+          "accepted": false
+        },
+        {
+          "accepted": false
+        }
+      ],
+      "problemGroups": [
+        {
+          "id": 1,
+          "kind": "left",
+          "count": 1,
+          "regionCount": 1,
+          "maxThickness": 0.5803571343421936,
+          "nearestFeature": {
+            "name": "Planar face (face 43)"
+          },
+          "locations": [
+            {
+              "problem": 1,
+              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
+              "depth": 0.5803571343421936
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "kind": "left",
+          "count": 1,
+          "regionCount": 1,
+          "maxThickness": 0.5803571343421936,
+          "nearestFeature": {
+            "name": "Planar face (face 44)"
+          },
+          "locations": [
+            {
+              "problem": 2,
+              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
+              "depth": 0.5803571343421936
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "kind": "left",
+          "count": 1,
+          "regionCount": 1,
+          "maxThickness": 0.5803571343421936,
+          "nearestFeature": {
+            "name": "Planar face (face 45)"
+          },
+          "locations": [
+            {
+              "problem": 3,
+              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
+              "depth": 0.5803571343421936
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "kind": "left",
+          "count": 1,
+          "regionCount": 1,
+          "maxThickness": 2.8620688915252686,
+          "nearestFeature": {
+            "name": "pocket"
+          },
+          "locations": [
+            {
+              "problem": 4,
+              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
+              "depth": 2.8620688915252686
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "kind": "left",
+          "count": 1,
+          "regionCount": 1,
+          "maxThickness": 5.758620738983154,
+          "nearestFeature": {
+            "name": "pocket"
+          },
+          "locations": [
+            {
+              "problem": 5,
+              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
+              "depth": 5.758620738983154
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "kind": "left",
+          "count": 1,
+          "regionCount": 1,
+          "maxThickness": 1.603723168373108,
+          "nearestFeature": {
+            "name": "through_step"
+          },
+          "locations": [
+            {
+              "problem": 6,
+              "regionDescription": "Stock remaining from the first setup outside the automatic flip cleanup",
+              "depth": 1.603723168373108
+            }
+          ]
+        }
+      ]
+    },
+    "verified": true,
+    "blocked": false,
+    "postResult": {
+      "rev": 1,
+      "export": {
+        "eligible": true,
+        "blockedReasons": []
+      }
+    }
+  },
+  "sheet": {
+    "statusLabel": "POSTED — PART INCOMPLETE",
+    "unfinished": "7 operations switched off, 6 places with material left, 8 features without their own cut"
+  }
+}
