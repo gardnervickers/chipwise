@@ -395,7 +395,7 @@ pub(crate) fn reframe_geometry(
         return Ok(geometry);
     }
     let [dx, dy, dz] = transform(previous.origin_model);
-    for name in ["floor_z", "top_z", "bore_top_z", "bottom_z"] {
+    for name in ["floor_z", "top_z", "rim_z", "bore_top_z", "bottom_z"] {
         if let Some(value) = geometry[name].as_f64() {
             geometry[name] = json!(value + dz);
         }

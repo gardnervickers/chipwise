@@ -324,7 +324,7 @@ fn positive_number(value: &Value, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{key} must be positive."))
 }
 
-fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {
+pub(super) fn link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {
     if let NextPlanError::Pipeline {
         source, message, ..
     } = &mut error

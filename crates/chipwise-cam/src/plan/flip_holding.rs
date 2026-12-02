@@ -43,6 +43,8 @@ pub(crate) struct FlipTouchOff {
     pub z: String,
     pub x_mm: f64,
     pub y_mm: f64,
+    #[serde(default)]
+    pub labels: Option<[String; 3]>,
 }
 
 impl FlipHolding {
@@ -324,27 +326,25 @@ pub(super) fn resolve(
             let flip_axis = (0..2)
                 .find(|&i| primary.rows[i] == opposite.rows[i])
                 .unwrap_or(0);
-            let (x, y) = if along == 0 {
-                (
-                    "the part-facing side of the end stop",
-                    "the fixed jaw's contact plane",
-                )
+            let stop_datum = ("the part-facing side of the end stop", "end stop");
+            let jaw_datum = ("the fixed jaw's contact plane", "fixed jaw");
+            let ((x, x_label), (y, y_label)) = if along == 0 {
+                (stop_datum, jaw_datum)
             } else {
-                (
-                    "the fixed jaw's contact plane",
-                    "the part-facing side of the end stop",
-                )
+                (jaw_datum, stop_datum)
             };
             let stop_at = if stop_bounds.max[along] > hi[along] + LEVEL_EPS {
                 stop_bounds.min[along]
             } else {
                 stop_bounds.max[along]
             };
+            let (z, z_label) = ("the common top of the seating supports", "top of supports");
             let touch_off = FlipTouchOff {
                 origin_model: opposite.origin_model,
                 x: x.into(),
                 y: y.into(),
-                z: "the common top of the seating supports".into(),
+                z: z.into(),
+                labels: Some([x_label, y_label, z_label].map(str::to_owned)),
                 x_mm: if along == 0 { stop_at } else { lo[across] },
                 y_mm: if along == 1 { stop_at } else { lo[across] },
             };

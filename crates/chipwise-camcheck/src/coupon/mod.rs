@@ -8,6 +8,7 @@ mod groove;
 mod pocket;
 pub mod rest;
 pub mod scallop;
+pub mod slot;
 mod sphere;
 mod stepped;
 pub mod swarf;
@@ -49,6 +50,9 @@ pub fn cases() -> Vec<Case> {
         scallop::acceptance_case(scallop::Surface::Plane).expect("built-in scallop plane is valid"),
         scallop::acceptance_case(scallop::Surface::Sphere)
             .expect("built-in scallop sphere is valid"),
+        slot::coupon(slot::Coupon::ClosedWidth).expect("built-in cutter-width slot is valid"),
+        slot::coupon(slot::Coupon::OpenNarrow).expect("built-in open slot is valid"),
+        slot::coupon(slot::Coupon::DeepClosed).expect("built-in deep slot is valid"),
         swarf::tilted_plane().expect("built-in tilted plane wall is valid"),
         swarf::drafted_wall().expect("built-in drafted boss is valid"),
         swarf::cylinder().expect("built-in swarf cylinder is valid"),

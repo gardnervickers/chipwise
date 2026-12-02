@@ -187,6 +187,11 @@ impl DexelStock {
         self.state.sim.center_of_volume()
     }
 
+    /// Extents of the remaining material along the snapshot's model axes.
+    pub fn material_extents(&self) -> Option<([f64; 3], [f64; 3])> {
+        self.state.sim.material_extents()
+    }
+
     /// Identity of the current native stock for planning queries.
     pub fn material_fingerprint(&self) -> [u8; 32] {
         *self

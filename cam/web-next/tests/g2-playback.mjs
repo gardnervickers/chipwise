@@ -17,7 +17,7 @@ export async function checkPlaybackEnd(page) {
 }
 
 export async function checkVerifiedStockLegend(page) {
-  const legend = page.getByRole('list',{name:'Verified stock colours'});
+  const legend = page.getByRole('list',{name:'Stock deviation colours'});
   await legend.waitFor();
   assert.deepEqual((await legend.getByRole('listitem').allTextContents()).slice(0,3),[
     'Stock','Model','Gouge',

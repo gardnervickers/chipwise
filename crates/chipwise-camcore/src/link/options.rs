@@ -208,7 +208,8 @@ pub enum EntryStyle {
 pub struct LinkOptions {
     /// Stock policy for this operation. Default is rolling replay.
     pub stock_linking: StockLinking,
-    /// Refuse cuts that exceed the configured finishing engagement limits.
+    /// Refuse cuts that exceed the configured engagement limits. Rolling
+    /// stock certifies each prepared layer against the preceding replay.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_stock: Option<FinishStockLimits>,
     /// Measure wall finish stock by radial thickness from the cutter rim.
@@ -363,7 +364,8 @@ impl LinkOptions {
                         .is_some_and(|style| *style != LeadStyle::None)
                 }))
             && self.finish_stock.is_none_or(|limit| {
-                self.stock_linking == StockLinking::Incoming
+                (self.stock_linking == StockLinking::Incoming
+                    || self.ordering == OrderingMode::AsPrepared)
                     && nonnegative(limit.skin_mm)
                     && (positive(limit.max_depth_mm)
                         || (self.finish_wall_stock && limit.max_depth_mm == 0.0))

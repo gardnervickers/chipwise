@@ -374,13 +374,30 @@ impl State {
         }
         let target = lead.outer;
         stats::link_candidate();
-        if entry::air(checks, target)? {
+        let layer_column = self.end.filter(|previous| {
+            let from = previous.pose();
+            let delta = target.tip - from.tip;
+            let height = delta.dot(target.axis.get());
+            pass.info.prepared_entry
+                && checks.options.stock_linking == super::StockLinking::Rolling
+                && checks.finish_stock.is_some()
+                && checks.options.full_retract_between_pieces
+                && previous.cut_here
+                && from.axis == target.axis
+                && height >= 0.0
+                && (delta - target.axis.get() * height).length() <= CURVE_EPS
+                && matches!(
+                    checks.env.assembly.cutter().shape(),
+                    chipwise_cutter::CutterShape::Flat { .. }
+                )
+        });
+        if layer_column.is_some() || entry::air(checks, target)? {
             let access = Access {
                 start: target,
                 moves: Vec::new(),
                 selection: EntrySelection::Air,
             };
-            if let Some(connection) = self.access(checks, surface, &access, tag)? {
+            if let Some(connection) = self.access(checks, surface, &access, tag, layer_column)? {
                 return Ok(Some(connection));
             }
         }
@@ -417,7 +434,8 @@ impl State {
                     stats::link_candidate();
                     if checks.station_air(access.start, margin)?
                         && checks.path(&access.moves, true, 0.0)?
-                        && let Some(connection) = self.access(checks, surface, &access, tag)?
+                        && let Some(connection) =
+                            self.access(checks, surface, &access, tag, None)?
                     {
                         return Ok(Some(connection));
                     }
@@ -429,7 +447,7 @@ impl State {
                 stats::link_candidate();
                 if checks.station_air(access.start, checks.options.stock_margin)?
                     && checks.path(&access.moves, true, 0.0)?
-                    && let Some(connection) = self.access(checks, surface, &access, tag)?
+                    && let Some(connection) = self.access(checks, surface, &access, tag, None)?
                 {
                     return Ok(Some(connection));
                 }
@@ -629,6 +647,7 @@ impl State {
         surface: Clearance,
         access: &Access,
         tag: &MoveTag,
+        layer_column: Option<Endpoint>,
     ) -> Result<Option<Connection>, PlanError> {
         let target = access.start;
         if !checks.options.full_retract_between_pieces
@@ -655,7 +674,24 @@ impl State {
             let Some(top) = exit(via, target) else {
                 continue;
             };
-            let Some(approach) = entry::axial_approach(checks, top, target, pre.is_some())? else {
+            let approach = if let Some(previous) = layer_column
+                && let Some(feed) = Motion::line(top.tip, target.tip, top.axis, MoveKind::Link)
+                && checks.withdrawal_above_flutes_is_clear(
+                    previous.pose(),
+                    checks.stock_top(previous.pose()),
+                    0.0,
+                )
+                && checks.stock_clear(feed, true, 0.0)?
+                && checks.line_clear(feed)?
+            {
+                // A fed return follows the verified cutter column above the
+                // last cut while the inter-piece withdrawal still reaches
+                // the retract surface.
+                Some(vec![feed])
+            } else {
+                entry::axial_approach(checks, top, target, pre.is_some())?
+            };
+            let Some(approach) = approach else {
                 continue;
             };
             let mut connection = Connection::new(if pre.is_some() {

@@ -406,6 +406,35 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
         .await;
     let snapshot = job.plan(rev(&reordered)).await;
     assert_eq!(snapshot["setups"][0]["ops"][0]["id"], order[0]);
+    // A relative move uses the server's current order.
+    let moved = job
+        .edit(
+            "POST",
+            "/ops/reorder",
+            json!({"setup": setup, "op": order[2], "by": -1}),
+            rev(&reordered),
+        )
+        .await;
+    let snapshot = job.plan(rev(&moved)).await;
+    let ids: Vec<_> = snapshot["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].clone())
+        .collect();
+    let mut expected = order.clone();
+    expected.swap(1, 2);
+    assert_eq!(ids, expected);
+    let gone = json_request(
+        "POST",
+        &job.path("/ops/reorder"),
+        json!({"setup": setup, "op": "missing", "by": 1}),
+        Some(rev(&moved)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(gone.to_string().contains("no longer available"), "{gone}");
+    let reordered = moved;
     let saved = get(&job.path("/file")).await;
     let removed = job
         .edit(
@@ -678,8 +707,24 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         .iter()
         .find(|kind| kind["id"] == "slot")
         .unwrap();
-    assert_eq!(slot["available"], false);
-    assert_eq!(slot["reason"], "No strategy available yet.");
+    assert_ne!(slot["available"], false, "slot has a strategy");
+    let fields = slot["editableParams"].as_array().unwrap();
+    for key in [
+        "stepdown",
+        "stepover",
+        "leaveWalls",
+        "leaveFloors",
+        "floorZ",
+        "chipClearance",
+    ] {
+        assert!(fields.iter().any(|field| field == key), "{key}: {fields:?}");
+    }
+    for key in ["radialEngagementPct", "cutDirection"] {
+        assert!(
+            !fields.iter().any(|field| field == key),
+            "{key}: {fields:?}"
+        );
+    }
     let profile = kinds
         .as_array()
         .unwrap()
@@ -749,4 +794,46 @@ async fn old_job_engine_fields_are_ignored_on_restore() {
             .get("engine")
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn slot_strategy_reports_corners_and_accepts_allowance_edits() {
+    let (job, snapshot) = bracket().await;
+    let slot = ops(&snapshot)
+        .find(|op| op["kind"] == "slot" && op["name"] == "Mill 12 mm slot")
+        .unwrap();
+    assert_eq!(slot["status"], "generated", "{slot}");
+    let id = slot["id"].as_str().unwrap();
+    let corners = slot["readouts"]["slot"]["leftovers"].as_array().unwrap();
+    assert_eq!(corners.len(), 2, "{slot}");
+    for corner in corners {
+        assert!(corner["remainingMm"].as_f64().is_some_and(|mm| mm > 0.0));
+        assert!(
+            snapshot["readiness"]["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| {
+                    note["kind"] == "left"
+                        && note["target"]["op"] == id
+                        && note["target"]["wallLeftover"] == corner["name"]
+                }),
+            "{corner}"
+        );
+    }
+
+    let params = json!({"leaveFloors":0.10,"chipClearance":false});
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":params}),
+            rev(&snapshot),
+        )
+        .await;
+    let snapshot = job.plan(rev(&edit)).await;
+    let slot = op_by_id(&snapshot, id);
+    assert_eq!(slot["status"], "generated", "{slot}");
+    assert_params(slot, &params);
+    assert_eq!(slot["readouts"]["slot"]["floorAllowanceMm"], 0.10);
 }

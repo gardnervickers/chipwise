@@ -68,7 +68,7 @@
       <tbody>
         {% for setup in sheet.setups %}
         <tr><td class="n">{{ setup.n }}</td><td>{{ setup.side }}</td><td>{{ setup.holding }}</td>
-          <td><b class="mono">{{ setup.wcs }}</b> · <span class="muted">{{ setup.origin }}</span></td>
+          <td><b class="mono">{{ setup.wcs }}</b> · <span class="muted">{{ setup.origin|replace("\n", ", ") }}</span></td>
           <td><span class="mono run-file">{{ setup.file }}</span>{% if setup.lines != "—" %}<br><span class="muted">{{ setup.lines }} lines</span>{% endif %}</td>
           <td class="r n">{{ setup.ops|length }}</td><td class="r n">{{ setup.time }}</td></tr>
         {% else %}<tr><td colspan="7">—</td></tr>{% endfor %}

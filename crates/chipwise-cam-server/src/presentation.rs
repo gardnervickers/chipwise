@@ -1880,7 +1880,7 @@ mod tests {
                 "No pass reaches material.",
             ),
             (
-                "no strategy available yet for slot",
+                "no strategy available yet for test_unknown_operation",
                 "No strategy available yet.",
             ),
             (

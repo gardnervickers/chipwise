@@ -24,9 +24,14 @@
 RUN ORDER
 {{ ["Setup", "Side up", "Holding", "WCS / Origin", "File", "Ops", "Time"]|columns(run_widths) }}
 {% for setup in sheet.setups %}
-{% set origin = setup.wcs ~ (" " ~ setup.origin|run_origin if setup.origin != "—" else "") %}
 {% set file = setup.file|run_file(setup.lines, run_widths[4]) %}
+{% for origin in setup.origin|run_origin(setup.wcs, run_widths[3]) %}
+{% if loop.first %}
 {{ [setup.n|string, setup.side|run_side, setup.holding|run_holding, origin, file, setup.ops|length|string, setup.time]|columns(run_widths) }}
+{% else %}
+{{ ["", "", "", origin, "", "", ""]|columns(run_widths) }}
+{% endif %}
+{% endfor %}
 {% endfor %}
 {{ ["Total", "", "", "", "", sheet.total_ops|string, sheet.total_time]|columns(run_widths) }}
 

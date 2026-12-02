@@ -322,8 +322,13 @@ pub(crate) fn post_setup(
     if let Some(context) = SetupContext::find(planned, &program.setup) {
         comments.extend(context.operator_note(work_offset.code()));
         comments.push(context.touch_off());
-        let [x, y, z] = context.stock_size;
-        comments.push(format!("Stock = {x:.2} x {y:.2} x {z:.2} mm"));
+        if let Some([x, y, z]) = context.stock_size() {
+            comments.push(format!("Stock = {x:.2} x {y:.2} x {z:.2} mm"));
+        }
+        if let Some(z) = context.entry_jaw_top() {
+            let direction = if z > 0.0 { "below" } else { "above" };
+            comments.push(format!("Z0 is {:.1} mm {direction} the jaw tops", z.abs()));
+        }
     }
     comments.extend(override_comments.iter().cloned());
     chain::post(

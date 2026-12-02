@@ -1648,7 +1648,9 @@ fn setup_page(
         .unwrap_or(index > 0 && change.is_some());
     let generated_vise = setup.flip_vise_jaws.is_some();
     let soft_jaws = finished && !generated_vise;
-    let flip_jaw_top = setup.flip_vise_jaws.map(|jaws| jaws[0].max[2]);
+    let entry_jaw_top = setup
+        .entry_jaw_top
+        .or_else(|| setup.flip_vise_jaws.map(|jaws| jaws[0].max[2]));
     let parallels = setup.parallels.unwrap_or(vise.is_some());
     let grip = vise.and_then(|v| v.grip_depth);
     let jaw_width = vise.and_then(|v| v.jaw_width);
@@ -1658,7 +1660,7 @@ fn setup_page(
         .filter(|item| item.kind == "clamp")
         .count();
     let wcs = shown(first(&setup.wcs, &job.settings.wcs)).to_owned();
-    let native_frame = setup.stock_bounds.is_some();
+    let native_frame = setup.stock_bounds.is_some() || setup.part_bounds.is_some();
     let piece = if native_frame {
         Piece {
             stock: setup.stock_bounds,
@@ -1668,23 +1670,30 @@ fn setup_page(
         setup_piece(job, setup, index, axis)
     };
     let stock_size = setup.stock_size.or_else(|| piece.stock.map(size));
-    let proud = flip_jaw_top
+    let proud = entry_jaw_top
         .zip(piece.stock)
         .map(|(jaw_top, stock)| stock.max[2] - jaw_top)
         .or_else(|| stock_size.zip(grip).map(|(size, grip)| size[2] - grip));
-    let origin = origin_words(
+    let mut origin = origin_words(
         setup.origin.as_ref().unwrap_or(&job.settings.origin),
         piece,
         finished,
         index > 0,
         native_frame,
     );
+    if let Some([x, y, z]) = &setup.touch_off_labels {
+        origin.xy = format!("{x} and {y}");
+        origin.z.clone_from(z);
+        origin.short = format!("X0 {x}\nY0 {y}\nZ0 {z}");
+    } else if generated_vise && !setup.touch_off.is_empty() {
+        origin.short = setup.touch_off.replace(", ", "\n");
+    }
     let stock_bottom = piece
         .stock
         .zip(origin.zero[2])
         .map(|(stock, z0)| stock.min[2] - z0);
     // Grip depth measures up from the stock underside to the jaw top.
-    let grip_limit = flip_jaw_top.or_else(|| {
+    let grip_limit = entry_jaw_top.or_else(|| {
         stock_bottom
             .zip(grip)
             .zip(piece.stock.map(size))

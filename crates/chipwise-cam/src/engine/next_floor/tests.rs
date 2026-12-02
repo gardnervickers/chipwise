@@ -11,7 +11,7 @@ const SAMPLES: [(&str, &[u8], usize); 3] = [
     (
         "bracket",
         include_bytes!("../../../../../cam/samples/bracket.step"),
-        4,
+        3,
     ),
     (
         "manifold",

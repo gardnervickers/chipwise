@@ -956,9 +956,8 @@ pub(crate) fn limit_side_depth(
     geometry: &Value,
     operation: &mut Value,
 ) -> Option<f64> {
-    // Wall finishing clips the actual fixed-axis path against named jaw
-    // meshes. A global vise floor would also raise clear interior wall passes.
-    if geometry["kind"] == "wall_finish" {
+    // Fixed-axis wall and slot paths are clipped against the actual jaw meshes.
+    if matches!(geometry["kind"].as_str(), Some("wall_finish" | "slot")) {
         return None;
     }
     let minimum = lowest_side_depth(setup)?;
@@ -966,8 +965,7 @@ pub(crate) fn limit_side_depth(
         operation["kind"].as_str(),
         Some("contour" | "waterline" | "parallel" | "flat")
     ) || operation["kind"] == "roughing"
-        && geometry.get("roughing_bores").is_none()
-        || geometry["kind"] == "slot" && slot_reaches_stock_edge(setup, geometry);
+        && geometry.get("roughing_bores").is_none();
     if !cuts_side {
         return None;
     }
@@ -985,23 +983,4 @@ pub(crate) fn limit_side_depth(
 
 pub(crate) fn lowest_side_depth(setup: &Value) -> Option<f64> {
     setup["vise_lowest_side_z"]["value"].as_f64()
-}
-
-fn slot_reaches_stock_edge(setup: &Value, geometry: &Value) -> bool {
-    let Some(radius) = geometry["width"].as_f64().map(|width| width / 2.) else {
-        return false;
-    };
-    ["a", "b"].into_iter().any(|end| {
-        (0..2).any(|axis| {
-            let Some(center) = geometry[end][axis].as_f64() else {
-                return false;
-            };
-            setup["stock"]["min"][axis]
-                .as_f64()
-                .is_some_and(|min| center - radius <= min)
-                || setup["stock"]["max"][axis]
-                    .as_f64()
-                    .is_some_and(|max| center + radius >= max)
-        })
-    })
 }
