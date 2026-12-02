@@ -10,6 +10,10 @@ use chipwise_ops_multiaxis::swarf::{Swarf, SwarfDirection, SwarfInput, SwarfOpti
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
+use super::spec::params::{
+    CUT_DIRECTION, FEED, FLOOR_OFFSET, LEAVE_WALLS, MAX_FANNING, MAX_SEGMENT, MAX_TILT,
+    NEAR_RULED_TOLERANCE, PLUNGE, Param, STEPDOWN,
+};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error, next_surface::selection_for_target,
@@ -37,28 +41,27 @@ impl NextPlanner for Planner {
                         .into(),
                 )
             })?;
-        let number = |key: &str| {
+        let number = |param: &Param<f64>| {
             operation
                 .overrides
-                .get(key)
+                .get(param.key())
                 .filter(|value| !value.is_null())
                 .map(|value| {
-                    value
-                        .as_f64()
-                        .filter(|number| number.is_finite())
-                        .ok_or_else(|| error(format!("{key} must be a finite number")))
+                    param
+                        .decode(Some(value))
+                        .ok_or_else(|| error(format!("{} must be a finite number", param.key())))
                 })
                 .transpose()
         };
-        let positive_feed = |key: &str| {
-            number(key)?
-                .or_else(|| cut[key].as_f64())
-                .filter(|&number| number.is_finite() && number > 0.0)
-                .ok_or_else(|| error(format!("{key} must be positive")))
+        let positive_feed = |param: &Param<f64>| {
+            number(param)?
+                .or_else(|| param.decode(param.get(cut)))
+                .filter(|&number| number > 0.0)
+                .ok_or_else(|| error(format!("{} must be positive", param.key())))
         };
-        let feed = positive_feed("feed_mm_min")?;
-        let plunge = positive_feed("plunge_mm_min")?;
-        let allowance = number("radial_allowance_mm")?.unwrap_or(0.0);
+        let feed = positive_feed(&FEED)?;
+        let plunge = positive_feed(&PLUNGE)?;
+        let allowance = number(&LEAVE_WALLS)?.unwrap_or(0.0);
         if allowance < 0.0 {
             return Err(error("Radial stock to leave must be nonnegative".into()));
         }
@@ -92,15 +95,15 @@ impl NextPlanner for Planner {
         };
         let selection = selection_for_target(&input, target)?;
         let defaults = SwarfOptions::default();
-        let direction = match operation
+        let cut_direction = operation
             .overrides
-            .get("cut_direction")
+            .get(CUT_DIRECTION.key())
             .filter(|value| !value.is_null())
-            .unwrap_or(&cut["params"]["cut_direction"]["value"])
-        {
-            Value::Null => SwarfDirection::Climb,
-            value if value == "climb" => SwarfDirection::Climb,
-            value if value == "conventional" => SwarfDirection::Conventional,
+            .or_else(|| CUT_DIRECTION.get_resolved(&cut["params"]));
+        let direction = match CUT_DIRECTION.decode(cut_direction) {
+            None if cut_direction.is_none_or(Value::is_null) => SwarfDirection::Climb,
+            Some("climb") => SwarfDirection::Climb,
+            Some("conventional") => SwarfDirection::Conventional,
             _ => {
                 return Err(error(
                     "Swarf cutting direction must be climb or conventional".into(),
@@ -110,13 +113,13 @@ impl NextPlanner for Planner {
         let pattern = Swarf::new(
             source,
             SwarfOptions {
-                axial_step_mm: number("stepdown_mm")?,
-                floor_offset_mm: number("floor_offset_mm")?.unwrap_or(defaults.floor_offset_mm),
-                max_segment_mm: number("max_segment_mm")?.unwrap_or(defaults.max_segment_mm),
-                max_fanning_deg_per_mm: number("max_fanning_deg_per_mm")?
+                axial_step_mm: number(&STEPDOWN)?,
+                floor_offset_mm: number(&FLOOR_OFFSET)?.unwrap_or(defaults.floor_offset_mm),
+                max_segment_mm: number(&MAX_SEGMENT)?.unwrap_or(defaults.max_segment_mm),
+                max_fanning_deg_per_mm: number(&MAX_FANNING)?
                     .unwrap_or(defaults.max_fanning_deg_per_mm),
-                max_tilt_deg: number("max_tilt_deg")?.unwrap_or(defaults.max_tilt_deg),
-                near_ruled_tolerance_mm: number("near_ruled_tolerance_mm")?
+                max_tilt_deg: number(&MAX_TILT)?.unwrap_or(defaults.max_tilt_deg),
+                near_ruled_tolerance_mm: number(&NEAR_RULED_TOLERANCE)?
                     .unwrap_or(defaults.near_ruled_tolerance_mm),
                 direction,
             },

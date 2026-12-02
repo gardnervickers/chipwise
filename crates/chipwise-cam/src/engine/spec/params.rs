@@ -161,3 +161,34 @@ pub const THREAD_HAND: Param<str> = Param::new(&settings::THREAD_HAND);
 pub const PITCH: Param<f64> = Param::new(&settings::PITCH);
 pub const DEPTH_Z: Param<f64> = Param::new(&settings::DEPTH_Z);
 pub const PILOT_DIAMETER: Param<f64> = Param::new(&settings::PILOT_DIAMETER);
+
+pub const BOUNDARY_CLEANUP: Param<bool> = Param::new(&settings::BOUNDARY_CLEANUP);
+pub const FLOOR_SKIN: Param<f64> = Param::new(&settings::FLOOR_SKIN);
+
+pub const FINISH_OPERATION_KIND: Param<str> = Param::new(&settings::FINISH_OPERATION_KIND);
+pub const SPLINE_STAY_DOWN: Param<bool> = Param::new(&settings::SPLINE_STAY_DOWN);
+pub const MAX_CUSP_HEIGHT: Param<f64> = Param::new(&settings::MAX_CUSP_HEIGHT);
+pub const SCALLOP_SEEDS: Param<Value> = Param::new(&settings::SCALLOP_SEEDS);
+pub const SCALLOP_SPIRAL: Param<bool> = Param::new(&settings::SCALLOP_SPIRAL);
+pub const BOUNDARY: Param<Value> = Param::new(&settings::BOUNDARY);
+pub const AVOID: Param<Value> = Param::new(&settings::AVOID);
+pub const HEIGHT: Param<Value> = Param::new(&settings::HEIGHT);
+pub const SLOPE_MIN: Param<f64> = Param::new(&settings::SLOPE_MIN);
+pub const SLOPE_MAX: Param<f64> = Param::new(&settings::SLOPE_MAX);
+
+pub const FLOOR_OFFSET: Param<f64> = Param::new(&settings::FLOOR_OFFSET);
+pub const MAX_SEGMENT: Param<f64> = Param::new(&settings::MAX_SEGMENT);
+pub const MAX_FANNING: Param<f64> = Param::new(&settings::MAX_FANNING);
+pub const MAX_TILT: Param<f64> = Param::new(&settings::MAX_TILT);
+pub const NEAR_RULED_TOLERANCE: Param<f64> = Param::new(&settings::NEAR_RULED_TOLERANCE);
+
+pub const REST_SOURCE: Param<str> = Param::new(&settings::REST_SOURCE);
+pub const REFERENCE_DIAMETER: Param<f64> = Param::new(&settings::REFERENCE_DIAMETER);
+pub const REFERENCE_CORNER_RADIUS: Param<f64> = Param::new(&settings::REFERENCE_CORNER_RADIUS);
+pub const REFERENCE_ALLOWANCE: Param<f64> = Param::new(&settings::REFERENCE_ALLOWANCE);
+pub const REST_TOLERANCE: Param<f64> = Param::new(&settings::REST_TOLERANCE);
+pub const MIN_REST_VOLUME: Param<f64> = Param::new(&settings::MIN_REST_VOLUME);
+pub const REST_OVERLAP: Param<f64> = Param::new(&settings::REST_OVERLAP);
+pub const FINISH_STRATEGY: Param<str> = Param::new(&settings::FINISH_STRATEGY);
+pub const REST_SLOPE: Param<f64> = Param::new(&settings::REST_SLOPE);
+pub const OFFSET_PASSES: Param<usize> = Param::new(&settings::OFFSET_PASSES);

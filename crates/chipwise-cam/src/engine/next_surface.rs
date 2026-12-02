@@ -25,6 +25,11 @@ use serde_json::{Value, json};
 
 use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_range};
 
+use super::spec::params::{
+    AVOID, BOUNDARY, CONTAINMENT, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT,
+    LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param, SCALLOP_SEEDS, SCALLOP_SPIRAL,
+    SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
+};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
@@ -60,7 +65,7 @@ impl NextPlanner for FinishingPlanner {
                 error("Select a finishing cutter that fits this machine and can reach the requested floor.".into())
             })?;
 
-        let kind = match cut["operation_kind"].as_str() {
+        let kind = match FINISH_OPERATION_KIND.decode(FINISH_OPERATION_KIND.get(cut)) {
             Some("parallel") => FinishKind::Parallel,
             Some("scallop") => FinishKind::Scallop,
             Some("waterline") => FinishKind::Waterline,
@@ -70,35 +75,35 @@ impl NextPlanner for FinishingPlanner {
                 ));
             }
         };
-        let wanted = |key: &str| {
+        let wanted = |param: &Param<f64>| {
             operation
                 .overrides
-                .get(key)
+                .get(param.key())
                 .map(|value| {
-                    value
-                        .as_f64()
-                        .ok_or_else(|| error(format!("{key} must be a number")))
+                    param
+                        .decode(Some(value))
+                        .ok_or_else(|| error(format!("{} must be a number", param.key())))
                 })
                 .transpose()
         };
-        let positive = |key: &str| {
-            wanted(key)?
-                .or_else(|| cut[key].as_f64())
-                .filter(|&value| value.is_finite() && value > 0.0)
-                .ok_or_else(|| error(format!("{key} must be positive")))
+        let positive = |param: &Param<f64>| {
+            wanted(param)?
+                .or_else(|| param.decode(param.get(cut)))
+                .filter(|&value| value > 0.0)
+                .ok_or_else(|| error(format!("{} must be positive", param.key())))
         };
-        let feed = positive("feed_mm_min")?;
-        let plunge = positive("plunge_mm_min")?;
-        let rpm = positive("spindle_rpm")?;
-        let allowance = wanted("stock_to_leave_mm")?
-            .or_else(|| geometry["stock_to_leave_mm"].as_f64())
+        let feed = positive(&FEED)?;
+        let plunge = positive(&PLUNGE)?;
+        let rpm = positive(&SPINDLE_RPM)?;
+        let allowance = wanted(&STOCK_TO_LEAVE)?
+            .or_else(|| STOCK_TO_LEAVE.decode(STOCK_TO_LEAVE.get(geometry)))
             .unwrap_or(0.0);
         let spline_stay_down =
             operation
                 .overrides
-                .get("spline_stay_down")
+                .get(SPLINE_STAY_DOWN.key())
                 .map_or(Ok(false), |value| {
-                    value.as_bool().ok_or_else(|| {
+                    SPLINE_STAY_DOWN.decode(Some(value)).ok_or_else(|| {
                         error("Spline stay-down linking must be true or false.".into())
                     })
                 })?;
@@ -115,9 +120,9 @@ impl NextPlanner for FinishingPlanner {
             })
             .map_err(|err| error(err.to_string()))?;
         let axis = resolved.policy();
-        let depth = cut["params"]["floor_z_mm"]["value"]
-            .as_f64()
-            .or(wanted("floor_z_mm")?)
+        let depth = FLOOR_Z
+            .decode(FLOOR_Z.get_resolved(&cut["params"]))
+            .or(wanted(&FLOOR_Z)?)
             .or_else(|| geometry["floor_z"].as_f64())
             .or_else(|| geometry["bottom_z"].as_f64())
             .unwrap_or(bounds.min.z);
@@ -198,8 +203,8 @@ impl NextPlanner for FinishingPlanner {
 
         let mut planned = if kind == FinishKind::Scallop {
             let mesh = input.part_mesh().map_err(error)?;
-            let cusp = match wanted("max_cusp_height_mm")? {
-                Some(cusp) if cusp.is_finite() && cusp > 0.0 => cusp,
+            let cusp = match wanted(&MAX_CUSP_HEIGHT)? {
+                Some(cusp) if cusp > 0.0 => cusp,
                 Some(_) => {
                     return Err(error(
                         "Enter a positive scallop cusp height in millimetres.".into(),
@@ -222,11 +227,11 @@ impl NextPlanner for FinishingPlanner {
                                     .into(),
                             )
                         })?;
-                    positive("stepover_mm")?.powi(2) / (8.0 * radius)
+                    positive(&STEPOVER)?.powi(2) / (8.0 * radius)
                 }
             };
             let mut pattern = Scallop::new(mesh, cusp).with_cusp_metric(&axis, None);
-            if let Some(value) = operation.overrides.get("scallop_seeds") {
+            if let Some(value) = operation.overrides.get(SCALLOP_SEEDS.key()) {
                 let seeds: Vec<[f64; 3]> =
                     serde_json::from_value(value.clone()).map_err(|err| {
                         error(format!("Scallop needs setup-local XYZ seed points. {err}"))
@@ -242,10 +247,10 @@ impl NextPlanner for FinishingPlanner {
                         .collect(),
                 );
             }
-            if let Some(value) = operation.overrides.get("scallop_spiral") {
+            if let Some(value) = operation.overrides.get(SCALLOP_SPIRAL.key()) {
                 pattern = pattern.with_spiral(
-                    value
-                        .as_bool()
+                    SCALLOP_SPIRAL
+                        .decode(Some(value))
                         .ok_or_else(|| error("Scallop spiral must be true or false.".into()))?,
                 );
             }
@@ -275,18 +280,20 @@ impl NextPlanner for FinishingPlanner {
             planned
         } else if kind == FinishKind::Parallel {
             let direction = if matches!(
-                operation.overrides.get("linking").and_then(Value::as_str),
+                LINKING.decode(operation.overrides.get(LINKING.key())),
                 Some("zigzag")
-            ) || operation.overrides.get("pattern").and_then(Value::as_str)
+            ) || PATTERN.decode(operation.overrides.get(PATTERN.key()))
                 == Some("zigzag")
             {
                 CuttingDirection::Zigzag
-            } else if cut["params"]["cut_direction"]["value"] == "conventional" {
+            } else if CUT_DIRECTION.decode(CUT_DIRECTION.get_resolved(&cut["params"]))
+                == Some("conventional")
+            {
                 CuttingDirection::Conventional
             } else {
                 CuttingDirection::Climb
             };
-            let angle = wanted("pass_angle_deg")?.unwrap_or(if geometry["cross_finish"] == true {
+            let angle = wanted(&PASS_ANGLE)?.unwrap_or(if geometry["cross_finish"] == true {
                 90.0
             } else {
                 0.0
@@ -304,7 +311,7 @@ impl NextPlanner for FinishingPlanner {
             });
             let pattern = ParallelFinish {
                 angle: angle.to_radians(),
-                stepover: positive("stepover_mm")?,
+                stepover: positive(&STEPOVER)?,
                 direction,
             };
             submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)?
@@ -316,10 +323,10 @@ impl NextPlanner for FinishingPlanner {
             let pattern = Waterline {
                 part: &part,
                 allowance,
-                stepdown: positive("stepdown_mm")?,
+                stepdown: positive(&STEPDOWN)?,
                 detect_flats: true,
                 flat_angle_tolerance: 0.1_f64.to_radians(),
-                stepover: positive("stepover_mm")?,
+                stepover: positive(&STEPOVER)?,
                 max_scallop: None,
             };
             submit(
@@ -536,8 +543,8 @@ pub(super) fn selection_for_target(
 ) -> Result<Selection, NextPlanError> {
     let error = |message| input_error(input.operation, message);
     let overrides = &input.operation.overrides;
-    let value = |key: &str| overrides.get(key).filter(|v| !v.is_null());
-    let containment = match (value("boundary"), value("containment")) {
+    let value = |param: &Param<Value>| overrides.get(param.key()).filter(|v| !v.is_null());
+    let containment = match (value(&BOUNDARY), value(&CONTAINMENT)) {
         (Some(_), Some(_)) => {
             return Err(error("Only one finishing boundary is supported.".into()));
         }
@@ -545,7 +552,7 @@ pub(super) fn selection_for_target(
         (None, Some(rectangle)) => Some(containment_boundary(rectangle).map_err(error)?),
         (None, None) => None,
     };
-    let avoid = value("avoid")
+    let avoid = value(&AVOID)
         .map(|v| serde_json::from_value::<Vec<AvoidSpec>>(v.clone()))
         .transpose()
         .map_err(|err| error(format!("Finishing avoid zones: {err}")))?
@@ -554,7 +561,7 @@ pub(super) fn selection_for_target(
         .map(|zone| zone.resolve(input.part))
         .collect::<Result<_, _>>()
         .map_err(error)?;
-    let height = value("height")
+    let height = value(&HEIGHT)
         .map(|height| height_range(&input.operation.kind, height))
         .transpose()
         .map_err(error)?;
@@ -622,24 +629,27 @@ fn rectangle(x0: f64, x1: f64, y0: f64, y1: f64) -> Result<BoundaryGeometry, Str
 }
 
 fn slope_range(input: &NextPlanInput<'_>) -> Result<Option<(f64, f64)>, NextPlanError> {
-    let read = |key: &str| {
+    let read = |param: &Param<f64>| {
         input
             .operation
             .overrides
-            .get(key)
-            .or_else(|| input.geometry.get(key))
+            .get(param.key())
+            .or_else(|| param.get(input.geometry))
             .filter(|value| !value.is_null())
             .map(|value| {
-                value
-                    .as_f64()
+                param
+                    .decode(Some(value))
                     .filter(|angle| (0.0..=90.0).contains(angle))
                     .ok_or_else(|| {
-                        input_error(input.operation, format!("{key} must be in [0, 90] degrees"))
+                        input_error(
+                            input.operation,
+                            format!("{} must be in [0, 90] degrees", param.key()),
+                        )
                     })
             })
             .transpose()
     };
-    let (min, max) = (read("slope_from_deg")?, read("slope_to_deg")?);
+    let (min, max) = (read(&SLOPE_MIN)?, read(&SLOPE_MAX)?);
     if min.is_none() && max.is_none() {
         return Ok(None);
     }
@@ -672,6 +682,9 @@ pub(super) fn bounds_in_chart(
     }
     result
 }
+
+#[cfg(test)]
+mod params_tests;
 
 #[cfg(test)]
 mod tests {
@@ -835,6 +848,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-mod params_tests;
