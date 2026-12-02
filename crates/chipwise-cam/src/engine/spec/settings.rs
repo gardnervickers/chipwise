@@ -293,3 +293,48 @@ const fn same_key(left: &[u8], right: &[u8]) -> bool {
     }
     true
 }
+
+// Adapter fields and legacy spellings outside the catalog and client mappings.
+settings! {
+    CONTOUR_SIDE = ("side", "side", "Side", None, Choice(&["outside", "inside", "on"]), None, Hidden);
+    CONTOUR_FINISH_PASSES = ("finishPasses", "finish_passes", "Finish passes", Passes, Whole { allows_zero: true }, None, Hidden);
+    CONTOUR_FINISH_STEPDOWN_MODE = ("finishStepdownMode", "finish_stepdown_mode", "Finish stepdown mode", None, ValueKind::Text, None, Hidden);
+    FINISH_STEPOVER = ("finish_stepover_mm", "finish_stepover_mm", "Finish stepover", Mm, Positive, None, Hidden);
+    FULL_DEPTH_FINISH = ("full_depth_finish", "full_depth_finish", "Full depth finish", None, ValueKind::Bool("Choose whether to finish at full depth."), None, Hidden);
+    ROUGHING_SPINDLE_RPM = ("roughing_spindle_rpm", "roughing_spindle_rpm", "Roughing spindle speed", Rpm, Positive, None, Hidden);
+    SLOTTING_SPINDLE_RPM = ("slotting_spindle_rpm", "slotting_spindle_rpm", "Slotting spindle speed", Rpm, Positive, None, Hidden);
+    SLOTTING_STEPDOWN = ("slotting_stepdown_mm", "slotting_stepdown_mm", "Slotting stepdown", Mm, Positive, None, Hidden);
+    SLOTTING_FEED = ("slotting_feed_mm_min", "slotting_feed_mm_min", "Slotting feed", MmPerMin, Positive, None, Hidden);
+    PROFILE_ENTRY = ("profile_entry", "profile_entry", "Profile entry", None, ValueKind::Text, None, Hidden, compound = true);
+    PROFILE_ENTRY_START = ("start_xy_mm", "start_xy_mm", "Profile start coordinates", Mm, ValueKind::ProfileStart, None, Hidden);
+    PROFILE_ENTRY_LEAD_IN = ("lead_in", "lead_in", "Profile entry lead in", None, ValueKind::Text, None, Hidden, compound = true);
+    PROFILE_ENTRY_LEAD_OUT = ("lead_out", "lead_out", "Profile entry lead out", None, ValueKind::Text, None, Hidden, compound = true);
+    PROFILE_ENTRY_LEAD_KIND = ("kind", "kind", "Profile entry lead type", None, ValueKind::Text, None, Hidden);
+    PROFILE_ENTRY_LEAD_SIZE = ("size_mm", "size_mm", "Profile entry lead size", Mm, Signed, None, Hidden);
+    TAB_SPACING = ("spacing_mm", "spacing_mm", "Tab spacing", Mm, Positive, None, Hidden);
+    TAB_WIDTH_MM = ("width_mm", "width_mm", "Tab width", Mm, Positive, None, Hidden);
+    TAB_HEIGHT_MM = ("height_mm", "height_mm", "Tab height", Mm, Positive, None, Hidden);
+    TAB_SHAPE = ("shape", "shape", "Tab shape", None, Choice(&["rectangle", "trapezoid"]), None, Hidden);
+    TAB_RISE = ("rise_per_mm", "rise_per_mm", "Tab ramp rise", None, NonNegative, None, Hidden);
+    TAB_CORNER_CLEARANCE = ("corner_clearance_mm", "corner_clearance_mm", "Tab corner clearance", Mm, NonNegative, None, Hidden);
+    TAB_ON_FINISHING = ("on_finishing", "on_finishing", "Tabs on finishing passes", None, ValueKind::Bool("Choose whether to keep tabs on finishing passes."), None, Hidden);
+    CHAMFER_WIDTH_STEP = ("width_step_mm", "width_step_mm", "Chamfer pass width", Mm, Positive, None, Hidden);
+    CHAMFER_MAX_PASS_WIDTH = ("max_pass_width_mm", "max_pass_width_mm", "Maximum chamfer pass width", Mm, Positive, None, Hidden);
+    CHAMFER_LEAD_RADIUS = ("lead_radius_mm", "lead_radius_mm", "Chamfer lead radius", Mm, NonNegative, None, Hidden);
+    SELECTION = ("selection", "selection", "Geometry selection", None, ValueKind::Text, None, Hidden, compound = true);
+}
+
+settings! {
+    LEGACY_DWELL = ("dwell", "dwell", "Dwell", Seconds, NonNegative, None, Hidden);
+    HELIX_PITCH = ("helix_pitch_mm", "helix_pitch_mm", "Helix pitch", Mm, Positive, None, Hidden);
+    RETRACT_DISTANCE = ("retract_mm", "retract_mm", "Retract distance", Mm, Positive, None, Hidden);
+}
+
+settings! {
+    FLOOR_SKIN = ("floor_skin_mm", "floor_skin_mm", "Floor skin", Mm, NonNegative, None, Hidden);
+    FINISH_OPERATION_KIND = ("operation_kind", "operation_kind", "Finishing operation kind", None, Choice(&["parallel", "scallop", "waterline"]), None, Hidden);
+    SPLINE_STAY_DOWN = ("spline_stay_down", "spline_stay_down", "Spline stay-down linking", None, ValueKind::Bool("Spline stay-down linking must be true or false."), None, Hidden);
+    MAX_CUSP_HEIGHT = ("max_cusp_height_mm", "max_cusp_height_mm", "Max cusp height", Mm, Positive, None, Hidden);
+    SCALLOP_SEEDS = ("scallop_seeds", "scallop_seeds", "Scallop seed points", None, ValueKind::Text, None, Hidden, compound = true);
+    SCALLOP_SPIRAL = ("scallop_spiral", "scallop_spiral", "Scallop spiral", None, ValueKind::Bool("Scallop spiral must be true or false."), None, Hidden);
+}

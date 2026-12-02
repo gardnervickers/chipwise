@@ -1,0 +1,194 @@
+//! Typed native keys and JSON decoding for planner inputs.
+
+use std::marker::PhantomData;
+
+use serde_json::Value;
+
+use super::{Setting, settings};
+
+/// A planner input backed by setting metadata. Adapters choose which source
+/// to read and supply their own domain validation and error messages.
+pub struct Param<T: ?Sized> {
+    setting: &'static Setting,
+    value: PhantomData<fn(&T)>,
+}
+
+impl<T: ?Sized> Param<T> {
+    const fn new(setting: &'static Setting) -> Self {
+        Self {
+            setting,
+            value: PhantomData,
+        }
+    }
+
+    pub const fn key(&self) -> &'static str {
+        self.setting.native
+    }
+
+    pub fn get<'a>(&self, object: &'a Value) -> Option<&'a Value> {
+        object.get(self.key())
+    }
+
+    /// For adapters that also accept the client spelling in saved overrides.
+    pub fn get_client<'a>(&self, object: &'a Value) -> Option<&'a Value> {
+        object.get(self.setting.client)
+    }
+
+    pub fn get_resolved<'a>(&self, params: &'a Value) -> Option<&'a Value> {
+        self.get(params)?.get("value")
+    }
+}
+
+impl Param<f64> {
+    pub fn decode(&self, value: Option<&Value>) -> Option<f64> {
+        self.first_number([value])
+    }
+
+    /// Skip absent or non-numeric sources, then check the selected number.
+    pub fn first_number<'a>(
+        &self,
+        sources: impl IntoIterator<Item = Option<&'a Value>>,
+    ) -> Option<f64> {
+        sources
+            .into_iter()
+            .flatten()
+            .find_map(Value::as_f64)
+            .filter(|value| value.is_finite())
+    }
+}
+
+impl Param<str> {
+    pub fn decode<'a>(&self, value: Option<&'a Value>) -> Option<&'a str> {
+        value?.as_str()
+    }
+}
+
+impl Param<bool> {
+    pub fn decode(&self, value: Option<&Value>) -> Option<bool> {
+        value?.as_bool()
+    }
+}
+
+pub const FEED: Param<f64> = Param::new(&settings::FEED);
+pub const PLUNGE: Param<f64> = Param::new(&settings::PLUNGE);
+pub const SPINDLE_RPM: Param<f64> = Param::new(&settings::SPINDLE_RPM);
+pub const FLOOR_Z: Param<f64> = Param::new(&settings::FLOOR_Z);
+pub const CLEARANCE: Param<f64> = Param::new(&settings::CLEARANCE);
+pub const STEPDOWN: Param<f64> = Param::new(&settings::STEPDOWN);
+pub const STEPOVER: Param<f64> = Param::new(&settings::STEPOVER);
+pub const PATTERN: Param<str> = Param::new(&settings::PATTERN);
+pub const LINKING: Param<str> = Param::new(&settings::LINKING);
+pub const CUT_DIRECTION: Param<str> = Param::new(&settings::CUT_DIRECTION);
+pub const PASS_ANGLE: Param<f64> = Param::new(&settings::PASS_ANGLE);
+
+pub const BREAKTHROUGH: Param<f64> = Param::new(&settings::BREAKTHROUGH);
+pub const LEAVE_FLOORS: Param<f64> = Param::new(&settings::LEAVE_FLOORS);
+pub const LEAVE_WALLS: Param<f64> = Param::new(&settings::LEAVE_WALLS);
+pub const LEAVE: Param<f64> = Param::new(&settings::LEAVE);
+pub const COMPENSATION: Param<str> = Param::new(&settings::COMPENSATION);
+pub const CONTAINMENT: Param<Value> = Param::new(&settings::CONTAINMENT);
+pub const SIDE: Param<str> = Param::new(&settings::CONTOUR_SIDE);
+pub const SPRING_PASSES: Param<f64> = Param::new(&settings::SPRING_PASSES);
+pub const FINISH_PASSES: Param<f64> = Param::new(&settings::CONTOUR_FINISH_PASSES);
+pub const FINISH_STEPDOWN_MODE: Param<str> = Param::new(&settings::CONTOUR_FINISH_STEPDOWN_MODE);
+pub const FINISH_STEPOVER: Param<f64> = Param::new(&settings::FINISH_STEPOVER);
+pub const FULL_DEPTH_FINISH: Param<bool> = Param::new(&settings::FULL_DEPTH_FINISH);
+pub const ROUGHING_SPINDLE_RPM: Param<f64> = Param::new(&settings::ROUGHING_SPINDLE_RPM);
+pub const ROUGHING_FEED: Param<f64> = Param::new(&settings::ROUGHING_FEED);
+pub const ROUGHING_STEPDOWN: Param<f64> = Param::new(&settings::ROUGHING_STEPDOWN);
+pub const ROUGHING_STEPOVER: Param<f64> = Param::new(&settings::ROUGHING_STEPOVER);
+pub const SLOTTING_SPINDLE_RPM: Param<f64> = Param::new(&settings::SLOTTING_SPINDLE_RPM);
+pub const SLOTTING_STEPDOWN: Param<f64> = Param::new(&settings::SLOTTING_STEPDOWN);
+pub const SLOTTING_FEED: Param<f64> = Param::new(&settings::SLOTTING_FEED);
+
+pub const START_POINT: Param<Value> = Param::new(&settings::START_POINT);
+pub const LEAD_IN_TYPE: Param<str> = Param::new(&settings::LEAD_IN_TYPE);
+pub const LEAD_IN_SIZE: Param<f64> = Param::new(&settings::LEAD_IN_SIZE);
+pub const LEAD_OUT_TYPE: Param<str> = Param::new(&settings::LEAD_OUT_TYPE);
+pub const LEAD_OUT_SIZE: Param<f64> = Param::new(&settings::LEAD_OUT_SIZE);
+pub const PROFILE_ENTRY: Param<Value> = Param::new(&settings::PROFILE_ENTRY);
+pub const PROFILE_ENTRY_START: Param<Value> = Param::new(&settings::PROFILE_ENTRY_START);
+pub const PROFILE_ENTRY_LEAD_IN: Param<Value> = Param::new(&settings::PROFILE_ENTRY_LEAD_IN);
+pub const PROFILE_ENTRY_LEAD_OUT: Param<Value> = Param::new(&settings::PROFILE_ENTRY_LEAD_OUT);
+pub const PROFILE_ENTRY_LEAD_KIND: Param<str> = Param::new(&settings::PROFILE_ENTRY_LEAD_KIND);
+pub const PROFILE_ENTRY_LEAD_SIZE: Param<f64> = Param::new(&settings::PROFILE_ENTRY_LEAD_SIZE);
+
+pub const TABS: Param<bool> = Param::new(&settings::TABS);
+pub const TAB_COUNT: Param<f64> = Param::new(&settings::TAB_COUNT);
+pub const TAB_PLACEMENT: Param<str> = Param::new(&settings::TAB_PLACEMENT);
+pub const TAB_SPACING: Param<f64> = Param::new(&settings::TAB_SPACING);
+pub const TAB_POSITIONS: Param<Value> = Param::new(&settings::TAB_POSITIONS);
+pub const TAB_WIDTH: Param<f64> = Param::new(&settings::TAB_WIDTH);
+pub const TAB_HEIGHT: Param<f64> = Param::new(&settings::TAB_HEIGHT);
+pub const TAB_WIDTH_MM: Param<f64> = Param::new(&settings::TAB_WIDTH_MM);
+pub const TAB_HEIGHT_MM: Param<f64> = Param::new(&settings::TAB_HEIGHT_MM);
+pub const TAB_SHAPE: Param<str> = Param::new(&settings::TAB_SHAPE);
+pub const TAB_RISE: Param<f64> = Param::new(&settings::TAB_RISE);
+pub const TAB_CORNER_CLEARANCE: Param<f64> = Param::new(&settings::TAB_CORNER_CLEARANCE);
+pub const TAB_ON_FINISHING: Param<bool> = Param::new(&settings::TAB_ON_FINISHING);
+
+pub const CHAMFER_WIDTH: Param<f64> = Param::new(&settings::CHAMFER_WIDTH);
+pub const PASSES: Param<f64> = Param::new(&settings::PASSES);
+pub const CHAMFER_WIDTH_STEP: Param<f64> = Param::new(&settings::CHAMFER_WIDTH_STEP);
+pub const CHAMFER_MAX_PASS_WIDTH: Param<f64> = Param::new(&settings::CHAMFER_MAX_PASS_WIDTH);
+pub const STOCK_TO_LEAVE: Param<f64> = Param::new(&settings::STOCK_TO_LEAVE);
+pub const CHAMFER_LEAD_RADIUS: Param<f64> = Param::new(&settings::CHAMFER_LEAD_RADIUS);
+pub const SELECTION: Param<Value> = Param::new(&settings::SELECTION);
+
+impl Param<usize> {
+    /// Decode a JSON unsigned integer that fits in a native pass count.
+    pub fn decode(&self, value: Option<&Value>) -> Option<usize> {
+        usize::try_from(value?.as_u64()?).ok()
+    }
+}
+
+pub const CHIP_CLEARANCE: Param<bool> = Param::new(&settings::CHIP_CLEARANCE);
+pub const DWELL: Param<f64> = Param::new(&settings::DWELL);
+pub const LEGACY_DWELL: Param<f64> = Param::new(&settings::LEGACY_DWELL);
+pub const PECK: Param<f64> = Param::new(&settings::PECK);
+pub const CHIP_BREAK: Param<f64> = Param::new(&settings::CHIP_BREAK);
+pub const CYCLE: Param<str> = Param::new(&settings::CYCLE);
+pub const HELIX_PITCH: Param<f64> = Param::new(&settings::HELIX_PITCH);
+pub const SPOT_DIAMETER: Param<f64> = Param::new(&settings::SPOT_DIAMETER);
+pub const TAP_LEAD: Param<f64> = Param::new(&settings::TAP_LEAD);
+pub const BORE_FINISH_ALLOWANCE: Param<f64> = Param::new(&settings::BORE_FINISH_ALLOWANCE);
+pub const RETRACT_DISTANCE: Param<f64> = Param::new(&settings::RETRACT_DISTANCE);
+pub const TAP_MODE: Param<str> = Param::new(&settings::TAP_MODE);
+pub const RADIAL_PASSES: Param<usize> = Param::new(&settings::RADIAL_PASSES);
+pub const THREAD_SPRING_PASSES: Param<usize> = Param::new(&settings::SPRING_PASSES);
+pub const THREAD_DIRECTION: Param<str> = Param::new(&settings::THREAD_DIRECTION);
+pub const THREAD_HAND: Param<str> = Param::new(&settings::THREAD_HAND);
+pub const PITCH: Param<f64> = Param::new(&settings::PITCH);
+pub const DEPTH_Z: Param<f64> = Param::new(&settings::DEPTH_Z);
+pub const PILOT_DIAMETER: Param<f64> = Param::new(&settings::PILOT_DIAMETER);
+
+pub const BOUNDARY_CLEANUP: Param<bool> = Param::new(&settings::BOUNDARY_CLEANUP);
+pub const FLOOR_SKIN: Param<f64> = Param::new(&settings::FLOOR_SKIN);
+
+pub const FINISH_OPERATION_KIND: Param<str> = Param::new(&settings::FINISH_OPERATION_KIND);
+pub const SPLINE_STAY_DOWN: Param<bool> = Param::new(&settings::SPLINE_STAY_DOWN);
+pub const MAX_CUSP_HEIGHT: Param<f64> = Param::new(&settings::MAX_CUSP_HEIGHT);
+pub const SCALLOP_SEEDS: Param<Value> = Param::new(&settings::SCALLOP_SEEDS);
+pub const SCALLOP_SPIRAL: Param<bool> = Param::new(&settings::SCALLOP_SPIRAL);
+pub const BOUNDARY: Param<Value> = Param::new(&settings::BOUNDARY);
+pub const AVOID: Param<Value> = Param::new(&settings::AVOID);
+pub const HEIGHT: Param<Value> = Param::new(&settings::HEIGHT);
+pub const SLOPE_MIN: Param<f64> = Param::new(&settings::SLOPE_MIN);
+pub const SLOPE_MAX: Param<f64> = Param::new(&settings::SLOPE_MAX);
+
+pub const FLOOR_OFFSET: Param<f64> = Param::new(&settings::FLOOR_OFFSET);
+pub const MAX_SEGMENT: Param<f64> = Param::new(&settings::MAX_SEGMENT);
+pub const MAX_FANNING: Param<f64> = Param::new(&settings::MAX_FANNING);
+pub const MAX_TILT: Param<f64> = Param::new(&settings::MAX_TILT);
+pub const NEAR_RULED_TOLERANCE: Param<f64> = Param::new(&settings::NEAR_RULED_TOLERANCE);
+
+pub const REST_SOURCE: Param<str> = Param::new(&settings::REST_SOURCE);
+pub const REFERENCE_DIAMETER: Param<f64> = Param::new(&settings::REFERENCE_DIAMETER);
+pub const REFERENCE_CORNER_RADIUS: Param<f64> = Param::new(&settings::REFERENCE_CORNER_RADIUS);
+pub const REFERENCE_ALLOWANCE: Param<f64> = Param::new(&settings::REFERENCE_ALLOWANCE);
+pub const REST_TOLERANCE: Param<f64> = Param::new(&settings::REST_TOLERANCE);
+pub const MIN_REST_VOLUME: Param<f64> = Param::new(&settings::MIN_REST_VOLUME);
+pub const REST_OVERLAP: Param<f64> = Param::new(&settings::REST_OVERLAP);
+pub const FINISH_STRATEGY: Param<str> = Param::new(&settings::FINISH_STRATEGY);
+pub const REST_SLOPE: Param<f64> = Param::new(&settings::REST_SLOPE);
+pub const OFFSET_PASSES: Param<usize> = Param::new(&settings::OFFSET_PASSES);
