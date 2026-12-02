@@ -1,6 +1,15 @@
+import { readFileSync } from 'node:fs';
 import * as THREE from '../vendor/three.module.min.js';
 import { fixtureXY } from '../setup.js';
 import { coincidentGeometry } from './fixtures/make-sim-fixture.mjs';
+
+export const operationKinds = JSON.parse(readFileSync(new URL('./fixtures/operation-kinds.json',import.meta.url),'utf8'));
+
+export function restrictedOperationKinds(kind, editableParams) {
+  const entry = operationKinds.find(({id}) => id === kind);
+  const fields = entry.schema.fields.map((field) => ({...field,editable:editableParams.includes(field.key)}));
+  return [{...entry,editableParams,schema:{...entry.schema,fields}}];
+}
 
 export const materials = [
   { id:'al-6061-t6',name:'Al 6061-T6',group:'Aluminium',recommendedCoolant:'flood' },

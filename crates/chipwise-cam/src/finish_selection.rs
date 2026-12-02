@@ -1,6 +1,6 @@
 //! Workbench finishing selection, expressed using stable STEP picks.
 
-use crate::{Operation, Part};
+use crate::{Operation, Part, spec::targets};
 use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
 use chipwise_geom::FaceId;
 use serde::Deserialize;
@@ -49,7 +49,7 @@ pub(crate) fn assign_flat_faces(
         .iter()
         .filter(|(operation, geometry)| {
             operation.enabled
-                && operation.kind == "flat_finish"
+                && targets::owns_flat_faces(&operation.kind)
                 && geometry.get("refusal").is_none()
         })
         .filter_map(|(operation, geometry)| {
@@ -74,7 +74,7 @@ pub(crate) fn assign_flat_faces(
                 .overrides
                 .get("height")
                 .filter(|value| !value.is_null())
-                .map(|value| height_range("flat_finish", value))
+                .map(|value| height_range(&operation.kind, value))
                 .transpose()
                 .ok()?;
             let allowance = operation
@@ -459,7 +459,7 @@ mod tests {
         let floor = |id, orientation, enabled| {
             (
                 Operation {
-                    kind: "flat_finish".into(),
+                    kind: targets::FLAT_FACE_OWNERS[0].into(),
                     orientation,
                     enabled,
                     ..Operation::default()
@@ -476,7 +476,14 @@ mod tests {
                 json!({"target_faces":[1, 2, 3, 4]}),
             )
         };
-        let mut entries = [
+        // Every surface finishing kind receives the floor protection.
+        let finishing: Vec<_> = crate::spec::specs()
+            .iter()
+            .map(|strategy| strategy.native_kind)
+            .filter(|kind| supports_kind(kind))
+            .collect();
+        assert_eq!(finishing.len(), 3);
+        let mut entries: Vec<_> = [
             floor(1, None, true),
             floor(2, None, false),
             floor(
@@ -488,10 +495,10 @@ mod tests {
             ),
             (floor(4, None, true).0, json!({"target_faces":[4]})),
             (floor(5, None, true).0, json!({"faces":[5]})),
-            finish("parallel_finish"),
-            finish("waterline_finish"),
-            finish("scallop_finish"),
-        ];
+        ]
+        .into_iter()
+        .chain(finishing.into_iter().map(finish))
+        .collect();
         assign_flat_faces(&mut entries, &[], 0.025);
         for (_, geometry) in &entries[5..] {
             assert_eq!(

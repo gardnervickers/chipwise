@@ -1,5 +1,5 @@
 //! Stable user operation identity and resolution against setup-local STEP geometry.
-use crate::{Job, Operation, OperationTargets, Part, TargetFilter};
+use crate::{Job, Operation, OperationTargets, Part, TargetFilter, spec::targets};
 use std::cell::OnceCell;
 
 mod edge_faces;
@@ -317,13 +317,13 @@ pub(crate) fn geometry(
         let candidate_kind = candidate["kind"].as_str().unwrap_or("");
         let contour_edges = candidate["contour_edge_ids"]
             .as_array()
-            .filter(|_| source_kind == "outside_profile");
+            .filter(|_| targets::takes_contour_edges(source_kind));
         let matches_kind = candidate_kind == source_kind
             || matches!(
                 (source_kind, candidate_kind),
                 ("thread", "tap") | ("tap", "thread")
             )
-            || contour_edges.is_some() && candidate_kind == "wall_finish";
+            || contour_edges.is_some() && targets::contour_edges_reach(source_kind, candidate_kind);
         if !matches_kind || candidate.get("refusal").is_some() {
             continue;
         }
@@ -337,7 +337,7 @@ pub(crate) fn geometry(
         });
         let mut exact = OperationTargets::default();
         let hole_faces = candidate["hole_faces"].as_object();
-        let face_ids = if matches!(source_kind, "facing" | "wall_finish" | "outside_profile") {
+        let face_ids = if targets::picks_target_faces(source_kind) {
             candidate.get("target_faces").unwrap_or(&candidate["faces"])
         } else {
             &candidate["faces"]
@@ -782,11 +782,11 @@ fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String
         } else if candidate
             .get("faces")
             .or_else(|| {
-                matches!(
-                    candidate["kind"].as_str(),
-                    Some("wall_finish" | "outside_profile")
-                )
-                .then(|| &candidate["target_faces"])
+                // Facing was handled above.
+                candidate["kind"]
+                    .as_str()
+                    .is_some_and(targets::picks_target_faces)
+                    .then(|| &candidate["target_faces"])
             })
             .unwrap_or(&Value::Null)
             .as_array()

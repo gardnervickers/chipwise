@@ -1,4 +1,5 @@
-const roughingKinds = new Set(['facing','face','adaptive','pocket','roughing','rough3d','restRough','rest-rough','rest_rough']);
+import { roughingKinds } from './strategies/roughing.js';
+
 // New operations follow the selected operation of the same setup. Without one, roughing follows the last roughing
 // operation so it cuts before finishing, holes and chamfers; anything else goes last.
 export function insertAfter(job, setupId, kind, selected) {
