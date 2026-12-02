@@ -26,6 +26,7 @@ use chipwise_toolpath::{MoveKind, OpId, Span, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 use crate::chain::PlanInput;
 
@@ -45,8 +46,18 @@ impl NextPlanner for Planner {
         let operation = input.operation;
         let overrides = Value::Object(operation.overrides.clone());
         let selection = selection(&input, &overrides).map_err(invalid)?;
-        let settings = |keys: &[&str]| optional_number(&overrides, keys).map_err(invalid);
-        let width = settings(&["width_mm"])?.unwrap_or(0.25);
+        let settings = |params: &[&Param<f64>]| {
+            params
+                .iter()
+                .find_map(|param| param.get(&overrides).map(|value| (param, value)))
+                .map(|(param, value)| {
+                    param
+                        .decode(Some(value))
+                        .ok_or_else(|| invalid(format!("{} must be a finite number", param.key())))
+                })
+                .transpose()
+        };
+        let width = settings(&[&params::CHAMFER_WIDTH])?.unwrap_or(0.25);
         if width <= 0.0 {
             return Err(invalid("Chamfer width must be positive".into()));
         }
@@ -67,35 +78,39 @@ impl NextPlanner for Planner {
             .as_str()
             .ok_or_else(|| invalid("Chamfer tool has no ID".into()))?;
         let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
-        let cutting =
-            |key| {
-                let value = overrides.get(key).unwrap_or(&calculated[key]);
-                value
-                    .as_f64()
-                    .filter(|n| n.is_finite() && *n > 0.0)
-                    .ok_or_else(|| {
-                        invalid(calculated["notes"][0].as_str().map_or_else(
-                            || format!("{key} must be a positive number"),
-                            str::to_owned,
-                        ))
-                    })
-            };
-        let feed = cutting("feed_mm_min")?;
-        let plunge = cutting("plunge_mm_min")?;
-        let rpm = cutting("spindle_rpm")?;
+        let cutting = |param: &Param<f64>| {
+            param
+                .decode(param.get(&overrides).or_else(|| param.get(calculated)))
+                .filter(|n| *n > 0.0)
+                .ok_or_else(|| {
+                    invalid(calculated["notes"][0].as_str().map_or_else(
+                        || format!("{} must be a positive number", param.key()),
+                        str::to_owned,
+                    ))
+                })
+        };
+        let feed = cutting(&params::FEED)?;
+        let plunge = cutting(&params::PLUNGE)?;
+        let rpm = cutting(&params::SPINDLE_RPM)?;
+        // Cutting-data resolution shares these tip-offset and legacy clearance inputs.
         let tip_offset = crate::job::chamfer_tip_offset(&overrides, tool).map_err(invalid)?;
-        let count = settings(&["passes"])?;
+        let count = settings(&[&params::PASSES])?;
         if count.is_some_and(|n| n < 1.0 || n.fract() != 0.0 || n > 4096.0) {
             return Err(invalid(
                 "Chamfer passes must be a whole number from 1 to 4096".into(),
             ));
         }
-        let max_pass_width = settings(&["width_step_mm", "max_pass_width_mm"])?;
+        let max_pass_width =
+            settings(&[&params::CHAMFER_WIDTH_STEP, &params::CHAMFER_MAX_PASS_WIDTH])?;
         if max_pass_width.is_some_and(|n| n <= 0.0) {
             return Err(invalid("Chamfer pass width must be positive".into()));
         }
-        let stock_to_leave =
-            settings(&["stock_to_leave_mm", "radial_allowance_mm", "leave"])?.unwrap_or(0.0);
+        let stock_to_leave = settings(&[
+            &params::STOCK_TO_LEAVE,
+            &params::LEAVE_WALLS,
+            &params::LEAVE,
+        ])?
+        .unwrap_or(0.0);
         if stock_to_leave < 0.0 {
             return Err(invalid("Chamfer stock to leave must be nonnegative".into()));
         }
@@ -104,7 +119,7 @@ impl NextPlanner for Planner {
             .filter_map(|edge| edge.modeled.map(|bevel| bevel.width))
             .reduce(f64::max)
             .unwrap_or(width);
-        let lead = settings(&["lead_radius_mm"])?.unwrap_or(max_width + 0.65);
+        let lead = settings(&[&params::CHAMFER_LEAD_RADIUS])?.unwrap_or(max_width + 0.65);
         if lead < 0.0 {
             return Err(invalid("Chamfer lead radius must be nonnegative".into()));
         }
@@ -116,7 +131,7 @@ impl NextPlanner for Planner {
         link.direct_link_max_length = 0.0;
         let stock = crate::plan::stock_bounds(input.stock_bounds, input.resolved_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
-        if let Some(clearance) = settings(&["clearance_z_mm"])? {
+        if let Some(clearance) = settings(&[&params::CLEARANCE])? {
             if clearance <= stock.max[2] {
                 return Err(invalid(
                     "Chamfer clearance must be above the setup stock".into(),
@@ -447,7 +462,7 @@ fn resolved_edges(region: &Value, selection: &Selection) -> Result<Vec<Edge>, St
 }
 
 fn selection(input: &NextPlanInput<'_>, overrides: &Value) -> Result<Selection, String> {
-    let mut selection: Selection = if let Some(raw) = overrides.get("selection") {
+    let mut selection: Selection = if let Some(raw) = params::SELECTION.get(overrides) {
         serde_json::from_value(raw.clone())
             .map_err(|error| format!("Chamfer geometry selection: {error}"))?
     } else {
@@ -489,13 +504,6 @@ fn required(object: &Value, key: &str) -> Result<f64, String> {
         .as_f64()
         .filter(|n| n.is_finite())
         .ok_or_else(|| format!("{key} must be a finite number"))
-}
-
-fn optional_number(object: &Value, keys: &[&str]) -> Result<Option<f64>, String> {
-    keys.iter()
-        .find(|&&key| object.get(key).is_some())
-        .map(|key| required(object, key))
-        .transpose()
 }
 
 fn config(input: &NextPlanInput<'_>, location: Option<[f64; 3]>, message: String) -> NextPlanError {
