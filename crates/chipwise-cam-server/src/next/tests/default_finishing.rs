@@ -10,6 +10,65 @@ use super::{
 use crate::draft::{Draft, OpEdit};
 
 #[tokio::test]
+async fn smoke_wb1_restores_enabled_floors_and_walls() {
+    for (filename, step, saved) in [
+        (
+            "bracket.step",
+            BRACKET,
+            include_str!("../../../tests/fixtures/smoke-wb1-bracket-post-v2.chipwise.json"),
+        ),
+        (
+            "challenge-16653068502039449290.step",
+            include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step")
+                .as_slice(),
+            include_str!("../../../tests/fixtures/smoke-wb1-challenge-download-v3.chipwise.json"),
+        ),
+        (
+            "manifold.step",
+            include_bytes!("../../../../../cam/samples/manifold.step").as_slice(),
+            include_str!("../../../tests/fixtures/smoke-wb1-manifold-finishes-v3.chipwise.json"),
+        ),
+    ] {
+        // The fixtures retain the persona draft inputs and omit planner output.
+        let saved: Value = serde_json::from_str(saved).unwrap();
+        let requested: Vec<_> = saved["engine"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| {
+                op["enabled"] == true
+                    && matches!(
+                        op["kind"].as_str(),
+                        Some(targets::FLAT_FINISH | targets::WALL_FINISH)
+                    )
+            })
+            .collect();
+        assert!(!requested.is_empty(), "{filename}");
+        let app = App::open_with_registry(None, None).unwrap();
+        let router = super::super::super::router_for(app);
+        let route = submit_step(&router, filename, step, Some(&saved)).await;
+        let plan = wait_for_plan_with_deadline(&router, &route, Duration::from_secs(300)).await;
+        let operations: Vec<_> = plan["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|setup| setup["ops"].as_array().unwrap())
+            .collect();
+        for finish in requested {
+            let operation = operations
+                .iter()
+                .find(|op| op["id"] == finish["id"])
+                .unwrap_or_else(|| panic!("{filename}: missing {}", finish["name"]));
+            assert_eq!(
+                operation["status"], "generated",
+                "{filename}: {}: {}",
+                operation["name"], operation["reason"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() {
     let saved: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/smoke-s1-bracket-blocked.chipwise.json"

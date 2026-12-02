@@ -1935,6 +1935,9 @@ fn normalize_operations(
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
         }
+        if !job.prefs.keep_operation_order {
+            order_finish_preparation(&mut entries, part);
+        }
         if let Some(tools) = tools {
             let targets = automatic_floor_rest(
                 &entries,
@@ -2083,6 +2086,51 @@ fn adjoining_walls<'a>(
         })
 }
 
+fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
+    // Keep the stock dependencies discovered by recognition when restoring
+    // saved automatic order, which may predate those dependencies.
+    let first_recessed_finish = entries
+        .iter()
+        .filter(|(op, target)| {
+            op.enabled
+                && (strategy_targets::is_wall_finish(&op.kind)
+                    || strategy_targets::owns_flat_faces(&op.kind) && target["top_face"] != true)
+        })
+        .filter_map(|(op, _)| op.order)
+        .min();
+    let preparation: HashMap<_, _> = entries
+        .iter()
+        .filter(|(op, _)| op.enabled)
+        .filter_map(|(op, target)| {
+            let before = if target["prepares_recessed_finish"] == true {
+                first_recessed_finish
+            } else if op.kind == strategy_targets::SLOT {
+                let floor = target["floor_z"].as_f64()?;
+                adjoining_walls(entries, part, target, floor)
+                    .filter_map(|(wall, _, _)| wall.order)
+                    .min()
+            } else {
+                None
+            }?;
+            (before <= op.order?).then(|| (op.id.clone(), before))
+        })
+        .collect();
+    if !preparation.is_empty() {
+        entries.sort_by_cached_key(|(op, _)| {
+            let before = preparation.get(&op.id).copied();
+            (
+                before.or(op.order),
+                before.is_none(),
+                op.order,
+                op.id.clone(),
+            )
+        });
+        for (index, (op, _)) in entries.iter_mut().enumerate() {
+            op.order = Some(index as u32);
+        }
+    }
+}
+
 fn automatic_floor_rest(
     entries: &[(Operation, Value)],
     setup: &Value,
@@ -2172,7 +2220,7 @@ fn automatic_floor_rest(
                 .into_iter()
                 .chain(wall_limit)
                 .reduce(f64::min)?;
-            if diameter <= 0.0 || diameter >= bulk_diameter {
+            if diameter <= 0.0 {
                 return None;
             }
             let mouths: Vec<_> = entries
@@ -2198,13 +2246,6 @@ fn automatic_floor_rest(
                     })
                 })
                 .collect();
-            let mut rest = operation_targets::roughing::floor_rest(
-                target,
-                setup,
-                diameter,
-                &mouths,
-                adjoining_wall && !tight_wall_stock,
-            )?;
             let finish_diameter = tools.floor_finisher_diameter(operation, target);
             let preferred = if target["sharp_pocket"].is_object() {
                 // At a right-angle corner, two stock allowances displace the
@@ -2221,7 +2262,10 @@ fn automatic_floor_rest(
             } else {
                 wall_limit.zip(finish_diameter).and_then(|(limit, finish)| {
                     if finish <= limit + 2.0 * allowance {
-                        Some(limit - 2.0 * allowance)
+                        // A smaller floor finisher can run closer to the
+                        // wall through a corner. Reserve that sweep as well
+                        // as fitting the modeled wall radius.
+                        Some(limit.min(finish) - 2.0 * allowance)
                     } else {
                         // Reserve a centre orbit of at least half the rest
                         // cutter radius when the floor tool closely follows
@@ -2232,17 +2276,42 @@ fn automatic_floor_rest(
                     }
                 })
             };
-            rest["preferred_rest_tool_diameter"] = json!(preferred.map(|size| size.min(diameter)));
-            rest["tight_wall_stock"] =
-                json!(tight_wall_stock || adjoining_wall && rest["bore_mouths_included"] == true);
+            let preferred = preferred
+                .filter(|size| *size > 0.0)
+                .map(|size| size.min(diameter));
+            let smaller_cutter = preferred.unwrap_or(diameter) < bulk_diameter;
+            let may_clear_mouths =
+                adjoining_wall && !mouths.is_empty() && rougher.overrides.contains_key("tool");
+            if !smaller_cutter && !may_clear_mouths {
+                return None;
+            }
+            let mut rest = operation_targets::roughing::floor_rest(
+                target,
+                setup,
+                diameter.min(bulk_diameter),
+                &mouths,
+                adjoining_wall && !tight_wall_stock,
+            )?;
+            let clears_mouths = adjoining_wall && rest["bore_mouths_included"] == true;
+            // Cutter fit alone does not prepare a tight wall. Near an open
+            // bore mouth, a local cut with the same cutter can also remove
+            // the skin that bulk roughing deliberately reserved.
+            if !smaller_cutter && !clears_mouths {
+                return None;
+            }
+            rest["preferred_rest_tool_diameter"] = json!(preferred);
+            rest["tight_wall_stock"] = json!(tight_wall_stock || clears_mouths);
             rest["wall_top_z"] = json!(wall_top);
-            if let Some(picked) = picked_rougher {
-                // A rest cut following a picked rougher must be able to reach
-                // the smaller remnants left at that operation's allowances.
-                for field in ["radial_allowance_mm", "bottom_allowance_mm"] {
-                    if let Some(allowance) = picked.overrides.get(field) {
-                        rest["preceding_roughing_allowance"][field] = allowance.clone();
-                    }
+            // A rest cut must be able to reach the smaller remnants left by
+            // the preceding bulk and picked roughers at their allowances.
+            for field in ["radial_allowance_mm", "bottom_allowance_mm"] {
+                if let Some(allowance) = [Some(rougher), picked_rougher]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|op| op.overrides.get(field)?.as_f64())
+                    .min_by(f64::total_cmp)
+                {
+                    rest["preceding_roughing_allowance"][field] = json!(allowance);
                 }
             }
             Some((operation.order, rest))
