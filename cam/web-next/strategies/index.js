@@ -25,6 +25,10 @@ export function operationKind(s, kind) {
     s.operationKinds?.find(({nativeKind}) => nativeKind === kind);
 }
 
+export function kindHooks(kind) {
+  return hooks.get(kind) ?? {};
+}
+
 export function strategyHooks(entry) {
   return hooks.get(entry?.id) ?? {};
 }

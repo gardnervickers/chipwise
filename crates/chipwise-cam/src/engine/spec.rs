@@ -11,6 +11,7 @@ use crate::chain::{PlanInput, plan_roughing};
 
 mod capabilities;
 pub mod settings;
+pub(crate) mod targets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {

@@ -8,6 +8,8 @@ const workholdingKeys = ['holdingTabs', 'tabCount', 'tabWidth', 'tabHeight', 'ta
 export const contour = {
   workholdingKeys,
   reservedExtras:workholdingKeys,
+  // Top-edge picks prefer the planned contour rim when the part reports one.
+  contourRimEdges:true,
   field(op, field) {
     if (field.key === 'feed' && !roughs(op)) return {...field, label:'Feed'};
     if (field.key === 'stepdown' && roughs(op)) return {...field, label:'Finish stepdown'};
