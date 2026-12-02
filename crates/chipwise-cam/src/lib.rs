@@ -289,6 +289,7 @@ pub fn operation_catalog() -> Value {
                 "max_engagement_pct",
                 "strategy",
                 "cut_direction",
+                "chip_clearance",
             ],
         ),
         (
@@ -376,6 +377,7 @@ pub fn operation_catalog() -> Value {
                 "pattern",
                 "pass_angle_deg",
                 "linking",
+                "boundary_cleanup",
                 "cut_direction",
                 "containment",
             ],
@@ -961,7 +963,7 @@ fn plan_with_assemblies(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
-    let mut incomplete_preparation = HashSet::new();
+    let mut predecessor_setup: Option<&Value> = None;
     let chain_geometry = engine::ChainGeometry::default();
     let outline = matches!(scope, PlanScope::Outline);
     let total = job.operations.iter().filter(|op| op.enabled).count();
@@ -994,14 +996,9 @@ fn plan_with_assemblies(
             }) {
             let previous_cuts_ready = programs.last().is_some_and(|program: &SetupProgram| {
                 program.setup == predecessor && !program.toolpaths.is_empty()
-            }) && !incomplete_preparation.contains(predecessor)
-                && !operation_outcomes.iter().any(|outcome| {
-                    outcome["setup"] == predecessor
-                        && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
-                })
-                && !failed_sweeps
-                    .iter()
-                    .any(|(id, _)| job.operations[operation_indices[id]].setup == predecessor);
+            }) && !failed_sweeps
+                .iter()
+                .any(|(id, _)| job.operations[operation_indices[id]].setup == predecessor);
             let carried_stock = if previous_cuts_ready {
                 match job_stock.settle(&mut cache.operations.commits) {
                     Ok(()) => job_stock.query_view(),
@@ -1013,8 +1010,11 @@ fn plan_with_assemblies(
             } else {
                 None
             };
-            let blocker = match carried_stock {
-                Some(stock) => fixtures::verify_flip_seating(setup, &stock, job.finish_tolerance_mm)
+            let blocker = match (carried_stock, predecessor_setup) {
+                (Some(stock), Some(primary)) => fixtures::verify_flip_preparation(
+                    setup, primary, &cutting_operations, job.finish_tolerance_mm,
+                )
+                    .and_then(|()| fixtures::verify_flip_seating(setup, &stock, job.finish_tolerance_mm))
                     .err()
                     .map(|refusal| {
                         let diagnostic = json!(refusal);
@@ -1024,15 +1024,18 @@ fn plan_with_assemblies(
                         );
                         json!({
                             "kind":"flip_workholding_refused", "severity":"error", "text":text,
-                            "target":{"setup":setup_id, "fixture":diagnostic["fixture"]},
+                            "target":{"setup":setup_id, "fixture":diagnostic["fixture"], "faces":refusal.face.into_iter().collect::<Vec<_>>()},
                             "diagnostic":diagnostic,
                         })
                     }),
-                None => Some(json!({
-                    "kind":"missing_predecessor_stock", "severity":"error",
-                    "text":format!("Setup {setup_id} requires checked stock and finished locating surfaces from setup {predecessor}. Restore its facing and outside profile and resolve any previous stock replay errors."),
-                    "target":{"setup":setup_id, "predecessor":predecessor},
-                })),
+                _ => {
+                    let face = &setup["automatic_flip"]["seat_face"];
+                    Some(json!({
+                        "kind":"missing_predecessor_stock", "severity":"error",
+                        "text":format!("Setup {setup_id} needs a checked stock replay from setup {predecessor} to confirm that face {face} can seat on the parallels. Generate the locating cuts and resolve any stock replay errors in setup {predecessor}."),
+                        "target":{"setup":setup_id, "predecessor":predecessor},
+                    }))
+                }
             };
             blocker.map(|blocker| {
                 let reason = blocker["text"]
@@ -1067,6 +1070,7 @@ fn plan_with_assemblies(
             preferences: &job.prefs,
             finish_tolerance_mm: job.finish_tolerance_mm,
             roughing_full_depth: false,
+            facing_handoff: job::FacingHandoff::default(),
         };
         let mut toolpaths = Vec::new();
         let mut allowances = BTreeMap::new();
@@ -1081,6 +1085,13 @@ fn plan_with_assemblies(
         let targets = setup_operations
             .as_array_mut()
             .ok_or("setup has no operations")?;
+        let facing_handoffs = job::facing_handoffs(
+            targets,
+            |target| {
+                &job.operations[operation_indices[target["id"].as_str().expect("operation id")]]
+            },
+            |kind| registry.supports(kind),
+        );
         let last_finish = |kind: &str| {
             targets.iter().rposition(|target| {
                 target["enabled"] == true
@@ -1150,6 +1161,7 @@ fn plan_with_assemblies(
                 job::CutContext {
                     setup: chart.as_ref().unwrap_or(&setup_inputs),
                     roughing_full_depth: roughing_full_depth(at),
+                    facing_handoff: facing_handoffs[at],
                     ..cut_context
                 }
                 .update_operation(&mut operation, target);
@@ -1280,6 +1292,7 @@ fn plan_with_assemblies(
                 setup: indexed_cut_inputs.as_ref().unwrap_or(&setup_inputs),
                 setup_stickouts: Some(&setup_stickouts),
                 roughing_full_depth: roughing_full_depth(target_index),
+                facing_handoff: facing_handoffs[target_index],
                 ..cut_context
             };
             inputs.update_operation(operation, target);
@@ -1436,9 +1449,10 @@ fn plan_with_assemblies(
             done += usize::from(operation.enabled);
             // A suggestion becomes part of the default job only when the
             // strategy can plan it against the selected tool and incoming stock.
-            // Keep a witnessed breakthrough refusal visible so the user can
-            // resolve its workholding or revise the operation.
+            // Keep witnessed breakthrough refusals and finishes taking stock
+            // from facing visible so the user can resolve them.
             if suggested
+                && facing_handoffs[target_index].finish_skin_mm.is_none()
                 && flip_blocker.is_none()
                 && !no_material
                 && outcome["status"] != "planned"
@@ -1494,8 +1508,10 @@ fn plan_with_assemblies(
                     toolpaths.push(path);
                 }
             }
-            // A picked pocket with no stock does not prove that the
-            // generated operation's entire locating surface was machined.
+            // A skipped cleanup that found no material does not need a
+            // toolpath. A picked pocket with no stock does not prove that the
+            // generated operation's entire locating surface was machined, and
+            // verify_flip_preparation still checks the locator faces.
             let preparation_satisfied = cutting_operations.contains(&id)
                 || no_material
                     && match operation.kind.as_str() {
@@ -1503,21 +1519,6 @@ fn plan_with_assemblies(
                         "roughing" => target["roughing_region"].is_null(),
                         _ => false,
                     };
-            if !outline && let Some(required_depth) = target["flip_preparation_z"].as_f64() {
-                let depth = operation.params["floor_z_mm"]["value"].as_f64();
-                let allowance = operation
-                    .overrides
-                    .get("bottom_allowance_mm")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.);
-                if !preparation_satisfied
-                    || depth.is_none_or(|depth| {
-                        depth + allowance > required_depth + job.finish_tolerance_mm
-                    })
-                {
-                    incomplete_preparation.insert(setup_id.clone());
-                }
-            }
             if generated_cut
                 && !outline
                 && flip_blocker.is_none()
@@ -1587,6 +1588,7 @@ fn plan_with_assemblies(
             });
         }
         setup["operations"] = setup_operations;
+        predecessor_setup = Some(setup);
         programs.push(SetupProgram {
             setup: setup_id,
             work_offset: offset,
@@ -1779,6 +1781,36 @@ fn plan_with_assemblies(
         blocking_reasons,
     };
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
+    let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)
+        && dialect.coolant_code(CoolantMode::Air, &tcp_options) == Some("M7");
+    notes.extend(job.operations.iter().filter_map(|op| {
+        let data = &op.readouts["chipEvacuation"];
+        let ratio = data["depthToDiameter"].as_f64()?;
+        let [x, y, z] = serde_json::from_value::<[f64; 3]>(data["location"].clone()).ok()?;
+        let retracts = data["retracts"].as_u64()?;
+        let mut text = format!(
+            "Chip evacuation for the closed roughing cavity at X{x:.2} Y{y:.2} Z{z:.2} mm. Depth is {ratio:.2}× tool diameter."
+        );
+        if data["enabled"] == false {
+            text.push_str(" Periodic chip-clearance retracts are disabled.");
+        } else if retracts == 0 {
+            text.push_str(" No periodic chip-clearance retract was scheduled.");
+        } else {
+            text.push_str(&format!(" {retracts} full chip-clearance retracts with fed returns."));
+        }
+        if air_blast {
+            if op.params["coolant"]["value"] == "air" && !coolant_blocked.contains(op.id.as_str()) {
+                text.push_str(" Air blast uses M7.");
+            } else {
+                text.push_str(" The post declares M7 air blast.");
+            }
+        }
+        Some(json!({
+            "kind":"chip_evacuation", "severity":"note", "text":text,
+            "target":{"op":op.id, "setup":op.setup, "location":[x,y,z]},
+            "diagnostic":data,
+        }))
+    }));
     if let Some(refusal) = geometry.get("flip_refusal") {
         let reason = format!(
             "{} {}",
@@ -1812,6 +1844,19 @@ fn plan_with_assemblies(
             "target":{"field":"coolant"}}),
         );
     }
+    notes.extend(
+        job.operations
+            .iter()
+            .filter(|op| op.enabled && !op.tool_ids.is_empty())
+            .flat_map(|op| {
+                operation_metadata::rubbing_notes(op).map(move |text| {
+                    json!({
+                        "kind":"rubbing", "severity":"warning", "text":text,
+                        "target":{"op":op.id, "setup":op.setup},
+                    })
+                })
+            }),
+    );
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {
         outcome.fixture_leftovers().map(|fixture| {
             json!({
@@ -1924,6 +1969,7 @@ fn normalize_operations(
     if auto && let Some(offset) = settings::setup_offset_override(job, true) {
         used_offsets.insert(offset.code().into());
     }
+    let standalone_bottom = setups.len() == 1 && setups[0]["side"] == "bottom";
     let mut normalized_setups = Vec::new();
     for (setup_index, document) in setups.iter_mut().enumerate() {
         let id = document["id"]
@@ -2019,6 +2065,7 @@ fn normalize_operations(
             .ok_or("setup has no operations")?;
         let surface = operation_targets::SurfaceTargets::new(part, document);
         let roughing = templates.iter().find(|op| op["kind"] == "roughing");
+        let facing = templates.iter().find(|op| op["kind"] == "facing");
         let mut entries = Vec::new();
         let mut auto_deburr = job
             .prefs
@@ -2082,7 +2129,14 @@ fn normalize_operations(
             if saved.is_none() {
                 suggestions.insert(template_id.clone());
             }
-            let mut operation = saved.unwrap_or_default();
+            let mut operation = saved.unwrap_or_else(|| Operation {
+                // A standalone bottom setup faces to size by default. Offer
+                // a separate finish of that plane as an opt-in operation.
+                enabled: !(standalone_bottom
+                    && kind == "flat_finish"
+                    && facing.is_some_and(|target| job::facing_covers_finish(target, &geometry))),
+                ..Operation::default()
+            });
             operation.id = template_id;
             operation.setup = id.clone();
             operation.kind = kind;
@@ -2154,6 +2208,7 @@ fn normalize_operations(
             entries.push((operation, geometry));
         }
         if let Some(tools) = tools {
+            prepare_floor_wall_handoffs(&mut entries, part);
             let targets = automatic_floor_rest(&entries, document, part, tools, &job.prefs);
             for (order, mut geometry) in targets {
                 let target_id = operation_id(&id, "roughing-rest", &geometry);
@@ -2247,6 +2302,78 @@ fn normalize_operations(
     Ok((outcomes, suggestions))
 }
 
+fn prepare_floor_wall_handoffs(entries: &mut [(Operation, Value)], part: &Part) {
+    for index in 0..entries.len() {
+        let (operation, target) = &entries[index];
+        if operation.kind != "flat_finish"
+            || !operation.enabled
+            || target["user_authored"] == true
+            || target["top_face"] == true
+            || !target["refusal"].is_null()
+        {
+            continue;
+        }
+        let Some(floor) = target["flat_levels"][0]["z"].as_f64() else {
+            continue;
+        };
+        // The default sequence uses the floor cutter's boundary sweep to
+        // prepare entry and radial engagement for the adjoining wall.
+        if adjoining_walls(entries, part, target, floor).any(|(wall, geometry, _)| {
+            wall.order > operation.order
+                && wall.orientation == operation.orientation
+                && geometry["refusal"].is_null()
+        }) {
+            entries[index].1["prepares_wall_finish"] = json!(true);
+        }
+    }
+}
+
+fn adjoining_walls<'a>(
+    entries: &'a [(Operation, Value)],
+    part: &Part,
+    target: &Value,
+    floor: f64,
+) -> impl Iterator<Item = (&'a Operation, &'a Value, &'a Value)> {
+    let neighbors: HashSet<_> = target["target_faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .flat_map(|face| {
+            part.mesh["face_adjacency"][face as usize]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|neighbor| {
+                    neighbor["face"]
+                        .as_str()?
+                        .strip_prefix("face-")?
+                        .parse::<u64>()
+                        .ok()
+                })
+        })
+        .collect();
+    entries
+        .iter()
+        .filter(|(wall, _)| wall.enabled && wall.kind == "wall_finish")
+        .flat_map(|(wall, geometry)| {
+            geometry["wall_bands"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |band| (wall, geometry, band))
+        })
+        .filter(move |(_, _, band)| {
+            band["floor_z"].as_f64() == Some(floor)
+                && band["faces"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .any(|face| neighbors.contains(&face))
+        })
+}
+
 fn automatic_floor_rest(
     entries: &[(Operation, Value)],
     setup: &Value,
@@ -2286,57 +2413,24 @@ fn automatic_floor_rest(
         })
         .filter_map(|(operation, target)| {
             let floor = target["flat_levels"][0]["z"].as_f64()?;
-            let neighbors: HashSet<_> = target["target_faces"]
-                .as_array()?
-                .iter()
-                .filter_map(Value::as_u64)
-                .flat_map(|face| {
-                    part.mesh["face_adjacency"][face as usize]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|neighbor| {
-                            neighbor["face"]
-                                .as_str()?
-                                .strip_prefix("face-")?
-                                .parse::<u64>()
-                                .ok()
-                        })
-                })
-                .collect();
             let mut tight_wall_stock = false;
             let mut wall_limit: Option<f64> = None;
             let mut wall_top: Option<f64> = None;
             let mut adjoining_wall = false;
-            for (wall, wall_target) in entries {
-                if !wall.enabled || wall.kind != "wall_finish" {
-                    continue;
+            for (_, wall_target, band) in adjoining_walls(entries, part, target, floor) {
+                adjoining_wall = true;
+                wall_top = wall_top
+                    .into_iter()
+                    .chain(band["top_z"].as_f64())
+                    .reduce(f64::max);
+                if band["closed"] == true {
+                    tight_wall_stock = true;
                 }
-                for band in wall_target["wall_bands"].as_array().into_iter().flatten() {
-                    let attached = band["floor_z"].as_f64() == Some(floor)
-                        && band["faces"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_u64)
-                            .any(|face| neighbors.contains(&face));
-                    if !attached {
-                        continue;
-                    }
-                    adjoining_wall = true;
-                    wall_top = wall_top
+                if band["closed"] == true || band["concave_corner_radius"].is_number() {
+                    wall_limit = wall_limit
                         .into_iter()
-                        .chain(band["top_z"].as_f64())
-                        .reduce(f64::max);
-                    if band["closed"] == true {
-                        tight_wall_stock = true;
-                    }
-                    if band["closed"] == true || band["concave_corner_radius"].is_number() {
-                        wall_limit = wall_limit
-                            .into_iter()
-                            .chain(wall_target["max_tool_diameter"].as_f64())
-                            .reduce(f64::min);
-                    }
+                        .chain(wall_target["max_tool_diameter"].as_f64())
+                        .reduce(f64::min);
                 }
             }
             // Side clearing needs room for the cutter and its lateral bite.

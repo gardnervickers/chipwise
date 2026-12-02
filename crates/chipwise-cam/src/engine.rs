@@ -124,6 +124,10 @@ pub enum NextPlanError {
         raise_mm: Option<f64>,
         depth_limit_z_mm: Option<f64>,
     },
+    HoldingTabs {
+        operation: String,
+        message: String,
+    },
     Strategy {
         operation: String,
         stage: String,
@@ -166,6 +170,9 @@ impl fmt::Display for NextPlanError {
                 f,
                 "{operation} (Linking): The drill breakthrough contacts fixture {fixture}."
             ),
+            Self::HoldingTabs { operation, message } => {
+                write!(f, "{operation} (Holding tabs): {message}")
+            }
             Self::Strategy {
                 operation,
                 stage,
@@ -498,6 +505,8 @@ pub(crate) fn run(
             }
             if operation.kind == "edge_chamfer" {
                 chamfer::checked_path(op, input, inputs.contact_backend)
+            } else if operation.kind == "roughing" {
+                chain::plan_roughing(op, input, inputs.contact_backend)
             } else if crate::finish_selection::supports_kind(&operation.kind)
                 || crate::operation_targets::rest_kind(&operation.kind)
             {

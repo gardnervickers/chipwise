@@ -63,11 +63,8 @@ run=0
 landed=() conflicted=() failed=()
 
 # Wall-clock plan budgets, enforced one test at a time after the full check.
-TIMING_TESTS=(-p chipwise-cam --lib engine::contour::tests)
-
 full_check() {
-    scripts/check.sh &&
-        CHIPWISE_ENFORCE_PLAN_BUDGET=1 cargo test --locked --profile ci "${TIMING_TESTS[@]}" -- --test-threads=1
+    scripts/check.sh && scripts/timing.sh
 }
 
 # Merge the branches onto $accepted; set $merge_result to the ones that merged cleanly.
@@ -100,7 +97,7 @@ try_set() {
     local log="$LOGS/$stamp-$run.log"
     echo "check $run: ${merged[*]} (log $log)"
     local started=$SECONDS
-    if nix develop "git+file://$ROOT" -c bash -c "$(declare -p TIMING_TESTS); $(declare -f full_check); full_check" >"$log" 2>&1; then
+    if nix develop "git+file://$ROOT" -c bash -c "$(declare -f full_check); full_check" >"$log" 2>&1; then
         echo "  green in $(( (SECONDS - started) / 60 )) min"
         accepted="$(git rev-parse HEAD)"; landed+=("${merged[@]}"); return 0
     fi

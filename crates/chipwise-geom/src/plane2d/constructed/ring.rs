@@ -21,6 +21,10 @@ impl RingLinks {
         self.len
     }
 
+    pub(super) fn clear(&mut self) {
+        self.len = 0;
+    }
+
     pub(in crate::plane2d) fn first(&self) -> usize {
         self.first
     }

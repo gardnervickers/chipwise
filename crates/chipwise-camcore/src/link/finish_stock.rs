@@ -6,7 +6,8 @@ use chipwise_stockview::{
 use chipwise_toolpath::{MoveKind, Span};
 
 use crate::pipeline::{
-    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, Stage, resolved_curve,
+    FinishStockLimit, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass,
+    Stage, resolved_curve,
 };
 
 use super::{FinishStockLimits, stock::stock_height};
@@ -189,6 +190,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                     let thickness = floor_radius - radial;
                     return Err(self.refusal(
                         column,
+                        FinishStockLimit::Width,
                         format!(
                             "Incoming stock stands {height:.2} mm above the programmed tip and extends at least {thickness:.2} mm into the cutter. The wall finishing radial stock limit is {width:.2} mm. Rough this first."
                         ),
@@ -196,6 +198,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 }
                 return Err(self.refusal(
                     column,
+                    FinishStockLimit::Depth,
                     format!(
                         "Incoming stock stands {height:.2} mm above the programmed tip. The finishing depth limit is {depth:.2} mm."
                     ),
@@ -205,11 +208,13 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 if self.wall {
                     return Err(self.refusal(
                         curve.start(),
+                        FinishStockLimit::Width,
                         format!("Could not verify the {width:.2} mm radial stock limit along this wall. Rough this first."),
                     ));
                 }
                 return Err(self.refusal(
                     curve.start(),
+                    FinishStockLimit::Depth,
                     format!("Could not verify that incoming stock stays within the {depth:.2} mm finishing depth limit along this cut."),
                 ));
             }
@@ -238,6 +243,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 .map_err(|error| {
                     self.refusal(
                         tip,
+                        FinishStockLimit::Width,
                         format!("Could not check finishing engagement in incoming stock. {error}"),
                     )
                 })?;
@@ -258,7 +264,7 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
                 let immersion = band.radius_mm * (1.0 - angle.cos());
                 let corner_slot = angle >= 0.75 * std::f64::consts::PI;
                 if immersion > width && (band.radius_mm == radius || corner_slot) {
-                    return Err(self.refusal(tip, format!(
+                    return Err(self.refusal(tip, FinishStockLimit::Width, format!(
                         "Incoming stock engages {immersion:.2} mm of cutter width at {:.2} mm above the programmed tip. The finishing width limit is {width:.2} mm above the {skin:.2} mm floor skin.",
                         band.sample_z_mm,
                     )));
@@ -268,13 +274,15 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         Ok(())
     }
 
-    fn refusal(&self, at: Point3, message: String) -> PlanError {
-        PlanError::new(
+    fn refusal(&self, at: Point3, limit: FinishStockLimit, message: String) -> PlanError {
+        let mut error = PlanError::new(
             &self.job.op,
             Stage::Linking,
             Some(at),
             PlanErrorKind::ExcessFinishStock,
             message,
-        )
+        );
+        error.finish_stock_limit = Some(limit);
+        error
     }
 }

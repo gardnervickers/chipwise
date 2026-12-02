@@ -180,7 +180,7 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     assert_eq!(result["diagnostic"]["depthLimitZ"], limit);
 
     job.fixtures = with_parallels(y - 10.);
-    let raised = plan(job);
+    let raised = plan(job.clone());
     let result = raised
         .operation_outcomes
         .iter()
@@ -190,6 +190,32 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     assert!(raised.programs[0].toolpaths[0].spans.iter().any(|span| {
         matches!(span, Span::Cycle { cycle, .. } if cycle.kind == CycleKind::Peck)
     }));
+
+    for (key, depth) in [("depth_z_mm", -26.0), ("floor_z_mm", -24.0)] {
+        let mut shallow_job = job.clone();
+        let drill = shallow_job
+            .operations
+            .iter_mut()
+            .find(|op| op.id == id)
+            .unwrap();
+        drill.overrides.insert(key.into(), json!(depth));
+        let shallower = plan(shallow_job);
+        let cycles: Vec<_> = shallower.programs[0].toolpaths[0]
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                Span::Cycle { cycle, .. } => Some(cycle),
+                _ => None,
+            })
+            .collect();
+        assert!(!cycles.is_empty(), "{key}");
+        assert!(
+            cycles.iter().all(|cycle| {
+                cycle.kind == CycleKind::Drill && cycle.dwell_s.is_none() && cycle.peck.is_none()
+            }),
+            "{key}: {cycles:?}"
+        );
+    }
 }
 
 #[test]

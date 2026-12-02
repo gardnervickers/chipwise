@@ -9,11 +9,11 @@ use chipwise_gcode::{
     },
     linuxcnc::{interpret_with_tcp_kinematics, source_lines},
 };
-use chipwise_kinematics::{Pose, add, cross, dot, norm, rotate, scale, sub};
-use chipwise_toolpath::CompensationChange;
+use chipwise_kinematics::{LoweredItem, Pose, add, cross, dot, norm, rotate, scale, sub};
+use chipwise_toolpath::{CompensationChange, MoveKind, RepositionReason};
 
 use super::{
-    Checks, DecodedMove, Error, ErrorKind, Request, TcpMove, abc,
+    Checks, DecodedMove, Error, ErrorKind, OperationHeights, Request, TcpMove, abc,
     curve::{Curve, arc_error_bound, plane_axes},
     emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error, move_semantic},
     joints, xyz,
@@ -26,6 +26,20 @@ pub(super) struct Evidence {
     pub checks: Checks,
     pub mapping: Vec<DecodedMove>,
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
+    pub operation_heights: Vec<OperationHeights>,
+}
+
+fn record_heights(heights: &mut OperationHeights, segment: &Segment, local_retract: bool) {
+    let [_, _, start_z] = segment.start_work;
+    let [_, _, end_z] = segment.end_work;
+    if segment.is_rapid() && start_z == end_z && segment.start_work[..2] != segment.end_work[..2] {
+        let clearance = &mut heights.clearance_z_mm;
+        *clearance = Some(clearance.map_or(end_z, |previous| previous.max(end_z)));
+    }
+    if local_retract && end_z > start_z {
+        let retract = &mut heights.retract_z_mm;
+        *retract = Some(retract.map_or(end_z, |previous| previous.max(end_z)));
+    }
 }
 
 pub(super) fn decode(plan: &Plan<'_>, text: &str) -> InterpretedProgram {
@@ -139,8 +153,16 @@ pub(super) fn verify(
         return Err(fail(Some(segment.line), "Unexpected dwell".into()));
     }
     let mut motions = decoded.segments.iter().filter(|s| !s.is_dwell());
+    let mut path_events = decoded
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::PathControl)
+        .peekable();
+    let mut blend_mm = 0.0;
+    let mut incoming_blend_mm = 0.0_f64;
     let mut mapping = Vec::with_capacity(plan.pieces.len());
     let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
+    let mut operation_heights = plan.posted.operation_heights.clone();
     for piece in &plan.pieces {
         let Some(segment) = motions.next() else {
             return Err(fail(
@@ -158,13 +180,26 @@ pub(super) fn verify(
                 ),
             ));
         }
-        check_piece(request, plan, piece, segment, &mut checks)?;
+        while let Some(event) = path_events.next_if(|event| event.line <= segment.line) {
+            blend_mm = event.path_tolerance_mm.unwrap_or_default();
+        }
+        let bound = incoming_blend_mm.max(blend_mm);
+        incoming_blend_mm = blend_mm;
+        check_piece(request, plan, piece, segment, &mut checks, bound)?;
+        let (item, motion) = plan.moves[piece.move_index];
+        if !plan.multi {
+            // The lift at the start of a same-tool transfer establishes its
+            // traverse plane. The operation's own retract occurs in its path.
+            let local_retract = motion.semantic == MoveKind::Retract
+                && !matches!(&request.lowered.items[item],
+                    LoweredItem::Reposition(link) if link.reason == RepositionReason::Start);
+            record_heights(&mut operation_heights[motion.op], segment, local_retract);
+        }
         if segment.is_feed()
             && segment.spindle_direction != SpindleDirection::Off
             && segment.spindle_rpm > 0.0
         {
-            let operation = plan.moves[piece.move_index].1.op;
-            let speeds = &mut spindle_speeds_rpm[operation];
+            let speeds = &mut spindle_speeds_rpm[motion.op];
             if !speeds.contains(&segment.spindle_rpm) {
                 speeds.push(segment.spindle_rpm);
             }
@@ -175,6 +210,7 @@ pub(super) fn verify(
             start_fraction: piece.fraction[0],
             end_fraction: piece.fraction[1],
             spline: piece.spline.is_some(),
+            blend_mm: bound,
         });
     }
     if let Some(segment) = motions.next() {
@@ -193,10 +229,18 @@ pub(super) fn verify(
             "Missing program end".into(),
         ));
     }
+    // Undo floating-point noise from applying and removing work and tool offsets.
+    let scale = 10_f64.powi(plan.linear_format.decimals as i32);
+    let on_grid = |z: f64| (z * scale).round() / scale;
+    for heights in &mut operation_heights {
+        heights.clearance_z_mm = heights.clearance_z_mm.map(on_grid);
+        heights.retract_z_mm = heights.retract_z_mm.map(on_grid);
+    }
     Ok(Evidence {
         checks,
         mapping,
         spindle_speeds_rpm,
+        operation_heights,
     })
 }
 
@@ -213,8 +257,8 @@ fn compare_events(
                 EventKind::CoolantChange => !matches!(e.code.as_deref(), Some("M2" | "M30")),
                 EventKind::ProgramStop
                 | EventKind::ToolLengthOffsetChange
-                | EventKind::TcpModeChange => true,
-                EventKind::PathControl => plan.posted.checks.splines > 0,
+                | EventKind::TcpModeChange
+                | EventKind::PathControl => true,
                 _ => false,
             }
     });
@@ -238,6 +282,9 @@ fn compare_events(
                         .direction
                         .is_none_or(|d| e.spindle_direction == Some(d))
                     && expected.coolant.is_none_or(|c| e.coolant == Some(c))
+                    && (expected.kind != EventKind::PathControl
+                        || (e.path_tolerance_mm == expected.path_mm
+                            && e.naive_cam_tolerance_mm == expected.path_mm.map(|_| 0.0)))
                     && (expected.kind != EventKind::ToolLengthOffsetChange
                         || e.tool_length_offset.map(|value| value.h) == expected.register) => {}
             _ => {
@@ -332,6 +379,7 @@ fn check_piece(
     piece: &Piece,
     segment: &Segment,
     checks: &mut Checks,
+    blend_mm: f64,
 ) -> Result<(), Error> {
     let entry @ (_, motion) = plan.moves[piece.move_index];
     let fail = |message: String| {
@@ -343,6 +391,18 @@ fn check_piece(
             message,
         )
     };
+    if blend_mm > 0.0
+        && (plan.multi
+            || piece.spline.is_some()
+            || piece.cycle_code.is_some()
+            || !super::blend_candidate(motion)
+            || blend_mm > checks.linearization_mm)
+    {
+        return Err(fail(
+            "Motion cannot spend the reserved blend allowance".into(),
+        ));
+    }
+    checks.max_blend_deviation_mm = checks.max_blend_deviation_mm.max(blend_mm);
     let tool = plan.tool_table[motion.tool];
     let wear = motion.tag.as_ref().and_then(|tag| tag.wear).map(|wear| {
         let register = tool.number;
@@ -509,7 +569,7 @@ fn check_piece(
         maximum += curve.radius() * delta.powi(2) / 8.0;
     }
     checks.max_tip_error_mm = checks.max_tip_error_mm.max(maximum);
-    check_travel(request, plan, entry, segment, arc)
+    check_travel(request, plan, entry, segment, arc, blend_mm)
 }
 
 fn actual_arc(segment: &Segment, arc: &Arc) -> (Curve, f64) {
@@ -533,6 +593,7 @@ fn check_travel(
     entry: (usize, &TcpMove),
     segment: &Segment,
     arc: Option<(Curve, f64)>,
+    blend_mm: f64,
 ) -> Result<(), Error> {
     let fail = |at, message| {
         let mut failure = error(
@@ -626,11 +687,11 @@ fn check_travel(
         let (tip, p) = position(f);
         for limit in limits {
             let x = p[limit.name.index()];
-            if !limit.contains(x) {
+            if !limit.contains(x - blend_mm) || !limit.contains(x + blend_mm) {
                 return Err(fail(
                     tip,
                     format!(
-                        "{} at {x:.6} mm exceeds physical linear travel",
+                        "{} at {x:.6} mm with {blend_mm:.6} mm blend allowance exceeds physical linear travel",
                         limit.name.as_str()
                     ),
                 ));
@@ -649,7 +710,8 @@ fn check_travel(
             } else {
                 curvature * square / 8.0
             };
-            limit.contains(a[i].min(b[i]) - pad) && limit.contains(a[i].max(b[i]) + pad)
+            limit.contains(a[i].min(b[i]) - pad - blend_mm)
+                && limit.contains(a[i].max(b[i]) + pad + blend_mm)
         }) {
             continue;
         }

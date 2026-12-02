@@ -54,6 +54,15 @@ pub enum Plane2dError {
     Kernel(&'static str),
     /// Geometry falls below numerical resolution or exceeds supported limits.
     Resolution(&'static str),
+    /// A particular tab site could not be placed.
+    TabSite {
+        /// One-based number in the requested placement order.
+        number: usize,
+        /// Position in the input plane, if available.
+        point: Option<crate::Point2>,
+        /// Reason the site cannot be used.
+        reason: String,
+    },
 }
 
 impl From<GeomError> for Plane2dError {
@@ -69,6 +78,7 @@ impl std::fmt::Display for Plane2dError {
             Self::Topology(detail) => write!(f, "invalid planar topology: {detail}"),
             Self::Kernel(detail) => write!(f, "planar construction failed: {detail}"),
             Self::Resolution(detail) => write!(f, "planar resolution: {detail}"),
+            Self::TabSite { number, reason, .. } => write!(f, "Tab {number}: {reason}"),
         }
     }
 }

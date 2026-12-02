@@ -42,6 +42,10 @@ impl NextPlanner for Planner {
         let chart = PlaneChart::new(frame);
         let policy = Fixed(axis);
         let operation = input.operation;
+        let tab_error = |message| NextPlanError::HoldingTabs {
+            operation: operation.id.clone(),
+            message,
+        };
         let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
         let tool = input
             .tool
@@ -166,11 +170,21 @@ impl NextPlanner for Planner {
         } else {
             Ordering::ByDepth
         };
-        let tabs = tabs(&settings["tabs"], (stock.min[2] - floor).max(0.)).map_err(invalid)?;
+        let tabs = tabs(&settings["tabs"], (stock.min[2] - floor).max(0.)).map_err(tab_error)?;
         if tabs.is_some() && floor > stock.min[2] + 1e-6 {
-            return Err(invalid(
-                "Holding tabs require a contour through the blank outside each tab".into(),
-            ));
+            let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
+                .is_some_and(|limit| limit > stock.min[2] + 1e-6)
+            {
+                "The vise depth limit prevents cutting through this blank. Review workholding or turn off holding tabs."
+            } else if allowance > 0.0 {
+                "Clear the floor stock allowance and set the floor to the stock bottom, or turn off holding tabs."
+            } else {
+                "Set the floor to the stock bottom or turn off holding tabs."
+            };
+            return Err(tab_error(format!(
+                "The contour floor at Z {floor:.3} mm leaves a continuous web above the stock bottom at Z {:.3} mm. {adjustment}",
+                stock.min[2]
+            )));
         }
         let pattern = Contour {
             boundaries,
@@ -552,7 +566,7 @@ fn tabs(value: &Value, breakthrough: f64) -> Result<Option<Tabs>, String> {
             "tab corner clearance",
             0.,
         )?,
-        on_finishing: value["on_finishing"] == true,
+        on_finishing: value["on_finishing"].as_bool().unwrap_or(true),
     }))
 }
 

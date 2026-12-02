@@ -386,6 +386,18 @@ pub(super) fn clear_level(
                 if open { 2.0 * radius } else { radius },
             );
         }
+        let closed_cavity_depth_mm = match branch.points.last() {
+            Some(station) if !open => {
+                // The path already has a checked cutting domain. An
+                // inconclusive rim classification cannot certify a chip clear.
+                strategy
+                    .levels
+                    .deep_cavity_depth(ctx, station.at, level.depth)
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
         level_moves += branch.points.len() + helix_moves;
         if let Some(path) = helical_chart {
             let id = u32::try_from(passes.len()).map_err(|err| geometry(err.to_string()))?;
@@ -422,6 +434,7 @@ pub(super) fn clear_level(
         passes.push(Pass::Poses {
             info: PassInfo {
                 prepared_entry: true,
+                closed_cavity_depth_mm,
                 ..PassInfo::cut(id, level.depth)
             },
             samples,

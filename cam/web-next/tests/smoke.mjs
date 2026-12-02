@@ -91,6 +91,28 @@ async function testToolSelection() {
     page.off('request',recordWrite);
   }
 }
+async function checkListScroll() {
+  const size = page.viewportSize();
+  try {
+    for (const [width,height] of [[1440,640],[740,600]]) {
+      await page.setViewportSize({width,height});
+      const list = page.locator('#tree .op-list');
+      await list.hover();
+      for (let i = 0; i < 12; i++) await page.mouse.wheel(0,400);
+      await page.waitForFunction(() => {
+        const list = document.querySelector('#tree .op-list');
+        return list.scrollTop > 0 && list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+      });
+      assert.deepEqual(await page.evaluate(() => [scrollY,document.documentElement.scrollHeight - innerHeight]),[0,0],
+        'scrolling the operation list must not scroll the page');
+      assert.equal(await page.locator('#tree .op').last().evaluate((op) =>
+        op.getBoundingClientRect().bottom <= op.closest('.op-list').getBoundingClientRect().bottom + 1),true);
+    }
+  } finally {
+    await page.setViewportSize(size);
+    await page.locator('#tree .op-list').evaluate((list) => { list.scrollTop = 0; });
+  }
+}
 async function summary() {
   await jobAction('Job summary (text)');
   const text = page.locator('#job-summary');
@@ -230,6 +252,7 @@ async function run() {
     await checkH2Authoring(page);
   }
   await screenshot('01-workbench');
+  await checkListScroll();
   if (extended) await checkRestoredFindingJump(page);
 
   await testToolSelection();
@@ -388,9 +411,8 @@ async function run() {
       {params:{linking:'oneWay'}});
     assert.deepEqual(await patchBody(opPath,() => pressNumber('#param-passAngle',0)),
       {params:{passAngle:0}});
-    await page.getByText('Every pass runs in the same direction, with retracts between passes.',{exact:true}).waitFor();
 
-    await control('Change roughing allowance…').click();
+    await setupSection('prefs');
     const settingsPath = /\/settings$/;
     assert.deepEqual(await patchBody(settingsPath,() => pressNumber('#finishAllowance-walls',.35)),
       {prefs:{finishAllowance:{walls:.35,floors:.2}}});
@@ -564,7 +586,8 @@ async function run() {
   await closeDialog();
 
   if (extended) {
-    await page.getByText('Individual program files',{exact:true}).click();
+    const programs = page.getByRole('list',{name:'Programs by setup'}).getByRole('listitem');
+    assert.deepEqual(await programs.locator('div > span').allTextContents(),['Setup 1 · Top (vise)','Setup 2 · Bottom (vise)']);
     const [second] = await Promise.all([page.waitForEvent('download'),control('Download bracket-setup2.ngc').click()]);
     assert.equal(second.suggestedFilename(),'bracket-setup2.ngc');
     assert.equal(await second.failure(),null);

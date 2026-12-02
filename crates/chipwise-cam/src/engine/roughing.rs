@@ -238,6 +238,11 @@ impl NextPlanner for Planner {
             // rebuilding stock after each batch of supplemental shelf cuts.
             options.stock_linking = StockLinking::Incoming;
         }
+        if let Some(value) = parameter(op, "chip_clearance") {
+            options.chip_clearance = value
+                .as_bool()
+                .ok_or_else(|| invalid("Roughing chip clearance must be true or false.".into()))?;
+        }
         let mut planned = chain(
             &OpInput {
                 op: OpId(op.id.clone()),

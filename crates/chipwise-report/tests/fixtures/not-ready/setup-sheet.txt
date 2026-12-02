@@ -46,7 +46,6 @@ HOLDING AND ORIGIN
   Vise         -
   Clamps       C2 ctr(38.5,42) 25x15 h20 mm
   Keep-outs    None
-  Clearance    Z 18.0 mm | retract Z 3.0 mm
   Deepest cut  Z -6.0 mm (op 2, counterbore)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)

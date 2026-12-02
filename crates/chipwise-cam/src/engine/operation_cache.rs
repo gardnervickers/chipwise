@@ -18,7 +18,8 @@ use crate::{Job, Operation, OperationPlanning, Part};
 
 pub(crate) type Key = [u8; 32];
 
-const MAX_PATH_ENTRIES: usize = 32;
+// Keep paths from the original plan and intervening revisions of the same part.
+const MAX_PATH_ENTRIES: usize = 48;
 const MAX_COMMIT_ENTRIES: usize = 24;
 // Keep the roughing path and its neighboring paths resident through local edits.
 const MAX_PATH_BYTES: usize = 96 * 1024 * 1024;

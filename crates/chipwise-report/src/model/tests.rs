@@ -88,22 +88,23 @@ fn setup_sheet_shows_breakthrough_and_required_gap_from_posted_depth() {
 fn current_post_sections_supply_absolute_z_in_their_own_files() {
     let mut value = ready();
     value["job"]["setups"] = json!([
-        {"id":"top","ops":[{"id":"rough","kind":"drill","name":"Drill coupon","params":{"depth":12}}, {"id":"finish","params":{"zMin":-2}}]},
+        {"id":"top","ops":[{"id":"rough","kind":"drill","name":"Drill coupon","params":{"depth":12,"clearance":99,"retract":98}}, {"id":"finish","params":{"zMin":-2}}]},
         {"id":"bottom","ops":[{"id":"rough"}]}
     ]);
     value["post"]["files"] = json!([
         {"name":"top.ngc","setup":"top"}, {"name":"bottom.ngc","setup":"bottom"}
     ]);
     value["post"]["sections"] = json!([
-        {"op":"rough","setup":"top","file":"top.ngc","startLine":3,"endLine":12},
-        {"op":"finish","setup":"top","file":"top.ngc","startLine":13,"endLine":13},
+        {"op":"rough","setup":"top","file":"top.ngc","startLine":4,"endLine":14,
+            "heights":{"safe_z_after_tool_change_mm":25.25,"clearance_z_mm":7,"retract_z_mm":3.1279}},
+        {"op":"finish","setup":"top","file":"top.ngc","startLine":15,"endLine":15},
         {"op":"rough","setup":"bottom","startLine":2,"endLine":2}
     ]);
     value["programs"] = json!({
         "top.ngc": concat!(
-            "G90 G0\n", "Z999\n", "n40g00z5 (Z999) ; Z998\n", "Z7\n",
+            "G90 G0\n", "Z999\n", "T2 M6\n", "n40g00z25.25 (Z999) ; Z998\n", "Z7\n",
             "G43 H2 Z100\n", "G28 Z-100\n", "G53 G0 Z-200\n", "G91 Z200\n",
-            "G90 G1 Z-1.5\n", "Z-3.512345678\n", "G92 Z-999\n", "G90.1 (Z-999)\n", "Z-8\n"
+            "G90 G1 Z-1.5\n", "Z-3.512345678\n", "Z3.1279\n", "G92 Z-999\n", "G90.1 (Z-999)\n", "Z-8\n"
         ),
         "bottom.ngc":"G90 G1\nZ-6\n"
     });
@@ -114,19 +115,26 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
         .any(|line| line.contains("Drill coupon") && line.contains("-3.512345678")));
     assert_eq!(sheet.setups[0].ops[1].z.text, "−8.0");
     assert_eq!(sheet.setups[1].ops[0].z.text, "−6.0");
-    assert_eq!(
-        sheet.setups[0]
-            .hold
-            .iter()
-            .find(|fact| fact.label == "Clearance")
-            .unwrap()
-            .value,
-        "Z 7.0 mm"
-    );
+    let heights = sheet.setups[0].ops[0].heights;
+    assert_eq!(heights.safe_z_after_tool_change_mm, Some(25.25));
+    assert_eq!(heights.clearance_z_mm, Some(7.0));
+    assert_eq!(heights.retract_z_mm, Some(3.1279));
+    let html = crate::render_html(&sheet);
+    let text = crate::render_text(&sheet);
+    for expected in [
+        "Safe Z after tool change 25.25 mm",
+        "Highest clearance Z 7 mm",
+        "Highest retract Z 3.1279 mm",
+    ] {
+        assert!(html.contains(expected));
+        assert!(text.contains(expected));
+    }
+    assert_eq!(sheet.setups[1].ops[0].heights.clearance_z_mm, None);
     value["post"]["rev"] = 13.into();
     let draft = build(value);
     assert_eq!(draft.setups[0].ops[0].z.text, MISSING);
     assert_eq!(draft.setups[0].ops[1].z.text, "−2.0");
+    assert_eq!(draft.setups[0].ops[0].heights.clearance_z_mm, None);
 }
 
 #[test]
@@ -555,9 +563,13 @@ fn deepest_cut_uses_enabled_minimum_and_posts_only_current_lines() {
     let setup = &model.setups[0];
     assert_eq!(setup.ops[1].lines, "30–40");
     assert_eq!(setup.bytes, "123");
-    assert!(setup.hold[7].value.contains("Z −41.2 mm (op 7, drill)"));
-    assert!(setup.hold[7].value.contains("X 60–75 mm"));
-    assert_eq!(setup.hold[6].value, "Z 26.0 mm · retract Z 3.0 mm");
+    let deepest = setup
+        .hold
+        .iter()
+        .find(|fact| fact.label == "Deepest cut")
+        .unwrap();
+    assert!(deepest.value.contains("Z −41.2 mm (op 7, drill)"));
+    assert!(deepest.value.contains("X 60–75 mm"));
     value["post"]["rev"] = 13.into();
     value["job"]["settings"]["post"] = "linuxcnc".into();
     let model = build(value);

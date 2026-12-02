@@ -347,6 +347,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grouped_manifold_floors_resolve_to_a_roughing_footprint() {
+        let part =
+            crate::analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
+        let coordinates = crate::plan::setup_coordinates(
+            part.bbox,
+            &crate::Stock::default(),
+            &crate::Setup::default(),
+        )
+        .unwrap();
+        let setup = json!({
+            "rotation": coordinates.rotation,
+            "origin_model": coordinates.origin_model,
+            "stock": coordinates.stock,
+        });
+        // The upward planar faces at setup Z −7, −16 and −23 mm.
+        let targets = OperationTargets {
+            faces: vec![3, 46, 47, 54, 56],
+            ..OperationTargets::default()
+        };
+
+        let resolved = geometry(&targets, &[], &SurfaceTargets::new(&part, &setup)).unwrap();
+
+        // Selecting the counterbore floor also selects its wall, face 55.
+        assert_eq!(resolved["target_faces"], json!([3, 46, 47, 54, 55, 56]));
+        assert_eq!(resolved["selected_floor_z"], json!(-23.));
+        let footprint: Region2 =
+            serde_json::from_value(resolved["roughing_region"].clone()).unwrap();
+        assert!(!footprint.components().is_empty());
+    }
+
+    #[test]
     fn picked_floor_resolves_in_a_side_setup_without_a_roughing_template() {
         let part = crate::analyse_step(include_bytes!(
             "../../../../cam/fixtures/step-units/cube-mm.step"

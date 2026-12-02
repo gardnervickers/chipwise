@@ -174,6 +174,7 @@ pub fn post(
                     "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
                     "setup":setup.setup, "program":format!("O{number}"),
                     "url":format!("{}/{name}", file_base.trim_end_matches('/')),
+                    "cycleTimeJerkS":posted.cycle_time_jerk_s,
                 }));
                 checks.push(json!({
                     "id":format!("{}-readback", setup.setup), "status":"pass", "setup":setup.setup,
@@ -254,6 +255,8 @@ fn post_sections(
                 "op":path.op.0, "setup":setup.setup, "file":name,
                 "startLine":first.first, "endLine":last.last, "toolNumbers":[tool_number],
                 "spindleSpeedsRpm":posted.spindle_speeds_rpm[index],
+                "heights":posted.operation_heights[index],
+                "pathControl":posted.path_control[index],
             }))
         })
         .collect()
@@ -277,6 +280,10 @@ pub(crate) fn tcp_options(
         None => tcp::Options::default(),
     };
     options.air_via_m7 = saved.air_via_m7;
+    options.path_mode.get_or_insert(saved.path_mode);
+    options
+        .blend_tolerance_mm
+        .get_or_insert(saved.blend_tolerance);
     Ok(options)
 }
 
@@ -290,7 +297,11 @@ pub(crate) fn post_setup(
     labels: &DiagnosticLabels,
     override_comments: &[String],
 ) -> Result<tcp::Posted, String> {
-    let lowered = LoweredSetup::build(part, planned, program, None)?;
+    let mut options = options.clone();
+    if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
+        options.path_mode = Some(chipwise_post::PathMode::Off);
+    }
+    let lowered = LoweredSetup::build_for_post(part, planned, program, &mut options)?;
     let work_offset = planned
         .effective_post_options
         .work_offset
@@ -319,7 +330,7 @@ pub(crate) fn post_setup(
         &lowered.lowering,
         chain::PostInput {
             dialect,
-            options,
+            options: &options,
             assignments: &lowered.assignments,
             operation_names: &names,
             work_offset,
@@ -541,7 +552,8 @@ mod tests {
         let post = Posted {
             response: json!({"rev":11, "files":[{"name":"part-setup1.ngc", "setup":"top"}],
                 "cutterWear":{"registers":[7], "maxDiameterMm":0.2},
-                "sections":[{"op":"rough", "file":"part-setup1.ngc", "startLine":3, "endLine":5}]}),
+                "sections":[{"op":"rough", "file":"part-setup1.ngc", "startLine":3, "endLine":5,
+                    "heights":{"clearance_z_mm":8.0, "retract_z_mm":8.0}}]}),
             files: vec![(
                 "part-setup1.ngc".into(),
                 "(Program O1001)\nG90 G0\nZ8\nG1 Z-3\nG0 Z8\nZ99\n".into(),
@@ -554,12 +566,8 @@ mod tests {
         assert!(sheet.tools[0].note.contains("within ±0.2 mm"));
         let setup = &sheet.setups[0];
         assert_eq!(setup.ops[0].z.text, "−3.0");
-        assert!(
-            setup
-                .hold
-                .iter()
-                .any(|fact| fact.label == "Clearance" && fact.value == "Z 8.0 mm")
-        );
+        assert_eq!(setup.ops[0].heights.clearance_z_mm, Some(8.0));
+        assert_eq!(setup.ops[0].heights.retract_z_mm, Some(8.0));
         assert!(
             setup.ops[0]
                 .notes

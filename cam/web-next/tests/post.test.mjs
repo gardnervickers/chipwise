@@ -71,13 +71,42 @@ test('a ready job names the operations the planner switched off', () => {
       readiness:{blockers:[],notes:[{kind:'switchedOff',text:'1 operation switched off',severity:'warning'}]}}};
   const [status,html] = readiness(state);
   assert.equal(status,'ready');
-  assert.match(html,/Ready to post · 1 operation switched off</);
+  assert.match(html,/Part incomplete · 1 operation switched off</);
+  assert.doesNotMatch(html,/Ready to post/);
   const details = readinessDetails(state);
-  assert.match(details,/Switched off <span>1<[\s\S]*No strategy available yet\./);
+  assert.match(details,/Part incomplete · Switched off <span>1<[\s\S]*No strategy available yet\.[\s\S]*Blockers <span>0</);
   assert.match(details,/Notes and warnings <span>0</);
   ops[1].switchedOff = undefined;
   assert.match(readiness(state)[1],/Ready to post · 1 operation verified</);
   assert.doesNotMatch(readinessDetails(state),/Switched off/);
+});
+
+test('coolant the post cannot run is marked and never recommended', () => {
+  const state = {
+    job:{jobId:'sample',rev:1,file:{name:'sample.step',size:[100,70,40]},
+      settings:{material:'pom',machine:{profileId:machines[0].id},post:'linuxcnc',coolant:'auto',
+        coolantStatus:{value:'off',source:'auto',recommended:'air',reason:'Automatic coolant uses off.',
+          unsupported:{air:'The LinuxCNC post does not declare air blast'}}},
+      setups:[{id:'setup-1',name:'Setup 1',ops:[]}]},
+    materials, machines, tools, features:[], step:'setup', selected:{}, posts:[{id:'linuxcnc',name:'LinuxCNC'}],
+    setupSections:new Set(['coolant','material']), materialSearch:'', toolSearch:'',
+    materialChange:{before:'Al 6061-T6',coolant:'air'},
+  };
+  let html = setupPanel(state);
+  assert.match(html,/<option value="air" disabled>Air blast \(M7\) · not supported</);
+  assert.match(html,/<option value="mist">Mist \(M7\)</);
+  assert.doesNotMatch(html,/Recommended coolant/);
+
+  state.job.settings.coolant = 'air';
+  state.job.settings.coolantStatus = {...state.job.settings.coolantStatus,value:'air',source:'job'};
+  html = setupPanel(state);
+  assert.match(html,/<option value="air" selected disabled>/);
+  assert.match(html,/does not declare air blast\. Select a supported coolant mode\./);
+
+  state.job.settings.coolantStatus.unsupported = {};
+  html = setupPanel(state);
+  assert.match(html,/Recommended coolant: Air blast \(M7\)\./);
+  assert.doesNotMatch(html,/not supported/);
 });
 
 test('stock display and job review are independent of the focused operation', () => {
@@ -242,4 +271,39 @@ test('setup inspector uses its own setup, stock transfer evidence and findings',
   panel = setupInspector(state);
   assert.match(panel,/Awaiting verification/);
   assert.doesNotMatch(panel,/invalid frame|Result of Setup/);
+});
+
+test('every setup lists its work offset and its own program', () => {
+  const file = (n,setup) => ({name:`part-setup${n}.ngc`,program:`O${1000+n}`,setup,textLines:Array(1200*n).fill('G1')});
+  const setups = [
+    {id:'top',name:'Top (vise)',wcs:'G54',ops:[makeOp(1,'contour')]},
+    {id:'bottom',name:'Bottom (vise)',wcs:'G55',ops:[makeOp(2,'facing')]},
+    {id:'left',name:'Left (vise)',wcs:'G56',ops:[]}];
+  const state = {
+    step:'post',verified:true,verification:{rev:1,problems:[]},
+    job:{jobId:'part',rev:1,file:{name:'part.step',size:[10,10,10]},settings:{post:'linuxcnc',wcs:'G54'},setups},
+    posts:[{id:'linuxcnc',name:'LinuxCNC',ext:'.ngc'}],postOptions:{options:{},programNumber:'O1001'},ackChecks:new Set(),
+    codeQuery:'',fileIndex:0,postFiles:[file(1,'top'),file(2,'bottom')],
+    postResult:{rev:1,checks:[],files:[],sections:[],export:{eligible:true}},
+  };
+  const panel = postPanel(state);
+  const rows = /<ul class="export-programs"[\s\S]*?<\/ul>/.exec(panel)[0].split('<li>').slice(1);
+  assert.equal(rows.length,3);
+  assert.match(rows[0],/G54[\s\S]*Setup 1 · Top \(vise\)[\s\S]*part-setup1\.ngc · O1001 · 1,200 lines/);
+  assert.match(rows[1],/G55[\s\S]*Setup 2 · Bottom \(vise\)[\s\S]*part-setup2\.ngc · O1002 · 2,400 lines/);
+  assert.match(rows[1],/data-action="download-file"\s+data-value="1" aria-label="Download part-setup2\.ngc"/);
+  assert.match(rows[2],/G56[\s\S]*No toolpaths to post/);
+  assert.doesNotMatch(rows[2],/<button/);
+  assert.match(panel,/Work offsets<\/dt><dd>G54, G55, G56</);
+  assert.match(panel,/Download 2 \.ngc files/);
+
+  state.postFiles.pop();
+  state.postResult.checks = [{id:'bottom-post',setup:'bottom',status:'fail',text:'Setup bottom: failed'}];
+  assert.match(postPanel(state),/Not posted\. See Export checks\./);
+
+  state.job.setups = [setups[1]];
+  state.postResult.checks = [];
+  const single = postPanel(state);
+  assert.doesNotMatch(single,/export-programs/);
+  assert.match(single,/Work offset<\/dt><dd>G55</);
 });

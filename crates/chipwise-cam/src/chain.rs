@@ -12,17 +12,26 @@ use chipwise_camcore::{
     pipeline::{self, OpInput, SelectionTrim},
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
+use chipwise_contact::{
+    ToolPose,
+    clearance::{LinearMove, SweepOptions, SweepStatus, swept_clearance_batch, swept_gouge_batch},
+};
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Point2, Point3, TriMesh, Unit3, Vec3, tolerance::ToleranceBudget};
+use chipwise_geom::{
+    Aabb3, Point2, Point3, TriMesh, Unit3, Vec3,
+    glam::DMat4,
+    tolerance::{ToleranceBudget, ToleranceStage},
+};
 use chipwise_kinematics::{
-    Joints, LowerOptions, Lowered, MachineGeometry, MachineModel, PoseClearance, Setup,
+    Joints, LowerOptions, Lowered, LoweredItem, MachineGeometry, MachineModel, PoseClearance,
+    Setup,
     lower::{LowerControl, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::{DexelStock, StockView};
-use chipwise_toolpath::Toolpath;
+use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
-use crate::engine::NextPlanError;
+use crate::engine::{NextPlanError, OperationExecution, PlannedOperation};
 
 pub use chipwise_gate::chain::{FixtureMesh, PlanInput, Planned};
 
@@ -68,6 +77,65 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
 ) -> Result<Planned<'scene>, NextPlanError> {
     chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend)
         .map_err(|failure| plan_error(operation, failure))
+}
+
+pub(crate) fn plan_roughing(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let enabled = input.link_options.chip_clearance;
+    let work_from_part = DMat4::from_cols_array(&input.setup.work_from_part).transpose();
+    let mut options = chipwise_gate::chain::planning_options(&input.link_options);
+    options.trim_setup_fixtures = true;
+    let (planned, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| {
+            let resolved = pipeline::resolve_with_options(op, env, &options)?;
+            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            let mut planned = PlannedOperation::with_path(path, op.allowance);
+            planned.fixture_leftovers = resolved.fixture_leftovers;
+            let deepest = resolved
+                .passes
+                .iter()
+                .filter_map(|pass| {
+                    let depth = pass.info.closed_cavity_depth_mm?;
+                    Some((depth, pass.samples.last()?.tip))
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((depth, station)) = deepest {
+                let diameter = 2.0 * env.assembly.cutter().profile().max_radius();
+                let retracts = planned
+                    .path
+                    .iter()
+                    .flat_map(|path| &path.spans)
+                    .filter_map(|span| match span {
+                        Span::ConstantAxis { moves, .. } => Some(moves),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|motion| motion.kind == MoveKind::Retract && motion.tag.chip_clearance)
+                    .count();
+                planned.execution = Some(OperationExecution {
+                    readouts: serde_json::json!({
+                        "chipEvacuation": {
+                            "depthMm": depth,
+                            "depthToDiameter": depth / diameter,
+                            "location": work_from_part.transform_point3(station).to_array().map(crate::plan::r),
+                            "retracts": retracts,
+                            "enabled": enabled,
+                        }
+                    }),
+                    notes: Vec::new(),
+                });
+            }
+            Ok(planned)
+        },
+    )
+    .map_err(|failure| plan_error(operation, failure))?;
+    Ok(planned)
 }
 
 /// Resolve and link once, preserving selection and fixture reports for the workbench.
@@ -271,6 +339,116 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
         lowering_options: Some(&lowering.options),
     };
     tcp::post(&request, input.dialect, input.options).map_err(|e| e.to_string())
+}
+
+/// Bound per-operation blending against the setup's clearance scene.
+/// The caller includes the original stock as a non-cutting assembly obstacle.
+pub fn certify_blending<'scene>(
+    lowering: &LowerOutput,
+    paths: &[Toolpath],
+    mut scene: ClearanceScene<'scene>,
+    stock: &'scene dyn StockView,
+    tools: &BTreeMap<String, LowerTool<'_>>,
+    options: &mut tcp::Options,
+) {
+    let stock = stock.distance_source();
+    if !lowering.machine.bodies().is_empty()
+        || !stock.is_ok_and(|source| {
+            scene
+                .add_source("original blank", ObstacleKind::Stock, source, 0.0, 0.0)
+                .is_ok()
+        })
+    {
+        options.path_mode = Some(chipwise_post::PathMode::Exact);
+        return;
+    }
+    let mut target = ClearanceScene::with_backend(scene.backend());
+    for part in scene
+        .obstacles()
+        .filter(|body| body.kind == ObstacleKind::Part)
+    {
+        target
+            .add_source(part.name, part.kind, part.source, 0.0, 0.0)
+            .expect("zero clearance and allowance are valid for the target");
+    }
+    let budget = lowering.options.tolerance;
+    let rounding_mm = budget.share(ToleranceStage::Post) * 0.5;
+    let cap = options.blend_tolerance_mm.unwrap_or(0.01);
+    let mut runs = vec![Vec::new(); lowering.lowered.ops.len()];
+    for item in &lowering.lowered.items {
+        if let LoweredItem::Move(motion) = item
+            && tcp::blend_candidate(motion)
+        {
+            runs[motion.op].push(motion);
+        }
+    }
+    for (path, moves) in paths.iter().zip(runs) {
+        if options.exact_operations.contains(&path.op.0) || moves.is_empty() {
+            continue;
+        }
+        let extra_stage_use: f64 = ToleranceStage::ALL
+            .into_iter()
+            .filter(|&stage| stage != ToleranceStage::Post)
+            .map(|stage| (path.tolerance.used(stage) - budget.share(stage)).max(0.0))
+            .sum();
+        let cap = cap.min(rounding_mm - extra_stage_use);
+        let blend_mm = tcp::blend_tolerance_mm(budget, cap);
+        let margin = blend_mm + rounding_mm;
+        let mesh_share = budget
+            .share(ToleranceStage::Tessellation)
+            .max(path.tolerance.used(ToleranceStage::Tessellation));
+        let mesh_tolerance = budget.total() - mesh_share;
+        let assembly = tools[&path.tool.0].assembly;
+        let pose = |joints: Joints| ToolPose {
+            tip: Point3::new(joints[0], joints[1], joints[2]),
+            axis: Unit3::new(Vec3::new(
+                lowering.setup.work_from_part[8],
+                lowering.setup.work_from_part[9],
+                lowering.setup.work_from_part[10],
+            ))
+            .expect("validated rigid setup"),
+        };
+        let clear = blend_mm > 0.0
+            && mesh_tolerance > margin
+            && moves.chunks(256).all(|chunk| {
+                let curves = chunk
+                    .iter()
+                    .map(|motion| LinearMove::new(pose(motion.from), pose(motion.to), assembly))
+                    .collect::<Result<Vec<_>, _>>();
+                curves.is_ok_and(|curves| {
+                    swept_clearance_batch(
+                        &scene,
+                        assembly,
+                        &curves,
+                        SweepOptions {
+                            tolerance: budget.share(ToleranceStage::Contact).min(0.003),
+                            required_margin: margin,
+                            ..SweepOptions::default()
+                        },
+                    )
+                    .into_iter()
+                    .all(|result| {
+                        result.is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
+                    }) && swept_gouge_batch(
+                        &target,
+                        assembly,
+                        &curves,
+                        SweepOptions {
+                            tolerance: mesh_tolerance,
+                            required_margin: margin,
+                            ..SweepOptions::default()
+                        },
+                    )
+                    .into_iter()
+                    .all(|result| {
+                        result.is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
+                    })
+                })
+            });
+        options
+            .operation_blend_caps_mm
+            .insert(path.op.0.clone(), if clear { blend_mm } else { 0.0 });
+    }
 }
 
 struct AssemblyClearance<'a> {

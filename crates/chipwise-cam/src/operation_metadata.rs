@@ -159,6 +159,26 @@ pub(crate) fn effective_cut(built: &Value) -> Value {
     })
 }
 
+pub(crate) fn rubbing_notes(operation: &Operation) -> impl Iterator<Item = &str> {
+    let notes = operation
+        .calculated
+        .iter()
+        .flat_map(|cut| cut["notes"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .chain(
+            operation
+                .regions
+                .iter()
+                .flat_map(|region| region.calculation_notes.iter().map(String::as_str)),
+        );
+    let mut seen = std::collections::BTreeSet::new();
+    notes.filter(move |note| {
+        (crate::cutting::is_low_chip_note(note)
+            || *note == crate::cutting::PLASTIC_SPRING_PASS_NOTE)
+            && seen.insert(*note)
+    })
+}
+
 pub(crate) fn region(
     id: String,
     kind: &str,

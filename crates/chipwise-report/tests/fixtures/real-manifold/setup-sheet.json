@@ -187,11 +187,6 @@
           "detail": ""
         },
         {
-          "label": "Clearance",
-          "value": "Z 18.0 mm",
-          "detail": ""
-        },
-        {
           "label": "Deepest cut",
           "value": "Z −40.248 mm (op 2, rough3d)",
           "detail": ""
@@ -463,11 +458,6 @@
         {
           "label": "Keep-outs",
           "value": "None",
-          "detail": ""
-        },
-        {
-          "label": "Clearance",
-          "value": "Z 11.0 mm",
           "detail": ""
         },
         {

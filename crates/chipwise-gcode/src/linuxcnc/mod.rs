@@ -703,6 +703,15 @@ impl<'a> Interpreter<'a> {
         let cycle_dwell = matches!(motion, Some(820 | 840 | 890));
         let dwell = block.g(NONMODAL) == Some(40);
         let blend = block.g(PATH_CONTROL) == Some(640);
+        if blend
+            && [b'P', b'Q']
+                .into_iter()
+                .any(|word| block.word(word).is_some_and(|value| value < 0.0))
+        {
+            return Err(Problem::invalid(
+                "G64 requires nonnegative P and Q tolerances",
+            ));
+        }
         if block.g(NONMODAL) == Some(921)
             && (block.axes().iter().any(Option::is_some) || block.has_rotaries() || tool_vector)
         {

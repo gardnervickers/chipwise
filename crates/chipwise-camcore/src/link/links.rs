@@ -3,10 +3,11 @@ use std::collections::VecDeque;
 use chipwise_contact::ToolPose;
 use chipwise_geom::{Curve3, Unit3};
 use chipwise_toolpath::{
-    Clearance, CompensationChange, CompensationSide, CubicSpline, InterpRule, MoveKind, MoveTag,
-    PoseSample, RepositionReason, Span,
+    Clearance, CompensationChange, CompensationSide, CubicSpline, InterpRule, MachineEvent,
+    MoveKind, MoveTag, PoseSample, RepositionReason, Span,
 };
 
+use crate::pattern::PassSection;
 use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve, stats};
 
 use super::{
@@ -28,6 +29,7 @@ pub(super) struct State {
     pub(super) reports: Vec<PieceLinkReport>,
     end: Option<Endpoint>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
+    section: Option<PassSection>,
 }
 
 #[derive(Clone, Copy)]
@@ -207,6 +209,13 @@ impl State {
             }));
         };
 
+        if let Some(section) = pass.info.section
+            && self.section != Some(section)
+        {
+            self.spans
+                .push(Span::Event(MachineEvent::Comment(section.name().into())));
+        }
+        self.section = pass.info.section;
         self.spans.extend(connection.spans);
         if let Some(wear) = wear {
             let lead_moves = |lead: Lead, incoming: bool, transition: CompensationChange| {
@@ -243,7 +252,7 @@ impl State {
         } else {
             self.spans
                 .extend(lead.motions(true).map(|m| motion_span(m, checks.job, &tag)));
-            if let Some(span) = super::in_piece::air_transfers(checks, pass)? {
+            if let Some(span) = super::in_piece::air_transfers(checks, pass, upper)? {
                 self.spans.push(span);
             } else {
                 cut_spans(pass, checks.job, checks.env, &mut self.spans);

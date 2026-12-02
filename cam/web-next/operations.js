@@ -179,6 +179,8 @@ function parameter(op, [key,label,attrs = {}, fallback], editable = true) {
   const numeric = attrs.type === 'number' && !readOnly;
   return field(`param-${key}`,label,numeric && source !== 'override' ? '' : value,{
     ...attrs, type:synchronized ? 'text' : attrs.type, placeholder:numeric || value == null && attrs.type === 'number' ? placeholder : undefined,
+    min:p?.min ?? attrs.min, max:p?.max ?? attrs.max,
+    extra:p?.min === 0 && ['stepdown','stepover'].includes(key) ? 'data-positive' : attrs.extra,
     disabled:readOnly, unit:attrs.unit || p?.unit, bind:readOnly ? undefined : `param:${op.id}:${key}`,
     source, invalid:p?.valid === false,
   }) + (source === 'override' ? resetControl(key,label,p.calc,attrs.unit || p.unit) : '') +
@@ -299,7 +301,7 @@ export function opPanel(s) {
   });
   const existing = new Set([...common,...strategy].map(([key]) => key));
   const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative'].includes(key) &&
+    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative','chipClearance','boundaryCleanup'].includes(key) &&
     ['string','number','boolean'].includes(typeof p?.value));
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};
@@ -334,7 +336,12 @@ export function opPanel(s) {
   const ranked = [...new Set([...preferred.filter((key) => available.includes(key)),...available])];
   const keyFields = new Set(ranked.slice(0,3));
   const strategyFields = (primary) => visibleStrategy.filter(([key]) => keyFields.has(key) === primary).map(param).join('');
+  const floorFill = op.params?.pattern?.value ?? 'parallel';
+  const floorLinking = op.params?.linking?.value ?? (floorFill === 'zigzag' ? 'zigzag' : 'oneWay');
+  const showCleanup = kind === 'flatFinish' && ['parallel','zigzag'].includes(floorFill) &&
+    ['oneWay','one-way'].includes(floorLinking) && canEdit('boundaryCleanup');
   const advancedStrategy = strategyFields(false) +
+    (showCleanup ? booleanParameter(op,'boundaryCleanup','Boundary cleanup pass') : '') +
     extra.map(([key,p]) => typeof p.value === 'boolean' && canEdit(key) ?
       booleanParameter(op,key,titleCase(key)) :
       param([key,titleCase(key),{type:typeof p.value === 'number' ? 'number' : 'text'}])).join('');
@@ -410,7 +417,8 @@ export function opPanel(s) {
             }).join('')}</fieldset>` : ''))}
         ${regions(s,op)}
         ${kind === 'contour' ? section('Workholding',tabs(op)) : ''}
-        ${advancedStrategy || finishNote ? section('Strategy',advancedStrategy + finishNote) : ''}
+        ${advancedStrategy || finishNote || op.params?.chipClearance ? section('Strategy',advancedStrategy + finishNote +
+          (op.params?.chipClearance && canEdit('chipClearance') ? booleanParameter(op,'chipClearance','Clear chips in deep closed cavities') : '')) : ''}
         ${section('Cutting data',`<p class="muted">${h(source)}</p>` + param(common[2]) + param(common[3]) +
           (readouts.mrr == null ? '' : hint(`Material removal rate ${fmt(readouts.mrr,' cm³/min')}`)) +
           (readouts.powerKw == null ? '' : hint(`Spindle power ${fmt(readouts.powerKw,' kW')} / ${fmt(power,' kW')}`)))}

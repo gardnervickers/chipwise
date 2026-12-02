@@ -137,9 +137,14 @@ mod tests {
                 .map(|setup| setup.toolpaths.len())
                 .sum();
             assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
+            assert!(plan.job.operations.iter().any(|operation| {
+                operation.setup == "top"
+                    && operation.kind == "flat_finish"
+                    && operation.name.starts_with("Finish top face")
+                    && operation.status.as_deref() == Some("planned")
+            }));
             for (setup, kind) in [
                 ("top", "roughing"),
-                ("top", "flat_finish"),
                 ("top", "outside_profile"),
                 ("bottom", "facing"),
                 ("bottom", "roughing"),

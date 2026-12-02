@@ -21,10 +21,14 @@ pub const LOAD_CURVE_VERSION: &str = "profile-force-budget-v1";
 
 /// Whether a material and resolved cut profile use plastics finish defaults.
 pub fn plastic_finish_profile(material: &str, profile: &str) -> bool {
+    is_finish_profile(profile) && is_plastics(material)
+}
+
+fn is_finish_profile(profile: &str) -> bool {
     matches!(
         profile,
         "wall_finishing" | "floor_finishing" | "surface_finishing" | "chamfering"
-    ) && is_plastics(material)
+    )
 }
 
 /// This one catalogue is also returned to headless adapters for UI rendering.
@@ -122,6 +126,8 @@ pub struct ProfiledOptions {
     pub chipload: Option<Range>,
     pub rpm_cap: Option<f64>,
     pub radial_chip_thinning: Option<bool>,
+    /// Try to meet the minimum actual chip thickness within the cutting envelope.
+    pub enforce_min_chip_thickness: bool,
     pub max_deflection_mm: Option<f64>,
     pub max_cusp_height_mm: Option<f64>,
     pub min_relative_tool_life: Option<f64>,
@@ -149,6 +155,7 @@ impl Default for ProfiledOptions {
             chipload: None,
             rpm_cap: None,
             radial_chip_thinning: None,
+            enforce_min_chip_thickness: false,
             max_deflection_mm: None,
             max_cusp_height_mm: None,
             min_relative_tool_life: None,
@@ -300,6 +307,41 @@ pub fn calculate_profiled(
     options: &ProfiledOptions,
 ) -> Result<ProfiledOutcome, FeedsError> {
     calculate_profiled_adjusted(profiles, options, 1.0, 1.0)
+}
+
+/// Apply the CAM adapters' thinning defaults and retry policy to a milling cut.
+pub fn calculate_profiled_with_cam_defaults(
+    profiles: &ProfileSnapshot,
+    mut options: ProfiledOptions,
+    coolant: CoolantMode,
+    adaptive: bool,
+) -> Result<IntentOutcome, FeedsError> {
+    let finish = is_finish_profile(&options.cutting_profile);
+    let plastic_finish = plastic_finish_profile(&profiles.material.name, &options.cutting_profile);
+    // Plastics use the profiled solver's minimum-chip rule and its fallback.
+    options.radial_chip_thinning = (!plastic_finish).then_some(adaptive || finish);
+    options.enforce_min_chip_thickness = finish && !plastic_finish;
+
+    let mut cut = calculate_profiled_with_coolant(profiles, &options, coolant);
+    if adaptive
+        && options.min_doc_mm.is_some()
+        && !cut.as_ref().is_ok_and(|cut| {
+            cut.outcome
+                .result
+                .as_ref()
+                .is_some_and(|result| result.valid)
+        })
+    {
+        options.min_doc_mm = None;
+        cut = calculate_profiled_with_coolant(profiles, &options, coolant);
+    }
+    if finish && !plastic_finish && cut.as_ref().is_ok_and(|cut| cut.outcome.result.is_none()) {
+        // If compensation cannot fit the cutting envelope, try a cut whose
+        // actual chip thickness can be reported in the rubbing diagnostic.
+        options.radial_chip_thinning = Some(false);
+        cut = calculate_profiled_with_coolant(profiles, &options, coolant);
+    }
+    cut
 }
 
 /// Apply the normal-intent coolant policy to a profiled cut, retaining the
@@ -565,9 +607,10 @@ fn calculate_profiled_adjusted(
         .max_deflection_mm
         .unwrap_or(profile_deflection)
         .min(profile_deflection);
-    let enforce_min_chip_thickness =
-        plastic_finish_profile(&profiles.material.name, profile["id"].as_str().unwrap())
-            && options.radial_chip_thinning != Some(false);
+    let plastics_finish =
+        plastic_finish_profile(&profiles.material.name, profile["id"].as_str().unwrap());
+    let enforce_min_chip_thickness = (plastics_finish || options.enforce_min_chip_thickness)
+        && options.radial_chip_thinning != Some(false);
     let radial_chip_thinning = options
         .radial_chip_thinning
         .unwrap_or(strategy.resolved_radial_chip_thinning());
@@ -664,7 +707,7 @@ fn calculate_profiled_adjusted(
                 let slowed = solve(&mut slower);
                 if feasible_profile_cut(&slowed) {
                     warnings.push(format!(
-                        "The plastics finish allows cutting speed below the {:.1} m/min starting range to maintain minimum chip thickness at this radial engagement.",
+                        "The finish allows cutting speed below the {:.1} m/min starting range to maintain minimum chip thickness at this radial engagement.",
                         surface.minimum,
                     ));
                     request = slower;

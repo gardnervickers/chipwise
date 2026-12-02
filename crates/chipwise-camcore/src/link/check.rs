@@ -1253,7 +1253,6 @@ impl<'a> Checks<'a, '_, '_> {
         // is approximated over the last cut interval. Feed out through the
         // possible engagement and only traverse once above stock.
         let cutter = self.env.assembly.cutter();
-        let flute = cutter.flute_length();
         let ordinary = matches!(
             cutter.shape(),
             CutterShape::Flat { .. }
@@ -1268,8 +1267,6 @@ impl<'a> Checks<'a, '_, '_> {
         if cut_here
             && ordinary
             && is_withdrawal
-            && flute <= self.env.assembly.profile().z_range().1
-            && flute <= self.env.assembly.stickout()
             && self.withdrawal_above_flutes_is_clear(from, stock_top, margin)
             && self.stock_clear(motion, true, margin)?
         {
@@ -1412,7 +1409,7 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(breakpoint)
     }
 
-    fn withdrawal_above_flutes_is_clear(
+    pub(super) fn withdrawal_above_flutes_is_clear(
         &self,
         from: ToolPose,
         stock_top: f64,
@@ -1420,6 +1417,9 @@ impl<'a> Checks<'a, '_, '_> {
     ) -> bool {
         let cutter = self.env.assembly.cutter();
         let flute = cutter.flute_length();
+        if flute > self.env.assembly.profile().z_range().1 || flute > self.env.assembly.stickout() {
+            return false;
+        }
         if stock_top + margin < flute {
             return true;
         }

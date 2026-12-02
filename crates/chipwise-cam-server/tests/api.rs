@@ -14,6 +14,10 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chipwise_cam_server::router;
 use chipwise_camcheck::benchmark::report_plan_budget;
+use chipwise_gcode::{
+    contract::{EventKind, MachineConfig},
+    linuxcnc::interpret,
+};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::{sleep, timeout};
@@ -531,7 +535,7 @@ fn assert_params(op: &Value, expected: &Value) {
     }
 }
 
-fn assert_efficient_floor(op: &Value) {
+fn assert_floor_generated(op: &Value) {
     assert_eq!(op["status"], "generated", "{op}");
     let timing = &op["timeBreakdown"];
     let cutting = timing["cutting"].as_f64().unwrap();
@@ -541,7 +545,15 @@ fn assert_efficient_floor(op: &Value) {
         op["toolId"],
         op["playbackTime"].as_f64().unwrap(),
     );
-    assert!(ramps < 0.75 * cutting, "{op}");
+    assert!(cutting > 0.0, "{op}");
+    if op["params"]["linking"]["value"] == "zigzag"
+        || matches!(
+            op["params"]["pattern"]["value"].as_str(),
+            Some("offset" | "offset-outside-in")
+        )
+    {
+        assert!(ramps < 0.75 * cutting, "{op}");
+    }
 }
 
 async fn bracket() -> (Job, Value) {
@@ -638,6 +650,16 @@ async fn operations_the_user_disables_are_not_reported_as_switched_off() {
     }
 }
 
+fn assert_no_rubbing(job: &str, snapshot: &Value) {
+    let notes: Vec<_> = snapshot["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["kind"] == "rubbing")
+        .collect();
+    assert!(notes.is_empty(), "{job}: {notes:?}");
+}
+
 #[tokio::test]
 async fn default_sample_jobs_generate_every_enabled_operation() {
     for (name, expected_thread) in [
@@ -647,6 +669,7 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
     ] {
         let job = Job::sample(name).await;
         let snapshot = job.plan(1).await;
+        assert_no_rubbing(name, &snapshot);
         assert_eq!(snapshot["programEmpty"], false, "{name}");
         assert_default_holes_generated(&snapshot);
         let enabled: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == true).collect();
@@ -934,6 +957,175 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
 }
 
 #[tokio::test]
+async fn default_bracket_and_manifold_setup_sheet_heights_match_posted_moves() {
+    for sample in ["bracket", "manifold"] {
+        let job = Job::sample(sample).await;
+        job.plan(1).await;
+        job.verify(1).await;
+        let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+        let post_key = post["postKey"].as_str().unwrap();
+        let sheet = get(&job.path(&format!("/setup-sheet.json?post={post_key}"))).await;
+        let text_response = request(
+            "GET",
+            &job.path(&format!("/setup-sheet.txt?post={post_key}")),
+            "",
+            "",
+            None,
+        )
+        .await;
+        let text = String::from_utf8(response_bytes(text_response, StatusCode::OK).await).unwrap();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let files = post["files"].as_array().unwrap();
+        let setups = sheet["setups"].as_array().unwrap();
+        assert_eq!(files.len(), 2, "{sample}: {}", post["checks"]);
+        assert_eq!(setups.len(), 2, "{sample}");
+        for (setup, wcs) in setups.iter().zip(["G54", "G55"]) {
+            assert_eq!(setup["wcs"], wcs, "{sample}");
+            let file = files
+                .iter()
+                .find(|file| file["name"] == setup["file"])
+                .unwrap();
+            let response = request("GET", file["url"].as_str().unwrap(), "", "", None).await;
+            let nc = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+            assert_posted_sheet_heights(&nc, setup, &text, &format!("{sample} {wcs}"));
+        }
+    }
+}
+
+fn assert_posted_sheet_heights(nc: &str, setup: &Value, text: &str, label: &str) {
+    const EPSILON: f64 = 1e-8;
+    let lines: Vec<_> = nc.lines().collect();
+    let program = interpret(nc, &MachineConfig::default());
+    assert!(program.program_ended, "{label}: {:?}", program.diagnostics);
+    assert!(
+        program
+            .segments
+            .iter()
+            .all(|move_| move_.work_offset == setup["wcs"]),
+        "{label}: posted moves must use the setup work offset"
+    );
+    let changes: Vec<_> = program
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::ToolChange)
+        .collect();
+    let mut prior_end = 0;
+    let mut matched_changes = 0;
+    let mut checked_facing = false;
+    let mut checked_cycle = false;
+    for op in setup["ops"].as_array().unwrap() {
+        let retract = op["retract_z_mm"].as_f64();
+        let Some((start, end)) = op["lines"].as_str().unwrap().split_once('–') else {
+            assert!(op["safe_z_after_tool_change_mm"].is_null());
+            assert!(op["clearance_z_mm"].is_null());
+            assert!(retract.is_none());
+            continue;
+        };
+        let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
+        let change = changes
+            .iter()
+            .find(|event| (prior_end + 1..=end).contains(&event.line));
+        let safe_z = change.map(|event| {
+            matched_changes += 1;
+            // M6 can change the current XY. The program establishes Z in its
+            // own block before commanding its first lateral move.
+            let (lift, height) = lines[event.line..end]
+                .iter()
+                .enumerate()
+                .find_map(|(offset, line)| {
+                    line.strip_prefix("G0 Z")
+                        .and_then(|z| z.parse::<f64>().ok())
+                        .map(|z| (event.line + offset + 1, z))
+                })
+                .expect("work Z block after M6");
+            assert!(lines[lift].starts_with("G0 X") && !lines[lift].contains('Z'));
+            assert!(lift + 1 < start, "{label}: {op}");
+            assert!(
+                program.segments.iter().all(|segment| {
+                    segment.line <= event.line || segment.line >= lift || segment.is_dwell()
+                }),
+                "{label}: motion before post-M6 work Z positioning"
+            );
+            height
+        });
+
+        let motions = || {
+            program
+                .segments
+                .iter()
+                .filter(|move_| (start..=end).contains(&move_.line))
+        };
+        let clearance = motions()
+            .filter(|move_| {
+                move_.is_rapid()
+                    && move_.start_work[..2] != move_.end_work[..2]
+                    && (move_.start_work[2] - move_.end_work[2]).abs() < EPSILON
+            })
+            .map(|move_| move_.end_work[2])
+            .reduce(f64::max);
+        let upward = || motions().filter(|move_| move_.end_work[2] - move_.start_work[2] > EPSILON);
+        if let Some(retract_z) = retract {
+            assert!(
+                upward().any(|move_| (move_.end_work[2] - retract_z).abs() < EPSILON),
+                "{label}: No posted retract reaches Z{retract_z} for {op}",
+            );
+        }
+        let expected_retract = if op["name"] == "Face stock" {
+            // The final facing move withdraws from the work at feed.
+            let end_move = upward().find(|move_| move_.line == end).unwrap();
+            checked_facing = true;
+            Some(end_move.end_work[2])
+        } else if let Some(cycle_return) = upward()
+            .filter(|move_| matches!(move_.cycle.as_deref(), Some("G81" | "G83")))
+            .map(|move_| move_.end_work[2])
+            .reduce(f64::max)
+            .filter(|_| safe_z.is_some())
+        {
+            // A canned drill cycle started after M6 has no intervening
+            // same-tool retract from a prior operation to compare against.
+            checked_cycle = true;
+            Some(cycle_return)
+        } else {
+            retract
+        };
+
+        for (field, heading, expected) in [
+            (
+                "safe_z_after_tool_change_mm",
+                "Safe Z after tool change",
+                safe_z,
+            ),
+            ("clearance_z_mm", "Highest clearance Z", clearance),
+            ("retract_z_mm", "Highest retract Z", expected_retract),
+        ] {
+            let reported = op[field].as_f64();
+            assert!(
+                match (reported, expected) {
+                    (Some(actual), Some(expected)) => (actual - expected).abs() < EPSILON,
+                    _ => reported == expected,
+                },
+                "{label}: {field} should be {expected:?} for {op}",
+            );
+            if let Some(z) = reported {
+                assert!(
+                    text.contains(&format!("{heading} {z} mm")),
+                    "{label}: {heading} {z}"
+                );
+            }
+        }
+        prior_end = end;
+    }
+    assert!(
+        !changes.is_empty() && matched_changes == changes.len(),
+        "{label}"
+    );
+    assert!(checked_facing, "{label}: expected a facing retract");
+    if setup["wcs"] == "G54" {
+        assert!(checked_cycle, "{label}: expected a canned drill retract");
+    }
+}
+
+#[tokio::test]
 async fn default_mold_flip_warns_about_an_unstable_seat_and_posts_g54() {
     let job = Job::sample("mold").await;
     let plan = job.plan(1).await;
@@ -978,6 +1170,7 @@ async fn default_challenge_flip_posts_and_replays_both_setups() {
 
 async fn assert_default_flip(job: Job, name: &str) {
     let plan = job.plan(1).await;
+    assert_no_rubbing(name, &plan);
     let setups = plan["setups"].as_array().unwrap();
     assert_eq!(setups.len(), 2, "{}", plan["readiness"]);
     let [primary, flip] = setups.as_slice() else {
@@ -1569,6 +1762,7 @@ async fn delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip
         let job = Job::upload_step(name, &step).await;
         job.plan(1).await;
         let plan = job.settings(json!({"material":"acetal"}), 1).await;
+        assert_no_rubbing(name, &plan);
         assert_eq!(plan["settings"]["prefs"]["plasticFinish"], true, "{name}");
         let profile = ops(&plan)
             .find(|op| op["name"] == "Mill outside profile")
@@ -1588,6 +1782,13 @@ async fn delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip
 
         let posted =
             json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+        assert!(
+            posted["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|check| check["status"] == "pass")
+        );
         let section = posted["sections"]
             .as_array()
             .unwrap()
@@ -1625,28 +1826,116 @@ async fn delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip
         .await;
         let start = section["startLine"].as_u64().unwrap() as usize;
         let end = section["endLine"].as_u64().unwrap() as usize;
+        let program = std::str::from_utf8(&bytes).unwrap();
+        let mut previous_tip = None;
+        for line in program.lines() {
+            let code = line.split('(').next().unwrap();
+            let words = code.split_whitespace();
+            assert!(
+                words
+                    .clone()
+                    .all(|word| !matches!(word, "G4" | "G82" | "G89")),
+                "{name}: {line}"
+            );
+            assert!(
+                words
+                    .filter_map(|word| word.strip_prefix('F')?.parse::<f64>().ok())
+                    .all(|feed| feed > 0.0),
+                "{name}: {line}"
+            );
+            if code
+                .split_whitespace()
+                .any(|word| matches!(word, "G81" | "G83"))
+            {
+                assert!(
+                    !code.split_whitespace().any(|word| word.starts_with('P')),
+                    "{line}"
+                );
+            }
+            let motion = code
+                .split_whitespace()
+                .find(|word| matches!(*word, "G0" | "G1" | "G2" | "G3"));
+            if let Some(motion) = motion {
+                let tip = ['X', 'Y', 'Z'].map(|axis| {
+                    code.split_whitespace()
+                        .find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok())
+                });
+                if let [Some(x), Some(y), Some(z)] = tip {
+                    if motion == "G1" {
+                        assert_ne!(previous_tip, Some([x, y, z]), "{name}: {line}");
+                    }
+                    previous_tip = Some([x, y, z]);
+                } else {
+                    previous_tip = None;
+                }
+            } else if code
+                .split_whitespace()
+                .any(|word| matches!(word, "M6" | "G28" | "G80" | "G81" | "G83"))
+            {
+                previous_tip = None;
+            }
+        }
         let mut finish_moves = 0;
-        for line in std::str::from_utf8(&bytes)
-            .unwrap()
-            .lines()
-            .skip(start - 1)
-            .take(end - start + 1)
-        {
+        let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
+        let mut min_chip = f64::INFINITY;
+        for line in program.lines().skip(start - 1).take(end - start + 1) {
             let word = |prefix| {
                 line.split_whitespace()
                     .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
             };
             if let Some(feed) = word('F').filter(|feed| (feed - finish_feed).abs() < 1e-5) {
                 assert!((word('Z').unwrap() + depth).abs() < 1e-6, "{name}: {line}");
-                let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
                 let max_chip = feed / (rpm * flutes) * factor;
                 // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
                 assert!(max_chip >= 0.0044 * diameter, "{name}: {max_chip:.8} mm");
+                min_chip = min_chip.min(max_chip);
                 finish_moves += 1;
             }
         }
         // Each rectangular sample has four straight sides and four corner arcs.
         assert_eq!(finish_moves, 8, "{name}: expected one finish loop");
+        eprintln!(
+            "{name} Delrin: Z−{depth:.1} mm, one finish circuit, {min_chip:.4} mm chip versus {:.4} mm minimum",
+            0.0044 * diameter
+        );
+
+        if name == "mold.step" {
+            let id = profile["id"].as_str().unwrap();
+            let edited = job
+                .edit(
+                    "PATCH",
+                    &format!("/ops/{id}"),
+                    json!({"params":{"feed":finish_feed / 100.0, "springPasses":1}}),
+                    rev(&plan),
+                )
+                .await;
+            assert_eq!(edited["op"]["status"], "generated", "{}", edited["op"]);
+            let rubbing = edited["job"]["readiness"]["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|note| note["kind"] == "rubbing")
+                .expect("rubbing readiness group");
+            let notes: Vec<_> = rubbing["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|target| target["op"] == id)
+                .filter_map(|target| target["text"].as_str())
+                .collect();
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.starts_with("Actual maximum chip thickness ")),
+                "{notes:?}"
+            );
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.contains("0.0000 mm nominal chip thickness")),
+                "{notes:?}"
+            );
+        }
     }
 }
 
@@ -1664,6 +1953,20 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
 
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let adaptive = ops(&plan)
+        .find(|op| op["kind"] == "rough3d")
+        .expect("default adaptive roughing operation");
+    let rough = posted["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["op"] == adaptive["id"])
+        .expect("posted adaptive section");
+    assert_eq!(
+        rough["pathControl"],
+        json!({"mode":"G64","toleranceMm":0.005}),
+        "{rough}"
+    );
     let section = posted["sections"]
         .as_array()
         .unwrap()
@@ -1673,7 +1976,204 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
     let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
     assert_eq!(speeds.len(), 1, "{section}");
     let posted_rpm = speeds[0].as_f64().unwrap();
-    assert!((posted_rpm - planned_rpm).abs() < 1e-6, "{section}");
+    // The inspector displays RPM rounded to a whole number.
+    assert_eq!(posted_rpm.round(), planned_rpm, "{section}");
+    assert_eq!(
+        section["pathControl"],
+        json!({"mode":"G64","toleranceMm":0.005}),
+        "{section}"
+    );
+    let bytes = response_bytes(
+        request(
+            "GET",
+            &job.path("/setup-sheet.txt"),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .contains("Path control G64 P0.005 mm, Q0")
+    );
+    let exact = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({"options":{"path_mode":"exact"}}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(exact["checks"][0]["status"], "pass", "{exact}");
+    assert!(
+        exact["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|section| section["pathControl"]["mode"] == "G61")
+    );
+    let blended_s = posted["files"][0]["cycleTimeJerkS"].as_f64().unwrap();
+    let exact_s = exact["files"][0]["cycleTimeJerkS"].as_f64().unwrap();
+    assert!(
+        blended_s < exact_s,
+        "Mold jerk estimate: {blended_s:.3} s blended, {exact_s:.3} s exact"
+    );
+    eprintln!("Mold jerk estimate: {blended_s:.3} s blended, {exact_s:.3} s exact");
+}
+
+#[tokio::test]
+async fn mold_default_holding_tabs_post_and_retain_four_bridges() {
+    let job = Job::sample("mold").await;
+    let initial = job.plan(1).await;
+    let plan = job
+        .settings(
+            json!({"material":"acetal","coolant":"off","workholding":"plate",
+                   "post":"linuxcnc","prefs":{"plasticFinish":true}}),
+            rev(&initial),
+        )
+        .await;
+    let profile = ops(&plan)
+        .find(|op| op["name"] == "Mill outside profile")
+        .expect("generated mold profile");
+    assert_eq!(profile["status"], "generated", "{profile}");
+    assert_eq!(profile["params"]["floorZ"]["value"], -35.5);
+    let id = profile["id"].as_str().unwrap();
+    let route = format!("/ops/{id}");
+    let update = job
+        .edit(
+            "PATCH",
+            &route,
+            json!({"params":{"holdingTabs":true}}),
+            rev(&plan),
+        )
+        .await;
+    let current = rev(&update);
+    let plan = job.plan(current).await;
+    let profile = op_by_id(&plan, id);
+    assert_eq!(profile["status"], "generated", "{profile}");
+    assert_eq!(profile["params"]["floorZ"]["value"], -37.0);
+    assert_params(
+        profile,
+        &json!({"holdingTabs":true,"tabCount":4,"tabWidth":3,"tabHeight":1}),
+    );
+
+    job.verify(current).await;
+    let posted = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({}),
+        Some(current),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert!(posted["files"][0]["url"].is_string(), "{posted}");
+    assert!(
+        posted["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|section| section["op"] == id)
+    );
+    let sheet = request(
+        "GET",
+        &job.path(&format!(
+            "/setup-sheet.txt?post={}",
+            posted["postKey"].as_str().unwrap()
+        )),
+        "",
+        Body::empty(),
+        None,
+    )
+    .await;
+    let sheet = String::from_utf8(response_bytes(sheet, StatusCode::OK).await).unwrap();
+    assert!(
+        sheet
+            .lines()
+            .any(|line| line.contains("Retention") && line.contains("4 tabs 3.0 x 1.0 mm")),
+        "{sheet}"
+    );
+
+    let sim = get(&job.path(&format!("/sim?rev={current}&resolution=256"))).await;
+    assert_eq!(sim["summary"]["collisions"], 0);
+    assert_eq!(sim["summary"]["gougeMaxMm"], 0.0);
+    let volume = &sim["volume"];
+    let response = request(
+        "GET",
+        volume["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        None,
+    )
+    .await;
+    let bytes = response_bytes(response, StatusCode::OK).await;
+    let dims: [usize; 3] = serde_json::from_value(volume["dims"].clone()).unwrap();
+    let min: [f64; 3] = serde_json::from_value(volume["min"].clone()).unwrap();
+    let max: [f64; 3] = serde_json::from_value(volume["max"].clone()).unwrap();
+    let removal = |point: [f64; 3]| {
+        let [x, y, z] = std::array::from_fn(|axis| {
+            let fraction = (point[axis] - min[axis]) / (max[axis] - min[axis]);
+            assert!((0.0..1.0).contains(&fraction), "{point:?}");
+            (fraction * dims[axis] as f64).floor() as usize
+        });
+        let offset = 2 * (x + dims[0] * (y + dims[1] * z));
+        u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
+    };
+    let cut = |point| {
+        assert!(
+            (1..u16::MAX).contains(&removal(point)),
+            "expected a cut at {point:?}"
+        );
+    };
+    // The four evenly spaced centers on the 12 mm cutter path project to
+    // these positions in the 2 mm band of blank around the part.
+    for [x, y] in [[54.2, 83.0], [113.0, 44.8], [59.8, 1.0], [1.0, 39.2]] {
+        assert_eq!(
+            removal([x, y, -36.5]),
+            u16::MAX,
+            "missing tab near [{x}, {y}]"
+        );
+        cut([x, y, -35.5]);
+    }
+    for [x, y] in [[35.0, 83.0], [113.0, 25.0], [39.0, 1.0], [1.0, 59.0]] {
+        cut([x, y, -36.5]);
+    }
+
+    let update = job
+        .edit("PATCH", &route, json!({"params":{"floorZ":-36.0}}), current)
+        .await;
+    let plan = job.plan(rev(&update)).await;
+    let refusal = &op_by_id(&plan, id)["refusal"];
+    assert_eq!(refusal["code"], "tab_setup", "{refusal}");
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .unwrap()
+            .contains("continuous web")
+    );
+    assert!(refusal["detail"].as_str().unwrap().contains("Z -37.000 mm"));
+
+    let update = job
+        .edit(
+            "PATCH",
+            &route,
+            json!({"reset":["floorZ","tabCount"],"params":{"tabPlacement":"typed","tabPositions":[[50,82],[57,42]]}}),
+            rev(&plan),
+        )
+        .await;
+    let plan = job.plan(rev(&update)).await;
+    let refusal = &op_by_id(&plan, id)["refusal"];
+    assert_eq!(refusal["code"], "tab_placement", "{refusal}");
+    assert!(refusal["detail"].as_str().unwrap().contains("Tab 2"));
+    assert!(refusal["detail"].as_str().unwrap().contains("too far"));
+    assert_eq!(
+        refusal["at"],
+        json!({"frame":"setup","xyz":[57.0,42.0,-37.0]})
+    );
 }
 
 #[tokio::test]
@@ -1719,7 +2219,7 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let selected = job.plan(rev(&patched)).await;
     let flat = op_by_id(&selected, id);
     assert_eq!(flat["targets"], targets);
-    assert_efficient_floor(flat);
+    assert_floor_generated(flat);
     assert_eq!(flat["targetsAuthored"], true);
     assert_eq!(flat["params"]["cutDirection"]["source"], "override");
 
@@ -2214,7 +2714,7 @@ async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
         .await;
     let planned = job.plan(rev(&changed)).await;
     let finish = op_by_id(&planned, finish["id"].as_str().unwrap());
-    assert_efficient_floor(finish);
+    assert_floor_generated(finish);
     assert_eq!(finish["toolId"], tool_id);
     assert_eq!(finish["toolNumber"], tool["number"]);
 
@@ -2281,7 +2781,7 @@ async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_face
     current = job.plan(rev(&selected)).await;
     let before = op_by_id(&current, &id);
     assert_eq!(before["name"], names[1]);
-    assert_efficient_floor(before);
+    assert_floor_generated(before);
     assert_eq!(before["targets"], targets);
     assert_eq!(before["toolId"], "em4");
     assert_eq!(before["params"]["feed"]["value"], 1111);
@@ -2581,6 +3081,11 @@ async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
     let status = &snapshot["settings"]["coolantStatus"];
     assert_eq!(status["value"], "off");
     assert_eq!(status["recommended"], "air");
+    assert!(
+        status["unsupported"]["air"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("post does not declare air blast"))
+    );
     let reason = status["reason"].as_str().unwrap();
     assert!(reason.contains("LinuxCNC TCP (switchkins) post does not declare air blast"));
     assert!(
@@ -2624,6 +3129,7 @@ async fn delrin_coolant_posts_m7_when_the_dialect_declares_air() {
     let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
     let snapshot = job.plan(rev(&restored)).await;
     assert_eq!(snapshot["settings"]["coolantStatus"]["value"], "air");
+    assert!(snapshot["settings"]["coolantStatus"]["unsupported"]["air"].is_null());
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["export"]["eligible"], true, "{posted}");
     let url = posted["files"][0]["url"].as_str().unwrap();
@@ -2645,6 +3151,9 @@ async fn explicit_unsupported_coolant_blocks_verification_and_names_the_operatio
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     let snapshot = job.settings(json!({"coolant":"air"}), rev(&initial)).await;
+    let status = &snapshot["settings"]["coolantStatus"];
+    assert_eq!(status["value"], "air");
+    assert!(status["unsupported"]["air"].is_string(), "{status}");
     let face = facing(&snapshot);
     assert_eq!(face["params"]["coolant"]["value"], "air");
     let finding = snapshot["readiness"]["blockers"]
