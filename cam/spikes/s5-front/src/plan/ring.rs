@@ -84,6 +84,147 @@ impl Side {
 }
 
 impl Planner<'_> {
+    pub(super) fn clear_exterior_wall(&mut self) -> bool {
+        let Some((blank_lo, blank_hi)) = self.rectangular_blank() else {
+            return false;
+        };
+        let wall = &self.level.section.centre_domain_polylines;
+        let Some(boundary) = wall.iter().find(|ring| {
+            segments(std::slice::from_ref(ring))
+                .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+                .sum::<f64>()
+                < 0.0
+        }) else {
+            return false;
+        };
+        let (lo, hi) = bounds(std::slice::from_ref(boundary)).unwrap();
+        let envelope = Envelope::new(lo, hi, 0.0);
+        let blank = Envelope::new(blank_lo, blank_hi, 0.0);
+        let seam = (lo[0] + hi[0]) * 0.5;
+        let mouth = exterior_top(boundary, seam).unwrap_or(envelope.top);
+        let recessed = envelope.top - mouth > self.step;
+        if recessed {
+            let boundary = boundary.clone();
+            self.peel_exterior_recess(&boundary, blank, mouth);
+        }
+        let walls = envelope.faces();
+        let mut stock_faces = [f64::NEG_INFINITY; 4];
+        for (i, &stock) in self.field.remaining.iter().enumerate() {
+            if stock {
+                let [x, y] = self.field.index_point(i);
+                for (extent, sample) in stock_faces.iter_mut().zip([x, -y, -x, y]) {
+                    *extent = extent.max(sample + 0.5 * self.field.pitch);
+                }
+            }
+        }
+        for (i, (outside, wall)) in stock_faces.into_iter().zip(walls).enumerate() {
+            let width = outside.min(blank.faces()[i]) + self.radius - wall;
+            if width > 1.05 * self.step {
+                let bands = (width / self.step).ceil() as usize;
+                let step = width / bands as f64;
+                let mut strip = envelope;
+                match i {
+                    0 => strip.right += step,
+                    1 => strip.bottom -= step,
+                    2 => strip.left -= step,
+                    _ => strip.top += step,
+                }
+                self.clear_side(i, blank, strip, bands - 1, step);
+            }
+        }
+        let air_y = if recessed {
+            blank.bottom - self.radius - 2.0 * LINK_MARGIN
+        } else {
+            (1..=8)
+                .map(|i| mouth + i as f64 * self.step * 0.4)
+                .find(|&y| {
+                    y >= blank.top + self.radius + 2.0 * LINK_MARGIN
+                        || self.clear_between([seam, y], [seam, y], self.radius + LINK_MARGIN)
+                })
+                .unwrap_or(blank.top + self.radius + 2.0 * LINK_MARGIN)
+                .min(blank.top + self.radius + 2.0 * LINK_MARGIN)
+        };
+        self.finish_exterior_from(seam, envelope, self.radius, air_y)
+            .is_some()
+    }
+
+    fn peel_exterior_recess(&mut self, wall: &[Point], blank: Envelope, floor: f64) {
+        let margin = self.radius + 2.0 * LINK_MARGIN;
+        let start_x = blank.left - margin;
+        let end_x = blank.right + margin;
+        let spacing = self.spacing * 0.75;
+        let intervals = ((end_x - start_x) / spacing).ceil() as usize;
+        let ceiling = blank.top + margin;
+        let coordinates: Vec<_> = (0..=intervals)
+            .map(|i| {
+                let x = start_x + (end_x - start_x) * i as f64 / intervals as f64;
+                (x, exterior_top(wall, x).map_or(floor, |y| y + 0.03))
+            })
+            .collect();
+        let mut outside = ceiling;
+        for _ in 0..30 {
+            if outside <= floor + EPS {
+                break;
+            }
+            let mut accepted = None;
+            let mut blocked = None;
+            for advance in [0.82, 0.55, 0.34, 0.19, 0.09] {
+                let y = (outside - self.step * advance).max(floor);
+                let mut points: Vec<_> = coordinates
+                    .iter()
+                    .map(|&(x, stop)| [x, y.max(stop)])
+                    .collect();
+                for _ in 0..10 {
+                    let old = points.clone();
+                    for j in 1..intervals {
+                        let average = (old[j - 1][1] + old[j][1] * 2.0 + old[j + 1][1]) * 0.25;
+                        points[j][1] = average.max(coordinates[j].1);
+                    }
+                }
+                if !self.pocket_link_clear(points[0], points[0]) {
+                    continue;
+                }
+                match self.try_chain(points, Join::Lift(None), false, Shape::Front) {
+                    Ok(mut trial) if trial.blocked.is_none() => {
+                        if let Some(mut route) =
+                            self.pocket_link(trial.chain[0], trial.chain.get(1).copied())
+                        {
+                            route.pop();
+                            trial.return_link = route;
+                            trial.join = Join::Down;
+                        }
+                        accepted = Some((y, Some(trial)));
+                        break;
+                    }
+                    Err(block)
+                        if block.reason == "candidate had no sustained right-side cutting" =>
+                    {
+                        accepted = Some((y, None));
+                        break;
+                    }
+                    Ok(trial) => blocked = trial.blocked.or(blocked),
+                    Err(block) => blocked = Some(block),
+                }
+            }
+            let Some((y, trial)) = accepted else {
+                if let Some(block) = blocked {
+                    self.stops.push(block);
+                    self.fallbacks.push(super::Notice {
+                        kind: "open_recess_stopped",
+                        location: block.at,
+                        reason: block.reason,
+                    });
+                }
+                break;
+            };
+            outside = y;
+            if let Some(trial) = trial {
+                self.commit(trial);
+                self.ring_stats.open_strip_passes += 1;
+            }
+        }
+    }
+
     pub(super) fn clear_ring(&mut self) -> bool {
         let Some((wall, radius, seam)) = self.exterior_envelopes() else {
             return false;
@@ -399,10 +540,25 @@ impl Planner<'_> {
             return None;
         }
         let section = &self.level.section;
-        let [blank] = section.stock_polylines.as_slice() else {
+        let [wall] = section.wall_offset_polylines.as_slice() else {
             return None;
         };
-        let [wall] = section.wall_offset_polylines.as_slice() else {
+        self.rectangular_blank()?;
+        let (wall_lo, wall_hi) = bounds(&section.wall_offset_polylines)?;
+        let radius = self.radius * 1.025;
+        let inner = Envelope::new(wall_lo, wall_hi, self.field.pitch * 0.14);
+        if inner.right - inner.left <= 2.0 * radius
+            || inner.top - inner.bottom <= 2.0 * radius
+            || !wall.iter().all(|&p| inner.contains(p, radius))
+        {
+            return None;
+        }
+        Some((inner, radius, (wall_lo[0] + wall_hi[0]) * 0.5))
+    }
+
+    fn rectangular_blank(&self) -> Option<(Point, Point)> {
+        let section = &self.level.section;
+        let [blank] = section.stock_polylines.as_slice() else {
             return None;
         };
         let (lo, hi) = bounds(&section.stock_polylines)?;
@@ -422,35 +578,52 @@ impl Planner<'_> {
                         && distance(b, from) <= SECTION_TOLERANCE)
             })
         });
-        if !rectangular || !all_sides_open {
-            return None;
-        }
-        let (wall_lo, wall_hi) = bounds(&section.wall_offset_polylines)?;
-        let radius = self.radius * 1.025;
-        let inner = Envelope::new(wall_lo, wall_hi, self.field.pitch * 0.14);
-        if inner.right - inner.left <= 2.0 * radius
-            || inner.top - inner.bottom <= 2.0 * radius
-            || !wall.iter().all(|&p| inner.contains(p, radius))
-        {
-            return None;
-        }
-        Some((inner, radius, (wall_lo[0] + wall_hi[0]) * 0.5))
+        (rectangular && all_sides_open).then_some((lo, hi))
     }
 
     fn finish_exterior(&mut self, seam: f64, envelope: Envelope, radius: f64) -> Option<usize> {
+        self.finish_exterior_from(
+            seam,
+            envelope,
+            radius,
+            envelope.top + 2.0 * self.field.pitch,
+        )
+    }
+
+    fn finish_exterior_from(
+        &mut self,
+        seam: f64,
+        envelope: Envelope,
+        radius: f64,
+        approach_y: f64,
+    ) -> Option<usize> {
+        let from_bottom = approach_y < envelope.bottom;
         let routes: Vec<_> = [0, 2, 4, 6]
             .into_iter()
             .filter_map(|smoothing| {
-                self.wall_route(seam, smoothing, true)
-                    .map(|c| (smoothing, c))
+                let mut route = self.wall_route(seam, smoothing, true)?;
+                if from_bottom {
+                    let target = [seam, envelope.bottom];
+                    let phase = route
+                        .points
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            distance(**a, target).total_cmp(&distance(**b, target))
+                        })?
+                        .0;
+                    route.points.rotate_left(phase);
+                }
+                Some((smoothing, route))
             })
             .collect();
-        let start = [seam, envelope.top + 2.0 * self.field.pitch];
+        let start = [seam, approach_y];
         let mut failure = None;
         for _ in 0..8 {
-            let continuing = self
-                .current()
-                .is_some_and(|p| distance(p, [seam, envelope.top]) <= EPS);
+            let continuing = !from_bottom
+                && self
+                    .current()
+                    .is_some_and(|p| distance(p, [seam, envelope.top]) <= EPS);
             let Some((current, join, link)) = (if continuing {
                 self.current().map(|p| (p, Join::Continue, Vec::new()))
             } else {
@@ -831,6 +1004,15 @@ impl Planner<'_> {
         }
         Some(contour)
     }
+}
+
+fn exterior_top(wall: &[Point], x: f64) -> Option<f64> {
+    wall.iter()
+        .zip(wall.iter().cycle().skip(1))
+        .filter_map(|(&a, &b)| {
+            (a[0] <= x && b[0] > x).then(|| lerp(a, b, (x - a[0]) / (b[0] - a[0]))[1])
+        })
+        .max_by(f64::total_cmp)
 }
 
 /// Offset both flanks into free space by the fillet radius. Their intersection

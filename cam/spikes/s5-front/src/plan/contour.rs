@@ -35,6 +35,29 @@ pub(super) fn trace_clamped(field: &Field, iso: f64, margin: f64) -> Vec<Contour
     })
 }
 
+pub(super) fn trace_window(
+    field: &Field,
+    bounds: [Point; 2],
+    iso: f64,
+    value: impl Fn(usize) -> f64,
+) -> Vec<Contour> {
+    let [[lo_x, lo_y], [hi_x, hi_y]] = bounds;
+    let cell = |p: f64, axis: usize| ((p - field.origin[axis]) / field.pitch) as usize;
+    let x0 = cell(lo_x, 0).saturating_sub(2);
+    let y0 = cell(lo_y, 1).saturating_sub(2);
+    let x1 = (cell(hi_x, 0) + 4).min(field.width);
+    let y1 = (cell(hi_y, 1) + 4).min(field.height);
+    let mut values = Vec::with_capacity((x1 - x0) * (y1 - y0));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            values.push(value(y * field.width + x));
+        }
+    }
+    marching_squares(x1 - x0, y1 - y0, &values, iso, |x, y| {
+        field.point(x + x0, y + y0)
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Edge {
     next: usize,

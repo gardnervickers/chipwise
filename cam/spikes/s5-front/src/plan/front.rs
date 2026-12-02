@@ -7,7 +7,7 @@ use crate::{
 };
 
 use super::{
-    Candidate, MAX_VERTICES, Planner, Stage,
+    Candidate, MAX_VERTICES, Planner, Stage, Work,
     contour::{self, Contour, signed_curvature},
     fallback,
     geometry::{add, distance, dot, left, lerp, scale, sub, unit},
@@ -19,6 +19,7 @@ impl Planner<'_> {
         let _timer = self.profile.measure(Stage::Tracing);
         let radial = self.step * fraction;
         let iso = (self.radius - radial).max(self.field.pitch * 0.25);
+        self.profile.count(Work::ContourTraces);
         let raw = if rail {
             fallback::open_edge_rails(
                 &self.field,
@@ -33,6 +34,7 @@ impl Planner<'_> {
         } else {
             let mut fronts = contour::trace_clamped(&self.field, iso, self.field.pitch * 0.42);
             if fraction <= 0.25 {
+                self.profile.count(Work::ContourTraces);
                 fronts.extend(contour::trace(&self.field, iso));
             }
             fronts
@@ -403,5 +405,37 @@ impl Planner<'_> {
             self.radius,
             material.pitch,
         )
+    }
+
+    /// The commit samples use the same half-degree bins as replay. A front
+    /// stops as soon as a populated left bin or the (limit + 1)th right
+    /// bin proves the proposed chord inadmissible.
+    pub(super) fn probe_front(
+        &self,
+        material: &Material,
+        p: Point,
+        heading: Point,
+        limit_deg: f64,
+    ) -> [usize; 2] {
+        let inner = self.radius - material.pitch;
+        let hits = |&[cosine, sine]: &Point| {
+            let x = heading[0] * cosine - heading[1] * sine;
+            let y = heading[1] * cosine + heading[0] * sine;
+            material.occupied([p[0] + x * self.radius, p[1] + y * self.radius])
+                || material.occupied([p[0] + x * inner, p[1] + y * inner])
+        };
+        let (right, left) = self.angles.split_at(self.angles.len() / 2);
+        if left.iter().any(hits) {
+            return [0, 1];
+        }
+        let threshold = (2.0 * limit_deg).floor() as usize + 1;
+        [
+            right
+                .iter()
+                .filter(|angle| hits(angle))
+                .take(threshold)
+                .count(),
+            0,
+        ]
     }
 }

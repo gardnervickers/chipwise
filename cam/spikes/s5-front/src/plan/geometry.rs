@@ -1,4 +1,57 @@
 use crate::section::Point;
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(super) struct CutChords {
+    chords: Vec<[Point; 2]>,
+    bins: HashMap<(i64, i64), Vec<usize>>,
+}
+
+impl CutChords {
+    fn tiles(a: Point, b: Point, pitch: f64) -> impl Iterator<Item = (i64, i64)> {
+        let footprint = move |axis: usize| {
+            (a[axis].min(b[axis]) / pitch).floor() as i64
+                ..=(a[axis].max(b[axis]) / pitch).floor() as i64
+        };
+        footprint(1).flat_map(move |y| footprint(0).map(move |x| (x, y)))
+    }
+
+    pub(super) fn insert(&mut self, a: Point, b: Point, pitch: f64) {
+        for tile in Self::tiles(a, b, pitch) {
+            self.bins.entry(tile).or_default().push(self.chords.len());
+        }
+        self.chords.push([a, b]);
+    }
+
+    pub(super) fn crosses(&self, a: Point, b: Point, pitch: f64) -> bool {
+        Self::tiles(a, b, pitch).any(|tile| {
+            self.bins.get(&tile).is_some_and(|chords| {
+                chords.iter().any(|&i| {
+                    let [c, d] = self.chords[i];
+                    proper_crossing(a, b, c, d)
+                })
+            })
+        })
+    }
+
+    pub(super) fn near(
+        &self,
+        p: Point,
+        radius: f64,
+        pitch: f64,
+    ) -> impl Iterator<Item = [Point; 2]> + '_ {
+        let low = p.map(|v| v - radius);
+        let high = p.map(|v| v + radius);
+        let mut nearby: Vec<_> = Self::tiles(low, high, pitch)
+            .filter_map(|tile| self.bins.get(&tile))
+            .flatten()
+            .copied()
+            .collect();
+        nearby.sort_unstable_by(|a, b| b.cmp(a));
+        nearby.dedup();
+        nearby.into_iter().map(|i| self.chords[i])
+    }
+}
 
 pub(super) fn add(a: Point, b: Point) -> Point {
     [a[0] + b[0], a[1] + b[1]]

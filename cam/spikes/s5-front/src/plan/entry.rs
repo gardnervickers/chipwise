@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 use crate::section::{MoveKind, PathPoint, Point};
 
 use super::{
-    Block, EPS, Join, Notice, Planner, Shape, Trial, fallback,
+    Block, EPS, Join, Notice, Planner, Shape, Trial, Work, fallback,
     geometry::{add, distance, dot, left, lerp, scale, sub, unit},
     ring::LAP_LOADED_LENGTH,
 };
@@ -65,6 +65,7 @@ impl Planner<'_> {
                 }
                 self.field.stamp(from, to, self.radius);
             }
+            self.profile.count(Work::DistanceUpdates);
             self.field.update();
             self.fallbacks.push(Notice {
                 kind: "enclosed_entry_reused",
@@ -362,64 +363,96 @@ impl Planner<'_> {
             // Counterclockwise viewed from +Z. The solid band beyond the
             // cleared disc is on the right of the tangent.
             let n = (TAU * (rho + self.step) / (0.65 * self.spacing)).ceil() as usize;
-            let mut stopped = None;
-            let mut chosen = None;
-            let mut partial: Option<Trial> = None;
-            for fraction in pitch_options {
-                let advance = self.step * fraction;
-                let points = (0..=n)
+            let points_at = |advance| -> Vec<Point> {
+                (0..=n)
                     .map(|i| {
                         let t = i as f64 / n as f64;
                         let angle = TAU * t;
-                        // Establish radial advance early, then hold a tangent
-                        // continuation once the lap has opened the band.
                         let phase = (t / 0.36).min(1.0);
                         let rise = phase * phase * (3.0 - 2.0 * phase);
                         let direction =
                             add(scale(outward, angle.cos()), scale(tangent, angle.sin()));
                         add(center, scale(direction, rho + advance * rise))
                     })
-                    .collect();
+                    .collect()
+            };
+            let fits = |advance| {
+                let _timer = self.profile.measure(super::Stage::Checks);
+                points_at(advance)
+                    .windows(2)
+                    .all(|w| self.legal(w[0], w[1]))
+            };
+            let mut cap = self.step;
+            let limited = !fits(cap);
+            if limited {
+                let mut lo = 0.0;
+                for _ in 0..10 {
+                    let mid = (lo + cap) * 0.5;
+                    if fits(mid) {
+                        lo = mid;
+                    } else {
+                        cap = mid;
+                    }
+                }
+                cap = lo;
+            }
+            let mut stopped = None;
+            let mut chosen = None;
+            let mut wall_at = None;
+            for advance in std::iter::once(cap)
+                .chain(
+                    pitch_options
+                        .into_iter()
+                        .map(|fraction| self.step * fraction)
+                        .filter(|&advance| advance < cap - EPS),
+                )
+                .filter(|&advance| advance > self.material.pitch * 0.25 && advance <= cap)
+            {
+                let points = points_at(advance);
                 let Ok(mut trial) = self.try_chain(points, Join::Continue, false, Shape::Spiral)
                 else {
                     continue;
                 };
                 if trial.blocked.is_none() && trial.loaded >= LAP_LOADED_LENGTH * trial.length {
+                    if limited && (advance - cap).abs() <= EPS {
+                        wall_at = trial.chain.iter().copied().min_by(|&a, &b| {
+                            self.field
+                                .sample_clearance(a)
+                                .total_cmp(&self.field.sample_clearance(b))
+                        });
+                    }
                     trial.spiral = true;
                     chosen = Some(trial);
                     break;
                 }
                 stopped = stopped.or(trial.blocked);
-                if trial.blocked.is_some()
-                    && trial.engaged > self.spacing * 4.0
-                    && partial
-                        .as_ref()
-                        .is_none_or(|earlier| earlier.work < trial.work)
-                {
-                    partial = Some(trial);
-                }
             }
             let Some(trial) = chosen else {
-                if let Some(trial) = partial {
-                    stopped = trial.blocked.or(stopped);
-                    self.fallbacks.push(Notice {
-                        kind: "entry_spiral_open_prefix",
-                        location: trial.chain[0],
-                        reason: "verified one-way arc preceding the wall-clamped fronts",
-                    });
-                    self.commit(trial);
-                }
                 self.fallbacks.push(Notice {
                     kind: "entry_spiral_end",
                     location: stopped.map_or(start, |block| block.at),
-                    reason: stopped
-                        .map_or("less than 90 percent of the lap carries half aim", |b| {
-                            b.reason
-                        }),
+                    reason: stopped.map_or_else(
+                        || {
+                            if limited && cap <= self.material.pitch * 0.25 {
+                                "legal radial advance ends at the pocket wall"
+                            } else {
+                                "less than 90 percent of the lap carries half aim"
+                            }
+                        },
+                        |b| b.reason,
+                    ),
                 });
                 return;
             };
             self.commit_entry_lap(trial);
+            if let Some(location) = wall_at {
+                self.fallbacks.push(Notice {
+                    kind: "entry_spiral_wall_touch",
+                    location,
+                    reason: "complete loaded lap reached the pocket wall",
+                });
+                return;
+            }
         }
     }
 

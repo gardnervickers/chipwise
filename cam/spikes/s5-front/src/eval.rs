@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 use serde::Serialize;
 
 use crate::section::{Level, MoveKind, PathPoint, Point, bounds, segments};
+pub(crate) use grid::capsule_x_span;
 use grid::{Lattice, Mask};
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
 pub(crate) use verify::{FinishStretch, Verification};
@@ -41,6 +42,7 @@ pub(crate) struct Metrics {
     pub station_returns: usize,
     pub station_return_s: f64,
     pub crossing_leads: usize,
+    pub cut_crossings: usize,
     pub engaged_cut_mm: f64,
     pub counter_flow_fraction: f64,
     pub straddled_mm: f64,
@@ -576,6 +578,7 @@ fn replay(
     let mut seen_cut = false;
     let mut lift_groups = 0;
     let mut in_lift = false;
+    let mut loaded_chords = Vec::new();
 
     count_station_returns(&motions, level, &mut result);
     for motion in &motions {
@@ -675,6 +678,7 @@ fn replay(
             let weight = lateral / samples as f64;
             let mut previous_t = start;
             let mut previous = a;
+            let mut loaded_chord = false;
             run.length += lateral;
             run.time += cutting_time;
             run.removed += material.stamp(a, radius);
@@ -697,6 +701,7 @@ fn replay(
                     angle
                 } else {
                     let angle = result.load.observe(right, left, weight, aim);
+                    loaded_chord |= angle > 0.0;
                     if let Some(verifier) = verifier.as_deref_mut() {
                         verifier.load(point, left, angle, aim, weight, finishing);
                     }
@@ -737,6 +742,9 @@ fn replay(
                 }
                 previous = point;
                 previous_t = t;
+            }
+            if is_pass && loaded_chord {
+                loaded_chords.push((result.passes.len() - 1, motion));
             }
             unscored_stroke(&mut result, motion, end, 1.0, gap_kind);
             if end < 1.0 - EPS {
@@ -786,6 +794,7 @@ fn replay(
     finish_pass(&mut result.metrics, &mut pass_length, 2.0 * radius);
     result.metrics.pass_count = result.passes.len();
     result.metrics.in_cut_reversals = result.reversals.len();
+    result.metrics.cut_crossings = leads::cut_crossings(&mut loaded_chords);
     result.metrics.retract_groups = result.metrics.lifts;
     result.metrics.est_cycle_s =
         result.metrics.cut_s + result.metrics.link_s + result.metrics.rapid_s;
@@ -838,6 +847,7 @@ pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
         metrics.station_returns += m.station_returns;
         metrics.station_return_s += m.station_return_s;
         metrics.crossing_leads += m.crossing_leads;
+        metrics.cut_crossings += m.cut_crossings;
         metrics.straddled_mm += m.straddled_mm;
         metrics.under_load_s += m.under_load_s;
         metrics.tight_radius_mm += m.tight_radius_mm;

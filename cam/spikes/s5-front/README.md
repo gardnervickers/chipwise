@@ -1,5 +1,59 @@
 # S5 front-following spike
 
+## Run 6
+
+The pocket entry grows through complete counterclockwise laps. When the
+next lap would hit the wall, the planner bisects the radial advance to the
+last legal full lap and still requires at least half aim over 90% of its
+length. Remaining stock is traced at `R − a` in the pocket bounds, with
+bisection at the legal centre wall and short wall approaches at open ends.
+The planner checks every emitted chord for load and geometry. It allows a
+committed cut to be crossed only by a link whose swept disc clears by
+0.05 mm. The evaluator counts loaded crossing chord pairs as
+`cut_crossings`. The report also retains the all-chord intersection count.
+
+On Manifold level 5 the cutter-centre domain is already disconnected at
+both sides of the island. The upper tips of the two lobes are 8.701 mm
+apart and the lower tips are 8.708 mm apart. Both bridge patches are
+reachable by the cutter from those lobes. A single contour through either
+bridge would put the centre outside the dumped legal domain. The planner
+tries short one-way cuts from the swept pocket into each tapered end.
+The report records the failed checks and remaining stock at the tips.
+
+The stay-down search tests the straight segment, a retrace of recent cut
+stations, and an eight-neighbour A* search with `R / 2` pitch and a level
+budget of 20,000 expansions. The path timing model chooses between a
+verified route and retracting. Trial stock shares its bitset until a
+sample changes it. The planner looks up nearby cuts by tile and skips
+forward probes where the stock bitset proves they are empty. The
+material distance field keeps its localized tile updates.
+
+Run from the workspace root with the existing section dumps.
+
+```sh
+export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
+export RAYON_NUM_THREADS=1 RUST_TEST_THREADS=1
+manifest=cam/spikes/s5-front/Cargo.toml
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" plan::
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" eval::
+nix develop --offline -c cargo build --release --offline -j 6 --manifest-path "$manifest"
+s5=cam/spikes/s5-front/target/release/s5
+out=cam/spikes/s5-front/out/run6
+"$s5" plan target/s5/manifold "$out/manifold"
+"$s5" compare target/s5/manifold "$out/manifold" --levels 5
+"$s5" plan target/s5/bracket "$out/bracket"
+"$s5" compare target/s5/bracket "$out/bracket"
+python3 "$out/report.py" "$out" bracket manifold > "$out/report.md"
+```
+
+[Run 6 report](out/run6/report.md) lists the per-level gates, geometry
+replay, timing breakdown, work counters and level 5 bridge diagnostics.
+All Manifold levels record zero loaded cut crossings. Level 5 still has
+two large reachable bridge patches, tight turns and repeated lifts. The
+planner remains above the kernel time on the large pocket levels. Bracket
+reproduced its run-5 paths and original gates. The new crossing metric
+counts 39 on those existing Bracket paths.
+
 ## Run 5
 
 The connected front follows the boundary of the cleared-side distance

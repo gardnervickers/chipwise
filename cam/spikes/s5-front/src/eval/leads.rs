@@ -83,6 +83,30 @@ pub(super) fn crossings(motions: &[Motion], depth: f64) -> (usize, Vec<Point>) {
     (chords.iter().filter(|chord| chord.crossed).count(), points)
 }
 
+/// Count chord pairs. Two loaded chords in the same contiguous pass do
+/// not contribute, and end-point contacts are not proper intersections.
+pub(super) fn cut_crossings(chords: &mut [(usize, &Motion)]) -> usize {
+    let min_x = |m: &Motion| m.from[0].min(m.to[0]);
+    chords.sort_by(|(_, a), (_, b)| min_x(a).total_cmp(&min_x(b)));
+    chords
+        .iter()
+        .enumerate()
+        .map(|(i, &(pass, a))| {
+            let max_x = a.from[0].max(a.to[0]);
+            chords[i + 1..]
+                .iter()
+                .take_while(|(_, b)| min_x(b) <= max_x)
+                .filter(|&&(other, b)| {
+                    pass != other
+                        && a.from[1].min(a.to[1]) <= b.from[1].max(b.to[1])
+                        && b.from[1].min(b.to[1]) <= a.from[1].max(a.to[1])
+                        && proper_intersection(a, b).is_some()
+                })
+                .count()
+        })
+        .sum()
+}
+
 fn proper_intersection(a: &Motion, b: &Motion) -> Option<Point> {
     let delta = |from: Point, to: Point| [to[0] - from[0], to[1] - from[1]];
     let cross = |u: Point, v: Point| u[0] * v[1] - u[1] * v[0];
@@ -152,5 +176,25 @@ mod tests {
             point([-1.0, -2.0], 0.0, Cut),
         ];
         assert_eq!(crossings(&timed(&path), 0.0), (2, vec![[0.0, 0.0]]));
+    }
+
+    #[test]
+    fn loaded_cut_crossings_count_pairs_from_distinct_passes() {
+        use MoveKind::{Cut, Link};
+        let motions = timed(&[
+            point([-1.0, 0.0], 0.0, Cut),
+            point([1.0, 0.0], 0.0, Cut),
+            point([0.0, -1.0], 0.0, Link),
+            point([0.0, 1.0], 0.0, Cut),
+            point([-1.0, -1.0], 0.0, Link),
+            point([1.0, 1.0], 0.0, Cut),
+            point([1.0, 0.0], 0.0, Link),
+            point([2.0, 1.0], 0.0, Cut),
+        ]);
+        assert_eq!(cut_crossings(&mut [(0, &motions[0]), (1, &motions[2])]), 1);
+        assert_eq!(cut_crossings(&mut [(0, &motions[0]), (0, &motions[2])]), 0);
+        // The diagonal in motions[4] is excluded when replay found no
+        // engagement on that chord. The last chord only shares an endpoint.
+        assert_eq!(cut_crossings(&mut [(0, &motions[0]), (1, &motions[6])]), 0);
     }
 }

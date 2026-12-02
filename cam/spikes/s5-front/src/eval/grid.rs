@@ -236,21 +236,24 @@ impl Lattice {
     ) -> impl Iterator<Item = (usize, usize, usize)> {
         let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
         let (bottom, top) = self.range(1, a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, true);
+        let normal_y = radius * dx / dx.hypot(dy) * dy.signum();
         (bottom..top).map(move |row| {
             let y = self.centre(1, row) - a[1];
-            let extent = |t: f64| (radius * radius - (y - dy * t).powi(2)).max(0.0).sqrt();
-            let (left, right) = if dy.abs() > f64::EPSILON {
-                // Extreme horizontal positions occur on a circular end cap
-                // or on the straight tangent between the two caps.
-                let normal_y = radius * dx / dx.hypot(dy) * dy.signum();
-                let left = ((y - normal_y) / dy).clamp(0.0, 1.0);
-                let right = ((y + normal_y) / dy).clamp(0.0, 1.0);
-                (dx * left - extent(left), dx * right + extent(right))
-            } else {
-                (dx.min(0.0) - extent(0.0), dx.max(0.0) + extent(0.0))
-            };
+            let (left, right) = capsule_x_span(dx, dy, normal_y, y, radius);
             let (left, right) = self.range(0, a[0] + left, a[0] + right, true);
             (row, left, right)
         })
+    }
+}
+
+pub(crate) fn capsule_x_span(dx: f64, dy: f64, normal_y: f64, y: f64, r: f64) -> (f64, f64) {
+    let extent = |t: f64| (r * r - (y - dy * t).powi(2)).max(0.0).sqrt();
+    if dy.abs() > f64::EPSILON {
+        // The horizontal extrema lie on an end cap or a common tangent.
+        let left = ((y - normal_y) / dy).clamp(0.0, 1.0);
+        let right = ((y + normal_y) / dy).clamp(0.0, 1.0);
+        (dx * left - extent(left), dx * right + extent(right))
+    } else {
+        (dx.min(0.0) - extent(0.0), dx.max(0.0) + extent(0.0))
     }
 }

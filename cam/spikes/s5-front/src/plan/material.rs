@@ -1,10 +1,10 @@
 //! Planner-owned stock for angular probes. The contour raster is coarser.
 //! The independent evaluator constructs and replays its own stock.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
 use crate::section::{Level, Point, bounds, segments};
 
-use super::geometry::{distance, dot, lerp, segment_distance, sub};
+use super::geometry::{distance, dot, sub};
 
 #[derive(Clone)]
 pub(super) struct Material {
@@ -14,7 +14,7 @@ pub(super) struct Material {
     width: usize,
     height: usize,
     words: usize,
-    bits: Vec<u64>,
+    bits: Rc<Vec<u64>>,
     recent: VecDeque<(f64, Point)>,
     travel: f64,
 }
@@ -42,16 +42,17 @@ impl Material {
             width,
             height,
             words,
-            bits: vec![0; height * words],
+            bits: Rc::new(Vec::new()),
             recent: VecDeque::new(),
             travel: 0.0,
         };
         let stock = result.region(&section.stock_polylines);
         let protected = result.region(&section.protected_polylines);
-        result.bits = result.region(&section.removable_polylines);
-        for ((bits, stock), protected) in result.bits.iter_mut().zip(stock).zip(protected) {
+        let mut material = result.region(&section.removable_polylines);
+        for ((bits, stock), protected) in material.iter_mut().zip(stock).zip(protected) {
             *bits &= stock & !protected;
         }
+        result.bits = Rc::new(material);
         Ok(result)
     }
 
@@ -104,9 +105,25 @@ impl Material {
     }
 
     pub(super) fn clear_capsule(&self, a: Point, b: Point, radius: f64) -> bool {
-        !self
-            .residue_near(lerp(a, b, 0.5), radius + distance(a, b) * 0.5)
-            .any(|p| segment_distance(p, a, b) <= radius)
+        let [dx, dy] = sub(b, a);
+        let normal_y = radius * dx / dx.hypot(dy) * dy.signum();
+        let (bottom, top) = self.range(1, a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, true);
+        !(bottom..top).any(|y| {
+            let y_mm = self.coord(1, y);
+            let (left, right) = crate::eval::capsule_x_span(dx, dy, normal_y, y_mm - a[1], radius);
+            let (lo, hi) = self.range(0, a[0] + left, a[0] + right, true);
+            row_masks(lo, hi).any(|(word, mask)| {
+                let mut remaining = self.bits[y * self.words + word] & mask;
+                while remaining != 0 {
+                    let x = word * 64 + remaining.trailing_zeros() as usize;
+                    if !self.recently_swept([self.coord(0, x), y_mm]) {
+                        return true;
+                    }
+                    remaining &= remaining - 1;
+                }
+                false
+            })
+        })
     }
 
     pub(super) fn cell_point(&self, i: usize) -> Point {
@@ -182,7 +199,7 @@ impl Material {
                     if let Some(journal) = changes.as_mut() {
                         journal.push((index, old));
                     }
-                    self.bits[index] = cleared;
+                    Rc::make_mut(&mut self.bits)[index] = cleared;
                 }
             }
         }
@@ -226,7 +243,7 @@ impl Material {
         for point in points {
             if let Err(error) = check(self, point) {
                 for (index, old) in changes.into_iter().rev() {
-                    self.bits[index] = old;
+                    Rc::make_mut(&mut self.bits)[index] = old;
                 }
                 self.recent = recent;
                 self.travel = travel;

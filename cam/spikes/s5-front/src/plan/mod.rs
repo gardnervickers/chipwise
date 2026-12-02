@@ -5,8 +5,10 @@ mod fallback;
 mod field;
 mod front;
 mod geometry;
+mod link;
 mod material;
 mod motion;
+mod pocket;
 mod profile;
 mod ring;
 #[cfg(test)]
@@ -25,7 +27,7 @@ use contour::Contour;
 use field::Field;
 use geometry::{add, distance, segment_distance, sub, unit};
 use material::Material;
-use profile::{Profile, Stage};
+use profile::{Profile, Stage, Work};
 
 const LINK_MARGIN: f64 = 0.05;
 const MAX_PASSES: usize = 120;
@@ -48,6 +50,8 @@ pub(crate) struct Planned {
     plan_threads: usize,
     plan_profile: &'static str,
     stage_ms: profile::StageMs,
+    counters: profile::Counters,
+    pocket_checks: Vec<TipCheck>,
 }
 
 #[derive(Default, Serialize)]
@@ -55,6 +59,13 @@ struct RingStats {
     open_strip_passes: usize,
     open_strip_down_returns: usize,
     notch_cleanup_passes: usize,
+}
+
+#[derive(Serialize)]
+struct TipCheck {
+    tip: Point,
+    reachable_samples: usize,
+    last_rejection: Option<profile::GuardCheck>,
 }
 
 #[derive(Serialize)]
@@ -107,6 +118,8 @@ struct Planner<'a> {
     spiral_revolutions: usize,
     reused_entry_chords: usize,
     ring_stats: RingStats,
+    cut_chords: geometry::CutChords,
+    pocket_checks: Vec<TipCheck>,
 }
 
 pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
@@ -149,11 +162,17 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
         spiral_revolutions: 0,
         reused_entry_chords: 0,
         ring_stats: RingStats::default(),
+        cut_chords: geometry::CutChords::default(),
+        pocket_checks: Vec::new(),
     };
     drop(fields);
     planner.reuse_entries();
     if !planner.clear_ring() {
-        planner.clear();
+        if planner.reused_entry_chords > 0 {
+            planner.clear_entry_fronts();
+        } else if !planner.clear_exterior_wall() {
+            planner.clear();
+        }
     }
     let gaps = planner.record_fine_residue();
     if let Some(last) = planner.path.last().copied()
@@ -178,6 +197,8 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
             "release"
         },
         stage_ms: profile.report(),
+        counters: profile.counters(),
+        pocket_checks: planner.pocket_checks,
     })
 }
 
@@ -195,6 +216,7 @@ enum Shape {
     Trochoid,
     Spiral,
     SlotEnd,
+    Front,
 }
 
 #[derive(Clone)]
@@ -203,6 +225,7 @@ struct Trial {
     lead: Vec<Point>,
     return_link: Vec<Point>,
     chord_bounds: Vec<geometry::ChordBounds>,
+    clear_chords: Vec<bool>,
     join: Join,
     material: Material,
     engaged: f64,
@@ -618,6 +641,27 @@ impl Planner<'_> {
             return Vec::new();
         }
         let points = &trial.chain;
+        if trial.shape == Shape::Front {
+            let mut spans = Vec::new();
+            let mut first = 0;
+            while first < trial.clear_chords.len() {
+                if !trial.clear_chords[first] {
+                    first += 1;
+                    continue;
+                }
+                let len = trial.clear_chords[first..]
+                    .iter()
+                    .take_while(|&&clear| clear)
+                    .count();
+                let end = first + len;
+                let down = first == 0
+                    || end + 1 == points.len()
+                    || self.contour_link_cheaper(points, first, end);
+                spans.push((first, end, down));
+                first = end;
+            }
+            return spans;
+        }
         let mut gaps = Vec::new();
         let mut i = 0;
         while i + 1 < points.len() {
@@ -730,16 +774,26 @@ impl Planner<'_> {
                 index = last;
                 continue;
             }
-            let kind = if trial.wall_contour_start.is_some_and(|start| index >= start) {
+            let kind = if trial.clear_chords.get(index) == Some(&true) {
+                air_mm += distance(chain[index], chain[index + 1]);
+                MoveKind::Link
+            } else if trial.wall_contour_start.is_some_and(|start| index >= start) {
                 MoveKind::WallContour
             } else {
                 MoveKind::Cut
             };
-            self.field
-                .stamp(chain[index], chain[index + 1], self.radius);
+            if kind.is_cut_pass() {
+                self.field
+                    .stamp(chain[index], chain[index + 1], self.radius);
+                if self.reused_entry_chords > 0 {
+                    self.cut_chords
+                        .insert(chain[index], chain[index + 1], self.step);
+                }
+            }
             self.emit(chain[index + 1], depth, kind);
             index += 1;
         }
+        self.profile.count(Work::DistanceUpdates);
         self.field.update();
         self.material = trial.material;
         self.spiral_revolutions += usize::from(trial.spiral);

@@ -5,7 +5,7 @@ use crate::{
 };
 
 use super::{
-    Block, Candidate, EPS, Finish, Join, LINK_MARGIN, Planner, Shape, Stage, Trial,
+    Block, Candidate, EPS, Finish, Join, LINK_MARGIN, Planner, Shape, Stage, Trial, Work,
     contour::signed_curvature,
     geometry::{ChordBounds, add, distance, dot, left, lerp, proper_crossing, scale, sub, unit},
     ring::LAP_LOADED_LENGTH,
@@ -286,11 +286,13 @@ impl Planner<'_> {
         shape: Shape,
     ) -> Result<Trial, Block> {
         let _timer = self.profile.measure(Stage::Checks);
+        self.profile.count(Work::CandidateTrials);
         let mut trial = Trial {
             chain: vec![chain[0]],
             lead: Vec::new(),
             return_link: Vec::new(),
             chord_bounds: Vec::new(),
+            clear_chords: Vec::new(),
             join,
             material: self.material.clone(),
             engaged: 0.0,
@@ -327,12 +329,17 @@ impl Planner<'_> {
         }
         if !matches!(shape, Shape::Spiral | Shape::SlotEnd)
             && (trial.engaged
-                < if finishing {
+                < if finishing || shape == Shape::Front {
                     self.material.pitch
                 } else {
                     self.spacing * 2.0
                 }
-                || trial.length < self.spacing * 2.0)
+                || trial.length
+                    < if shape == Shape::Front {
+                        self.material.pitch * 2.0
+                    } else {
+                        self.spacing * 2.0
+                    })
         {
             return Err(trial.blocked.unwrap_or(Block {
                 at: chain[0],
@@ -349,16 +356,31 @@ impl Planner<'_> {
         prior: Option<Point>,
         finishing: bool,
     ) -> Result<(), &'static str> {
+        self.profile.count(Work::ChordChecks);
         let a = *trial.chain.last().unwrap();
         let length = distance(a, b);
         if length < EPS {
             return Ok(());
         }
         if !self.legal(a, b) {
+            self.profile.guard("legal_chord", b, 0.0, 1.0);
             return Err("centre-domain or protected-stock chord limit");
         }
         let n = trial.chain.len();
-        if let Some(previous) = n.checked_sub(2).map(|i| trial.chain[i]).or(prior) {
+        let cleared = || {
+            trial
+                .material
+                .clear_capsule(a, b, self.radius + LINK_MARGIN)
+        };
+        let front_link = trial.shape == Shape::Front && cleared();
+        let crossing =
+            self.reused_entry_chords > 0 && !front_link && self.cut_chords.crosses(a, b, self.step);
+        let clear = front_link || (crossing && trial.shape != Shape::Front && cleared());
+        if crossing && !clear {
+            self.profile.guard("committed_cut_crossings", b, 1.0, 0.0);
+            return Err("candidate crosses a committed cut outside a swept-clear link");
+        }
+        if !clear && let Some(previous) = n.checked_sub(2).map(|i| trial.chain[i]).or(prior) {
             let ordinary = self.minimum_radius(a);
             let r_min = if matches!(trial.shape, Shape::Open | Shape::Closed)
                 && self.field.enclosed_at(a)
@@ -372,10 +394,16 @@ impl Planner<'_> {
             } else {
                 ordinary
             };
-            if (trial.shape != Shape::Trochoid
+            if (!matches!(trial.shape, Shape::Trochoid | Shape::Front)
                 && signed_curvature(previous, a, b).abs() > 1.0 / r_min + 1e-6)
                 || dot(unit(sub(a, previous)), unit(sub(b, a))) < 0.0
             {
+                self.profile.guard(
+                    "three_point_radius_mm",
+                    a,
+                    signed_curvature(previous, a, b).abs().recip().min(f64::MAX),
+                    r_min,
+                );
                 return Err("minimum three-point cutting radius");
             }
         }
@@ -400,32 +428,51 @@ impl Planner<'_> {
         let mut work = 0.0;
         let probe = trial.material.may_probe(a, b, d);
         let points = (1..=samples).map(|i| lerp(a, b, i as f64 / samples as f64));
-        trial.material.try_sweep(a, points, |material, p| {
-            if !probe {
-                return Ok(());
-            }
-            let sides = self.probe(material, p, d, &[]);
-            if sides[1] > 0 {
-                return Err("material intercepted on the left");
-            }
-            let engagement = engagement_degrees(sides);
-            if engagement > self.aim * if finishing { 1.25 } else { 1.10 } {
-                return Err(if finishing {
-                    "engagement above finishing ceiling"
+        if clear || !probe {
+            self.profile.count(Work::ClearChords);
+        }
+        if !clear {
+            trial.material.try_sweep(a, points, |material, p| {
+                if !probe {
+                    return Ok(());
+                }
+                self.profile.count(Work::EngagementSamples);
+                let limit = self.aim * if finishing { 1.25 } else { 1.10 };
+                let sides = if trial.shape == Shape::Front {
+                    self.probe_front(material, p, d, limit)
                 } else {
-                    "engagement above normal ceiling"
-                });
-            }
-            if sides[0] > 0 {
-                engaged += length / samples as f64;
-            }
-            if engagement >= super::ring::LAP_LOAD_FRACTION * self.aim {
-                loaded += length / samples as f64;
-            }
-            peak = peak.max(engagement);
-            work += self.radius * (1.0 - engagement.to_radians().cos()) * length / samples as f64;
-            Ok(())
-        })?;
+                    self.probe(material, p, d, &[])
+                };
+                if sides[1] > 0 {
+                    self.profile.guard(
+                        "left_engagement_deg",
+                        p,
+                        engagement_degrees([0, sides[1]]),
+                        0.0,
+                    );
+                    return Err("material intercepted on the left");
+                }
+                let engagement = engagement_degrees(sides);
+                if engagement > limit {
+                    self.profile.guard("engagement_deg", p, engagement, limit);
+                    return Err(if finishing {
+                        "engagement above finishing ceiling"
+                    } else {
+                        "engagement above normal ceiling"
+                    });
+                }
+                if sides[0] > 0 {
+                    engaged += length / samples as f64;
+                }
+                if engagement >= super::ring::LAP_LOAD_FRACTION * self.aim {
+                    loaded += length / samples as f64;
+                }
+                peak = peak.max(engagement);
+                work +=
+                    self.radius * (1.0 - engagement.to_radians().cos()) * length / samples as f64;
+                Ok(())
+            })?;
+        }
         if peak > self.aim * 1.10 {
             trial.finish.push(Finish {
                 from: a,
@@ -439,6 +486,7 @@ impl Planner<'_> {
             trial.chord_bounds.last_mut().unwrap().include(b);
         }
         trial.chain.push(b);
+        trial.clear_chords.push(clear);
         trial.length += length;
         trial.engaged += engaged;
         trial.loaded += loaded;

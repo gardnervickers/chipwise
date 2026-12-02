@@ -2,6 +2,8 @@ use std::{cell::Cell, time::Instant};
 
 use serde::Serialize;
 
+use crate::section::Point;
+
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
     Fields,
@@ -15,6 +17,48 @@ pub(super) enum Stage {
 pub(super) struct Profile {
     times: [Cell<f64>; 5],
     children: Cell<f64>,
+    pub(super) link_nodes: Cell<usize>,
+    work: [Cell<usize>; 11],
+    pub(super) last_guard: Cell<Option<GuardCheck>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Work {
+    DistanceUpdates,
+    ContourTraces,
+    CandidateTrials,
+    ChordChecks,
+    ClearChords,
+    EngagementSamples,
+    DirectLinks,
+    RetracedLinks,
+    LatticeLinks,
+    BlockedLinkEndpoints,
+    SlowerLinks,
+}
+
+#[derive(Serialize)]
+pub(super) struct Counters {
+    distance_updates: usize,
+    contour_traces: usize,
+    candidate_trials: usize,
+    chord_checks: usize,
+    clear_chords: usize,
+    engagement_samples: usize,
+    direct_links: usize,
+    retraced_links: usize,
+    lattice_links: usize,
+    blocked_link_endpoints: usize,
+    slower_links: usize,
+    link_nodes: usize,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct GuardCheck {
+    pub check: &'static str,
+    pub at: Point,
+    pub measured: f64,
+    pub limit: f64,
 }
 
 #[derive(Serialize)]
@@ -27,6 +71,50 @@ pub(super) struct StageMs {
 }
 
 impl Profile {
+    pub(super) fn count(&self, work: Work) {
+        let counter = &self.work[work as usize];
+        counter.set(counter.get() + 1);
+    }
+
+    pub(super) fn guard(&self, check: &'static str, at: Point, measured: f64, limit: f64) {
+        self.last_guard.set(Some(GuardCheck {
+            check,
+            at,
+            measured,
+            limit,
+        }));
+    }
+
+    pub(super) fn counters(&self) -> Counters {
+        let [
+            distance_updates,
+            contour_traces,
+            candidate_trials,
+            chord_checks,
+            clear_chords,
+            engagement_samples,
+            direct_links,
+            retraced_links,
+            lattice_links,
+            blocked_link_endpoints,
+            slower_links,
+        ] = std::array::from_fn(|i| self.work[i].get());
+        Counters {
+            distance_updates,
+            contour_traces,
+            candidate_trials,
+            chord_checks,
+            clear_chords,
+            engagement_samples,
+            direct_links,
+            retraced_links,
+            lattice_links,
+            blocked_link_endpoints,
+            slower_links,
+            link_nodes: self.link_nodes.get(),
+        }
+    }
+
     pub(super) fn measure(&self, stage: Stage) -> Timer<'_> {
         Timer {
             profile: self,
