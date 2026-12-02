@@ -8,8 +8,6 @@
 //! shared Selection API.
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     link::{EntryStyle, OrderingMode, StockLinking},
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection, Stage},
@@ -37,10 +35,9 @@ impl NextPlanner for Planner {
         let origin: [f64; 3] = serde_json::from_value(input.resolved_setup["origin_model"].clone())
             .map_err(|error| configure_error(&input, None, format!("Setup origin: {error}")))?;
         let invalid = |message| configure_error(&input, Some(origin), message);
-        let (frame, axis) =
-            super::environment::operation_frame(input.operation_setup).map_err(invalid)?;
-        let chart = PlaneChart::new(frame);
-        let policy = Fixed(axis);
+        let resolved = input.frame.clone().map_err(invalid)?;
+        let chart = resolved.chart();
+        let policy = resolved.policy();
         let operation = input.operation;
         let tab_error = |message| NextPlanError::HoldingTabs {
             operation: operation.id.clone(),

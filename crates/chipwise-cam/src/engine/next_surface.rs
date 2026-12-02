@@ -1,8 +1,6 @@
 //! Map setup-local finishing parameters onto the shared strategy chain.
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     link::{
         EntryProbe, EntryStyle, LinkOptions, OrderingMode, PARTIAL_COVERAGE_NOTE, StockLinking,
     },
@@ -106,16 +104,17 @@ impl NextPlanner for FinishingPlanner {
                 })?;
         let mut selection = selection(&input)?;
 
-        let (frame, axis) =
-            super::environment::operation_frame(input.operation_setup).map_err(error)?;
+        let resolved = input.frame.clone().map_err(error)?;
+        let frame = resolved.frame;
         let bounds = bounds_in_chart(input.part.bbox, frame);
-        let chart = PlaneChart::new(frame)
+        let chart = resolved
+            .chart()
             .with_domain(Aabb2 {
                 min: bounds.min.truncate(),
                 max: bounds.max.truncate(),
             })
             .map_err(|err| error(err.to_string()))?;
-        let axis = Fixed(axis);
+        let axis = resolved.policy();
         let depth = cut["params"]["floor_z_mm"]["value"]
             .as_f64()
             .or(wanted("floor_z_mm")?)

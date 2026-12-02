@@ -14,8 +14,7 @@
 use std::collections::BTreeMap;
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::{ChartGeometry, PlaneChart},
+    chart::ChartGeometry,
     link::{ClearanceChoice, LinkOptions, OrderingMode},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind},
     select::{AvoidGeometry, Selection, Target, select_hole_mouths},
@@ -47,8 +46,9 @@ impl NextPlanner for Planner {
         if regions(geometry).all(|group| group["centers"].as_array().is_none_or(Vec::is_empty)) {
             return Ok(PlannedOperation::default());
         }
-        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
-        let chart = PlaneChart::new(frame);
+        let resolved = input.frame.clone().map_err(invalid)?;
+        let axis = resolved.axis;
+        let chart = resolved.chart();
         let tool = input.tool.ok_or_else(|| {
             invalid(
                 operation
@@ -267,7 +267,7 @@ impl NextPlanner for Planner {
             chart: &chart,
             region: None,
             pattern: &empty_pattern,
-            policy: &Fixed(axis),
+            policy: &resolved.policy(),
             projection: Default::default(),
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,

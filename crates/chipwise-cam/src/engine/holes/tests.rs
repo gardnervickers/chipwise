@@ -9,6 +9,7 @@ use chipwise_camcheck::{
     Case, Operation as CheckedOperation, ToolDefinition, benchmark::report_plan_budget, gate,
     posted::PostedCase,
 };
+use chipwise_camcore::chart::PlaneChart;
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model};

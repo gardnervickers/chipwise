@@ -1,10 +1,6 @@
 //! Plan a resolved straight slot in the active operation frame.
 
-use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
-};
+use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection};
 use chipwise_geom::{Point2, PointIn};
 use chipwise_ops_prismatic::slot::{Slot, SlotEnd, SlotOptions, Slotting};
 use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
@@ -13,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    environment, input_error,
+    input_error,
 };
 
 #[derive(Deserialize)]
@@ -107,8 +103,9 @@ impl NextPlanner for Planner {
         };
         let pattern = Slotting::new(slot, options);
         let links = pattern.link_options(diameter);
-        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
-        let chart = PlaneChart::new(frame);
+        let resolved = input.frame.clone().map_err(invalid)?;
+        let frame = resolved.frame;
+        let chart = resolved.chart();
         let feed = positive("feed_mm_min")?;
         let plunge = positive("plunge_mm_min")?;
         let rpm = positive("spindle_rpm")?;
@@ -119,7 +116,7 @@ impl NextPlanner for Planner {
                 chart: &chart,
                 region: None,
                 pattern: &pattern,
-                policy: &Fixed(axis),
+                policy: &resolved.policy(),
                 projection: Projection::CheckOnlyAnalytic,
                 fit_located_arcs: false,
                 collision_response: CollisionResponse::Fail,

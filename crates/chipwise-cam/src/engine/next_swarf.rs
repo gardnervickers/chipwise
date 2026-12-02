@@ -1,13 +1,11 @@
 //! Adapt an authored swarf operation to the standard job chain.
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     link::{EntryStyle, LeadStyle, LinkOptions},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
     select::Target,
 };
-use chipwise_geom::{Point3, Rigid, Unit3};
+use chipwise_geom::Point3;
 use chipwise_ops_multiaxis::swarf::{Swarf, SwarfDirection, SwarfInput, SwarfOptions};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
@@ -64,17 +62,9 @@ impl NextPlanner for Planner {
         if allowance < 0.0 {
             return Err(error("Radial stock to leave must be nonnegative".into()));
         }
-        let rows: [[f64; 3]; 3] = serde_json::from_value(input.resolved_setup["rotation"].clone())
-            .map_err(|err| error(format!("Swarf setup rotation: {err}")))?;
-        let origin: [f64; 3] = serde_json::from_value(input.resolved_setup["origin_model"].clone())
-            .map_err(|err| error(format!("Swarf setup origin: {err}")))?;
-        let [Some(x), Some(y), Some(z)] = rows.map(|row| Unit3::new(Point3::from_array(row)))
-        else {
-            return Err(error("Invalid swarf setup frame".into()));
-        };
-        let frame = Rigid::from_axes(Point3::from_array(origin), x, y, 1e-9)
-            .map_err(|err| error(err.to_string()))?;
-        let chart = PlaneChart::new(frame);
+        let resolved = input.frame.clone().map_err(error)?;
+        let z = resolved.axis;
+        let chart = resolved.chart();
         let geometry = input.geometry;
         let (source, target) = if geometry["target_faces"].is_array() {
             (
@@ -150,7 +140,7 @@ impl NextPlanner for Planner {
             chart: &chart,
             region: None,
             pattern: &pattern,
-            policy: &Fixed(z),
+            policy: &resolved.policy(),
             projection: Projection::CheckOnly,
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,

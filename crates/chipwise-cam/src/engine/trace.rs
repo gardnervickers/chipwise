@@ -1,16 +1,12 @@
 //! Authored tool-tip guide in the resolved operation chart.
 
-use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
-    pipeline::{CollisionResponse, MoveFeeds, OpInput},
-};
+use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput};
 use chipwise_geom::{Point2, Polyline2};
 use chipwise_ops_prismatic::trace::{Trace, TracePath, link_options};
 use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::Value;
 
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 pub(super) struct Planner;
 
@@ -22,7 +18,7 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let operation = input.operation;
         let invalid = |message: String| super::input_error(operation, message);
-        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
+        let resolved = input.frame.clone().map_err(invalid)?;
         let tool = input
             .tool
             .and_then(|tool| tool["id"].as_str())
@@ -62,10 +58,10 @@ impl NextPlanner for Planner {
             &OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
-                chart: &PlaneChart::new(frame),
+                chart: &resolved.chart(),
                 region: None,
                 pattern: &pattern,
-                policy: &Fixed(axis),
+                policy: &resolved.policy(),
                 projection: Default::default(),
                 fit_located_arcs: false,
                 collision_response: CollisionResponse::Fail,
