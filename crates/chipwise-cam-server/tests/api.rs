@@ -551,22 +551,75 @@ async fn bracket() -> (Job, Value) {
 }
 
 #[tokio::test]
+async fn bracket_open_pocket_floor_plans_after_added_adaptive() {
+    let (job, initial) = bracket().await;
+    let top = &initial["setups"][0];
+    let finish = ops(&initial)
+        .find(|op| {
+            op["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Finish open pocket floor"))
+        })
+        .expect("default open pocket floor finish");
+    let finish_id = finish["id"].as_str().unwrap();
+    let finish_path = format!("/ops/{finish_id}");
+    let rough = top["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["name"] == "Rough stock")
+        .expect("default roughing");
+    let disabled = job
+        .edit(
+            "PATCH",
+            &finish_path,
+            json!({"enabled": false}),
+            rev(&initial),
+        )
+        .await;
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "kind": "adaptive", "setup": top["id"], "after": rough["id"],
+                "targets": {"features": finish["targets"]["features"]}
+            }),
+            rev(&disabled),
+        )
+        .await;
+    assert_eq!(added["op"]["status"], "generated", "{}", added["op"]);
+    let reenabled = job
+        .edit("PATCH", &finish_path, json!({"enabled": true}), rev(&added))
+        .await;
+    let snapshot = job.plan(rev(&reenabled)).await;
+    let finish = op_by_id(&snapshot, finish_id);
+    let adaptive = op_by_id(&snapshot, added["op"]["id"].as_str().unwrap());
+    assert_eq!(adaptive["status"], "generated", "{adaptive}");
+    assert!(adaptive["n"].as_u64().unwrap() < finish["n"].as_u64().unwrap());
+    assert_eq!(finish["enabled"], true, "{finish}");
+    assert_eq!(finish["status"], "generated", "{finish}");
+    assert!(finish["refusal"].is_null(), "{finish}");
+}
+
+#[tokio::test]
 async fn operations_the_user_disables_are_not_reported_as_switched_off() {
-    // Floor finishing now plans on the cube, so take the first default job
-    // whose planner still switches off one of its suggestions.
-    let mut found = None;
-    for sample in ["bracket", "manifold", "mold"] {
-        let job = Job::sample(sample).await;
-        let initial = job.plan(1).await;
-        if ops(&initial).any(|op| op["switchedOff"].is_string()) {
-            found = Some((job, initial));
-            break;
-        }
-    }
-    let (job, initial) = found.expect("a default job with a suggestion the planner switched off");
+    let (job, initial) = bracket().await;
+    let rougher = ops(&initial)
+        .find(|op| op["name"] == "Rough stock")
+        .expect("default bracket roughing");
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", rougher["id"].as_str().unwrap()),
+            json!({"enabled": false}),
+            rev(&initial),
+        )
+        .await;
+    let initial = job.plan(rev(&edit)).await;
     let off = ops(&initial)
         .find(|op| op["switchedOff"].is_string())
-        .unwrap();
+        .expect("a default suggestion refused without bulk roughing");
     let id = off["id"].as_str().unwrap();
     let edit = job
         .edit(
@@ -605,7 +658,6 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
             assert_eq!(op["status"], "disabled", "{name}: {op}");
         }
         let off: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == false).collect();
-        assert!(!off.is_empty(), "{name}");
         for op in &off {
             let reason = op["switchedOff"].as_str().unwrap_or_default();
             assert!(!reason.is_empty(), "{name}: {op}");
@@ -617,12 +669,14 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
             .iter()
             .filter(|note| note["kind"] == "switchedOff")
             .collect();
-        assert_eq!(notes.len(), 1, "{name}");
-        assert_eq!(notes[0]["severity"], "warning");
-        assert_eq!(notes[0]["targets"].as_array().unwrap().len(), off.len());
-        let text = notes[0]["text"].as_str().unwrap();
-        for op in &off {
-            assert!(text.contains(op["name"].as_str().unwrap()), "{text}");
+        assert_eq!(notes.len(), usize::from(!off.is_empty()), "{name}");
+        if let Some(note) = notes.first() {
+            assert_eq!(note["severity"], "warning");
+            assert_eq!(note["targets"].as_array().unwrap().len(), off.len());
+            let text = note["text"].as_str().unwrap();
+            for op in &off {
+                assert!(text.contains(op["name"].as_str().unwrap()), "{text}");
+            }
         }
         let spots: Vec<_> = enabled.iter().filter(|op| op["kind"] == "spot").collect();
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
