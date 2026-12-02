@@ -91,7 +91,7 @@ export function readiness(s) {
     'Checked stock changed since acceptance' : 'Posting blocked';
   const sentence = working ? verificationStatus(s) :
     s.blocked ? `${blockedLabel} · ${countLabel(readinessRows(s,blockers).length,'blocker')}${reviews ? ' and '+reviews : ''}${off ? ' · '+off : ''}` :
-    `Ready to post · ${[off,reviews && `${reviews} to review`].filter(Boolean).join(' · ') ||
+    `${off ? 'Part incomplete' : 'Ready to post'} · ${[off,reviews && `${reviews} to review`].filter(Boolean).join(' · ') ||
       countLabel(allOps(s.job).filter((op) => op.enabled !== false).length,'operation')+' verified'}`;
   const progress = s.planning && s.planProgress?.rev === s.job.rev && s.planProgress.op != null ?
     `<progress class="plan-progress" value="${s.planProgress.pct}" max="100" aria-label="Planning progress"></progress>` : '';
@@ -118,11 +118,11 @@ export function readinessDetails(s) {
   const status = unavailable || s.job.verification?.error || (current ? `Verified · revision ${s.job.rev}` : verificationStatus(s));
   const rows = (title, items, action) =>
     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`;
-  return `<div class="readiness-list">${rows('Blockers',readinessRows(s,blockers),'blocker')}
-    ${off.length ? `<section aria-label="Switched-off operations"><h3>Switched off <span>${off.length}</span></h3>
-      <p class="hint">These suggested operations are off and not in the program.</p>
+  return `<div class="readiness-list">${off.length ? `<section aria-label="Switched-off operations"><h3>Part incomplete · Switched off <span>${off.length}</span></h3>
+      <p class="hint">These suggested operations are not in the program.</p>
       <ul>${off.map((op) => `<li><div>${h(op.name)}<small class="issue-summary">${h(op.switchedOff)}</small></div>
         <div class="actions">${button('Show','op',{value:op.id,name:`Show ${op.name}`})}</div></li>`).join('')}</ul></section>` : ''}
+    ${rows('Blockers',readinessRows(s,blockers),'blocker')}
     ${rows('Notes and warnings',readinessRows(s,notes),'note')}
     <section aria-label="Verification problems"><h3>Problems</h3><p class="hint" role="status">${h(status)}</p>
       ${current ? problemList(s,'readiness',simulationProblems(s)) : ''}
@@ -530,7 +530,7 @@ export function postPanel(s, previewOpen = false) {
       ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
       ${wear?.registers?.length ? `<div class="export-wear"><strong>Wear registers · ${h(wear.registers.map((n) => `D${n}`).join(', '))}</strong>
         <p>Use a signed tool-table diameter correction within ±${h(wear.maxDiameterMm.toFixed(3))} mm. Enter 0.000 mm for nominal.</p></div>` : ''}
-      ${offCount ? `<div class="note warn export-wear">${h(countLabel(offCount,'operation'))} switched off and not in ${setupCount > 1 ? 'these programs' : 'this program'}. ${link('Readiness details','readiness-details')}</div>` : ''}
+      ${offCount ? `<div class="note warn export-wear"><strong>Part incomplete.</strong> ${h(countLabel(offCount,'operation'))} switched off and not in ${setupCount > 1 ? 'these programs' : 'this program'}. ${link('Readiness details','readiness-details')}</div>` : ''}
       ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
       ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{
