@@ -117,7 +117,7 @@ export class Inspector {
     }
     const cuts = cutChips(manifest, features, op);
     if (cuts) out += `<div class="sec"><span class="label">Cuts</span><div class="chips">${cuts}</div></div>`;
-    const lead = tiers(['panel']).filter((f) => f.native === 'tool' || f.widget === 'tool');
+    const lead = tiers(['panel']).filter((f) => widgetOf(f) === 'tool');
     if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
       <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
     const essential = tiers(['essential']);

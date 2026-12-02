@@ -430,7 +430,7 @@ function edit(target, field, value, reset) {
   if (target.type === 'toolpath') {
     const op = target.op;
     let body;
-    if (field.native === 'tool' || field.widget === 'tool') body = {toolId:value};
+    if (widgetOf(field) === 'tool') body = {toolId:value};
     else if (reset || value?.source === 'calc') body = {reset:[field.key]};
     else body = {params:{[field.key]:value}};
     enqueue(`Change ${field.label}`, (id) => api.editOp(id, op.id, body));
@@ -612,7 +612,7 @@ function renderCard() {
     const has = by.some(({op}) => op.id === sel.id);
     html += `<button class="opt" data-pick="${has ? 'release' : 'extend'}" data-op="${h(sel.id)}">${OPTION_ICON}<span><b>${has ? 'Remove from' : 'Add to'} ${h(sel.name)}</b><small>${h(has ? 'It stops cutting this feature' : 'The selected toolpath cuts this too')}</small></span></button>`;
     if (!has && avoidField(sel) && feature.faces?.length) {
-      html += `<button class="opt" data-pick="avoid" data-op="${h(sel.id)}">${OPTION_ICON}<span><b>Keep ${h(sel.name)} away from this</b><small>Adds an avoid zone around its faces</small></span></button>`;
+      html += `<button class="opt" data-pick="keep-away" data-op="${h(sel.id)}">${OPTION_ICON}<span><b>Keep ${h(sel.name)} away from this</b><small>Adds an avoid zone around its faces</small></span></button>`;
     }
   }
   if (by.length) {
@@ -651,7 +651,7 @@ function cardPick(kind, data) {
       (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets}}]));
     return;
   }
-  if (kind === 'avoid') {
+  if (kind === 'keep-away') {
     const op = S.doc.ops.get(data.op);
     const field = op && avoidField(op);
     if (!field) return;
@@ -761,7 +761,7 @@ function makeShop(manifest) {
     },
     onSave: (section, record, patch) => {
       if (!S.job || !record || section.write?.route !== 'tool') return;
-      enqueue(`Edit ${record.name ?? 'tool'}`, (id) => api.saveTool(id, record.id, patch));
+      enqueue(`Edit ${record.name ?? 'the tool'}`, (id) => api.saveTool(id, record.id, patch));
     },
     onCreate: (section, record) => {
       if (!S.job || section.write?.route !== 'tool') return;
