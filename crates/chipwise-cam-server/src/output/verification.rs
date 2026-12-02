@@ -179,7 +179,8 @@ fn shallow_mold_parallel_has_clear_withdrawals() {
         .unwrap();
     let calculated = finish.calculated.as_ref().unwrap();
     assert_eq!(calculated["tool"], "bull6r1"); // T10 in the default library
-    assert_eq!(calculated["stepover_mm"], 0.72);
+    // The radial chip-thinning solve returns the stepover to floating precision.
+    assert!((calculated["stepover_mm"].as_f64().unwrap() - 0.72).abs() < 1e-5);
     assert_eq!(calculated["params"]["floor_z_mm"]["value"], -1.25);
 
     let evidence =

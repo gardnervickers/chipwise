@@ -28,7 +28,8 @@ fn production_facing_uses_the_bottom_mount() {
         }],
         ..Job::default()
     };
-    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let mut planner = Planner::default();
+    let planned = planner.plan_preview(&part, job).unwrap();
     let path = &planned.programs[0]
         .toolpaths
         .first()
@@ -40,6 +41,25 @@ fn production_facing_uses_the_bottom_mount() {
         cuts += 1;
     }
     assert!(cuts > 0);
+
+    let mut job = planned.job;
+    let finish = job
+        .operations
+        .iter_mut()
+        .find(|op| op.setup == "bottom" && op.name.starts_with("Finish top face"))
+        .unwrap();
+    assert!(!finish.enabled);
+    finish.enabled = true;
+    let with_finish = planner
+        .outline(&part, job, NextRegistry::production())
+        .unwrap();
+    let facing = with_finish
+        .job
+        .operations
+        .iter()
+        .find(|op| op.setup == "bottom" && op.kind == "facing")
+        .unwrap();
+    assert_eq!(facing.params["bottom_allowance_mm"]["value"], 0.2);
 }
 
 #[test]

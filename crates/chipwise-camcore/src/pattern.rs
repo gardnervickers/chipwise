@@ -35,6 +35,22 @@ pub enum DirectionHint {
     Reverse,
 }
 
+/// A named phase within one operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassSection {
+    /// Follow the floor boundary after the parallel finishing strokes.
+    BoundaryCleanup,
+}
+
+impl PassSection {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::BoundaryCleanup => "Boundary cleanup",
+        }
+    }
+}
+
 /// Metadata shared by all sources of pass geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PassInfo {
@@ -50,6 +66,9 @@ pub struct PassInfo {
     /// The linker still checks the approach through air and all connections.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prepared_entry: bool,
+    /// Measured depth below the closed rim at a roughing component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_cavity_depth_mm: Option<f64>,
     /// Preceding pass whose end can connect to this start within the pattern's
     /// finishing region. The linker still checks the swept assembly and stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,6 +76,9 @@ pub struct PassInfo {
     /// Controller wear side for a cutting piece with checked linear lead-in and lead-out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<CompensationSide>,
+    /// An operation section announced once when its first piece is linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<PassSection>,
 }
 
 impl PassInfo {
@@ -68,8 +90,10 @@ impl PassInfo {
             kind: MoveKind::Cut,
             direction: DirectionHint::Forward,
             prepared_entry: false,
+            closed_cavity_depth_mm: None,
             finish_link_from: None,
             wear: None,
+            section: None,
         }
     }
 }

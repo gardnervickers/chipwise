@@ -5,7 +5,7 @@ use chipwise_feeds::{
     Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile, MaterialProfile,
     ProfileSnapshot, ProfiledOptions, Range, RecommendationRequest, StrategyProfile,
     TappingOptions, TappingResult, ThreadMillOptions, ToolFamilyProfile, ToolProfile,
-    calculate_profiled_with_coolant, calculate_tapping, calculate_thread_milling,
+    calculate_profiled_with_cam_defaults, calculate_tapping, calculate_thread_milling,
     calculate_with_intent, coolant_effect, evaluate_cut, explain_cut,
     path_feed::{PlanarFeedInput, PlanarFeedReference, Side, planar_circular_feed},
 };
@@ -18,9 +18,27 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
 pub(crate) const DEFAULT_FLOOR_SKIN_MM: f64 = 0.2;
+/// Largest authored stepdown for a flat finish, before stock-query tolerance.
+pub const FLAT_FINISH_MAX_STEPDOWN_MM: f64 = 0.6;
+
+/// The stepover must fit within the overlapping flat portion of the cutter.
+pub fn flat_finish_max_stepover_mm(tool: &Value) -> Option<f64> {
+    let diameter = tool["diameter"].as_f64()?;
+    let corner = tool["corner_radius"].as_f64().unwrap_or(0.0);
+    Some(floor_overlap_width(diameter, corner))
+}
+
+fn floor_overlap_width(diameter: f64, corner_radius: f64) -> f64 {
+    (diameter - 2.0 * corner_radius).min(99.0 * diameter / 100.0)
+}
 
 const POWER_FRACTION: f64 = 0.85;
 pub(crate) const SOLID_ENTRY_ROUGHING_STEP_RATIO: f64 = 0.35;
+pub(crate) const PLASTIC_SPRING_PASS_NOTE: &str = "Spring passes retrace the finished surface at 0.0000 mm nominal chip thickness and may rub or heat the plastic.";
+
+pub(crate) fn is_low_chip_note(note: &str) -> bool {
+    note.starts_with("Actual maximum chip thickness ")
+}
 
 fn reserve_power(machine: &mut MachineProfile) {
     machine.power_scale = machine.power_scale.min(POWER_FRACTION);
@@ -260,12 +278,14 @@ impl CutData {
         op: &Value,
         overrides: &Value,
         machine: &MachineProfile,
-    ) -> (Value, bool) {
+    ) -> (Value, bool, Option<String>) {
         if let Some(tap) = &self.tap {
-            return tap.readouts(op, machine);
+            let (readouts, exceeds) = tap.readouts(op, machine);
+            return (readouts, exceeds, None);
         }
         let Some((request, base, conversion)) = &self.model else {
-            return self.holemaking_readouts(op, overrides);
+            let (readouts, exceeds) = self.holemaking_readouts(op, overrides);
+            return (readouts, exceeds, None);
         };
         let kind = op["kind"].as_str().unwrap_or("");
         let stepdown = op["stepdown_mm"].as_f64().unwrap_or(base.doc_mm);
@@ -309,7 +329,11 @@ impl CutData {
             values["peakPowerPct"] = json!(100. * peak.power_kw / machine.spindle_power_kw);
             exceeds |= exceeds_load(&peak, check_deflection);
         }
-        (values, exceeds)
+        let rubbing = result
+            .warnings
+            .into_iter()
+            .find(|note| is_low_chip_note(note));
+        (values, exceeds, rubbing)
     }
 
     fn holemaking_readouts(&self, operation: &Value, overrides: &Value) -> (Value, bool) {
@@ -755,7 +779,7 @@ fn calculate_cut(
                 .as_f64()
                 .unwrap_or(DEFAULT_FLOOR_SKIN_MM);
             let overlap_width =
-                (diameter - 2. * snapshot.tool.corner_radius_mm.unwrap_or(0.)).min(diameter * 0.99);
+                floor_overlap_width(diameter, snapshot.tool.corner_radius_mm.unwrap_or(0.0));
             (
                 allowance,
                 Some(allowance),
@@ -811,11 +835,6 @@ fn calculate_cut(
         fixed_woc_mm: authored_width.or(fixed_woc),
         surface_speed: face_overrides.and_then(|limits| limits.surface_speed_m_min),
         facing_limits: tool.get("facing_limits").cloned(),
-        radial_chip_thinning: (!chipwise_feeds::plastic_finish_profile(
-            &snapshot.material.name,
-            cutting_profile,
-        ))
-        .then_some(adaptive),
         max_deflection_mm: long.then_some(snapshot.tool.max_deflection_mm),
         restarts: 8,
         ..Default::default()
@@ -826,20 +845,8 @@ fn calculate_cut(
             options.fixed_doc_mm = Some(doc);
             options.min_doc_mm = None;
         }
-        let mut cut = calculate_profiled_with_coolant(profiles, &options, coolant);
-        if adaptive
-            && options.min_doc_mm.is_some()
-            && !cut.as_ref().is_ok_and(|cut| {
-                cut.outcome
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| result.valid)
-            })
-        {
-            options.min_doc_mm = None;
-            cut = calculate_profiled_with_coolant(profiles, &options, coolant);
-        }
-        cut.map_err(|error| error.to_string())
+        calculate_profiled_with_cam_defaults(profiles, options, coolant, adaptive)
+            .map_err(|error| error.to_string())
     };
     let can_reduce_width =
         adaptive && options.fixed_doc_mm.is_none() && options.fixed_woc_mm.is_none();

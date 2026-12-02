@@ -84,7 +84,7 @@ pub(crate) fn feature_kind(family: &str) -> Option<&str> {
     })
 }
 
-fn machining_features(part: &Part) -> impl Iterator<Item = (&Value, &str)> {
+pub(crate) fn machining_features(part: &Part) -> impl Iterator<Item = (&Value, &str)> {
     values(&part.analysis["features"])
         .iter()
         .filter_map(|feature| Some((feature, feature_kind(feature["family"].as_str()?)?)))

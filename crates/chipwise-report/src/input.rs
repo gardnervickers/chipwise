@@ -483,8 +483,6 @@ pub(crate) enum ProgramParam {
     ZBottom,
     Depth,
     Stickout,
-    Clearance,
-    Retract,
     Pattern,
     Strategy,
     Angle,
@@ -497,6 +495,11 @@ pub(crate) enum ProgramParam {
     GripLimit,
     Passes,
     Tabs,
+    HoldingTabs,
+    TabCount,
+    TabWidth,
+    TabHeight,
+    TabPlacement,
     Through,
     ParallelsClearX,
 }
@@ -514,8 +517,6 @@ impl ProgramParam {
             Self::ZBottom => &["zBottom", "bottomZ", "zMin", "bottom"],
             Self::Depth => &["depth"],
             Self::Stickout => &["stickout"],
-            Self::Clearance => &["clearance", "clearanceHeight"],
-            Self::Retract => &["retract", "retractHeight"],
             Self::Pattern => &["pattern"],
             Self::Strategy => &["strategy"],
             Self::Angle => &["angle", "passAngle"],
@@ -528,6 +529,11 @@ impl ProgramParam {
             Self::GripLimit => &["toGripLimit"],
             Self::Passes => &["passes"],
             Self::Tabs => &["tabs"],
+            Self::HoldingTabs => &["holdingTabs"],
+            Self::TabCount => &["tabCount"],
+            Self::TabWidth => &["tabWidth"],
+            Self::TabHeight => &["tabHeight"],
+            Self::TabPlacement => &["tabPlacement"],
             Self::Through => &["through"],
             Self::ParallelsClearX => &["parallelsClearX"],
         }
@@ -590,6 +596,19 @@ impl Params {
     pub(crate) fn detail<T: serde::de::DeserializeOwned>(&self, key: ProgramParam) -> Option<T> {
         let param = self.get(key).filter(|p| p.valid())?;
         serde_json::from_value(param.value().clone()).ok()
+    }
+
+    pub(crate) fn tabs(&self) -> Option<Tabs> {
+        use ProgramParam as P;
+        if self.get(P::HoldingTabs).is_none() {
+            return self.detail(P::Tabs);
+        }
+        self.flag(P::HoldingTabs).then(|| Tabs {
+            count: self.detail(P::TabCount),
+            width: self.number(P::TabWidth),
+            height: self.number(P::TabHeight),
+            placement: self.text(P::TabPlacement).unwrap_or_default().into(),
+        })
     }
 }
 
@@ -712,6 +731,8 @@ pub struct Section {
     pub end_line: Option<u64>,
     pub tool_numbers: Option<Vec<u32>>,
     pub spindle_speeds_rpm: Option<Vec<f64>>,
+    /// Checked work-coordinate heights from the post for this operation.
+    pub heights: OperationHeights,
     pub path_control: Option<PathControl>,
 }
 
@@ -720,6 +741,17 @@ pub struct Section {
 pub struct PathControl {
     pub mode: String,
     pub tolerance_mm: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct OperationHeights {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safe_z_after_tool_change_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance_z_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retract_z_mm: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -371,6 +371,7 @@ fn open_contour_tab_crossing_an_end_is_rejected() {
     let plane = plane();
     let test = PatternTest::new();
     let err = pattern.generate(&test.ctx(&plane, None, 0.0)).unwrap_err();
-    assert_eq!(err.kind, PlanErrorKind::InvalidInput);
+    assert_eq!(err.kind, PlanErrorKind::HoldingTabPlacement);
+    assert!(err.message.contains("Tab 1 at 0.000 mm"));
     assert_eq!(err.stage, Stage::Pattern);
 }

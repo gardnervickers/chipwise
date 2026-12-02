@@ -60,6 +60,7 @@ pub fn link_options() -> LinkOptions {
         entry: Vec::new(),
         stock_margin: 0.0,
         rapid_air_links: true,
+        chip_clearance: true,
         ..Default::default()
     }
 }
@@ -107,7 +108,7 @@ impl Pattern for Adaptive<'_> {
         let Some(first) = schedule.first() else {
             return Err(error(
                 ctx,
-                PlanErrorKind::RegionEmpty,
+                PlanErrorKind::NoMaterialRemaining,
                 "No incoming stock remains above the roughing floor.",
             ));
         };
@@ -157,6 +158,16 @@ impl Pattern for Adaptive<'_> {
             }
         }
         if passes.is_empty() {
+            if sections
+                .iter()
+                .all(|section| section.removable.components().is_empty())
+            {
+                return Err(error(
+                    ctx,
+                    PlanErrorKind::NoMaterialRemaining,
+                    "No material remains in the roughing region at the programmed allowances.",
+                ));
+            }
             return Err(error(
                 ctx,
                 PlanErrorKind::RegionEmpty,

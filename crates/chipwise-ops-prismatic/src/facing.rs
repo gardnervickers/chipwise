@@ -173,7 +173,7 @@ impl Pattern for Facing<'_> {
         }
         if !top.is_finite() || !bottom.is_finite() {
             return Err(error(
-                PlanErrorKind::RegionEmpty,
+                PlanErrorKind::NoMaterialRemaining,
                 "There is no incoming material to face.".into(),
             ));
         }
@@ -184,7 +184,7 @@ impl Pattern for Facing<'_> {
         }
         if top - params.floor <= tolerance {
             return Err(error(
-                PlanErrorKind::RegionEmpty,
+                PlanErrorKind::NoMaterialRemaining,
                 "No stock remains above the facing floor within tolerance.".into(),
             ));
         }

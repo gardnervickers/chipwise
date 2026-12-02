@@ -55,7 +55,6 @@ HOLDING AND ORIGIN
   Vise         Vise (grip depth and jaw width not set in the job)
   Clamps       None
   Keep-outs    None
-  Clearance    Z 18.0 mm
   Deepest cut  Z -40.248 mm (op 2, rough3d)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
@@ -108,7 +107,6 @@ HOLDING AND ORIGIN
   Vise         Vise (grip depth and jaw width not set in the job)
   Clamps       None
   Keep-outs    None
-  Clearance    Z 11.0 mm
   Deepest cut  Z -10.0 mm (op 7, drill)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)

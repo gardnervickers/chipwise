@@ -318,7 +318,9 @@ impl Contour {
                     .as_ref()
                     .map(|tabs| anchored_tabs(self, boundary, tabs, radius, options, fitting_share))
                     .transpose()
-                    .map_err(geometry_error)?
+                    .map_err(|error| {
+                        boundary.tab_error(ctx, self.floor, MetricFrame::IDENTITY, error)
+                    })?
             };
             let has_slot = match (rings.first(), &convex_enclosure) {
                 (Some(ring), Some(enclosure)) => {
@@ -382,6 +384,7 @@ impl Contour {
                             if let Some(access) = access {
                                 let pass = rough_pass(
                                     self,
+                                    boundary,
                                     ctx,
                                     ring,
                                     access,
@@ -688,6 +691,7 @@ fn clip_ring(
 
 fn rough_pass(
     profile: &Contour,
+    boundary: &Boundary,
     ctx: &PatternCtx<'_>,
     ring: &Ring,
     access: Contour2,
@@ -701,6 +705,7 @@ fn rough_pass(
         |message: String| profile.error(ctx, PlanErrorKind::ToleranceNotAchievable, &message);
     let closed = access.is_closed();
     let mut path = if let Some(tabs) = tabs.filter(|tabs| depth < profile.floor + tabs.height) {
+        let tab_error = |error| boundary.tab_error(ctx, depth, MetricFrame::IDENTITY, error);
         let placement = if let super::TabPlacement::Positions(positions) = &tabs.placement {
             super::TabPlacement::ArcLengths(
                 chipwise_geom::plane2d::tab_positions_on_path(
@@ -711,14 +716,14 @@ fn rough_pass(
                     ring.distance + tol,
                     tol,
                 )
-                .map_err(|e| error(e.to_string()))?,
+                .map_err(tab_error)?,
             )
         } else {
             tabs.placement.clone()
         };
         let (contour, tabs) = tabs
             .for_ring(&access, profile.floor, depth, radius, tol, placement)
-            .map_err(|e| error(e.to_string()))?;
+            .map_err(tab_error)?;
         let mut passes = ContourPath {
             contour,
             depth,

@@ -58,7 +58,6 @@ HOLDING AND ORIGIN
   Vise         Jaws along X, 150 mm wide. Grip bottom 6.0 mm. Stock stands 38.0 mm proud.
   Clamps       None
   Keep-outs    None
-  Clearance    Z 25.0 mm | retract Z 3.0 mm
   Deepest cut  Z -37.5 mm (op 9, contour)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
@@ -105,7 +104,6 @@ HOLDING AND ORIGIN
   Vise         Soft jaws along X, 150 mm wide. Grip bottom 6.0 mm. Stock stands 36.0 mm proud.
   Clamps       None
   Keep-outs    K1 datum pad X 0-20 Y 0-20 mm
-  Clearance    Z 25.0 mm | retract Z 3.0 mm
   Deepest cut  Z -43.7 mm (op 5, drill) Keep parallels clear of X 60-75 mm for op 5.
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)

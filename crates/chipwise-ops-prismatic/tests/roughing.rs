@@ -4,7 +4,7 @@ mod fixture;
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex, time::Instant};
 
 use chipwise_camcheck::{
-    Case, L4Options, NamedTransform, Operation,
+    Case, Fixture, L4Options, NamedTransform, Operation,
     benchmark::{ColdPlanTimings, cold_plan_trials},
     gate::{Gate, Location, standard_gates},
     posted::post_case,
@@ -20,7 +20,7 @@ use chipwise_camcore::{
         CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, ProgressSink, Stage, plan,
     },
 };
-use chipwise_contact::ClearanceScene;
+use chipwise_contact::{ClearanceScene, ObstacleKind};
 use chipwise_geom::{
     Bvh, Curve3, Part, Point2, Point3, Rigid, Unit3, Vec3, glam::DQuat, plane2d::EdgeKind,
     tolerance::ToleranceBudget,
@@ -49,6 +49,7 @@ const RADIUS: f64 = 1.5;
 const ALLOWANCE: f64 = 0.18;
 const FEED: f64 = 500.0;
 const ENTRY_FEED: f64 = 150.0;
+const CLEARANCE: f64 = 2.0;
 const TARGET_DEG: f64 = 70.0;
 const OP: &str = "roughing";
 const POSTS: L4Options<'_> = L4Options::new("xyz");
@@ -103,6 +104,11 @@ fn build(
     let assembly = case.tools[0].assembly().unwrap();
     let mut scene = ClearanceScene::new();
     scene.add_part("coupon", &case.part, 0.0, 0.0).unwrap();
+    for fixture in &case.fixtures {
+        scene
+            .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
+            .unwrap();
+    }
     let machine = chipwise_kinematics::profiles::named("xyz").unwrap();
     let setup = chipwise_kinematics::Setup {
         work_from_part: mount.to_matrix().transpose().to_cols_array(),
@@ -145,7 +151,7 @@ fn build(
             retract: FEED,
             rapid: None,
         },
-        clearance_margin: 2.0,
+        clearance_margin: CLEARANCE,
         parameters: Default::default(),
     };
     plan(
@@ -735,6 +741,108 @@ fn acceptance(center: Point2, rotation: DQuat, pocket: bool) -> (Vec<Gate>, f64)
 fn assert_pass(gates: &[Gate]) {
     let failures: Vec<_> = gates.iter().filter(|gate| !gate.pass).collect();
     assert!(failures.is_empty(), "acceptance failures: {failures:#?}");
+}
+
+#[test]
+fn deep_pocket_chip_evacuation_posts_and_replays() {
+    let mut case = fixture::deep_annulus();
+    case.fixtures.push(
+        Fixture::box_from_bounds(
+            "side clamp",
+            Point3::new(14.0, -3.0, -10.0),
+            Point3::new(17.0, 3.0, 2.0),
+        )
+        .unwrap(),
+    );
+    let chart =
+        PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
+    let stock = AnalyticStock::new(fixture::blank(case.stock), TOL).unwrap();
+    let levels = PlanarLevels { part: &case.part };
+    let params = RoughingParams {
+        floor: fixture::DEEP_FLOOR,
+        stepdown: 2.0,
+        ..parameters()
+    };
+    let pocket = Pocket {
+        params,
+        levels: &levels,
+        feed_mm_min: FEED / 3.0,
+        entry_feed_mm_min: ENTRY_FEED,
+    };
+    let path = build(
+        &case,
+        &chart,
+        &pocket,
+        &stock,
+        Rigid::identity(),
+        params,
+        None,
+    )
+    .unwrap();
+    let moves: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut retracts = 0;
+    let mut returns = 0;
+    for (index, motion) in moves.iter().enumerate() {
+        if !motion.tag.chip_clearance {
+            continue;
+        }
+        match motion.kind {
+            MoveKind::Retract => {
+                retracts += 1;
+                let [start, raised] = [motion.curve.start(), motion.curve.end()];
+                let back = moves[index + 1];
+                assert!(back.tag.chip_clearance && back.kind == MoveKind::Link);
+                assert!(matches!(back.feed, Feed::PerMinute(feed) if feed > 0.0));
+                assert!(matches!(motion.feed, Feed::PerMinute(feed) if feed > 0.0));
+                assert_eq!(back.curve.start(), raised);
+                assert_eq!(back.curve.end(), start);
+                assert_eq!(raised.truncate(), start.truncate());
+                assert!(raised.z >= fixture::DEEP_STOCK_TOP + CLEARANCE - TOL);
+                assert!(start.z < -2.5 * 2.0 * RADIUS, "clear at {start:?}");
+                // The other branch of this same part is an open outside band.
+                assert!(
+                    start.truncate().length() < fixture::POCKET_RADIUS,
+                    "clear at {start:?}"
+                );
+            }
+            MoveKind::Link => returns += 1,
+            kind => panic!("unexpected chip evacuation move {kind:?}"),
+        }
+    }
+    assert!(retracts >= 2, "chip evacuation retracts: {retracts}");
+    assert_eq!(returns, retracts);
+
+    case.operations.push(operation(path));
+    let posted = post_case(&case, POSTS).unwrap();
+    let replay = posted.replay(&case, 0.18).unwrap();
+    let metrics = replay.measure(&case, 0.18).unwrap();
+    assert_pass(&replay.fidelity_gates);
+    assert!(metrics.collisions.is_empty(), "{:?}", metrics.collisions);
+    assert_eq!(metrics.gouge_max_mm, 0.0);
+    let after = posted.program.cycle_time_jerk_s.unwrap();
+    for span in &mut case.operations[0].path.spans {
+        if let Span::ConstantAxis { moves, .. } = span {
+            moves.retain(|motion| !motion.tag.chip_clearance);
+        }
+    }
+    let before = post_case(&case, POSTS)
+        .unwrap()
+        .program
+        .cycle_time_jerk_s
+        .unwrap();
+    assert!(after > before, "cycle time {before:.2} s → {after:.2} s");
+    eprintln!(
+        "Deep pocket coupon: {retracts} chip clears, {before:.2} s → {after:.2} s (+{:.2} s)",
+        after - before
+    );
 }
 
 #[test]

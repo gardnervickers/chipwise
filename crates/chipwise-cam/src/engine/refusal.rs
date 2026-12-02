@@ -1,4 +1,4 @@
-use chipwise_camcore::pipeline::PlanErrorKind;
+use chipwise_camcore::pipeline::{FinishStockLimit, PlanErrorKind};
 use chipwise_ops_rotary::indexed::IndexError;
 use serde_json::{Value, json};
 
@@ -41,13 +41,14 @@ impl NextPlanError {
                         )
                     }
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
+                    PlanErrorKind::HoldingTabPlacement => ("tab_placement", message.to_owned()),
                     PlanErrorKind::StockSectionLimit => ("stock_section_limit", message.to_owned()),
                     PlanErrorKind::RegionEmpty
                         if message.starts_with("No part of the selected wall is reachable") =>
                     {
                         ("wall_corner_fit", message.to_owned())
                     }
-                    PlanErrorKind::RegionEmpty
+                    PlanErrorKind::RegionEmpty | PlanErrorKind::NoMaterialRemaining
                         if message
                             != "No continuous cutting motion remains in the selected region." =>
                     {
@@ -90,6 +91,9 @@ impl NextPlanError {
                 format!("The drill breakthrough contacts fixture {fixture}."),
                 Some(*location),
             ),
+            Self::HoldingTabs { message, .. } => {
+                ("tab_setup", "Holding tabs".into(), message.clone(), None)
+            }
             Self::Strategy {
                 stage, location, ..
             } => ("unspecified", stage.clone(), String::new(), *location),
@@ -102,6 +106,14 @@ impl NextPlanError {
             _ => ("unspecified", "Setup".into(), String::new(), None),
         };
         let mut diagnostic = json!({"code":code, "stage":stage, "detail":detail});
+        if let Self::Pipeline { source, .. } = self
+            && let Some(limit) = source.finish_stock_limit
+        {
+            diagnostic["finishStockLimit"] = json!(match limit {
+                FinishStockLimit::Depth => "depth",
+                FinishStockLimit::Width => "width",
+            });
+        }
         if matches!(
             self,
             Self::Pipeline {
