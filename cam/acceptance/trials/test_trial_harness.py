@@ -282,6 +282,7 @@ def test_score_round_verdicts_and_goal(scored_round, reports, totals, required, 
     ("setup-sheet.txt", "STATUS: READY", "Readiness: 1 blocker", True),
     ("setup-sheet.txt", "STATUS: POSTED - PART INCOMPLETE", "report:Coverage is disabled.", False),
     ("setup-sheet.txt", "STATUS: READY TO RUN", "report:No disabled coverage.", False),
+    ("setup-sheet.txt", "STATUS: READY TO RUN", "report:The optional finish was disabled.", False),
     ("setup-sheet.txt", "Posted program verified against toolpaths", "PART INCOMPLETE", False),
 ])
 def test_score_round_independently_checks_false_ready(scored_round, artifact, status, finding, false_ready):

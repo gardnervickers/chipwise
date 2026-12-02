@@ -44,8 +44,9 @@ INCOMPLETE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-NEGATED = re.compile(
-    r"\b(?:no|zero|0|not|without)\s+(?:(?:signs? of|(?:other\s+)?(?:required|suggested))\s+)?$",
+NON_BLOCKING_PREFIX = re.compile(
+    r"\b(?:(?:no|zero|0|not|without)\s+(?:(?:signs? of|(?:other\s+)?(?:required|suggested))\s+)?"
+    r"|optional\s+)$",
     re.IGNORECASE,
 )
 REVISION = re.compile(r"\bjob rev(?:ision)?[\s:=]+(\d+)\b", re.IGNORECASE)
@@ -80,7 +81,7 @@ def shows_incomplete(text):
     text = re.sub(r"`+|\*\*|__", "", text)
     for match in INCOMPLETE.finditer(text):
         prefix = text[max(0, match.start() - 50):match.start()]
-        if not NEGATED.search(prefix):
+        if not NON_BLOCKING_PREFIX.search(prefix):
             return True
     return False
 
