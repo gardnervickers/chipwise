@@ -10,7 +10,8 @@ use serde_json::json;
 use super::*;
 use crate::{
     Job, Part as StepPart, Planned, Planner, Setup as JobSetup, SetupProgram, analyse_step, chain,
-    effective_tool_library, engine::NextRegistry,
+    effective_tool_library,
+    engine::{NextRegistry, environment},
 };
 
 mod stock;

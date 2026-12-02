@@ -1,12 +1,10 @@
 //! Resolve the app's setup-local roughing inputs for the stock-aware patterns.
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
-use chipwise_geom::{Region2, Rigid, Unit3, Vec3};
+use chipwise_geom::Region2;
 use chipwise_ops_prismatic::{
     adaptive::{Adaptive, LevelFamily, PlanarLevels, RoughingParams, link_options},
     facing::CutDirection,
@@ -20,7 +18,7 @@ use crate::{
     operation_targets::{WORKBENCH_TARGETS, roughing::min_bore_diameter},
 };
 
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 mod bores;
 
@@ -144,18 +142,10 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let setup = environment::setup_mount(input.operation_setup).map_err(invalid)?;
-        let [xx, xy, xz, tx, yx, yy, yz, ty, zx, zy, zz, tz, ..] = setup.work_from_part;
-        let x = Vec3::new(xx, xy, xz);
-        let y = Vec3::new(yx, yy, yz);
-        let z = Vec3::new(zx, zy, zz);
-        let unit =
-            |axis| Unit3::new(axis).ok_or_else(|| invalid("Invalid roughing setup axis.".into()));
-        let origin = -(x * tx + y * ty + z * tz);
-        let frame = Rigid::from_axes(origin, unit(x)?, unit(y)?, 1e-8)
-            .map_err(|error| invalid(error.to_string()))?;
-        let chart = PlaneChart::new(frame);
-        let axis = Fixed(unit(z)?);
+        let resolved = input.frame.clone().map_err(invalid)?;
+        let frame = resolved.frame;
+        let chart = resolved.chart();
+        let axis = resolved.policy();
         let part = input.part_mesh().map_err(invalid)?;
         let planar = PlanarLevels { part };
         let picked = bores::picked_levels(

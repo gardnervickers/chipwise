@@ -1,8 +1,6 @@
 //! Facing inputs in the authored setup frame and canonical spindle control.
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     pattern::LineDirection,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
@@ -10,7 +8,7 @@ use chipwise_ops_prismatic::facing::{CutDirection, Facing, FacingParams, link_op
 use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
 use serde_json::Value;
 
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 use crate::Operation;
 
 const CLEARANCE_MARGIN: f64 = 2.0;
@@ -25,8 +23,8 @@ impl NextPlanner for Planner {
     ) -> Result<PlannedOperation, NextPlanError> {
         let op = input.operation;
         let invalid = |message: String| super::input_error(op, message);
-        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
-        let chart = PlaneChart::new(frame);
+        let resolved = input.frame.clone().map_err(invalid)?;
+        let chart = resolved.chart();
         let tool = input.tool.ok_or_else(|| {
             invalid(
                 op.calculated
@@ -120,7 +118,7 @@ impl NextPlanner for Planner {
                 chart: &chart,
                 region: None,
                 pattern: &pattern,
-                policy: &Fixed(axis),
+                policy: &resolved.policy(),
                 projection: Default::default(),
                 fit_located_arcs: false,
                 collision_response: CollisionResponse::Fail,

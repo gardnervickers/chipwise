@@ -6,15 +6,13 @@ use std::sync::{
 };
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     link::{EntryStyle, LeadStyle, LinkOptions, OrderingMode, StockLinking},
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
     select::Selection,
 };
 use chipwise_geom::{
-    Aabb2, Bvh, Point3, Rigid, Unit3,
+    Aabb2, Bvh,
     plane2d::{Contour2, Region2},
 };
 use chipwise_ops_surface::{
@@ -112,19 +110,12 @@ impl NextPlanner for RestPlanner {
             overlap_mm: number("rest_overlap_mm")?.unwrap_or(0.0),
         };
 
-        let mut setup = input.setup.clone();
-        setup.origin = input.job.origin.unwrap_or(setup.origin);
-        let setup = crate::plan::setup_coordinates(input.part.bbox, input.stock, &setup)
-            .map_err(invalid)?;
-        let [Some(x), Some(y), Some(z)] = setup.rotation.map(|v| Unit3::new(Point3::from_array(v)))
-        else {
-            return Err(invalid("Invalid setup tool frame".into()));
-        };
-        let frame = Rigid::from_axes(Point3::from_array(setup.origin_model), x, y, 1e-9)
-            .map_err(|error| invalid(error.to_string()))?;
+        let resolved = input.frame.clone().map_err(invalid)?;
+        let frame = resolved.frame;
         let bounds = bounds_in_chart(input.part.bbox, frame);
         let blank = bounds_in_chart(input.stock_bounds, frame);
-        let chart = PlaneChart::new(frame)
+        let chart = resolved
+            .chart()
             .with_domain(Aabb2 {
                 min: blank.min.truncate(),
                 max: blank.max.truncate(),
@@ -245,7 +236,7 @@ impl NextPlanner for RestPlanner {
             chart: &chart,
             region: None,
             pattern: &pattern,
-            policy: &Fixed(z),
+            policy: &resolved.policy(),
             projection: Projection::ToolAxis,
             fit_located_arcs: false,
             collision_response: CollisionResponse::Trim,

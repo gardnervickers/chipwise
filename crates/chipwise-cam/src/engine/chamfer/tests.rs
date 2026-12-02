@@ -4,7 +4,10 @@ use chipwise_camcheck::{
     Case, Fixture, Operation as CheckOperation, ToolDefinition, benchmark::enforce_plan_budget,
     gate, posted::PostedCase,
 };
-use chipwise_geom::{ChartGeometry, Curve3, tolerance::ToleranceBudget};
+use chipwise_camcore::chart::PlaneChart;
+use chipwise_geom::{
+    ChartGeometry, Curve3, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceBudget,
+};
 use chipwise_post::tcp;
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::ValidateOptions;

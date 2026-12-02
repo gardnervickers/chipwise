@@ -2,12 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
-    pipeline::{
-        CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
-    },
+use chipwise_camcore::pipeline::{
+    CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
 };
 use chipwise_geom::{FaceId, Point3, PointIn, plane2d::Contour2};
 use chipwise_ops_prismatic::{
@@ -20,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    environment, input_error,
+    input_error,
 };
 
 pub(crate) const DEFAULT_FLOOR_CLEARANCE_MM: f64 = 0.05;
@@ -94,8 +90,9 @@ impl NextPlanner for Planner {
                     .ok_or_else(|| error(format!("{key} must be finite and nonnegative.")))
             })
         };
-        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(error)?;
-        let chart = PlaneChart::new(frame);
+        let resolved = input.frame.clone().map_err(error)?;
+        let frame = resolved.frame;
+        let chart = resolved.chart();
         let tolerance = input.job.finish_tolerance_mm;
         let depth_override = operation
             .overrides
@@ -238,7 +235,7 @@ impl NextPlanner for Planner {
             chart: &chart,
             region: None,
             pattern: &pattern,
-            policy: &Fixed(axis),
+            policy: &resolved.policy(),
             projection: Projection::CheckOnlyAnalytic,
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,

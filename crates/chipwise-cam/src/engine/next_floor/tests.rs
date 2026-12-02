@@ -5,7 +5,7 @@ use chipwise_stockview::{DexelSettings, DexelStock, StockBlank};
 use chipwise_toolpath::MoveKind;
 
 use super::*;
-use crate::{Bounds, Job, analyse_step, effective_tool_library, engine};
+use crate::{Bounds, Job, analyse_step, effective_tool_library, engine, engine::environment};
 
 const SAMPLES: [(&str, &[u8], usize); 3] = [
     (

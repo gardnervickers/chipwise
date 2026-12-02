@@ -26,6 +26,8 @@ pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
+mod frame;
+pub use frame::OperationFrame;
 mod holes;
 pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
@@ -60,6 +62,9 @@ pub struct NextPlanInput<'a> {
     pub resolved_setup: &'a Value,
     /// Operation-local stock bounds and rotation. Fixtures use resolved_setup.
     pub operation_setup: &'a Value,
+    /// Planning chart and fixed tool axis, resolved once for this operation.
+    /// A failure carries the message the strategy reports in its own terms.
+    pub frame: Result<OperationFrame, String>,
     pub part: &'a Part,
     chain_geometry: &'a ChainGeometry,
     pub stock: &'a Stock,
@@ -481,13 +486,24 @@ pub(crate) fn run(
         job_stock: stock,
         stock: stock_view.as_ref().map(|stock| stock as &dyn StockView),
     };
+    let operation_setup = inputs.operation_setup.unwrap_or(resolved_setup);
+    let frame = frame::resolve(&frame::FrameSources {
+        kind: &operation.kind,
+        operation_setup,
+        resolved_setup,
+        setup,
+        job,
+        part: part.bbox,
+        stock: &job.stock,
+    });
     let input = NextPlanInput {
         job,
         operation,
         geometry,
         setup,
         resolved_setup,
-        operation_setup: inputs.operation_setup.unwrap_or(resolved_setup),
+        operation_setup,
+        frame,
         part,
         chain_geometry: inputs.chain_geometry,
         stock: &job.stock,
