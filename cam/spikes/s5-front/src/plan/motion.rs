@@ -1,12 +1,17 @@
 //! Tangential joins, seam blending, and transactional chord verification.
-use crate::{eval::engagement_degrees, section::Point};
+use crate::{
+    eval::engagement_degrees,
+    section::{MoveKind, Point},
+};
 
 use super::{
-    Block, Candidate, EPS, Finish, Join, LINK_MARGIN, Planner, Shape, Trial,
+    Block, Candidate, EPS, Finish, Join, LINK_MARGIN, Planner, Shape, Stage, Trial,
     contour::signed_curvature,
-    geometry::{add, distance, dot, left, lerp, proper_crossing, scale, sub, unit},
+    geometry::{ChordBounds, add, distance, dot, left, lerp, proper_crossing, scale, sub, unit},
     material::Material,
 };
+
+const CHORDS_PER_BLOCK: usize = 16;
 
 impl Planner<'_> {
     pub(super) fn try_candidate(
@@ -95,31 +100,56 @@ impl Planner<'_> {
                 }
             }
         }
-        for angle in [0.42, 0.72, 1.05, 1.35, 0.0] {
-            let lead_r = (1.05 * self.minimum_radius(p)).max(self.radius * 0.66);
-            let mut lead = roll(p, heading, lead_r, -angle, self.spacing);
-            if angle != 0.0 {
-                lead.pop();
-            }
-            lead.extend_from_slice(points);
-            let Some(join) = self.join(lead[0]) else {
-                continue;
-            };
-            match self.try_chain(lead, join, finishing, shape) {
-                Ok(trial) => return Ok(trial),
-                Err(reason) => failure = reason,
+        let _links = self.profile.measure(Stage::Links);
+        let margin = self.radius + LINK_MARGIN;
+        let lead_radius = (1.05 * self.minimum_radius(p)).max(self.radius * 0.66);
+        for run_up in [0.0, 0.5, 1.0, 1.5, 2.0] {
+            let tangent = sub(p, scale(heading, self.radius * run_up));
+            for angle in [0.0, 0.42, 0.72, 1.05, 1.35] {
+                let lead = roll(tangent, heading, lead_radius, -angle, self.spacing);
+                if !lead.windows(2).all(|pair| {
+                    self.legal(pair[0], pair[1])
+                        && self.clear_between(pair[0], pair[1], margin)
+                        && !self.crosses_link(pair[0], pair[1])
+                }) {
+                    continue;
+                }
+                let start = lead.first().copied().unwrap_or(tangent);
+                let Some(mut join) = self.join(start) else {
+                    continue;
+                };
+                if matches!(join, Join::Down) && !self.forward_link(start, tangent, heading, &lead)
+                {
+                    join = Join::Lift(None);
+                }
+                let mut cut = Vec::with_capacity(points.len() + 1);
+                if run_up > 0.0 {
+                    cut.push(tangent);
+                }
+                cut.extend_from_slice(points);
+                match self.try_chain(cut, join, finishing, shape) {
+                    Ok(mut trial) => {
+                        trial.lead = lead;
+                        return Ok(trial);
+                    }
+                    Err(reason) => failure = reason,
+                }
             }
         }
         Err(failure)
     }
 
-    fn join(&self, at: Point) -> Option<Join> {
+    pub(super) fn join(&self, at: Point) -> Option<Join> {
+        let _timer = self.profile.measure(Stage::Links);
         let r = self.radius + LINK_MARGIN;
         if !self.legal(at, at) || !self.clear_between(at, at, r) {
             return None;
         }
         if let Some(current) = self.current() {
-            if self.legal(current, at) && self.clear_between(current, at, r) {
+            if self.legal(current, at)
+                && self.clear_between(current, at, r)
+                && !self.crosses_link(current, at)
+            {
                 return Some(Join::Down);
             }
             return Some(Join::Lift(None));
@@ -141,20 +171,52 @@ impl Planner<'_> {
                 self.field.stock_clear(air, air, r)
                     && self.legal(air, at)
                     && self.clear_between(air, at, r)
+                    && !self.crosses_link(air, at)
             })
             .min_by(|&a, &b| distance(a, at).total_cmp(&distance(b, at)))
             .map(|at| Join::Lift(Some(at)))
     }
 
-    fn try_chain(
+    fn crosses_link(&self, a: Point, b: Point) -> bool {
+        self.path.windows(2).any(|pair| {
+            matches!(pair[1].kind, MoveKind::Lead | MoveKind::Link)
+                && pair
+                    .iter()
+                    .all(|p| (p.z_chart_depth - self.level.depth).abs() <= EPS)
+                && proper_crossing(a, b, pair[0].xy(), pair[1].xy())
+        })
+    }
+
+    fn forward_link(&self, start: Point, tangent: Point, heading: Point, lead: &[Point]) -> bool {
+        let Some(previous) = self.heading() else {
+            return true;
+        };
+        let current = self.current().unwrap();
+        let gap = distance(current, start);
+        let incoming = if lead.len() > 1 {
+            unit(sub(lead[1], lead[0]))
+        } else {
+            heading
+        };
+        let link = unit(sub(start, current));
+        // Use a stronger bound than the evaluator's 148-degree reversal guard.
+        let short = gap + distance(start, tangent) <= 2.0 * self.radius;
+        (gap < EPS || (dot(previous, link) >= 0.0 && dot(link, incoming) >= 0.0))
+            && (!short || dot(previous, heading) >= 0.0)
+    }
+
+    pub(super) fn try_chain(
         &self,
         chain: Vec<Point>,
         join: Join,
         finishing: bool,
         shape: Shape,
     ) -> Result<Trial, Block> {
+        let _timer = self.profile.measure(Stage::Checks);
         let mut trial = Trial {
             chain: vec![chain[0]],
+            lead: Vec::new(),
+            chord_bounds: Vec::new(),
             join,
             material: self.material.clone(),
             engaged: 0.0,
@@ -186,45 +248,24 @@ impl Planner<'_> {
                 break;
             }
         }
-        if trial.engaged
-            < if finishing {
-                self.material.pitch
-            } else {
-                self.spacing * 2.0
-            }
-            || trial.length < self.spacing * 2.0
+        if shape != Shape::Spiral
+            && (trial.engaged
+                < if finishing {
+                    self.material.pitch
+                } else {
+                    self.spacing * 2.0
+                }
+                || trial.length < self.spacing * 2.0)
         {
             return Err(trial.blocked.unwrap_or(Block {
                 at: chain[0],
                 reason: "candidate had no sustained right-side cutting",
             }));
         }
-        if shape != Shape::Closed || trial.blocked.is_some() {
-            self.roll_out(&mut trial);
-        }
         Ok(trial)
     }
 
-    fn roll_out(&self, trial: &mut Trial) {
-        let at = trial.chain.len() - 1;
-        let p = trial.chain[at];
-        let margin = self.radius + LINK_MARGIN;
-        if self.clear_between(p, p, margin) {
-            return;
-        }
-        let d = unit(sub(p, trial.chain[at - 1]));
-        let r = (1.05 * self.minimum_radius(p)).max(self.radius * 0.66);
-        for to in roll(p, d, r, 0.9, self.spacing).into_iter().skip(1) {
-            if self.advance(trial, to, None, false).is_err() {
-                break;
-            }
-            if self.clear_between(to, to, margin) {
-                break;
-            }
-        }
-    }
-
-    fn advance(
+    pub(super) fn advance(
         &self,
         trial: &mut Trial,
         b: Point,
@@ -248,10 +289,16 @@ impl Planner<'_> {
                 return Err("minimum three-point cutting radius");
             }
         }
+        let bounds = ChordBounds::new(a, b);
         if trial.shape != Shape::Trochoid
-            && trial.chain[..n.saturating_sub(1)]
-                .windows(2)
-                .any(|span| proper_crossing(a, b, span[0], span[1]))
+            && trial.chord_bounds.iter().enumerate().any(|(block, range)| {
+                let start = block * CHORDS_PER_BLOCK;
+                let end = (start + CHORDS_PER_BLOCK + 1).min(n);
+                bounds.overlaps(*range)
+                    && trial.chain[start..end]
+                        .windows(2)
+                        .any(|span| proper_crossing(a, b, span[0], span[1]))
+            })
         {
             return Err("self-intersecting contour chord");
         }
@@ -260,8 +307,12 @@ impl Planner<'_> {
         let mut engaged = 0.0;
         let mut peak = 0.0_f64;
         let mut work = 0.0;
+        let probe = trial.material.may_probe(a, b, d);
         let points = (1..=samples).map(|i| lerp(a, b, i as f64 / samples as f64));
         trial.material.try_sweep(a, points, |material, p| {
+            if !probe {
+                return Ok(());
+            }
             let sides = self.probe(material, p, d, &[]);
             if sides[1] > 0 {
                 return Err("material intercepted on the left");
@@ -288,6 +339,11 @@ impl Planner<'_> {
                 length_mm: length,
             });
         }
+        if (n - 1) % CHORDS_PER_BLOCK == 0 {
+            trial.chord_bounds.push(bounds);
+        } else {
+            trial.chord_bounds.last_mut().unwrap().include(b);
+        }
         trial.chain.push(b);
         trial.length += length;
         trial.engaged += engaged;
@@ -309,7 +365,7 @@ pub(super) fn stamp_material(material: &mut Material, a: Point, b: Point) {
     }
 }
 
-fn roll(p: Point, heading: Point, r: f64, angle: f64, spacing: f64) -> Vec<Point> {
+pub(super) fn roll(p: Point, heading: Point, r: f64, angle: f64, spacing: f64) -> Vec<Point> {
     if angle == 0.0 {
         return Vec::new();
     }

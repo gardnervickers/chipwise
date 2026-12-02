@@ -6,16 +6,18 @@ mod front;
 mod geometry;
 mod material;
 mod motion;
+mod profile;
+mod ring;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, rc::Rc, time::Instant};
+use std::{collections::HashMap, rc::Rc, time::Instant};
 
 use serde::Serialize;
 
 use crate::{
     eval::{EngagementAngles, engagement_angles},
-    section::{Level, MoveKind, Path, PathPoint, Point, segments},
+    section::{Level, MoveKind, Path, PathPoint, Point},
 };
 
 use contour::Contour;
@@ -23,6 +25,7 @@ use field::Field;
 use geometry::{add, distance, lerp, segment_distance, sub, unit};
 use material::Material;
 use motion::stamp_material;
+use profile::{Profile, Stage};
 
 const LINK_MARGIN: f64 = 0.05;
 const MAX_PASSES: usize = 120;
@@ -34,12 +37,15 @@ const EPS: f64 = 1e-8;
 pub(crate) struct Planned {
     after_path: Path,
     fallbacks: Vec<Notice>,
-    gaps: Vec<Notice>,
+    gaps: Vec<Gap>,
     finish_stretches: Vec<Finish>,
     finish_stretch_mm: f64,
     spiral_revolutions: usize,
     reused_entry_chords: usize,
     plan_wall_ms: f64,
+    plan_threads: usize,
+    plan_profile: &'static str,
+    stage_ms: profile::StageMs,
 }
 
 #[derive(Serialize)]
@@ -50,13 +56,21 @@ struct Notice {
 }
 
 #[derive(Serialize)]
+struct Gap {
+    kind: &'static str,
+    location: Point,
+    reason: &'static str,
+    area_mm2: f64,
+}
+
+#[derive(Clone, Serialize)]
 struct Finish {
     from: Point,
     to: Point,
     length_mm: f64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Block {
     at: Point,
     reason: &'static str,
@@ -64,11 +78,11 @@ struct Block {
 
 struct Planner<'a> {
     level: &'a Level,
+    profile: Rc<Profile>,
     field: Field,
     material: Material,
     path: Path,
     angles: EngagementAngles,
-    protected: Vec<(Point, Point)>,
     aim: f64,
     radius: f64,
     step: f64,
@@ -77,7 +91,7 @@ struct Planner<'a> {
     labels: Vec<usize>,
     components: usize,
     fallbacks: Vec<Notice>,
-    gaps: Vec<Notice>,
+    stops: Vec<Block>,
     finish_stretches: Vec<Finish>,
     cut_mm: f64,
     finish_mm: f64,
@@ -87,6 +101,8 @@ struct Planner<'a> {
 
 pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
     let started = Instant::now();
+    let profile = Rc::new(Profile::default());
+    let fields = profile.measure(Stage::Fields);
     level.validate(&level.before_path)?;
     let field = Field::new(level)?;
     let components = field.components();
@@ -100,10 +116,10 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
     let mut planner = Planner {
         field,
         level,
+        profile: Rc::clone(&profile),
         material: Material::new(level)?,
         path: Vec::new(),
         angles: engagement_angles(),
-        protected: segments(&level.section.protected_polylines).collect(),
         aim: level.max_engagement_rad.to_degrees(),
         radius: level.tool_radius,
         step: level.stepover,
@@ -116,16 +132,19 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
         labels,
         components: components.len(),
         fallbacks: Vec::new(),
-        gaps: Vec::new(),
+        stops: Vec::new(),
         finish_stretches: Vec::new(),
         cut_mm: 0.0,
         finish_mm: 0.0,
         spiral_revolutions: 0,
         reused_entry_chords: 0,
     };
+    drop(fields);
     planner.reuse_entries();
-    planner.clear();
-    planner.record_fine_residue();
+    if !planner.clear_ring() {
+        planner.clear();
+    }
+    let gaps = planner.record_fine_residue();
     if let Some(last) = planner.path.last().copied()
         && last.z_chart_depth < planner.safe_z - EPS
     {
@@ -134,12 +153,19 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
     Ok(Planned {
         after_path: planner.path,
         fallbacks: planner.fallbacks,
-        gaps: planner.gaps,
+        gaps,
         finish_stretches: planner.finish_stretches,
         finish_stretch_mm: planner.finish_mm,
         spiral_revolutions: planner.spiral_revolutions,
         reused_entry_chords: planner.reused_entry_chords,
         plan_wall_ms: started.elapsed().as_secs_f64() * 1_000.0,
+        plan_threads: 1,
+        plan_profile: if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+        stage_ms: profile.report(),
     })
 }
 
@@ -150,15 +176,19 @@ enum Join {
     Lift(Option<Point>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
     Open,
     Closed,
     Trochoid,
+    Spiral,
 }
 
+#[derive(Clone)]
 struct Trial {
     chain: Vec<Point>,
+    lead: Vec<Point>,
+    chord_bounds: Vec<geometry::ChordBounds>,
     join: Join,
     material: Material,
     engaged: f64,
@@ -406,55 +436,95 @@ impl Planner<'_> {
 
     fn record_residue(&mut self, component: usize, block: Option<Block>, default: &'static str) {
         for patch in self.field.components() {
-            if self.labels[patch.cells[0]] != component {
-                continue;
+            if self.labels[patch.cells[0]] == component {
+                let near = block.filter(|b| {
+                    patch
+                        .cells
+                        .iter()
+                        .any(|&i| distance(b.at, self.field.index_point(i)) <= 2.0 * self.radius)
+                });
+                self.stops.push(Block {
+                    at: patch.seed,
+                    reason: near.map_or(default, |b| b.reason),
+                });
             }
-            let unreachable = patch
-                .cells
-                .iter()
-                .all(|&i| self.field.clearance[i] < -self.radius - self.field.pitch);
-            let near = block.filter(|b| {
-                patch
-                    .cells
-                    .iter()
-                    .any(|&i| distance(b.at, self.field.index_point(i)) <= 2.0 * self.radius)
-            });
-            self.gaps.push(Notice {
-                kind: "remaining_stock",
-                location: patch.seed,
-                reason: if unreachable {
-                    "cutter footprint cannot reach this patch within the centre domain"
-                } else {
-                    near.map_or(default, |b| b.reason)
-                },
-            });
         }
     }
 
-    fn record_fine_residue(&mut self) {
-        // The coarse contour lattice can miss thin residual scallops. Report
-        // fine samples in deterministic spatial buckets without attempting to
-        // steer at sub-cell noise or duplicating spatially adjacent gaps.
-        let mut slivers = BTreeMap::new();
-        for point in self.material.residue_points() {
-            let key = [
-                (point[1] / self.radius).floor() as i64,
-                (point[0] / self.radius).floor() as i64,
-            ];
-            if let std::collections::btree_map::Entry::Vacant(tile) = slivers.entry(key)
-                && self
-                    .gaps
-                    .iter()
-                    .all(|gap| distance(gap.location, point) > self.radius)
-            {
-                tile.insert(point);
+    fn record_fine_residue(&self) -> Vec<Gap> {
+        let _timer = self.profile.measure(Stage::Fields);
+        let samples: Vec<_> = self.material.residue_cells().collect();
+        let mut remaining: HashMap<_, _> = samples
+            .iter()
+            .map(|&cell| {
+                let point = self.material.cell_point(cell);
+                (cell, self.field.can_reach(point, self.radius))
+            })
+            .collect();
+        let mut gaps = Vec::new();
+        for seed in samples {
+            let Some(reachable) = remaining.remove(&seed) else {
+                continue;
+            };
+            let mut patch = vec![seed];
+            let mut centre = [0.0; 2];
+            let mut resolvable = false;
+            let mut next = 0;
+            while next < patch.len() {
+                let cell = patch[next];
+                let point = self.material.cell_point(cell);
+                centre = add(centre, point);
+                resolvable |= self
+                    .field
+                    .cell(point)
+                    .is_some_and(|i| self.field.remaining[i]);
+                for neighbor in self.material.cell_neighbors(cell).into_iter().flatten() {
+                    if remaining.get(&neighbor) == Some(&reachable) {
+                        remaining.remove(&neighbor);
+                        patch.push(neighbor);
+                    }
+                }
+                next += 1;
             }
+            let count = patch.len() as f64;
+            let centre = geometry::scale(centre, count.recip());
+            let location = patch
+                .iter()
+                .map(|&i| self.material.cell_point(i))
+                .min_by(|a, b| distance(*a, centre).total_cmp(&distance(*b, centre)))
+                .unwrap();
+            let (kind, reason) = if !reachable {
+                (
+                    "unreachable_stock",
+                    "no legal centre can reach this stock with the cutter footprint",
+                )
+            } else if !resolvable {
+                (
+                    "below_planning_raster_resolution",
+                    "fine replay found residue between occupied planning samples",
+                )
+            } else {
+                let failure = self
+                    .stops
+                    .iter()
+                    .filter(|b| distance(location, b.at) < 2.0 * self.radius)
+                    .min_by(|a, b| distance(location, a.at).total_cmp(&distance(location, b.at)));
+                (
+                    "uncut_stock",
+                    failure.map_or(
+                        "the checked passes did not sweep this reachable stock",
+                        |b| b.reason,
+                    ),
+                )
+            };
+            gaps.push(Gap {
+                kind,
+                reason,
+                location,
+                area_mm2: count * self.material.pitch.powi(2),
+            });
         }
-        self.gaps.extend(slivers.into_values().map(|location| Notice {
-            kind: "fine_raster_residue",
-            location,
-            reason: "stock remained below the planning raster resolution or outside the admissible front",
-        }));
+        gaps
     }
 
     fn progress(&self, trial: &Trial, component: usize, limit: usize) -> usize {
@@ -537,6 +607,11 @@ impl Planner<'_> {
         None
     }
 
+    fn finish_budget(&self, trial: &Trial) -> bool {
+        let length: f64 = trial.finish.iter().map(|stretch| stretch.length_mm).sum();
+        self.finish_mm + length < 0.01 * (self.cut_mm + trial.length)
+    }
+
     fn try_finishing(&self, component: usize) -> Option<Trial> {
         let rest: Vec<_> = self
             .field
@@ -555,12 +630,7 @@ impl Planner<'_> {
             .take(MAX_STARTS)
             .find_map(|candidate| {
                 let trial = self.try_candidate(candidate, true).ok()?;
-                let finish = trial
-                    .finish
-                    .iter()
-                    .map(|section| section.length_mm)
-                    .sum::<f64>();
-                (self.finish_mm + finish < 0.01 * (self.cut_mm + trial.length)
+                (self.finish_budget(&trial)
                     && rest.iter().all(|&p| {
                         trial
                             .chain
@@ -585,8 +655,10 @@ impl Planner<'_> {
     }
 
     fn commit(&mut self, trial: Trial) {
-        let start = trial.chain[0];
+        let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
         let depth = self.level.depth;
+        let profile = Rc::clone(&self.profile);
+        let links = profile.measure(Stage::Links);
         match trial.join {
             Join::Continue => {}
             Join::Down => self.emit(start, depth, MoveKind::Link),
@@ -597,6 +669,11 @@ impl Planner<'_> {
                 }
             }
         }
+        for &point in trial.lead.iter().skip(1) {
+            self.emit(point, depth, MoveKind::Lead);
+        }
+        drop(links);
+        let _fields = profile.measure(Stage::Fields);
         for pair in trial.chain.windows(2) {
             self.field.stamp(pair[0], pair[1], self.radius);
             self.emit(pair[1], depth, MoveKind::Cut);

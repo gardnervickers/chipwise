@@ -22,12 +22,16 @@ pub(super) struct Field {
     pub(super) distance: Vec<f64>,
     pub(super) clearance: Vec<f64>,
     nearest: Vec<usize>,
-    dirty: Option<Rect>,
+    dirty_tiles: Vec<usize>,
+    dirty_mask: Vec<bool>,
+    tile_side: usize,
+    tile_columns: usize,
     band: f64,
     /// Overestimates residual material. A cell is clear only when it was
     /// initially empty or a committed capsule contained the whole cell.
     possible_stock: Vec<bool>,
     domain: Polygon,
+    protected: Polygon,
     stock: Polygon,
     open_edges: Vec<(Point, Point)>,
 }
@@ -69,6 +73,8 @@ impl Field {
             .filter(|edge| matches!(edge.kind, EdgeKind::Open))
             .flat_map(|edge| edge.points.windows(2).map(|pair| (pair[0], pair[1])))
             .collect();
+        let tile_side = (band / pitch).ceil() as usize;
+        let tile_columns = width.div_ceil(tile_side);
         let mut field = Self {
             origin,
             pitch,
@@ -79,10 +85,14 @@ impl Field {
             distance: Vec::new(),
             clearance: Vec::new(),
             nearest: Vec::new(),
-            dirty: None,
+            dirty_tiles: Vec::new(),
+            dirty_mask: vec![false; tile_columns * height.div_ceil(tile_side)],
+            tile_side,
+            tile_columns,
             band,
             possible_stock: Vec::new(),
             domain,
+            protected,
             stock,
             open_edges,
         };
@@ -90,7 +100,7 @@ impl Field {
         let centres_inside = field.rasterize(&field.domain);
         let in_stock = field.rasterize(&field.stock);
         let in_removable = field.rasterize(&removable);
-        let in_protected = field.rasterize(&protected);
+        let in_protected = field.rasterize(&field.protected);
         field.original = (0..width * height)
             .map(|i| in_stock[i] && in_removable[i] && !in_protected[i])
             .collect();
@@ -171,6 +181,34 @@ impl Field {
         self.domain.contains_chord(a, b)
     }
 
+    pub(super) fn clears_protected(&self, a: Point, b: Point, radius: f64) -> bool {
+        let radius = radius - 0.000_001;
+        !self
+            .protected
+            .any_edge_in(a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, |c, d| {
+                boxes_overlap(a, b, c, d, radius)
+                    && (intersection_parameters(a, b, c, d).is_some()
+                        || [
+                            point_segment_distance2(a, c, d),
+                            point_segment_distance2(b, c, d),
+                            point_segment_distance2(c, a, b),
+                            point_segment_distance2(d, a, b),
+                        ]
+                        .into_iter()
+                        .any(|squared| squared < radius.powi(2)))
+            })
+    }
+
+    pub(super) fn can_reach(&self, point: Point, radius: f64) -> bool {
+        self.domain.contains(point)
+            || self
+                .domain
+                .any_edge_in(point[1] - radius, point[1] + radius, |a, b| {
+                    boxes_overlap(point, point, a, b, radius)
+                        && point_segment_distance2(point, a, b) <= radius.powi(2)
+                })
+    }
+
     pub(super) fn inside_stock(&self, point: Point) -> bool {
         self.stock.contains(point)
     }
@@ -245,7 +283,11 @@ impl Field {
             let squared = point_segment_distance2(self.point(x, y), a, b);
             if squared <= radius.powi(2) && self.remaining[i] {
                 self.remaining[i] = false;
-                self.dirty = Some(self.dirty.map_or(Rect::cell(x, y), |d| d.include(x, y)));
+                let tile = (y / self.tile_side) * self.tile_columns + x / self.tile_side;
+                if !self.dirty_mask[tile] {
+                    self.dirty_mask[tile] = true;
+                    self.dirty_tiles.push(tile);
+                }
                 removed += 1;
             }
             if inner > 0.0 && squared <= inner.powi(2) {
@@ -256,35 +298,57 @@ impl Field {
     }
 
     pub(super) fn update(&mut self) {
-        let Some(removed) = self.dirty.take() else {
-            return;
-        };
-        let reach = (self.band / self.pitch).ceil() as usize;
-        let affected = self.expand(removed, reach);
-        let invalid = affected
-            .cells()
-            .filter(|&(x, y)| {
-                let nearest = self.nearest[y * self.width + x];
-                nearest != NO_SITE && !self.remaining[nearest]
-            })
-            .collect::<Vec<_>>();
-        let Some(recompute) = invalid.iter().fold(None, |rect: Option<Rect>, &(x, y)| {
-            Some(rect.map_or(Rect::cell(x, y), |r| r.include(x, y)))
-        }) else {
-            return;
-        };
-        // Only a point whose chosen nearest site was removed can change. Its
-        // old site was within band of it, and any new site we care about is
-        // within the same distance. The halo supplies all such new sites.
-        let window = self.expand(recompute, reach);
-        let (distances, owners) = transform(&self.remaining, self.width, window, true);
-        for (x, y) in invalid {
-            let out = y * self.width + x;
-            let from = (y - window.top) * window.width() + x - window.left;
-            let (distance, site) = self.clip_distance(distances[from], owners[from]);
-            self.distance[out] = distance;
-            self.nearest[out] = site;
+        let dirty = std::mem::take(&mut self.dirty_tiles);
+        let reach = self.tile_side;
+        let columns = self.tile_columns;
+        let rows = self.height.div_ceil(reach);
+        let mut candidates = Vec::new();
+        for &tile in &dirty {
+            let (x, y) = (tile % columns, tile / columns);
+            for row in y.saturating_sub(1)..(y + 2).min(rows) {
+                for col in x.saturating_sub(1)..(x + 2).min(columns) {
+                    candidates.push(row * columns + col);
+                }
+            }
+            self.dirty_mask[tile] = false;
         }
+        candidates.sort_unstable();
+        candidates.dedup();
+        for tile in candidates {
+            let (x, y) = (tile % columns, tile / columns);
+            let rect = Rect {
+                left: x * reach,
+                top: y * reach,
+                right: ((x + 1) * reach).min(self.width),
+                bottom: ((y + 1) * reach).min(self.height),
+            };
+            let invalid: Vec<_> = rect
+                .cells()
+                .filter(|&(x, y)| {
+                    let site = self.nearest[y * self.width + x];
+                    site != NO_SITE && !self.remaining[site]
+                })
+                .collect();
+            let Some(recompute) = invalid.iter().fold(None, |rect: Option<Rect>, &(x, y)| {
+                Some(rect.map_or(Rect::cell(x, y), |r| r.include(x, y)))
+            }) else {
+                continue;
+            };
+            // Only cells whose old nearest site was removed are written.
+            // They were at most one distance band from that site. Read one
+            // halo to supply candidate replacement sites for those cells.
+            let window = self.expand(recompute, reach);
+            let (distances, owners) = transform(&self.remaining, self.width, window, true);
+            for (x, y) in invalid {
+                let out = y * self.width + x;
+                let from = (y - window.top) * window.width() + x - window.left;
+                let (distance, site) = self.clip_distance(distances[from], owners[from]);
+                self.distance[out] = distance;
+                self.nearest[out] = site;
+            }
+        }
+        self.dirty_tiles = dirty;
+        self.dirty_tiles.clear();
     }
 
     pub(super) fn components(&self) -> Vec<Component> {
@@ -536,18 +600,75 @@ fn transform(mask: &[bool], stride: usize, rect: Rect, site_value: bool) -> (Vec
 
 struct Polygon {
     edges: Vec<(Point, Point)>,
+    rows: Vec<Vec<(Point, Point)>>,
+    min_y: f64,
+    row_height: f64,
 }
 
 impl Polygon {
     fn new(rings: &[Vec<Point>]) -> Self {
-        Self {
-            edges: segments(rings).collect(),
+        let edges: Vec<_> = segments(rings).collect();
+        let Some((lo, hi)) = bounds(rings) else {
+            return Self {
+                edges,
+                rows: Vec::new(),
+                min_y: 0.0,
+                row_height: 1.0,
+            };
+        };
+        let count = (edges.len() / 4).clamp(1, 64);
+        let min_y = lo[1] - EPS;
+        let row_height = ((hi[1] + EPS - min_y) / count as f64).max(EPS);
+        let mut polygon = Self {
+            edges,
+            rows: vec![Vec::new(); count],
+            min_y,
+            row_height,
+        };
+        for &(a, b) in &polygon.edges {
+            let start = polygon.row(a[1].min(b[1]) - EPS);
+            let end = polygon.row(a[1].max(b[1]) + EPS);
+            for row in &mut polygon.rows[start..=end] {
+                row.push((a, b));
+            }
         }
+        polygon
+    }
+
+    fn row(&self, y: f64) -> usize {
+        (((y - self.min_y) / self.row_height) as usize).min(self.rows.len() - 1)
+    }
+
+    fn edges_in(&self, low_y: f64, high_y: f64) -> &[(Point, Point)] {
+        if !self.rows.is_empty() {
+            let low = self.row(low_y - EPS);
+            if low == self.row(high_y + EPS) {
+                return &self.rows[low];
+            }
+        }
+        &self.edges
+    }
+
+    fn any_edge_in(
+        &self,
+        low_y: f64,
+        high_y: f64,
+        mut test: impl FnMut(Point, Point) -> bool,
+    ) -> bool {
+        if self.rows.is_empty() {
+            return false;
+        }
+        let low = self.row(low_y - EPS);
+        let high = self.row(high_y + EPS);
+        self.rows[low..=high]
+            .iter()
+            .flatten()
+            .any(|&(a, b)| test(a, b))
     }
 
     fn contains(&self, p: Point) -> bool {
         let mut winding = 0;
-        for &(a, b) in &self.edges {
+        for &(a, b) in self.edges_in(p[1], p[1]) {
             if p[1] < a[1].min(b[1]) - EPS || p[1] > a[1].max(b[1]) + EPS {
                 continue;
             }
@@ -572,7 +693,7 @@ impl Polygon {
             return false;
         }
         let mut crossings = Vec::new();
-        for &(c, d) in &self.edges {
+        for &(c, d) in self.edges_in(a[1].min(b[1]), a[1].max(b[1])) {
             if boxes_overlap(a, b, c, d, EPS)
                 && let Some([first, last]) = intersection_parameters(a, b, c, d)
             {

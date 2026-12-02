@@ -26,6 +26,10 @@ struct LevelDump {
     /// The dump repeats the entire operation's planner time in each level.
     plan_wall_ms: Option<f64>,
     section_wall_ms: Option<f64>,
+    kernel_level_ms: Option<f64>,
+    kernel_total_ms: Option<f64>,
+    #[serde(flatten)]
+    kernel_timing: compare::KernelTiming,
 }
 
 #[derive(Serialize)]

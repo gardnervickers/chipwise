@@ -56,8 +56,11 @@ impl Motion {
     }
 
     pub(super) fn is_level_link(&self, depth: f64) -> bool {
-        self.kind == MoveKind::Link
-            && self.planar > EPS
+        self.kind == MoveKind::Link && self.is_planar_at(depth)
+    }
+
+    pub(super) fn is_planar_at(&self, depth: f64) -> bool {
+        self.planar > EPS
             && self.z.iter().all(|z| (z - depth).abs() <= DEPTH_TOL)
             && (self.z[0] - self.z[1]).abs() <= EPS
     }

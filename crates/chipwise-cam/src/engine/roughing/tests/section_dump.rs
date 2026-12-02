@@ -3,7 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Instant,
 };
 
@@ -26,8 +26,9 @@ use super::{
 const CHORD_ERROR_MM: f64 = 0.01;
 const DEPTH_MATCH_MM: f64 = 1e-3;
 const ORIENTATION: &str = "ccw_outer_cw_holes";
+const KERNEL_LEVEL_SCOPE: &str = "isolated operation from section request through linking; shared full-schedule work and inter-level transitions are excluded";
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SectionSource {
     Base,
@@ -40,12 +41,19 @@ struct RecordedSection {
     section: AdaptiveSection,
     source: SectionSource,
     section_wall_ms: Option<f64>,
+    kernel_level_ms: Option<f64>,
+}
+
+struct SectionCall {
+    started: Instant,
+    level: Option<RoughingLevel>,
 }
 
 #[derive(Default)]
 struct RecordedLevels {
     schedule: Vec<RoughingLevel>,
     sections: Vec<RecordedSection>,
+    calls: Vec<SectionCall>,
     tool_radius: f64,
 }
 
@@ -74,6 +82,10 @@ impl LevelFamily for Recording<'_> {
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
         let started = Instant::now();
+        self.data.lock().unwrap().calls.push(SectionCall {
+            started,
+            level: Some(level),
+        });
         let section = self.inner.section(ctx, level, params)?;
         let section_wall_ms = Some(elapsed_ms(started));
         let mut data = self.data.lock().unwrap();
@@ -87,6 +99,7 @@ impl LevelFamily for Recording<'_> {
             section: section.clone(),
             source,
             section_wall_ms,
+            kernel_level_ms: None,
         });
         Ok(section)
     }
@@ -97,6 +110,10 @@ impl LevelFamily for Recording<'_> {
         params: &RoughingParams,
         schedule: &[RoughingLevel],
     ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
+        self.data.lock().unwrap().calls.push(SectionCall {
+            started: Instant::now(),
+            level: None,
+        });
         let sections = self.inner.floor_sections(ctx, params, schedule)?;
         self.data
             .lock()
@@ -107,6 +124,7 @@ impl LevelFamily for Recording<'_> {
                 section: section.clone(),
                 source: SectionSource::Floor,
                 section_wall_ms: None,
+                kernel_level_ms: None,
             }));
         Ok(sections)
     }
@@ -133,9 +151,113 @@ impl LevelFamily for Recording<'_> {
     }
 }
 
+// Adaptive queues traversal independently of requests for base sections.
+// Supplemental floors are requested in one batch. Even on a single worker,
+// timestamps between full-operation section requests do not isolate levels.
+// Replay a single full chain with the same input and original section geometry.
+struct OnlyLevel<'a> {
+    inner: &'a dyn LevelFamily,
+    record: &'a RecordedSection,
+    schedule: &'a [RoughingLevel],
+    recorded_sections: &'a [RecordedSection],
+    started: OnceLock<Instant>,
+}
+
+impl LevelFamily for OnlyLevel<'_> {
+    fn levels(
+        &self,
+        _ctx: &PatternCtx<'_>,
+        _params: &RoughingParams,
+    ) -> Result<Vec<RoughingLevel>, PlanError> {
+        if self.record.source == SectionSource::Additional {
+            return Ok(self.schedule.to_vec());
+        }
+        let first = self.schedule[0];
+        let mut schedule = vec![first];
+        if self.record.source == SectionSource::Base && self.record.level != first {
+            schedule.push(self.record.level);
+        }
+        Ok(schedule)
+    }
+
+    fn section(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        params: &RoughingParams,
+    ) -> Result<AdaptiveSection, PlanError> {
+        if self.record.source != SectionSource::Floor && self.record.level == level {
+            self.started.get_or_init(Instant::now);
+            self.inner.section(ctx, level, params)
+        } else if self.record.source == SectionSource::Additional {
+            // Refinement needs unchanged neighbouring centre domains to
+            // identify tapering cavities. Replay those cached domains and
+            // suppress their traversal by clearing their removable regions.
+            let mut section = self
+                .recorded_sections
+                .iter()
+                .find(|record| record.level == level && record.source != SectionSource::Floor)
+                .expect("Refinement must request the same neighbouring sections")
+                .section
+                .clone();
+            section.removable = Region2::default();
+            Ok(section)
+        } else {
+            // Preserve the global top used for entries while the empty
+            // first section contributes no additional traversal or motion.
+            Ok(AdaptiveSection {
+                stock: Region2::default(),
+                approach_stock: None,
+                removable: Region2::default(),
+                centre_domain: Region2::default(),
+                edges: Vec::new(),
+                protected: Region2::default(),
+                wall_offset: Region2::default(),
+            })
+        }
+    }
+
+    fn floor_sections(
+        &self,
+        ctx: &PatternCtx<'_>,
+        params: &RoughingParams,
+        _schedule: &[RoughingLevel],
+    ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
+        match self.record.source {
+            SectionSource::Base | SectionSource::Additional => Ok(Vec::new()),
+            SectionSource::Floor => {
+                self.started.get_or_init(Instant::now);
+                self.inner.floor_sections(ctx, params, self.schedule)
+            }
+        }
+    }
+
+    fn refines_sloping_pockets(&self) -> bool {
+        self.record.source == SectionSource::Additional && self.inner.refines_sloping_pockets()
+    }
+
+    fn uses_chart_lift(&self) -> bool {
+        self.inner.uses_chart_lift()
+    }
+
+    fn deep_cavity_depth(
+        &self,
+        ctx: &PatternCtx<'_>,
+        at: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        self.inner.deep_cavity_depth(ctx, at, depth)
+    }
+
+    fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
+        self.inner.lift(ctx, at, depth)
+    }
+}
+
 struct RecordedPlan {
     frame: Rigid<Chart, PartFrame>,
-    plan_wall_ms: f64,
+    started: Instant,
+    ended: Instant,
     params: RoughingParams,
     data: RecordedLevels,
 }
@@ -343,44 +465,104 @@ impl NextPlanner for RecordingPlanner {
                 .as_bool()
                 .ok_or_else(|| invalid("Roughing chip clearance must be true or false.".into()))?;
         }
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(op.id.clone()),
-                tool: ToolId(tool_id.into()),
-                chart: &chart,
-                region: clearing_region,
-                pattern,
-                policy: &axis,
-                projection: Projection::CheckOnly,
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                // The level family applies radial and axial allowances separately.
-                // The shared isotropic clearance protects the as-designed part.
-                allowance: 0.0,
-                depth: floor,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp: plunge,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
-                },
-                clearance_margin: options.safe_distance + options.retract_distance,
-                parameters: Default::default(),
+        let op_input = OpInput {
+            op: OpId(op.id.clone()),
+            tool: ToolId(tool_id.into()),
+            chart: &chart,
+            region: clearing_region,
+            pattern,
+            policy: &axis,
+            projection: Projection::CheckOnly,
+            fit_located_arcs: false,
+            collision_response: CollisionResponse::Fail,
+            // The level family applies radial and axial allowances separately.
+            // The shared isotropic clearance protects the as-designed part.
+            allowance: 0.0,
+            depth: floor,
+            feeds: MoveFeeds {
+                cut: feed,
+                lead: feed,
+                plunge,
+                ramp: plunge,
+                link: feed,
+                retract: feed,
+                rapid: None,
             },
-            options,
-        )?;
+            clearance_margin: options.safe_distance + options.retract_distance,
+            parameters: Default::default(),
+        };
+        let mut planned = chain(&op_input, options.clone())?;
         if planned.path.is_none() {
             return Err(invalid("Roughing did not produce a toolpath.".into()));
         }
+        let ended = Instant::now();
         planned.spindle_rpm = Some(rpm);
-        let plan_wall_ms = elapsed_ms(started);
-        let data = recording.data.into_inner().unwrap();
+        let mut data = std::mem::take(&mut *recording.data.lock().unwrap());
+        let full_moves = chart_moves(planned.path.as_ref().unwrap(), frame);
+        let mut timings = Vec::with_capacity(data.sections.len());
+        for record in &data.sections {
+            if !full_moves.iter().any(|motion| {
+                motion.kind == MoveKind::Cut
+                    && motion
+                        .points
+                        .iter()
+                        .all(|p| (record.level.depth - p.z).abs() <= DEPTH_MATCH_MM)
+            }) {
+                timings.push(None);
+                continue;
+            }
+            let floor = if record.source == SectionSource::Floor {
+                std::slice::from_ref(
+                    floor_levels
+                        .iter()
+                        .find(|floor| {
+                            (floor.z + params.bottom_allowance - record.level.depth).abs() < 1e-8
+                        })
+                        .expect("Recorded supplemental floor must match the resolved operation"),
+                )
+            } else {
+                &[]
+            };
+            let floor_family = planar.with_features(&reservations, floor, picked_floor);
+            let only = OnlyLevel {
+                inner: if floor.is_empty() {
+                    recording.inner
+                } else {
+                    &floor_family
+                },
+                record,
+                schedule: &data.schedule,
+                recorded_sections: &data.sections,
+                started: OnceLock::new(),
+            };
+            let pattern = Adaptive {
+                params,
+                levels: &only,
+                feed_mm_min: feed,
+                entry_feed_mm_min: plunge,
+            };
+            let isolated = OpInput {
+                pattern: &pattern,
+                ..op_input.clone()
+            };
+            timings.push(match chain(&isolated, options.clone()) {
+                Ok(_) => only.started.get().copied().map(elapsed_ms),
+                Err(error) => {
+                    eprintln!(
+                        "S5 isolated depth {:.3} ({:?}) could not be planned: {error}",
+                        record.level.depth, record.source
+                    );
+                    None
+                }
+            });
+        }
+        for (record, timing) in data.sections.iter_mut().zip(timings) {
+            record.kernel_level_ms = timing;
+        }
         *self.0.lock().unwrap() = Some(RecordedPlan {
             frame,
-            plan_wall_ms,
+            started,
+            ended,
             params,
             data,
         });
@@ -389,7 +571,11 @@ impl NextPlanner for RecordingPlanner {
 }
 
 fn elapsed_ms(started: Instant) -> f64 {
-    started.elapsed().as_secs_f64() * 1_000.0
+    duration_ms(started, Instant::now())
+}
+
+fn duration_ms(started: Instant, ended: Instant) -> f64 {
+    (ended - started).as_secs_f64() * 1_000.0
 }
 
 type Polylines = Vec<Vec<[f64; 2]>>;
@@ -481,7 +667,7 @@ fn chart_moves(path: &Toolpath, frame: Rigid<Chart, PartFrame>) -> Vec<ChartMove
         .flat_map(|span| match span {
             Span::ConstantAxis { moves, .. } => moves.as_slice(),
             Span::Event(_) => &[],
-            _ => panic!("Expected fixed-axis curves in the Bracket roughing path, got {span:?}"),
+            _ => panic!("Expected fixed-axis curves in the sample roughing path, got {span:?}"),
         })
         .map(|motion| {
             let points: Vec<_> = motion
@@ -586,7 +772,7 @@ fn split_by_level(moves: &[ChartMove], sections: &[RecordedSection]) -> Vec<Vec<
 
     // Entry/transition motion belongs to the destination level. Keep the
     // terminal exit/retract on the last level so no physical motion is lost.
-    let mut destination = *cut_levels.last().expect("No Cut moves in Bracket roughing");
+    let mut destination = *cut_levels.last().expect("No Cut moves in sample roughing");
     for level in destinations.iter_mut().rev() {
         if let Some(cut_level) = *level {
             destination = cut_level;
@@ -618,7 +804,7 @@ fn split_by_level(moves: &[ChartMove], sections: &[RecordedSection]) -> Vec<Vec<
     paths
 }
 
-fn output_dir() -> PathBuf {
+fn output_dir(sample: &str) -> PathBuf {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -632,7 +818,7 @@ fn output_dir() -> PathBuf {
                 }
             },
         );
-    target.join("s5/bracket")
+    target.join("s5").join(sample)
 }
 
 fn write_json(path: &Path, value: &Value) {
@@ -643,17 +829,35 @@ fn write_json(path: &Path, value: &Value) {
 
 #[test]
 #[ignore = "S5 spike dump"]
-fn s5_bracket_section_dump() {
+fn s5_section_dump() {
+    let executable = std::env::current_exe().unwrap();
+    let profile = executable
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap();
+    assert_eq!(
+        profile, "release",
+        "Run the S5 baseline with cargo test --release"
+    );
     rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
         .unwrap()
-        .install(dump_bracket);
+        .install(|| dump_sample(profile));
 }
 
-fn dump_bracket() {
-    let part = analyse_step(include_bytes!("../../../../../../cam/samples/bracket.step")).unwrap();
-    let (job, id) = sample_job("bracket", &part);
+fn dump_sample(profile: &str) {
+    let sample = std::env::var("S5_SAMPLE").unwrap_or_else(|_| "bracket".into());
+    let step: &[u8] = match sample.as_str() {
+        "bracket" => include_bytes!("../../../../../../cam/samples/bracket.step"),
+        "manifold" => include_bytes!("../../../../../../cam/samples/manifold.step"),
+        "mold" => include_bytes!("../../../../../../cam/samples/mold.step"),
+        _ => panic!("Unknown S5_SAMPLE {sample:?}. Use bracket, manifold, or mold."),
+    };
+    let part = analyse_step(step).unwrap();
+    let (job, id) = sample_job(&sample, &part);
     let recording = Arc::new(Mutex::new(None));
     let mut registry = NextRegistry::default();
     registry.register("roughing", RecordingPlanner(Arc::clone(&recording)));
@@ -665,7 +869,7 @@ fn dump_bracket() {
     {
         let mut stock_registry = NextRegistry::default();
         stock_registry.register("roughing", super::super::Planner::default());
-        let (job, id) = sample_job("bracket", &part);
+        let (job, id) = sample_job(&sample, &part);
         let stock_planned = crate::Planner::default()
             .plan_preview_with_registry(&part, job, &stock_registry)
             .unwrap();
@@ -677,7 +881,8 @@ fn dump_bracket() {
     }
     let RecordedPlan {
         frame,
-        plan_wall_ms,
+        started,
+        ended,
         params,
         data,
     } = recording
@@ -695,8 +900,32 @@ fn dump_bracket() {
     });
     let moves = chart_moves(path, frame);
     let paths = split_by_level(&moves, &sections);
+    // Refinement also calls section() to probe a midpoint. Keep those
+    // timestamps in the call log and omit rows without a generated path.
+    let sections: Vec<_> = sections
+        .into_iter()
+        .zip(paths)
+        .filter(|(record, path)| record.source != SectionSource::Additional || !path.is_empty())
+        .collect();
 
-    let output = output_dir();
+    let kernel_total_ms = duration_ms(started, ended);
+    let kernel_threads = rayon::current_num_threads();
+    let call_windows: Vec<_> = data
+        .calls
+        .iter()
+        .enumerate()
+        .map(|(i, call)| {
+            let next = data.calls.get(i + 1).map_or(ended, |next| next.started);
+            json!({
+                "call": if call.level.is_some() { "section" } else { "floor_sections" },
+                "depth": call.level.map(|level| level.depth),
+                "start_ms": duration_ms(started, call.started),
+                "until_next_call_ms": duration_ms(call.started, next),
+            })
+        })
+        .collect();
+
+    let output = output_dir(&sample);
     fs::create_dir_all(&output).unwrap();
     // Replace stale level files from an earlier dump with a longer schedule.
     for entry in fs::read_dir(&output).unwrap() {
@@ -713,9 +942,14 @@ fn dump_bracket() {
     }
 
     let mut levels = Vec::new();
-    for (index, (record, before_path)) in sections.iter().zip(&paths).enumerate() {
+    for (index, (record, before_path)) in sections.iter().enumerate() {
         let file = format!("level-{index}.json");
         let chart_level = record.level;
+        let kernel_level_scope = if record.source == SectionSource::Additional {
+            "isolated operation from refinement section through linking with cached neighbouring geometry; inter-level transitions are excluded"
+        } else {
+            KERNEL_LEVEL_SCOPE
+        };
         write_json(
             &output.join(&file),
             &json!({
@@ -726,7 +960,12 @@ fn dump_bracket() {
                 "tool_radius": data.tool_radius,
                 "stepover": params.stepover,
                 "max_engagement_rad": params.max_engagement,
-                "plan_wall_ms": plan_wall_ms,
+                "plan_wall_ms": kernel_total_ms,
+                "kernel_total_ms": kernel_total_ms,
+                "kernel_level_ms": record.kernel_level_ms,
+                "kernel_threads": kernel_threads,
+                "kernel_profile": profile,
+                "kernel_level_scope": kernel_level_scope,
                 "section_source": record.source,
                 "section_wall_ms": record.section_wall_ms,
                 "section": section_json(&record.section),
@@ -740,6 +979,8 @@ fn dump_bracket() {
             "depth": chart_level.depth,
             "section_source": record.source,
             "section_wall_ms": record.section_wall_ms,
+            "kernel_level_ms": record.kernel_level_ms,
+            "kernel_level_scope": kernel_level_scope,
             "path_points": before_path.len(),
         }));
     }
@@ -747,13 +988,18 @@ fn dump_bracket() {
         &output.join("summary.json"),
         &json!({
             "schema_version": 1,
-            "sample": "bracket",
+            "sample": sample,
             "operation": id,
             "tool": path.tool.0,
             "tool_radius": data.tool_radius,
             "stepover": params.stepover,
             "max_engagement_rad": params.max_engagement,
-            "plan_wall_ms": plan_wall_ms,
+            "plan_wall_ms": kernel_total_ms,
+            "kernel_total_ms": kernel_total_ms,
+            "kernel_threads": kernel_threads,
+            "kernel_profile": profile,
+            "kernel_level_scope": KERNEL_LEVEL_SCOPE,
+            "kernel_section_call_windows": call_windows,
             "orientation": ORIENTATION,
             "chord_error_mm": CHORD_ERROR_MM,
             "coordinates": "right-handed chart millimetres, signed Z",
@@ -762,7 +1008,7 @@ fn dump_bracket() {
         }),
     );
     eprintln!(
-        "S5 Bracket dumped {} levels to {}",
+        "S5 {sample} dumped {} levels to {}",
         sections.len(),
         output.display()
     );

@@ -26,6 +26,7 @@ const PART: Rgb = Rgb(222, 227, 231);
 const RAPID: Rgb = Rgb(184, 194, 204);
 const REVERSAL: Rgb = Rgb(196, 35, 47);
 const RETURN: Rgb = Rgb(221, 102, 17);
+const LEAD_CROSSING: Rgb = Rgb(209, 0, 180);
 
 pub(crate) fn render_level(
     level: &Level,
@@ -81,6 +82,9 @@ fn render_chart(
     }
     for point in &evaluation.station_return_points {
         canvas.ring(chart.screen(*point), 7.0, RETURN);
+    }
+    for point in &evaluation.lead_crossings {
+        canvas.ring(chart.screen(*point), 8.25, LEAD_CROSSING);
     }
     draw_title(&mut canvas, level, &evaluation.metrics);
 
@@ -344,6 +348,7 @@ fn draw_pass_starts(canvas: &mut Canvas, chart: Chart, evaluation: &Evaluation) 
                 .reversals
                 .iter()
                 .chain(&evaluation.station_return_points)
+                .chain(&evaluation.lead_crossings)
                 .map(|p| chart.screen(*p)),
         )
         .collect();
@@ -473,6 +478,13 @@ fn draw_title(canvas: &mut Canvas, level: &Level, metrics: &Metrics) {
     canvas.label([564.0, 149.0], "IN-CUT REVERSAL", 1, INK);
     canvas.ring([699.0, 152.0], 4.0, RETURN);
     canvas.label([709.0, 149.0], "STATION RETURN", 1, INK);
+    canvas.ring([844.0, 152.0], 4.0, LEAD_CROSSING);
+    canvas.label(
+        [854.0, 149.0],
+        &format!("CROSSING LEAD CHORDS {}", metrics.crossing_leads),
+        1,
+        INK,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq)]

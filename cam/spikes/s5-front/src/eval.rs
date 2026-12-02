@@ -1,6 +1,7 @@
 //! Independent replay of a planar roughing level, shared by both planners.
 
 mod grid;
+mod leads;
 mod motion;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ pub(crate) struct Metrics {
     pub in_cut_reversals: usize,
     pub station_returns: usize,
     pub station_return_s: f64,
+    pub crossing_leads: usize,
     pub engaged_cut_mm: f64,
     pub counter_flow_fraction: f64,
     pub straddled_mm: f64,
@@ -64,6 +66,7 @@ pub(crate) struct Evaluation {
     pub passes: Vec<PassStart>,
     pub reversals: Vec<Point>,
     pub station_return_points: Vec<Point>,
+    pub lead_crossings: Vec<Point>,
     load: Load,
 }
 
@@ -508,16 +511,20 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
         Mask::dilated(lattice, &section.protected_polylines, PROTECTED_RESIDUE_TOL);
     let protected_edges: Vec<_> = segments(&section.protected_polylines).collect();
     let angles = engagement_angles();
+    let motions = timed(path);
+    let (crossing_leads, lead_crossings) = leads::crossings(&motions, level.depth);
 
     let mut result = Evaluation {
         metrics: Metrics {
             aim_deg: aim,
+            crossing_leads,
             ..Metrics::default()
         },
         strokes: Vec::new(),
         passes: Vec::new(),
         reversals: Vec::new(),
         station_return_points: Vec::new(),
+        lead_crossings,
         load: Load::default(),
     };
     let mut reversal = Reversals::new(2.0 * radius);
@@ -528,7 +535,6 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
     let mut lift_groups = 0;
     let mut in_lift = false;
 
-    let motions = timed(path);
     count_station_returns(&motions, level, &mut result);
     for motion in &motions {
         let interval = motion.active_interval(level.depth);
@@ -723,6 +729,7 @@ pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
         metrics.in_cut_reversals += m.in_cut_reversals;
         metrics.station_returns += m.station_returns;
         metrics.station_return_s += m.station_return_s;
+        metrics.crossing_leads += m.crossing_leads;
         metrics.straddled_mm += m.straddled_mm;
         metrics.under_load_s += m.under_load_s;
         metrics.tight_radius_mm += m.tight_radius_mm;

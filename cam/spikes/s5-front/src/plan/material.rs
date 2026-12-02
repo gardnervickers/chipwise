@@ -56,6 +56,10 @@ impl Material {
     }
 
     pub(super) fn residue_points(&self) -> impl Iterator<Item = Point> + '_ {
+        self.residue_cells().map(|i| self.cell_point(i))
+    }
+
+    pub(super) fn residue_cells(&self) -> impl Iterator<Item = usize> + '_ {
         self.bits
             .iter()
             .enumerate()
@@ -69,10 +73,48 @@ impl Material {
                     }
                     let x = base_x + set.trailing_zeros() as usize;
                     set &= set - 1;
-                    Some([self.coord(0, x), self.coord(1, y)])
+                    Some(y * self.width + x)
                 })
             })
-            .filter(|&p| self.occupied(p))
+            .filter(|&i| !self.recently_swept(self.cell_point(i)))
+    }
+
+    pub(super) fn residue_near(
+        &self,
+        center: Point,
+        distance: f64,
+    ) -> impl Iterator<Item = Point> + '_ {
+        let (first, end) = self.range(0, center[0] - distance, center[0] + distance, true);
+        let (bottom, top) = self.range(1, center[1] - distance, center[1] + distance, true);
+        (bottom..top)
+            .flat_map(move |y| {
+                row_masks(first, end).flat_map(move |(word, mask)| {
+                    let mut set = self.bits[y * self.words + word] & mask;
+                    std::iter::from_fn(move || {
+                        if set == 0 {
+                            return None;
+                        }
+                        let x = word * 64 + set.trailing_zeros() as usize;
+                        set &= set - 1;
+                        Some(self.cell_point(y * self.width + x))
+                    })
+                })
+            })
+            .filter(move |&p| !self.recently_swept(p))
+    }
+
+    pub(super) fn cell_point(&self, i: usize) -> Point {
+        [self.coord(0, i % self.width), self.coord(1, i / self.width)]
+    }
+
+    pub(super) fn cell_neighbors(&self, i: usize) -> [Option<usize>; 4] {
+        let x = i % self.width;
+        [
+            (x > 0).then(|| i - 1),
+            (x + 1 < self.width).then(|| i + 1),
+            (i >= self.width).then(|| i - self.width),
+            (i + self.width < self.width * self.height).then(|| i + self.width),
+        ]
     }
 
     fn coord(&self, axis: usize, i: usize) -> f64 {
@@ -189,6 +231,31 @@ impl Material {
         Ok(())
     }
 
+    /// Bits include recent analytic cuts, so a zero box conservatively proves
+    /// that none of a chord's forward-arc probes can encounter stock.
+    pub(super) fn may_probe(&self, a: Point, b: Point, heading: Point) -> bool {
+        let mut limits = [(0, 0); 2];
+        let cell_pad = self.pitch * 0.501;
+        for axis in [0, 1] {
+            let outside = self.radius * heading[1 - axis].abs();
+            let (rear, front) = if heading[axis] >= 0.0 {
+                (outside, self.radius)
+            } else {
+                (self.radius, outside)
+            };
+            limits[axis] = self.range(
+                axis,
+                a[axis].min(b[axis]) - rear - cell_pad,
+                a[axis].max(b[axis]) + front + cell_pad,
+                true,
+            );
+        }
+        let [(lo, hi), (bottom, top)] = limits;
+        (bottom..top).any(|y| {
+            row_masks(lo, hi).any(|(word, mask)| self.bits[y * self.words + word] & mask != 0)
+        })
+    }
+
     pub(super) fn occupied(&self, p: Point) -> bool {
         let x = ((p[0] - self.origin[0]) / self.pitch).floor();
         let y = ((p[1] - self.origin[1]) / self.pitch).floor();
@@ -196,11 +263,14 @@ impl Material {
             return false;
         }
         let (x, y) = (x as usize, y as usize);
-        self.bits[y * self.words + x / 64] & (1 << (x % 64)) != 0
-            && !self.recent.iter().rev().any(|(_, center)| {
-                let d = sub(p, *center);
-                dot(d, d) <= self.radius * self.radius
-            })
+        self.bits[y * self.words + x / 64] & (1 << (x % 64)) != 0 && !self.recently_swept(p)
+    }
+
+    fn recently_swept(&self, p: Point) -> bool {
+        self.recent.iter().rev().any(|(_, center)| {
+            let d = sub(p, *center);
+            dot(d, d) <= self.radius * self.radius
+        })
     }
 }
 

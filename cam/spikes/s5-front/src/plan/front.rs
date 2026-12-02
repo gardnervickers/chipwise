@@ -7,15 +7,16 @@ use crate::{
 };
 
 use super::{
-    Candidate, MAX_VERTICES, Planner,
+    Candidate, MAX_VERTICES, Planner, Stage,
     contour::{self, Contour, signed_curvature},
     fallback,
-    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
+    geometry::{add, distance, dot, left, lerp, scale, sub, unit},
     material::Material,
 };
 
 impl Planner<'_> {
     pub(super) fn candidates(&self, component: usize, fraction: f64, rail: bool) -> Vec<Candidate> {
+        let _timer = self.profile.measure(Stage::Tracing);
         let radial = self.step * fraction;
         let iso = (self.radius - radial).max(self.field.pitch * 0.25);
         let raw = if rail {
@@ -154,6 +155,7 @@ impl Planner<'_> {
     }
 
     fn adjust_width(&self, contour: &mut Contour, component: usize, radial: f64) {
+        let _timer = self.profile.measure(Stage::EngagementControl);
         let n = contour.points.len();
         let neighbor = |i: usize, d: isize| {
             if contour.closed {
@@ -227,6 +229,7 @@ impl Planner<'_> {
     fn clip(&self, contour: Contour, component: usize) -> Vec<Contour> {
         let n = contour.points.len();
         let piece_count = if contour.closed { n } else { n - 1 };
+        let _timer = self.profile.measure(Stage::Checks);
         let good: Vec<_> = (0..piece_count)
             .map(|i| {
                 let a = contour.points[i];
@@ -284,26 +287,7 @@ impl Planner<'_> {
     }
 
     pub(super) fn legal(&self, a: Point, b: Point) -> bool {
-        if !self.field.legal(a, b) {
-            return false;
-        }
-        // The polygons are flattened. Check protected stock independently as
-        // well as legal cutter centres, allowing the evaluator's tangent tolerance.
-        let radius = self.radius - 0.000_001;
-        !self.protected.iter().any(|&(c, d)| {
-            let separated = (0..2).any(|i| {
-                a[i].max(b[i]) + radius < c[i].min(d[i]) || c[i].max(d[i]) + radius < a[i].min(b[i])
-            });
-            !separated
-                && [
-                    segment_distance(a, c, d),
-                    segment_distance(b, c, d),
-                    segment_distance(c, a, b),
-                    segment_distance(d, a, b),
-                ]
-                .into_iter()
-                .any(|v| v < radius)
-        })
+        self.field.legal(a, b) && self.field.clears_protected(a, b, self.radius)
     }
 
     pub(super) fn probe(
