@@ -2,7 +2,8 @@
 // schema of its kind. Toolpaths, stock, workholding, machine and setups all
 // use this one component.
 import { $, clock, get, h, num, sentence, template } from '../format.js';
-import { readField, renderFields, stateOf } from './fields.js';
+import { readField, renderFields, stateOf, widgetOf } from './fields.js';
+import { compound, partsOf } from './compound.js';
 
 const words = (key) => sentence(key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase());
 
@@ -14,7 +15,9 @@ export class Inspector {
     this.onAction = onAction;
     this.onFeature = onFeature;
     this.fields = new Map();
+    this.drafts = new Map();
     this.body.addEventListener('change', (e) => {
+      if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
       this.onEdit(this.target, this.fields.get(key), readField(this.fields.get(key), e.target));
@@ -25,11 +28,34 @@ export class Inspector {
     this.body.addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
-      if (b.dataset.reset) this.onEdit(this.target, this.fields.get(b.dataset.reset), {source:'calc'}, true);
+      if (b.dataset.cmpOp) this.compound(b.closest('[data-compound]'), b.dataset.cmpOp);
+      else if (b.dataset.reset) this.onEdit(this.target, this.fields.get(b.dataset.reset), {source:'calc'}, true);
       else if (b.dataset.suggest) this.onEdit(this.target, this.fields.get(b.dataset.suggest), Number(b.dataset.value));
       else if (b.dataset.feature) this.onFeature(b.dataset.feature);
       else if (b.dataset.action) this.onAction(this.target, b.dataset.action, b.dataset);
     });
+  }
+
+  // A compound control changed: commit its value, or keep the entry as a
+  // draft with a note until it is complete.
+  compound(container, op) {
+    const key = container?.dataset.compound;
+    const field = this.fields.get(key);
+    const control = field && compound[widgetOf(field)];
+    if (!control || this.target?.type !== 'toolpath') return;
+    const state = stateOf(this.target.op.params?.[key]);
+    const parts = {...partsOf(container), ...(op ? {__op:op} : {})};
+    const result = control.read(parts, state, {bounds:this.bounds});
+    const id = `${this.target.id}:${key}`;
+    if (result.draft) {
+      this.drafts.set(id, {parts:result.draft, error:result.error});
+      this.showOp(this.ctx, this.target.op);
+      return;
+    }
+    this.drafts.delete(id);
+    if (result.reset) this.onEdit(this.target, field, {source:'calc'}, true);
+    else if (result.value !== undefined) this.onEdit(this.target, field, result.value);
+    else this.showOp(this.ctx, this.target.op);
   }
 
   open() {
@@ -58,13 +84,24 @@ export class Inspector {
 
   showOp(ctx, op) {
     const {manifest, job, features} = ctx;
+    if (this.target?.id !== op.id) this.drafts.clear();
+    this.ctx = ctx;
     this.target = {type:'toolpath', id:op.id, op};
     this.title(op.name, op.playbackTime ?? op.time);
     const kind = manifest.kind(op.kind);
     const fields = manifest.fields(op.kind);
     this.fields = new Map(fields.map((f) => [f.key, f]));
     const values = {...op.params, toolId:{value:op.toolId, source:op.toolSource === 'override' ? 'override' : op.toolSource}};
-    const fctx = {scope:op.id, manifest, widgets:{tool:(f, s, o) => toolSelect(job, s, o)}};
+    const bounds = job.setups?.find((s) => s.ops?.some((o) => o.id === op.id))?.partBounds;
+    this.bounds = bounds;
+    const widgets = {tool:(f, s, o) => toolSelect(job, s, o)};
+    for (const [name, control] of Object.entries(compound)) {
+      widgets[name] = (f, s, o) => {
+        const d = this.drafts.get(`${op.id}:${f.key}`);
+        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds}});
+      };
+    }
+    const fctx = {scope:op.id, manifest, widgets};
     const tiers = (list) => fields.filter((f) => list.includes(f.tier) && (f.editable || stateOf(values[f.key]).value != null));
     let out = '';
     const {available, why} = manifest.availability(op.kind);
@@ -81,13 +118,16 @@ export class Inspector {
     const cuts = cutChips(manifest, features, op);
     if (cuts) out += `<div class="sec"><span class="label">Cuts</span><div class="chips">${cuts}</div></div>`;
     const lead = tiers(['panel']).filter((f) => f.native === 'tool' || f.widget === 'tool');
-    if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div></div>`;
+    if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
+      <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
     const essential = tiers(['essential']);
     if (essential.length) out += `<div class="sec"><div class="fields">${renderFields(essential, values, fctx)}</div></div>`;
     const more = tiers(['standard','advanced']);
     if (more.length) out += `<div class="sec"><details data-id="more"><summary>More settings</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
-    const limits = tiers(['panel']).filter((f) => !lead.includes(f));
-    if (limits.length) out += `<div class="sec"><details data-id="limits"><summary>Geometry and limits</summary><div class="fields">${renderFields(limits, values, fctx)}</div></details></div>`;
+    const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
+    const limits = tiers(['panel']).filter((f) => !lead.includes(f) &&
+      !(widgetOf(f) === 'containment' && hasBoundary && stateOf(values[f.key]).value == null));
+    if (limits.length) out += `<div class="sec"><details data-id="limits"><summary>Cutting area and limits</summary><div class="fields">${renderFields(limits, values, fctx)}</div></details></div>`;
     const readouts = Object.entries(op.readouts ?? {}).filter(([k, v]) => typeof v === 'number' && !k.endsWith('Unit'));
     const notes = [...(op.calculationNotes ?? []), ...(op.readouts?.fixtureNote ? [op.readouts.fixtureNote] : [])];
     if (readouts.length || notes.length) {

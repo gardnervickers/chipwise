@@ -309,3 +309,11 @@ details>.fields,details>.stack{margin-top:10px}
   .sdet{grid-template-columns:1fr;grid-template-rows:240px 1fr}.sform{border-left:0;border-top:1px solid var(--hair)}}
 
 .op.dragging{opacity:.5;background:rgba(143,214,255,.12)}
+/* compound values: boundary, height band, avoid zones */
+.cmp{display:flex;flex-direction:column;gap:8px}
+.cmp .fields{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.cmp .zone{display:grid;grid-template-columns:1fr 112px 22px;gap:8px;align-items:end;padding:6px 0;border-top:1px solid var(--hair)}
+.cmp .zone:first-child{border-top:0}
+.cmp .zone>span{align-self:center;font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmp .zone .x{width:22px;height:22px;border-radius:50%;color:var(--ink-2);margin-bottom:6px}
+.cmp .zone .x:hover{background:var(--glass-2);color:var(--ink)}

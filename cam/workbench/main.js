@@ -14,6 +14,8 @@ import { Scrubber } from './ui/scrubber.js';
 import { Card, OPTION_ICON, optionButton } from './ui/card.js';
 import { issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
+import { widgetOf } from './ui/fields.js';
+import { compound } from './ui/compound.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold']];
 const STORE = 'chipwise.workbench.job';
@@ -259,19 +261,21 @@ function seek(t) {
   }
 }
 
-// Playback speed, a multiple of the normal pace. Remembered per browser.
-const SPEEDS = [.25, .5, 1, 2, 4, 8];
+// Playback speed, a multiple of real machine time: at 1× every move takes as
+// long as it will on the machine, from its feed or rapid. Remembered per browser.
+const SPEEDS = [1, 2, 5, 10, 20, 50, 100];
+const SPEED_KEY = 'chipwise.workbench.rate';
 function setSpeed(value) {
   S.speed = SPEEDS.includes(value) ? value : 1;
   $('#speed').textContent = `${S.speed}×`;
-  try { localStorage.setItem('chipwise.workbench.speed', String(S.speed)); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(SPEED_KEY, String(S.speed)); } catch { /* storage unavailable */ }
 }
 function stepSpeed(dir) {
   const k = SPEEDS.indexOf(S.speed);
   setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length-1, k+dir))]);
 }
 $('#speed').addEventListener('click', (e) => stepSpeed(e.shiftKey ? -1 : 1));
-try { setSpeed(Number(localStorage.getItem('chipwise.workbench.speed')) || 1); } catch { setSpeed(1); }
+try { setSpeed(Number(localStorage.getItem(SPEED_KEY)) || 1); } catch { setSpeed(1); }
 
 function togglePlay() {
   const tl = S.timeline;
@@ -285,12 +289,12 @@ function togglePlay() {
 
 viewport.addEventListener('tick', ({detail:{dt}}) => {
   if (!S.playing) return;
+  // The machine waits while the part turns over to the next setup.
+  if (viewport.transition) return;
   const at = S.timeline.at(S.t);
   if (!at) { S.playing = false; return; }
-  const span = at.span, dur = span.t1-span.t0;
-  // Each toolpath plays in a few seconds, longer ones a little longer.
-  const rate = dur/(2.2+Math.sqrt(dur)/6)*S.speed;
-  let t = S.t + dt*rate;
+  const span = at.span;
+  let t = S.t + dt*S.speed;
   if (t >= span.t1 && at.index < S.timeline.spans.length-1) t = Math.max(t, S.timeline.spans[at.index+1].t0);
   if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
   seek(t);
@@ -467,6 +471,10 @@ function action(target, name, data) {
       if (feature) targets = withoutTarget(S.manifest, targets, feature);
     }
     enqueue('Change what it cuts', (id) => api.editOp(id, op.id, {targets}));
+  } else if (name === 'shop-tool') {
+    closeCard();
+    shop?.update(S.job);
+    shop?.show(S.manifest.data.shop?.find((s) => s.rack)?.id, op.toolId);
   } else if (name === 'patch') {
     const patch = op.refusal?.actions?.[Number(data.index)]?.patch;
     if (patch) enqueue(op.refusal.actions[Number(data.index)].label, (id) => api.editOp(id, op.id, patch));
@@ -602,6 +610,9 @@ function renderCard() {
   if (sel && S.doc.opSetup.get(sel.id) === S.card.setup) {
     const has = by.some(({op}) => op.id === sel.id);
     html += `<button class="opt" data-pick="${has ? 'release' : 'extend'}" data-op="${h(sel.id)}">${OPTION_ICON}<span><b>${has ? 'Remove from' : 'Add to'} ${h(sel.name)}</b><small>${h(has ? 'It stops cutting this feature' : 'The selected toolpath cuts this too')}</small></span></button>`;
+    if (!has && avoidField(sel) && feature.faces?.length) {
+      html += `<button class="opt" data-pick="avoid" data-op="${h(sel.id)}">${OPTION_ICON}<span><b>Keep ${h(sel.name)} away from this</b><small>Adds an avoid zone around its faces</small></span></button>`;
+    }
   }
   if (by.length) {
     html += `<span class="label">Machined by</span>` + by.map(({op}) => `<button class="opt" data-pick="go" data-op="${h(op.id)}">
@@ -620,6 +631,8 @@ function renderCard() {
   if (keep) card.el.querySelectorAll('details').forEach((d, k) => { if (keep[k] != null) d.open = keep[k]; });
 }
 
+const avoidField = (op) => S.manifest.fields(op.kind).find((f) => widgetOf(f) === 'avoid' && f.editable);
+
 function closeCard() {
   S.card?.abort?.abort();
   if (card.close()) { S.card = null; viewport.setHighlight([]); }
@@ -635,6 +648,15 @@ function cardPick(kind, data) {
     closeCard();
     enqueue(kind === 'extend' ? `Add to ${op.name}` : `Remove from ${op.name}`,
       (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets}}]));
+    return;
+  }
+  if (kind === 'avoid') {
+    const op = S.doc.ops.get(data.op);
+    const field = op && avoidField(op);
+    if (!field) return;
+    const zones = compound.avoid.add(op.params?.[field.key], S.card.feature, featureLabel(S.manifest, S.card.feature).name);
+    closeCard();
+    enqueue(`Keep ${op.name} away`, (id) => api.editOp(id, op.id, {params:{[field.key]:zones}}));
     return;
   }
   if (kind === 'add') {

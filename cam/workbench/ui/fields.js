@@ -2,11 +2,11 @@
 // that widget; every other field renders from its type.
 import { h, num } from '../format.js';
 
-// Until the spec ships `widget`, the tool picker is the one field whose schema
-// type ("panel") cannot render on its own.
+// Until the spec ships `widget`, panel and compound fields name their control
+// by their native value type (tool, boundary, height, avoid, containment).
 export function widgetOf(field) {
   if (field.widget) return field.widget;
-  if (field.type === 'panel' && field.native === 'tool') return 'tool';
+  if ((field.type === 'panel' || field.type === 'compound') && field.native) return field.native;
   return null;
 }
 
