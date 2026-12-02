@@ -178,3 +178,125 @@ pub(in crate::engine) fn precleared_stock(
     .unwrap();
     engine::stock::JobStock::with_test_stock(bounds, tolerance, dexels)
 }
+
+#[path = "params_tests.rs"]
+mod params_tests;
+
+pub(in crate::engine) fn native_kind(library: &str) -> &'static str {
+    engine::spec::specs()
+        .iter()
+        .find(|spec| spec.capabilities.library == Some(library))
+        .unwrap()
+        .native_kind
+}
+
+pub(in crate::engine) fn assert_parameter_errors(
+    planner: &dyn NextPlanner,
+    geometry: &Value,
+    tool: Option<&Value>,
+    baseline: &Value,
+    cases: &[(Value, &str)],
+) {
+    for (patch, expected) in cases {
+        let mut authored = baseline.clone();
+        for (source, fields) in patch.as_object().unwrap() {
+            for (key, value) in fields.as_object().unwrap() {
+                authored[source][key] = value.clone();
+            }
+        }
+        let Err(error) = plan_with_stub(planner, geometry, tool, &authored, &|_, _| {
+            panic!("Unexpected chain call for {authored}")
+        }) else {
+            panic!("Expected a parameter error for {authored}");
+        };
+        assert_eq!(error.to_string(), *expected, "{authored}");
+    }
+}
+
+pub(in crate::engine) fn plan_with_stub(
+    planner: &dyn NextPlanner,
+    geometry: &Value,
+    tool: Option<&Value>,
+    authored: &Value,
+    chain: &PlanChain<'_>,
+) -> Result<PlannedOperation, NextPlanError> {
+    use crate::{
+        Operation, Part, Setup,
+        engine::{
+            ChainGeometry, JobInputs, OperationChain, frame::OperationFrame, stock::JobStock,
+        },
+    };
+
+    let setup = Setup::default();
+    let job = Job::default();
+    let resolved_setup = json!({
+        "origin_model": [0., 0., 0.],
+        "rotation": [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+    });
+    let (frame, axis) = environment::operation_frame(&resolved_setup).unwrap();
+    let part = Part {
+        sha256: String::new(),
+        bbox: Bounds {
+            min: [0., 0., -10.],
+            max: [10., 10., 0.],
+        },
+        analysis: Value::Null,
+        mesh: json!({
+            "positions": [0., 0., 0., 10., 0., 0., 0., 10., 0.],
+            "indices": [0, 1, 2],
+            "faces": [[0, 1]]
+        }),
+    };
+    let operation = Operation {
+        id: "test-op".into(),
+        ..serde_json::from_value(authored.clone()).unwrap()
+    };
+    let machine = crate::cutting::machine_profile(&job.machine).unwrap();
+    let machine_definition = crate::catalogs::machine_profile(&job.machine).unwrap();
+    let chain_geometry = ChainGeometry::default();
+    let stock = JobStock::new(part.bbox, job.finish_tolerance_mm);
+    let inputs = JobInputs {
+        part: &part,
+        job: &job,
+        stock_bounds: part.bbox,
+        library: &Value::Null,
+        machine: &machine,
+        setup: &resolved_setup,
+        operation_setup: None,
+        index: None,
+        chain_geometry: &chain_geometry,
+        cache_scope: None,
+        production: true,
+        contact_backend: Default::default(),
+        cancellation: &Default::default(),
+    };
+    let operation_chain = OperationChain {
+        inputs,
+        operation: &operation,
+        job_stock: &stock,
+        seeds_rolling_stock: false,
+        stock: None,
+    };
+    planner.plan(
+        NextPlanInput {
+            job: &job,
+            operation: &operation,
+            geometry,
+            setup: &setup,
+            resolved_setup: &resolved_setup,
+            operation_setup: &resolved_setup,
+            frame: Ok(OperationFrame { frame, axis }),
+            part: &part,
+            chain_geometry: &chain_geometry,
+            stock: &job.stock,
+            stock_bounds: part.bbox,
+            tools: &[],
+            tool,
+            machine: &machine,
+            machine_definition,
+            chain: &operation_chain,
+            contact_backend: inputs.contact_backend,
+        },
+        chain,
+    )
+}
