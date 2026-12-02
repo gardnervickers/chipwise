@@ -209,7 +209,6 @@ details>.fields,details>.stack{margin-top:10px}
 #play svg{width:16px;height:16px;fill:currentColor}
 #barhead{display:flex;gap:10px;align-items:baseline;min-width:0}
 #now{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#togo{color:var(--amber-ink);white-space:nowrap;margin-left:auto}
 #clock{color:var(--ink-2);white-space:nowrap}
 #track{position:relative;height:50px;cursor:ew-resize;touch-action:none}
 #track svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
@@ -247,7 +246,7 @@ details>.fields,details>.stack{margin-top:10px}
 @media (max-width:1240px){#layers{bottom:122px}#right{max-height:calc(100% - 218px - 266px)}}
 @media (max-width:720px){
   #left{max-height:calc(100% - 74px - 200px)} #right{top:218px;width:min(316px,calc(100% - 32px))}
-  #file{display:none} #togo{display:none}
+  #file{display:none}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 

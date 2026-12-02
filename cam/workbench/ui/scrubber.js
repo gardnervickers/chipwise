@@ -100,8 +100,6 @@ export class Scrubber {
     $$('#ticks span', this.bar).forEach((s) => s.classList.remove('on'));
     $('#now', this.bar).textContent = label ?? '';
     $('#clock', this.bar).textContent = tl?.total ? `${clock(t)} / ${clock(tl.total)}` : '';
-    const left = tl?.stillToGo(t);
-    $('#togo', this.bar).textContent = left == null ? '' : left < .004 ? 'Nothing left to remove' : `${Math.round(left*100)}% of the cut still to go`;
     this.track.setAttribute('aria-valuenow', String(Math.round(x/10)));
     $('#playp', this.bar).setAttribute('d', playing ? 'M4 2.5h3v11H4zM9 2.5h3v11H9z' : 'M4 2.5v11l9-5.5z');
     $('#play', this.bar).setAttribute('aria-label', playing ? 'Pause' : 'Play the job');
