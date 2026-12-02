@@ -2,7 +2,10 @@ use chipwise_cam::{Part, Planned};
 use chipwise_sim::stock::{PlaneGrid, Simulation};
 use chipwise_toolpath::{MoveKind, Span};
 
-use super::{BRACKET, bottom_roughing::posted_replay, call, create_job, upload};
+use super::{
+    BRACKET, Body, Duration, Request, ServiceExt, bottom_roughing::posted_replay, call, create_job,
+    request, timeout, to_bytes, upload,
+};
 use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 use chipwise_cam::engine::NextRegistry;
@@ -59,6 +62,18 @@ const CLOSED: Pocket = Pocket {
     direction: 1.,
 };
 
+const DEEP: Pocket = Pocket {
+    filename: "manifold.step",
+    step: MANIFOLD,
+    setup: "top",
+    feature: "pockets:14.17.18.21",
+    floor_face: "face-46",
+    tool: "em8",
+    bounds: [[-38., 18.], [-20., 20.]],
+    floor: 18.,
+    direction: 1.,
+};
+
 #[derive(Clone, Copy)]
 struct Bore {
     feature: &'static str,
@@ -112,6 +127,160 @@ async fn bracket_open_pocket_post_ops() {
 #[tokio::test]
 async fn manifold_bottom_pocket_post_ops() {
     check_pocket(&BOTTOM, false).await;
+}
+
+#[tokio::test]
+async fn manifold_deep_pocket_chip_evacuation_posts_and_replays() {
+    let mut draft = draft_without_cutting(&DEEP).await;
+    draft["settings"]["coolant"] = json!("air");
+    draft["engine"]["post_options"]["air_via_m7"] = json!(true);
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    let (job, plan) = upload(&app, DEEP.filename, DEEP.step, Some(&draft)).await;
+    let enabled = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({
+            "rev":plan["rev"], "kind":"adaptive", "setup":DEEP.setup,
+            "targets":{"faces":[DEEP.floor_face]}, "toolId":DEEP.tool,
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let id = enabled["op"]["id"].as_str().unwrap();
+    let check = |result: &Value, enabled: bool| {
+        let op = &result["op"];
+        assert_eq!(op["status"], "generated", "{op}");
+        assert_eq!(op["params"]["floorZ"]["value"], -23.0, "{op}");
+        let (part, planned) = committed(&state, &job);
+        let program = planned
+            .programs
+            .iter()
+            .find(|p| p.setup == DEEP.setup)
+            .unwrap();
+        let path = program.toolpaths.iter().find(|p| p.op.0 == id).unwrap();
+        let retracts = path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| motion.tag.chip_clearance && motion.kind == MoveKind::Retract)
+            .count();
+        assert_eq!(
+            retracts > 0,
+            enabled,
+            "chip evacuation retracts: {retracts}"
+        );
+        let (_, replay) = posted_replay(&part, &planned, program, 0.35);
+        check_bore_replay(&replay.sweep, 0, "Manifold Z−23 adaptive");
+        (retracts, replay.sweep.motion.cycle_time_jerk_s.unwrap())
+    };
+    let (retracts, after) = check(&enabled, true);
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    let note = snapshot["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["kind"] == "chip_evacuation" && note["target"]["op"] == id)
+        .expect("chip evacuation readiness note");
+    assert!(
+        note["diagnostic"]["depthToDiameter"].as_f64().unwrap() > 2.5,
+        "{note}"
+    );
+    assert_eq!(note["diagnostic"]["retracts"], retracts, "{note}");
+    assert!(note["target"]["location"].is_array(), "{note}");
+    assert!(note["text"].as_str().unwrap().contains("M7"), "{note}");
+
+    let session = state.find(job.rsplit('/').next().unwrap()).unwrap();
+    let verification = session.lock().unwrap().verification_run();
+    assert!(state.start_verification(&session, enabled["rev"].as_u64().unwrap()));
+    timeout(Duration::from_secs(60), verification.wait_for_report())
+        .await
+        .expect("Manifold chip evacuation verification");
+    let verified = call(
+        &app,
+        "GET",
+        &format!("{job}/verify"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(verified["current"], true, "{verified}");
+    assert!(verified["deviationTolerance"].is_number(), "{verified}");
+    assert!(
+        verified["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|problem| problem["severity"] != "error" && problem["blocksPost"] != true),
+        "{verified}"
+    );
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let file = &posted["files"][0];
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(file["url"].as_str().unwrap())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let nc = to_bytes(
+        response.into_body(),
+        file["bytes"].as_u64().unwrap() as usize,
+    )
+    .await
+    .unwrap();
+    assert!(
+        std::str::from_utf8(&nc)
+            .unwrap()
+            .lines()
+            .any(|line| line == "M7")
+    );
+    let sheet = request(
+        &app,
+        "GET",
+        &format!("{job}/setup-sheet.txt"),
+        "",
+        "",
+        StatusCode::OK,
+    )
+    .await;
+    let sheet = std::str::from_utf8(&sheet).unwrap().to_lowercase();
+    assert!(
+        sheet.contains("chip evacuation") && sheet.contains("m7"),
+        "{sheet}"
+    );
+
+    let disabled = call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{id}"),
+        json!({"rev":enabled["rev"], "params":{"chipClearance":false}}),
+        StatusCode::OK,
+    )
+    .await;
+    let (_, before) = check(&disabled, false);
+    assert!(after > before, "cycle time {before:.2} s → {after:.2} s");
+    eprintln!(
+        "Manifold Z−23 adaptive: {retracts} chip clears, {before:.2} s → {after:.2} s (+{:.2} s)",
+        after - before
+    );
 }
 
 #[tokio::test]

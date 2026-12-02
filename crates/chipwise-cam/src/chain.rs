@@ -19,6 +19,7 @@ use chipwise_contact::{
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
     Aabb3, Point2, Point3, TriMesh, Unit3, Vec3,
+    glam::DMat4,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
@@ -28,9 +29,9 @@ use chipwise_kinematics::{
 };
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::{DexelStock, StockView};
-use chipwise_toolpath::Toolpath;
+use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
-use crate::engine::NextPlanError;
+use crate::engine::{NextPlanError, OperationExecution, PlannedOperation};
 
 pub use chipwise_gate::chain::{FixtureMesh, PlanInput, Planned};
 
@@ -76,6 +77,65 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
 ) -> Result<Planned<'scene>, NextPlanError> {
     chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend)
         .map_err(|failure| plan_error(operation, failure))
+}
+
+pub(crate) fn plan_roughing(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let enabled = input.link_options.chip_clearance;
+    let work_from_part = DMat4::from_cols_array(&input.setup.work_from_part).transpose();
+    let mut options = chipwise_gate::chain::planning_options(&input.link_options);
+    options.trim_setup_fixtures = true;
+    let (planned, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| {
+            let resolved = pipeline::resolve_with_options(op, env, &options)?;
+            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            let mut planned = PlannedOperation::with_path(path, op.allowance);
+            planned.fixture_leftovers = resolved.fixture_leftovers;
+            let deepest = resolved
+                .passes
+                .iter()
+                .filter_map(|pass| {
+                    let depth = pass.info.closed_cavity_depth_mm?;
+                    Some((depth, pass.samples.last()?.tip))
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((depth, station)) = deepest {
+                let diameter = 2.0 * env.assembly.cutter().profile().max_radius();
+                let retracts = planned
+                    .path
+                    .iter()
+                    .flat_map(|path| &path.spans)
+                    .filter_map(|span| match span {
+                        Span::ConstantAxis { moves, .. } => Some(moves),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|motion| motion.kind == MoveKind::Retract && motion.tag.chip_clearance)
+                    .count();
+                planned.execution = Some(OperationExecution {
+                    readouts: serde_json::json!({
+                        "chipEvacuation": {
+                            "depthMm": depth,
+                            "depthToDiameter": depth / diameter,
+                            "location": work_from_part.transform_point3(station).to_array().map(crate::plan::r),
+                            "retracts": retracts,
+                            "enabled": enabled,
+                        }
+                    }),
+                    notes: Vec::new(),
+                });
+            }
+            Ok(planned)
+        },
+    )
+    .map_err(|failure| plan_error(operation, failure))?;
+    Ok(planned)
 }
 
 /// Resolve and link once, preserving selection and fixture reports for the workbench.

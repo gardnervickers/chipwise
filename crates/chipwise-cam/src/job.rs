@@ -141,33 +141,50 @@ impl<'a> Library<'a> {
         stock_bottom: f64,
         part_bottom: Option<f64>,
         breakthrough: f64,
+        wanted: &Value,
     ) -> Result<(f64, &'static str), String> {
-        let bottom = num(target, "bottom_z")?;
+        let axial_stock = wanted["bottom_allowance_mm"]
+            .as_f64()
+            .or_else(|| wanted["stock_to_leave_mm"].as_f64())
+            .unwrap_or_default();
+        if let Some(tip) = wanted["depth_z_mm"].as_f64() {
+            return Ok((tip + axial_stock, "tip"));
+        }
+        let feature_bottom = num(target, "bottom_z")?;
+        let requested_floor = wanted["floor_z_mm"].as_f64();
+        let bottom = requested_floor.unwrap_or(feature_bottom);
         let tip = cutting::drill_tip_length(tool)?;
-        if target["bottom"] == "through" || target["through"] == true {
+        let through = (target["bottom"] == "through" || target["through"] == true)
+            && bottom <= feature_bottom;
+        let (depth, reference) = if through {
             let room = cutting::through_drill_room(
                 bottom,
                 target["exit_clear_mm"].as_f64(),
                 stock_bottom,
                 part_bottom,
             );
-            return Ok(if room >= tip {
+            if room >= tip {
                 (bottom - breakthrough.min(room - tip), "full_diameter")
             } else {
                 (bottom - room.max(0.), "tip")
-            });
-        }
-        if target["bottom"] == "drill_point"
+            }
+        } else if requested_floor.is_some()
+            || (target["bottom"] == "drill_point" && target["tip_limit_z"].is_null())
+        {
+            (bottom, "full_diameter")
+        } else if target["bottom"] == "drill_point"
             && let Some(apex) = target["tip_limit_z"].as_f64()
         {
             let limit = apex.max(stock_bottom);
-            return Ok(if bottom - tip >= limit {
+            if bottom - tip >= limit {
                 (bottom, "full_diameter")
             } else {
                 (limit, "tip")
-            });
-        }
-        Ok((bottom.max(stock_bottom), "tip"))
+            }
+        } else {
+            (bottom.max(stock_bottom), "tip")
+        };
+        Ok((depth + axial_stock, reference))
     }
 
     fn preferred(&self, kinds: &[&str], fits: impl Fn(&Value) -> bool) -> Option<&'a Value> {
@@ -1022,6 +1039,7 @@ impl CutContext<'_> {
                 stock_bottom,
                 self.setup["part_bounds"]["min"][2].as_f64(),
                 breakthrough,
+                wanted,
             )?;
             (Some(z), reference)
         } else if matches!(kind, "reaming" | "boring_cycle" | "tapping") {
@@ -1417,7 +1435,24 @@ impl CutContext<'_> {
                 cut[key] = value.clone();
             }
         }
-        let (readouts, over_limit) = data.readouts(&cut, wanted, self.machine);
+        let (readouts, over_limit, rubbing) = data.readouts(&cut, wanted, self.machine);
+        let notes = values["notes"].as_array_mut().expect("cutting data notes");
+        // Report the selected feed and engagement, including any overrides.
+        notes.retain(|note| !note.as_str().is_some_and(cutting::is_low_chip_note));
+        notes.extend(rubbing.map(Value::String));
+        let spring_passes = if outside_profile {
+            wanted
+                .get("spring_passes")
+                .or_else(|| wanted.get("springPasses"))
+                .unwrap_or(&settings.values["spring_passes"])
+        } else {
+            &settings.values["spring_passes"]
+        };
+        if chipwise_feeds::is_plastics(self.job_material)
+            && spring_passes.as_f64().is_some_and(|count| count > 0.0)
+        {
+            notes.push(json!(cutting::PLASTIC_SPRING_PASS_NOTE));
+        }
         values["readouts"] = readouts;
         if over_limit {
             values["readouts"]["calculationNote"] =

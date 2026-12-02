@@ -87,7 +87,8 @@ fn material_family(material: &str) -> Option<(&'static String, &'static Family)>
         .find(|(id, family)| **id == key || family.names.contains(&key))
 }
 
-pub(crate) fn is_plastics(material: &str) -> bool {
+/// Whether the material belongs to the plastics machining family.
+pub fn is_plastics(material: &str) -> bool {
     material_family(material).is_some_and(|(id, _)| id == "plastics")
 }
 

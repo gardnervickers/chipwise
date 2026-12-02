@@ -70,6 +70,16 @@ pub trait LevelFamily: Sync {
         false
     }
 
+    /// Depth below the closed rim at a cutter station, when greater than 2.5 diameters.
+    fn deep_cavity_depth(
+        &self,
+        _ctx: &PatternCtx<'_>,
+        _at: Point2,
+        _depth: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        Ok(None)
+    }
+
     /// Lift an unwrapped chart coordinate to a part-frame position and tool axis.
     fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
         ctx.chart.lift(at, depth).map_err(|err| {
@@ -121,6 +131,15 @@ impl PlanarLevels<'_> {
 }
 
 impl LevelFamily for WithBoreReservations<'_> {
+    fn deep_cavity_depth(
+        &self,
+        ctx: &PatternCtx<'_>,
+        at: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        self.planar.deep_cavity_depth(ctx, at, depth)
+    }
+
     fn refines_sloping_pockets(&self) -> bool {
         self.planar.refines_sloping_pockets()
     }
@@ -151,6 +170,58 @@ impl LevelFamily for WithBoreReservations<'_> {
 const MAX_LEVELS: f64 = 10_000.0;
 
 impl LevelFamily for PlanarLevels<'_> {
+    fn deep_cavity_depth(
+        &self,
+        ctx: &PatternCtx<'_>,
+        at: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        let mut low = depth + 5.0 * ctx.cutter.profile().max_radius();
+        let inverse = plane_frame(ctx, 0.0)?.inverse();
+        let mut high = self
+            .part
+            .vertices()
+            .iter()
+            .map(|&point| inverse.apply_point(PointIn::new(point)).into_inner().z)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if high <= low {
+            return Ok(None);
+        }
+        let tolerance_mm = (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005);
+        let enclosed = |z| {
+            let shadow = projected_shadow(
+                self.part,
+                plane_frame(ctx, z)?,
+                OffsetOptions { tolerance_mm },
+            )
+            .map_err(|error| geometry_error(ctx, z, error.to_string()))?;
+            Ok::<_, PlanError>(
+                shadow.signed_clearance(at) < -tolerance_mm
+                    && shadow
+                        .components()
+                        .iter()
+                        .flat_map(|component| &component.holes)
+                        .any(|hole| hole.winding_number(at) != 0),
+            )
+        };
+        // Use actual retaining geometry. The incoming blank and a picked
+        // containment boundary can both make an open cut appear enclosed.
+        if !enclosed(low)? {
+            return Ok(None);
+        }
+        // Projected shadows are nested as the section rises. The cavity rim
+        // is where the station first connects to the exterior.
+        while high - low > 0.05 {
+            let mid = low.midpoint(high);
+            if enclosed(mid)? {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        Ok(Some(low - depth))
+    }
+
     fn refines_sloping_pockets(&self) -> bool {
         true
     }

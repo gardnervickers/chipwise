@@ -290,6 +290,9 @@ pub struct LinkOptions {
     /// long retraces between previously cut flat-tool stations.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rapid_air_links: bool,
+    /// Periodically withdraw from deep enclosed flat-tool roughing cuts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub chip_clearance: bool,
 }
 
 impl Default for LinkOptions {
@@ -333,6 +336,7 @@ impl Default for LinkOptions {
             stock_margin: 0.4,
             allow_rapids_inside_stock_bound: false,
             rapid_air_links: false,
+            chip_clearance: false,
         }
     }
 }

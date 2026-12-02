@@ -196,7 +196,12 @@ impl NextPlanner for Planner {
             entry_feed_mm_min: plunge,
         };
         let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adaptive };
-        let options = link_options();
+        let mut options = link_options();
+        if let Some(value) = parameter(op, "chip_clearance") {
+            options.chip_clearance = value
+                .as_bool()
+                .ok_or_else(|| invalid("Roughing chip clearance must be true or false.".into()))?;
+        }
         let mut planned = chain(
             &OpInput {
                 op: OpId(op.id.clone()),

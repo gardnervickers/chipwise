@@ -187,12 +187,13 @@ pub(super) fn posted_replay(
         });
     }
     let dialect = output::lookup(&planned.job.postprocessor).unwrap();
+    let options = output::tcp_options(planned, None).unwrap();
     let checked = output::post_setup(
         part,
         planned,
         program,
         dialect.as_ref(),
-        &Default::default(),
+        &options,
         1001,
         &DiagnosticLabels::new(None, Some(planned)),
         &[],

@@ -6,7 +6,7 @@ use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Vec3};
 use chipwise_kinematics::lower::timing::Rates;
-use chipwise_toolpath::{CompensationSide, Feed, Move, MoveKind, Span};
+use chipwise_toolpath::{Clearance, CompensationSide, Feed, Move, MoveKind, Span};
 
 use crate::{
     axis::MachineAdmissible,
@@ -14,16 +14,23 @@ use crate::{
 };
 
 use super::{
+    ClearanceChoice,
     check::{CURVE_EPS, Checks, Motion, at, raised},
+    clearance::exit,
     motion_move,
 };
 
 pub(super) fn air_transfers(
     checks: &Checks<'_, '_, '_>,
     pass: &ResolvedPass,
+    upper: Clearance,
 ) -> Result<Option<Span>, PlanError> {
     let axis = pass.samples[0].axis;
-    if !checks.options.rapid_air_links
+    let cavity_depth = pass
+        .info
+        .closed_cavity_depth_mm
+        .filter(|_| checks.options.chip_clearance);
+    if (!checks.options.rapid_air_links && cavity_depth.is_none())
         || pass.info.wear.is_some()
         || !matches!(
             checks.env.assembly.cutter().shape(),
@@ -47,6 +54,11 @@ pub(super) fn air_transfers(
         }
     };
     let mut moves = Vec::with_capacity(pass.samples.len() - 1);
+    let interval = cavity_depth.map(|depth| {
+        let flute = checks.env.assembly.cutter().flute_length();
+        (20.0 / (1.0 + depth / flute)).clamp(5.0, 20.0)
+    });
+    let mut cut_seconds = 0.0;
     let mut stations = HashSet::new();
     let machine = checks
         .env
@@ -57,7 +69,7 @@ pub(super) fn air_transfers(
     let mut start = 1;
     while start < pass.samples.len() {
         let sample = &pass.samples[start];
-        if sample.kind == MoveKind::Link {
+        if checks.options.rapid_air_links && sample.kind == MoveKind::Link {
             let end = start
                 + pass.samples[start..]
                     .iter()
@@ -89,11 +101,34 @@ pub(super) fn air_transfers(
                 start = end;
                 continue;
             }
-        } else if matches!(sample.kind, MoveKind::Cut | MoveKind::Ramp) {
+        } else if checks.options.rapid_air_links
+            && matches!(sample.kind, MoveKind::Cut | MoveKind::Ramp)
+        {
             stations.insert(key(at(&pass.samples[start - 1])));
             stations.insert(key(at(sample)));
         }
-        moves.push(original(start));
+        let motion = original(start);
+        if let Some(interval) = interval
+            && let (MoveKind::Cut, Feed::PerMinute(feed), Curve3::Line { from, to }) =
+                (motion.kind, motion.feed, motion.curve)
+            && feed > 0.0
+            && (to - from).dot(axis.get()).abs() <= CURVE_EPS
+        {
+            cut_seconds += 60.0 * from.distance(to) / feed;
+            let allow_clear = start + 1 < pass.samples.len() && cut_seconds >= interval;
+            let transfer = if allow_clear {
+                chip_clearance(checks, upper, at(sample), &motion)?
+            } else {
+                None
+            };
+            moves.push(motion);
+            if let Some(transfer) = transfer {
+                moves.extend(transfer);
+                cut_seconds = 0.0;
+            }
+        } else {
+            moves.push(motion);
+        }
         start += 1;
     }
     let aligned = machine.map_or([false; 3], |machine| {
@@ -110,6 +145,65 @@ pub(super) fn air_transfers(
         axis,
         moves: compact_straight_moves(moves, aligned),
     }))
+}
+
+fn chip_clearance(
+    checks: &Checks<'_, '_, '_>,
+    upper: Clearance,
+    station: ToolPose,
+    arriving: &Move,
+) -> Result<Option<[Move; 2]>, PlanError> {
+    let Some(clear) = exit(upper, station) else {
+        return Ok(None);
+    };
+    let Some(up) = Motion::line(station.tip, clear.tip, station.axis, MoveKind::Retract) else {
+        return Ok(None);
+    };
+    let stock_top = checks.stock_top(station);
+    if matches!(checks.options.clearance, ClearanceChoice::Explicit(_)) {
+        // The automatic surface already encloses the part and incoming stock.
+        // An explicit surface might be below either one.
+        let height = (clear.tip - station.tip).dot(station.axis.get());
+        let part_top = checks
+            .env
+            .part
+            .vertices()
+            .iter()
+            .fold(stock_top, |top, point| {
+                top.max((*point - station.tip).dot(station.axis.get()))
+            });
+        let required = part_top
+            + checks.options.safe_distance
+            + checks.options.retract_distance
+            + checks.options.stock_margin
+            + checks.job.clearance_margin
+            + checks.env.tolerance.total();
+        if height < required {
+            return Ok(None);
+        }
+    }
+    // The just-completed horizontal cut certifies its flat cutter column.
+    // Check that the stock above the flute end is outside that footprint,
+    // and check the full stroke for the holder, shank, part and fixtures.
+    if !checks.withdrawal_above_flutes_is_clear(station, stock_top, 0.0)
+        || !checks.stock_clear(up, true, 0.0)?
+        || !checks.line_clear(up)?
+    {
+        return Ok(None);
+    }
+    let down = Motion {
+        curve: Curve3::Line {
+            from: clear.tip,
+            to: station.tip,
+        },
+        kind: MoveKind::Link,
+        ..up
+    };
+    let mut tag = arriving.tag.clone();
+    tag.chip_clearance = true;
+    let mut back = motion_move(down, checks.job, tag.clone());
+    back.feed = Feed::PerMinute(checks.job.feeds.plunge);
+    Ok(Some([motion_move(up, checks.job, tag), back]))
 }
 
 /// Coalesce axis-aligned feed moves after clearance checks. Coordinates

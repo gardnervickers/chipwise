@@ -5,8 +5,8 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_geom::{
-    BooleanOp, Frame, OffsetOptions, Part as PartFrame, PointIn, Region2, Rigid, Unit3, Vec3,
-    VecIn, plane2d::EdgeKind,
+    BooleanOp, Frame, OffsetOptions, Part as PartFrame, Point2, PointIn, Region2, Rigid, Unit3,
+    Vec3, VecIn, plane2d::EdgeKind,
 };
 use chipwise_ops_prismatic::adaptive::{
     AdaptiveSection, LevelFamily, PlanarBore, PlanarLevels, RoughingLevel, RoughingParams,
@@ -75,6 +75,23 @@ impl PickedLevels<'_> {
 }
 
 impl LevelFamily for PickedLevels<'_> {
+    fn deep_cavity_depth(
+        &self,
+        ctx: &PatternCtx<'_>,
+        at: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        if self
+            .pocket
+            .as_ref()
+            .is_some_and(|pocket| depth >= pocket.floor && pocket.region.signed_clearance(at) > 0.0)
+        {
+            self.planar.deep_cavity_depth(ctx, at, depth)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn uses_chart_lift(&self) -> bool {
         self.planar.uses_chart_lift()
     }

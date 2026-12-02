@@ -252,7 +252,7 @@ impl State {
         } else {
             self.spans
                 .extend(lead.motions(true).map(|m| motion_span(m, checks.job, &tag)));
-            if let Some(span) = super::in_piece::air_transfers(checks, pass)? {
+            if let Some(span) = super::in_piece::air_transfers(checks, pass, upper)? {
                 self.spans.push(span);
             } else {
                 cut_spans(pass, checks.job, checks.env, &mut self.spans);
