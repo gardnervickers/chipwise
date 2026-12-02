@@ -53,6 +53,8 @@ pub enum PlanErrorKind {
     NoMaterialRemaining,
     /// Required tolerance could not be met.
     ToleranceNotAchievable,
+    /// The requested planar stock section exceeds the sampling budget.
+    StockSectionLimit,
     /// The operation was cancelled.
     Cancelled,
     /// The requested orientation cannot be reached.
@@ -83,6 +85,15 @@ pub enum PlanErrorKind {
     Validation,
 }
 
+/// The dimension of a finishing stock limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishStockLimit {
+    /// Axial stock depth above the programmed floor.
+    Depth,
+    /// Radial stock engagement on the cutter's flank.
+    Width,
+}
+
 /// An operation failure with the stage, part-frame location and a readable reason.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanError {
@@ -94,6 +105,8 @@ pub struct PlanError {
     pub location: Option<Point3>,
     /// Stable reason for programmatic handling.
     pub kind: PlanErrorKind,
+    /// Finishing limit involved in a stock refusal, when known.
+    pub finish_stock_limit: Option<FinishStockLimit>,
     /// Explanation suitable for a machinist.
     pub message: String,
 }
@@ -112,6 +125,7 @@ impl PlanError {
             stage,
             location,
             kind,
+            finish_stock_limit: None,
             message: message.into(),
         }
     }

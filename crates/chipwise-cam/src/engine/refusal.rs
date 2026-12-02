@@ -1,4 +1,4 @@
-use chipwise_camcore::pipeline::PlanErrorKind;
+use chipwise_camcore::pipeline::{FinishStockLimit, PlanErrorKind};
 use chipwise_ops_rotary::indexed::IndexError;
 use serde_json::{Value, json};
 
@@ -31,7 +31,17 @@ impl NextPlanError {
                             .unwrap_or_default();
                         ("entry_blocked", detail)
                     }
+                    PlanErrorKind::CollisionUnresolved
+                        if message == "The tool assembly cannot clear target." =>
+                    {
+                        (
+                            "tool_clearance",
+                            "The tool assembly cannot clear the retained part at this point."
+                                .into(),
+                        )
+                    }
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
+                    PlanErrorKind::StockSectionLimit => ("stock_section_limit", message.to_owned()),
                     PlanErrorKind::RegionEmpty
                         if message.starts_with("No part of the selected wall is reachable") =>
                     {
@@ -92,6 +102,14 @@ impl NextPlanError {
             _ => ("unspecified", "Setup".into(), String::new(), None),
         };
         let mut diagnostic = json!({"code":code, "stage":stage, "detail":detail});
+        if let Self::Pipeline { source, .. } = self
+            && let Some(limit) = source.finish_stock_limit
+        {
+            diagnostic["finishStockLimit"] = json!(match limit {
+                FinishStockLimit::Depth => "depth",
+                FinishStockLimit::Width => "width",
+            });
+        }
         if matches!(
             self,
             Self::Pipeline {

@@ -71,7 +71,7 @@ pub struct MoveOrigin {
     pub to: Pose,
     /// Pass and face tags, when provided by the canonical move.
     pub tag: MoveTag,
-    /// Spline-to-chord allowance reserved in assembly clearance sweeps.
+    /// Chord approximation and controller blend allowance for clearance sweeps.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub chord_bound_mm: f64,
 }
@@ -575,7 +575,7 @@ impl SpanReplay<'_> {
             }
             MachineEvent::Coolant(_) => COOLANT_CHANGE_S,
             MachineEvent::Dwell { seconds } => *seconds,
-            MachineEvent::Stop { .. } => 0.0,
+            MachineEvent::Stop { .. } | MachineEvent::Comment(_) => 0.0,
         };
         self.gap(seconds)
     }

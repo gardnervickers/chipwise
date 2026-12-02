@@ -9,7 +9,8 @@ use chipwise_camcore::{
     chart::StandardChart,
     link::{EntryStyle, FinishStockLimits, LinkOptions, StockLinking},
     pattern::{
-        ChartPath, DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx,
+        ChartPath, DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, PassSection,
+        Pattern, PatternCtx,
     },
     pipeline::{
         CollisionResponse, FingerprintHasher, OpInput, PlanEnv, PlanError, PlanErrorKind,
@@ -33,7 +34,7 @@ pub enum FloorDirection {
     Conventional,
 }
 
-/// Interior passes. Boundary passes follow the interior passes at each depth.
+/// Interior finishing passes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FloorPattern {
     /// Successive insets of the tool-centre region.
@@ -61,6 +62,9 @@ pub struct FloorOptions {
     pub floor_allowance_mm: f64,
     /// Interior fill.
     pub pattern: FloorPattern,
+    /// Include a separate boundary cleanup section after one-way parallel rows.
+    /// Zigzag and offset patterns include boundary loops in their fill.
+    pub boundary_cleanup: bool,
     /// Travel relative to the uncut side of the pass.
     pub direction: FloorDirection,
     /// Optional setup-local Z at which to detect flats.
@@ -94,6 +98,7 @@ impl FloorFinish {
             }),
             local_stock_clearance: true,
             min_lift_height: 0.25,
+            full_retract_between_pieces: self.one_way(),
             entry: vec![
                 EntryStyle::RampAlongPass { ramp_angle },
                 EntryStyle::RampFollowingPass { ramp_angle },
@@ -166,6 +171,8 @@ impl FloorFinish {
             ));
         }
         let mut passes = Vec::new();
+        let mut cleanup = Vec::new();
+        let one_way = self.one_way();
         for level in levels {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let depth = level.z + options.floor_allowance_mm;
@@ -215,7 +222,17 @@ impl FloorFinish {
             };
             if trace.is_empty() {
                 self.fill(&level_ctx, &region, geom_options, &mut passes)?;
+                if one_way && options.boundary_cleanup {
+                    contours(&level_ctx, &region, !self.climb(), &mut cleanup)?;
+                }
             } else {
+                if one_way && !options.boundary_cleanup {
+                    return Err(invalid(
+                        ctx,
+                        "On-boundary containment traces the boundary. Enable Boundary cleanup pass or choose a filled containment for one-way strokes.",
+                    ));
+                }
+                let destination = if one_way { &mut cleanup } else { &mut passes };
                 for contour in trace {
                     let directed = if self.climb() {
                         contour
@@ -230,11 +247,20 @@ impl FloorFinish {
                             let segment = segment
                                 .subsegment(interval.start, interval.end, geom_options.tolerance_mm)
                                 .map_err(|error| planar(ctx, error))?;
-                            push(&level_ctx, &mut passes, vec![segment], !self.climb())?;
+                            push(&level_ctx, destination, vec![segment], !self.climb())?;
                         }
                     }
                 }
             }
+        }
+        for mut pass in cleanup {
+            let Pass::Chart { info, .. } = &mut pass else {
+                unreachable!("floor cleanup passes are chart paths")
+            };
+            info.id =
+                u32::try_from(passes.len()).map_err(|_| invalid(ctx, "Too many floor passes."))?;
+            info.section = Some(PassSection::BoundaryCleanup);
+            passes.push(pass);
         }
         if passes.is_empty() {
             return Err(empty(
@@ -247,6 +273,13 @@ impl FloorFinish {
 
     fn climb(&self) -> bool {
         self.options.direction == FloorDirection::Climb
+    }
+
+    fn one_way(&self) -> bool {
+        matches!(
+            self.options.pattern,
+            FloorPattern::Parallel { zigzag: false, .. }
+        )
     }
 
     fn fill(
@@ -321,6 +354,9 @@ impl FloorFinish {
                     contours(ctx, &inset, self.climb() != inside_out, passes)?;
                 }
             }
+        }
+        if self.one_way() {
+            return Ok(());
         }
         if matches!(
             self.options.pattern,
@@ -408,12 +444,13 @@ fn order_zigzag_rows(
 
 impl Pattern for FloorFinish {
     fn fingerprint(&self, h: &mut FingerprintHasher) {
-        h.write_str("chipwise/floor-finish/1");
+        h.write_str("chipwise/floor-finish/2");
         let options = self.options;
         h.write_f64(options.stepover_mm);
         h.write_f64(options.wall_allowance_mm);
         h.write_f64(options.floor_allowance_mm);
         h.write_value(&options.detect_z);
+        h.write_value(&options.boundary_cleanup);
         h.write_str(match options.direction {
             FloorDirection::Climb => "climb",
             FloorDirection::Conventional => "conventional",
@@ -611,6 +648,7 @@ mod tests {
                 wall_allowance_mm: 0.0,
                 floor_allowance_mm: 0.0,
                 pattern,
+                boundary_cleanup: false,
                 direction,
                 detect_z: None,
             })
@@ -654,8 +692,11 @@ mod tests {
                 },
                 FloorDirection::Conventional,
             );
-            assert!(passes.pop().unwrap().len() > 1, "final closed wall loop");
+            if zigzag {
+                assert!(passes.pop().unwrap().len() > 1, "final closed wall loop");
+            }
             for (row, pass) in passes.iter().enumerate() {
+                assert!(matches!(pass.as_slice(), [Seg2::Line { .. }]));
                 assert_eq!(pass[0].to().x > pass[0].from().x, !zigzag || row % 2 == 0);
             }
         }

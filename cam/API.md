@@ -48,7 +48,8 @@ A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featur
 An enabled operation with a planner refusal or an unavailable strategy
 includes `refusal:{code,stage,title,detail,at?,actions}`. The original planner
 message remains in `reason`. Codes are `entry_blocked`, `stock_too_large`,
-`empty_region`, `wear_lead`, `breakthrough_fixture`, `unreachable`, `no_strategy`, and `unspecified`
+`stock_section_limit`, `tool_clearance`, `empty_region`, `wear_lead`,
+`breakthrough_fixture`, `unreachable`, `no_strategy`, and `unspecified`
 when the planner gives no specific cause. When supplied,
 `at:{frame:"setup",xyz:[x,y,z]}` is in millimetres in the operation's owning
 setup, including for indexed operations. Each action has a `label`. A `field`
@@ -356,3 +357,10 @@ files. For TCP post capabilities and differences from the retired XYZ
 post, see the [post documentation](../crates/chipwise-post/README.md).
 
 A posted LinuxCNC wear contour stops before compensation if the tool-table diameter entry is outside the allowed wear range.
+
+LinuxCNC export accepts `options.path_mode` with `blend`, `exact`,
+and `off`. The default `blend` spends part of the operation's tolerance
+budget on eligible cuts, subject to `options.blend_tolerance_mm` as a
+cap. `exact` selects G61 and `off` retains the dialect's G61 preamble.
+Posted sections include the applied `pathControl`. Files include
+`cycleTimeJerkS` when the machine profile provides jerk and acceleration.

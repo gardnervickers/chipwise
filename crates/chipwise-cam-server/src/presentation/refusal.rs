@@ -48,6 +48,14 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
+                if kind == "rough3d" {
+                    actions.push(field("Reduce stepdown…", "stepdown"));
+                    if detail.is_empty() {
+                        detail =
+                            "Reduce stepdown to try a shallower entry into the remaining stock."
+                                .into();
+                    }
+                }
                 actions.push(field("Review cutter…", "toolId"));
             }
             if detail.starts_with("Incoming stock stands ") {
@@ -106,9 +114,20 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             actions.push(field("Review stock…", "stock"));
             "Stock is too large at this tolerance"
         }
+        "stock_section_limit" => {
+            actions.push(field("Select smaller floor regions…", "targets"));
+            "Roughing section is too large at this tolerance"
+        }
         "tool_assembly_conflict" => {
             actions.push(json!({"label":"Use setup stickout","patch":{"reset":["stickout"]}}));
             "Stickout conflicts with the setup assembly"
+        }
+        "tool_clearance" => {
+            actions.push(field("Choose a cutter with more reach…", "toolId"));
+            if matches!(kind, "adaptive" | "pocket") {
+                actions.push(field("Split the floors by depth…", "targets"));
+            }
+            "Tool assembly clearance blocked"
         }
         "empty_region" => {
             if kind == "facing" {
@@ -147,4 +166,32 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         result["at"] = at.clone();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roughing_entry_refusal_keeps_the_witness_and_offers_stepdown() {
+        let at = json!({"frame":"setup","xyz":[81.83,20.0,-0.59]});
+        let outcome = json!({"diagnostic":{"code":"entry_blocked","stage":"Linking","at":at}});
+        let info = refusal(&outcome, "rough3d", &DiagnosticLabels::new(None, None));
+        assert_eq!(info["at"], at);
+        assert_eq!(info["actions"][0]["field"], "stepdown");
+        assert!(info["detail"].as_str().unwrap().contains("shallower entry"));
+    }
+
+    #[test]
+    fn adaptive_clearance_refusal_offers_cutter_and_floor_actions() {
+        let at = json!({"frame":"setup","xyz":[48.19,19.82,-13.02]});
+        let outcome = json!({"diagnostic":{
+            "code":"tool_clearance", "stage":"Clearance", "at":at,
+            "detail":"The tool assembly cannot clear the retained part at this point.",
+        }});
+        let info = refusal(&outcome, "adaptive", &DiagnosticLabels::new(None, None));
+        assert_eq!(info["at"], at);
+        assert_eq!(info["actions"][0]["field"], "toolId");
+        assert_eq!(info["actions"][1]["field"], "targets");
+    }
 }

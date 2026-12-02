@@ -495,7 +495,7 @@ function settings(path,value) {
       if (path === 'material') {
         const entry = s.materials.find((material) => material.id === value);
         // Without a plan in the response the change is counted when it arrives.
-        s.materialChange = { ...result?.changed, prior:result?.changed ? null : prior, before:nameFor(s.materials,before), coolant:titleCase(entry?.recommendedCoolant) };
+        s.materialChange = { ...result?.changed, prior:result?.changed ? null : prior, before:nameFor(s.materials,before), coolant:entry?.recommendedCoolant };
       }
       if (path === 'post') {
         s.postOptions.options = {};
@@ -1933,6 +1933,17 @@ function commitBinding(el) {
       el.value = previous;
       return;
     }
+    if (el.hasAttribute('data-positive') && el.value !== '') {
+      const value = el.valueAsNumber;
+      const invalid = value <= 0 || el.validity.rangeOverflow;
+      el.setCustomValidity(invalid
+        ? 'Enter a value greater than zero' + (el.max ? ` and at most ${el.max} mm.` : '.')
+        : '');
+      if (invalid) {
+        el.reportValidity();
+        return false;
+      }
+    }
     // Enter commits before blur. The following change event can carry the same value.
     if (submittedFields.get(key) === el.value) return;
     submittedFields.set(key,el.value);
@@ -1955,6 +1966,7 @@ document.addEventListener('change',(event) => {
 });
 document.addEventListener('input',(event) => {
   const el = event.target;
+  if (el.hasAttribute('data-positive')) el.setCustomValidity('');
   const key = el.dataset.bind;
   if (key && el.matches('input[type=text],input[type=number]') && !/^(ui:|target-search|panel-field:|zone-field:|panel-angle)/.test(key)) drafts.set(key,el.value);
   handleBinding(el,true);
@@ -1994,7 +2006,7 @@ document.addEventListener('keydown',(event) => {
   });
   if (editable) {
     if (key === 'Enter' && target.matches('input[type=text],input[type=number]')) return handled(() => {
-      if (drafts.delete(target.dataset.bind)) commitBinding(target);
+      if (drafts.delete(target.dataset.bind) && commitBinding(target) === false) return;
       document.activeElement.blur();
     });
     return;

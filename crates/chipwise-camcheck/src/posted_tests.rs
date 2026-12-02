@@ -5,11 +5,12 @@ mod barrel;
 
 use std::collections::BTreeMap;
 
-use chipwise_geom::{Point3, Rigid, Unit3, Vec3};
+use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3};
 use chipwise_kinematics::{LoweredItem, MachineModel, Setup, lower, profiles};
 use chipwise_post::tcp;
 use chipwise_toolpath::{
-    CubicSpline, Feed, InterpRule, MoveKind, OpId, PoseSample, RepositionReason, Span, Toolpath,
+    CubicSpline, Feed, InterpRule, Move, MoveKind, OpId, PoseSample, RepositionReason, Span,
+    Toolpath,
 };
 
 use super::{PostedCase, post_case, post_with_machine};
@@ -25,6 +26,69 @@ fn selected_machine<'a>(machine: &'a str, setup: Option<&'a str>) -> L4Options<'
         setup,
         ..L4Options::new(machine)
     }
+}
+
+#[test]
+fn posted_blend_replay_carries_the_deviation_into_clearance_and_fidelity() {
+    let mut case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("pocket"))
+        .unwrap();
+    case.operations.truncate(1);
+    case.operations[0].path.spans = vec![Span::ConstantAxis {
+        axis: Unit3::Z,
+        moves: (0..8)
+            .map(|i| {
+                let point = |j| Point3::new(f64::from(j), 0.1 * f64::from(j % 2), 30.0);
+                Move {
+                    curve: Curve3::Line {
+                        from: point(i),
+                        to: point(i + 1),
+                    },
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(600.0),
+                    tag: Default::default(),
+                }
+            })
+            .collect(),
+    }];
+    let mut profile = profiles::named("xyz").unwrap().machine().clone();
+    profile.additional_fields.remove("bodies");
+    profile
+        .additional_fields
+        .remove("body_collision_exclusions");
+    let machine = MachineModel::from_machine(&profile).unwrap();
+    let posted = post_with_machine(
+        &case,
+        machine,
+        "linuxcnc-tcp",
+        &tcp::Options {
+            path_mode: Some(chipwise_post::PathMode::Blend),
+            ..Default::default()
+        },
+        Rigid::identity(),
+    )
+    .unwrap();
+    let bound = posted.program.checks.max_blend_deviation_mm;
+    assert!(bound > 0.0);
+    let replay = posted.replay(&case, 0.5).unwrap();
+    assert!(
+        replay
+            .sweep
+            .motion
+            .origins
+            .iter()
+            .any(|origin| origin.chord_bound_mm == bound)
+    );
+    let fidelity = replay
+        .fidelity_gates
+        .iter()
+        .find(|gate| gate.name == "l5/tip")
+        .unwrap();
+    assert!(
+        fidelity.pass && fidelity.value.unwrap() >= bound,
+        "{fidelity:?}"
+    );
 }
 
 #[test]

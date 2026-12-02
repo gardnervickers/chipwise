@@ -10,7 +10,10 @@ use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    draft::{Draft, client_param, engine_catalog, has_targets, native_param, param_error},
+    draft::{
+        Draft, client_param, engine_catalog, flat_finish_param_max, flat_finish_range_error,
+        has_targets, native_param, param_error,
+    },
     geometry, output,
     program::LoweredSetup,
     setup_context::SetupContext,
@@ -794,6 +797,11 @@ fn operation_view(
             .or_else(|| engine_key.and_then(|key| calculated.get(key)));
         let message = param_error(key, value, &draft.settings)
             .or_else(|| {
+                (op.kind == "flat_finish")
+                    .then(|| flat_finish_range_error(key, value, Some(tool)))
+                    .flatten()
+            })
+            .or_else(|| {
                 if key != "floorZ" {
                     return None;
                 }
@@ -837,6 +845,36 @@ fn operation_view(
             }
         }
         params.insert(key.to_owned(), param);
+    }
+
+    if op.kind == "flat_finish" {
+        let refused_field =
+            if outcome["status"] == "refused" && outcome["diagnostic"]["code"] == "finish_stock" {
+                match outcome["diagnostic"]["finishStockLimit"].as_str() {
+                    Some("depth") => Some("stepdown"),
+                    Some("width") => Some("stepover"),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        for key in ["stepdown", "stepover"] {
+            let param = params
+                .entry(key.to_owned())
+                .or_insert_with(|| parameter(Value::Null, "calc", unit(key)));
+            param["min"] = json!(0);
+            if let Some(max) = flat_finish_param_max(key, Some(tool)) {
+                param["max"] = json!(max);
+            }
+            if refused_field == Some(key)
+                && param["source"] == "override"
+                && param["valid"] != false
+                && let Some(detail) = outcome["diagnostic"]["detail"].as_str()
+            {
+                param["valid"] = json!(false);
+                param["message"] = json!(labels.text(detail));
+            }
+        }
     }
 
     let ra_control = if calculated["surface_finish"]["stepover_mm"].is_number() {

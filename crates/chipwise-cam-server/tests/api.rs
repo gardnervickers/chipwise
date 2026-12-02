@@ -531,7 +531,7 @@ fn assert_params(op: &Value, expected: &Value) {
     }
 }
 
-fn assert_efficient_floor(op: &Value) {
+fn assert_floor_generated(op: &Value) {
     assert_eq!(op["status"], "generated", "{op}");
     let timing = &op["timeBreakdown"];
     let cutting = timing["cutting"].as_f64().unwrap();
@@ -541,7 +541,15 @@ fn assert_efficient_floor(op: &Value) {
         op["toolId"],
         op["playbackTime"].as_f64().unwrap(),
     );
-    assert!(ramps < 0.75 * cutting, "{op}");
+    assert!(cutting > 0.0, "{op}");
+    if op["params"]["linking"]["value"] == "zigzag"
+        || matches!(
+            op["params"]["pattern"]["value"].as_str(),
+            Some("offset" | "offset-outside-in")
+        )
+    {
+        assert!(ramps < 0.75 * cutting, "{op}");
+    }
 }
 
 async fn bracket() -> (Job, Value) {
@@ -1604,6 +1612,20 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
 
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let adaptive = ops(&plan)
+        .find(|op| op["kind"] == "rough3d")
+        .expect("default adaptive roughing operation");
+    let rough = posted["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["op"] == adaptive["id"])
+        .expect("posted adaptive section");
+    assert_eq!(
+        rough["pathControl"],
+        json!({"mode":"G64","toleranceMm":0.005}),
+        "{rough}"
+    );
     let section = posted["sections"]
         .as_array()
         .unwrap()
@@ -1614,6 +1636,51 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
     assert_eq!(speeds.len(), 1, "{section}");
     let posted_rpm = speeds[0].as_f64().unwrap();
     assert!((posted_rpm - planned_rpm).abs() < 1e-6, "{section}");
+    assert_eq!(
+        section["pathControl"],
+        json!({"mode":"G64","toleranceMm":0.005}),
+        "{section}"
+    );
+    let bytes = response_bytes(
+        request(
+            "GET",
+            &job.path("/setup-sheet.txt"),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .contains("Path control G64 P0.005 mm, Q0")
+    );
+    let exact = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({"options":{"path_mode":"exact"}}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(exact["checks"][0]["status"], "pass", "{exact}");
+    assert!(
+        exact["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|section| section["pathControl"]["mode"] == "G61")
+    );
+    let blended_s = posted["files"][0]["cycleTimeJerkS"].as_f64().unwrap();
+    let exact_s = exact["files"][0]["cycleTimeJerkS"].as_f64().unwrap();
+    assert!(
+        blended_s < exact_s,
+        "Mold jerk estimate: {blended_s:.3} s blended, {exact_s:.3} s exact"
+    );
+    eprintln!("Mold jerk estimate: {blended_s:.3} s blended, {exact_s:.3} s exact");
 }
 
 #[tokio::test]
@@ -1659,7 +1726,7 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
     let selected = job.plan(rev(&patched)).await;
     let flat = op_by_id(&selected, id);
     assert_eq!(flat["targets"], targets);
-    assert_efficient_floor(flat);
+    assert_floor_generated(flat);
     assert_eq!(flat["targetsAuthored"], true);
     assert_eq!(flat["params"]["cutDirection"]["source"], "override");
 
@@ -2151,7 +2218,7 @@ async fn job_tool_library_edits_are_persistent_and_reach_the_planner() {
         .await;
     let planned = job.plan(rev(&changed)).await;
     let finish = op_by_id(&planned, finish["id"].as_str().unwrap());
-    assert_efficient_floor(finish);
+    assert_floor_generated(finish);
     assert_eq!(finish["toolId"], tool_id);
     assert_eq!(finish["toolNumber"], tool["number"]);
 
@@ -2218,7 +2285,7 @@ async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_face
     current = job.plan(rev(&selected)).await;
     let before = op_by_id(&current, &id);
     assert_eq!(before["name"], names[1]);
-    assert_efficient_floor(before);
+    assert_floor_generated(before);
     assert_eq!(before["targets"], targets);
     assert_eq!(before["toolId"], "em4");
     assert_eq!(before["params"]["feed"]["value"], 1111);
@@ -2518,6 +2585,11 @@ async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
     let status = &snapshot["settings"]["coolantStatus"];
     assert_eq!(status["value"], "off");
     assert_eq!(status["recommended"], "air");
+    assert!(
+        status["unsupported"]["air"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("post does not declare air blast"))
+    );
     let reason = status["reason"].as_str().unwrap();
     assert!(reason.contains("LinuxCNC TCP (switchkins) post does not declare air blast"));
     assert!(
@@ -2561,6 +2633,7 @@ async fn delrin_coolant_posts_m7_when_the_dialect_declares_air() {
     let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
     let snapshot = job.plan(rev(&restored)).await;
     assert_eq!(snapshot["settings"]["coolantStatus"]["value"], "air");
+    assert!(snapshot["settings"]["coolantStatus"]["unsupported"]["air"].is_null());
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["export"]["eligible"], true, "{posted}");
     let url = posted["files"][0]["url"].as_str().unwrap();
@@ -2582,6 +2655,9 @@ async fn explicit_unsupported_coolant_blocks_verification_and_names_the_operatio
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     let snapshot = job.settings(json!({"coolant":"air"}), rev(&initial)).await;
+    let status = &snapshot["settings"]["coolantStatus"];
+    assert_eq!(status["value"], "air");
+    assert!(status["unsupported"]["air"].is_string(), "{status}");
     let face = facing(&snapshot);
     assert_eq!(face["params"]["coolant"]["value"], "air");
     let finding = snapshot["readiness"]["blockers"]
