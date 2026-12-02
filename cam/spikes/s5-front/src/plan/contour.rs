@@ -1,0 +1,316 @@
+//! Ordered marching-squares fronts. The low-distance side is always on the right.
+
+use crate::section::Point;
+
+use super::field::Field;
+
+const NONE: usize = usize::MAX;
+const EPS: f64 = 1e-10;
+
+#[derive(Clone, Debug)]
+pub(super) struct Contour {
+    /// Closed contours have an implicit final chord back to the first vertex.
+    pub(super) points: Vec<Point>,
+    pub(super) closed: bool,
+}
+
+pub(super) fn trace(field: &Field, iso: f64) -> Vec<Contour> {
+    marching_squares(field.width, field.height, &field.distance, iso, |x, y| {
+        field.point(x, y)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Edge {
+    next: usize,
+    cell: usize,
+    incoming: bool,
+}
+
+fn marching_squares(
+    width: usize,
+    height: usize,
+    values: &[f64],
+    iso: f64,
+    point: impl Fn(usize, usize) -> Point,
+) -> Vec<Contour> {
+    if width < 2 || height < 2 {
+        return Vec::new();
+    }
+    let horizontal = (width - 1) * height;
+    let mut graph = vec![
+        Edge {
+            next: NONE,
+            cell: NONE,
+            incoming: false,
+        };
+        horizontal + width * (height - 1)
+    ];
+    let mut starts = Vec::new();
+    for y in 0..height - 1 {
+        for x in 0..width - 1 {
+            // Traverse the bottom, right, top and left sides counterclockwise.
+            let cell = y * width + x;
+            let corners = [cell, cell + 1, cell + width + 1, cell + width];
+            let v = corners.map(|i| values[i] - iso);
+            let low = v.map(|value| value < 0.0);
+            let edges = [
+                y * (width - 1) + x,
+                horizontal + y * width + x + 1,
+                (y + 1) * (width - 1) + x,
+                horizontal + y * width + x,
+            ];
+            let mut crossings = [0; 4];
+            let mut count = 0;
+            for i in 0..4 {
+                if low[i] != low[(i + 1) % 4] {
+                    crossings[count] = i;
+                    count += 1;
+                }
+            }
+            let mut join = |a: usize, b: usize| {
+                // The edge crossed from high to low is the origin of a chord
+                // whose low side lies to its right.
+                let (a, b) = if low[a] { (b, a) } else { (a, b) };
+                let (from, to) = (edges[a], edges[b]);
+                debug_assert_eq!(graph[from].next, NONE);
+                debug_assert!(!graph[to].incoming);
+                graph[from].next = to;
+                graph[from].cell = cell;
+                graph[to].incoming = true;
+                starts.push(from);
+            };
+            match count {
+                2 => join(crossings[0], crossings[1]),
+                4 => {
+                    // Bilinear asymptotic decider. A tie connects the lower-left
+                    // and upper-right corner classes across the cell.
+                    if v[0] * v[2] >= v[1] * v[3] {
+                        join(0, 1);
+                        join(2, 3);
+                    } else {
+                        join(3, 0);
+                        join(1, 2);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let edge_point = |edge: usize| {
+        let (x, y, dx, dy) = if edge < horizontal {
+            (edge % (width - 1), edge / (width - 1), 1, 0)
+        } else {
+            let edge = edge - horizontal;
+            (edge % width, edge / width, 0, 1)
+        };
+        let from = values[y * width + x];
+        let to = values[(y + dy) * width + x + dx];
+        let t = if from.is_infinite() {
+            1.0
+        } else if to.is_infinite() {
+            0.0
+        } else {
+            ((iso - from) / (to - from)).clamp(0.0, 1.0)
+        };
+        lerp(point(x, y), point(x + dx, y + dy), t)
+    };
+    let mut traces = Vec::new();
+    // Walk open fronts from their oriented origin before consuming the loops.
+    // Sort by first occupied cell afterward so discovery stays in row-major order.
+    for closed in [false, true] {
+        for &start in &starts {
+            if graph[start].next == NONE || graph[start].incoming != closed {
+                continue;
+            }
+            let mut edge = start;
+            let mut first_cell = graph[start].cell;
+            let mut points = Vec::new();
+            loop {
+                first_cell = first_cell.min(graph[edge].cell);
+                let p = edge_point(edge);
+                if points.last().is_none_or(|&last| distance(last, p) > EPS) {
+                    points.push(p);
+                }
+                let next = std::mem::replace(&mut graph[edge].next, NONE);
+                if next == NONE || next == start {
+                    break;
+                }
+                edge = next;
+            }
+            if closed && points.len() > 1 && distance(points[0], *points.last().unwrap()) <= EPS {
+                points.pop();
+            }
+            if points.len() >= if closed { 3 } else { 2 } {
+                traces.push((first_cell, start, Contour { points, closed }));
+            }
+        }
+    }
+    traces.sort_unstable_by_key(|(cell, edge, _)| (*cell, *edge));
+    traces.into_iter().map(|(_, _, contour)| contour).collect()
+}
+
+impl Contour {
+    pub(super) fn resample(&self, spacing: f64, max_vertices: usize) -> Option<Self> {
+        if !spacing.is_finite() || spacing <= 0.0 {
+            return None;
+        }
+        let edge_count = self.points.len().checked_sub(usize::from(!self.closed))?;
+        let mut distances = Vec::with_capacity(edge_count + 1);
+        distances.push(0.0);
+        for i in 0..edge_count {
+            let start = self.points[i];
+            let end = self.points[(i + 1) % self.points.len()];
+            distances.push(distances[i] + distance(start, end));
+        }
+        let length = distances[edge_count];
+        if length <= EPS {
+            return None;
+        }
+        let intervals = (length / spacing)
+            .ceil()
+            .max(if self.closed { 3.0 } else { 1.0 });
+        if intervals > max_vertices.saturating_sub(usize::from(!self.closed)) as f64 {
+            return None;
+        }
+        let count = intervals as usize + usize::from(!self.closed);
+        let mut edge = 0;
+        let mut points = Vec::with_capacity(count);
+        for i in 0..count {
+            let s = length * (i as f64 / intervals);
+            while edge + 1 < edge_count && distances[edge + 1] < s {
+                edge += 1;
+            }
+            let extent = distances[edge + 1] - distances[edge];
+            let t = if extent > 0.0 {
+                (s - distances[edge]) / extent
+            } else {
+                0.0
+            };
+            points.push(lerp(
+                self.points[edge],
+                self.points[(edge + 1) % self.points.len()],
+                t,
+            ));
+        }
+        Some(Self {
+            points,
+            closed: self.closed,
+        })
+    }
+
+    /// Apply a symmetric binomial filter to an already uniformly sampled front.
+    /// Open ends are fixed. The caller checks stock and legality after smoothing.
+    pub(super) fn smooth(&mut self, passes: usize) {
+        let n = self.points.len();
+        if n < 3 {
+            return;
+        }
+        let start = usize::from(!self.closed);
+        let mut next = self.points.clone();
+        for _ in 0..passes {
+            for (i, point) in next.iter_mut().enumerate().take(n - start).skip(start) {
+                let a = self.points[(i + n - 1) % n];
+                let b = self.points[i];
+                let c = self.points[(i + 1) % n];
+                *point = lerp(b, lerp(a, c, 0.5), 0.5);
+            }
+            std::mem::swap(&mut next, &mut self.points);
+        }
+    }
+}
+
+pub(super) fn right_normal(a: Point, b: Point) -> Point {
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let length = dx.hypot(dy);
+    if length > EPS {
+        [dy / length, -dx / length]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
+/// Signed circumcircle curvature, positive for a left turn (a concave front).
+pub(super) fn signed_curvature(a: Point, b: Point, c: Point) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let bc = [c[0] - b[0], c[1] - b[1]];
+    let cross = ab[0] * bc[1] - ab[1] * bc[0];
+    let adjacent = distance(a, b) * distance(b, c);
+    let product = adjacent * distance(a, c);
+    if cross.abs() <= EPS * adjacent && ab[0] * bc[0] + ab[1] * bc[1] < -EPS {
+        f64::INFINITY
+    } else if product > EPS {
+        2.0 * cross / product
+    } else {
+        0.0
+    }
+}
+
+fn lerp(a: Point, b: Point, t: f64) -> Point {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(width: usize, height: usize, values: &[f64]) -> Vec<Contour> {
+        marching_squares(width, height, values, 0.0, |x, y| [x as f64, y as f64])
+    }
+
+    #[test]
+    fn exact_iso_plateau_deduplicates_vertex_hits() {
+        let vertical = grid(3, 3, &[-1., 0., 0., -1., 0., 0., -1., 0., 0.]);
+        assert_eq!(vertical.len(), 1);
+        assert_eq!(vertical[0].points, [[1., 2.], [1., 1.], [1., 0.]]);
+        assert!(!vertical[0].closed);
+
+        let diagonal = grid(3, 3, &[-2., -1., 0., -1., 0., 1., 0., 1., 2.]);
+        assert_eq!(diagonal.len(), 1);
+        assert_eq!(diagonal[0].points, [[0., 2.], [1., 1.], [2., 0.]]);
+    }
+
+    #[test]
+    fn saddle_uses_bilinear_connectivity_and_consistent_direction() {
+        let keep_low_connected = grid(2, 2, &[-2., 1., 1., -2.]);
+        assert_eq!(keep_low_connected.len(), 2);
+        let first = &keep_low_connected[0].points;
+        assert!(first[0][0] == 0. && first[1][1] == 1.);
+        let second = &keep_low_connected[1].points;
+        assert!(second[0][0] == 1. && second[1][1] == 0.);
+
+        let keep_high_connected = grid(2, 2, &[-1., 2., 2., -1.]);
+        assert_eq!(keep_high_connected.len(), 2);
+        let first = &keep_high_connected[0].points;
+        assert!(first[0][0] == 0. && first[1][1] == 0.);
+        let second = &keep_high_connected[1].points;
+        assert!(second[0][0] == 1. && second[1][1] == 1.);
+    }
+
+    #[test]
+    fn loops_face_material_right_and_smoothing_keeps_open_ends() {
+        let loops = grid(3, 3, &[1., 1., 1., 1., -1., 1., 1., 1., 1.]);
+        assert_eq!(loops.len(), 1);
+        assert!(loops[0].closed);
+        let [a, b, c, _] = loops[0].points.as_slice() else {
+            panic!("expected diamond")
+        };
+        assert!(signed_curvature(*a, *b, *c) < 0.0);
+        assert_eq!(right_normal([0., 0.], [1., 0.]), [0., -1.]);
+
+        let mut open = Contour {
+            points: vec![[0., 0.], [1., 1.], [2., 0.]],
+            closed: false,
+        }
+        .resample(0.75, 10)
+        .unwrap();
+        open.smooth(3);
+        assert_eq!(open.points[0], [0., 0.]);
+        assert_eq!(*open.points.last().unwrap(), [2., 0.]);
+    }
+}

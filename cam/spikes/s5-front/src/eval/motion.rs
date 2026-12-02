@@ -1,0 +1,153 @@
+//! Junction-deviation timing adapted from S2, using the recorded 3D travel.
+
+use crate::section::{MoveKind, PathPoint, Point};
+
+const CUT_FEED: f64 = 50.0;
+const RAPID_FEED: f64 = 200.0;
+const ACCEL: f64 = 2000.0;
+const CORNER_DEVIATION: f64 = 0.02;
+
+pub(super) const DEPTH_TOL: f64 = 1e-3;
+pub(super) const EPS: f64 = 1e-10;
+
+pub(super) struct Motion {
+    pub(super) from: Point,
+    pub(super) to: Point,
+    pub(super) kind: MoveKind,
+    pub(super) planar: f64,
+    z: [f64; 2],
+    length: f64,
+    unit: [f64; 3],
+    feed: f64,
+    start_speed: f64,
+    end_speed: f64,
+}
+
+impl Motion {
+    fn new(from: &PathPoint, to: &PathPoint) -> Option<Self> {
+        let [a, b] = [from.xy(), to.xy()];
+        let z = [from.z_chart_depth, to.z_chart_depth];
+        let delta = [b[0] - a[0], b[1] - a[1], z[1] - z[0]];
+        let planar = delta[0].hypot(delta[1]);
+        let length = planar.hypot(delta[2]);
+        (length > EPS).then(|| Self {
+            from: a,
+            to: b,
+            kind: to.kind,
+            planar,
+            z,
+            length,
+            unit: delta.map(|d| d / length),
+            feed: if rapid(to.kind) { RAPID_FEED } else { CUT_FEED },
+            start_speed: 0.0,
+            end_speed: 0.0,
+        })
+    }
+
+    pub(super) fn heading(&self) -> Point {
+        [
+            (self.to[0] - self.from[0]) / self.planar,
+            (self.to[1] - self.from[1]) / self.planar,
+        ]
+    }
+
+    pub(super) fn point(&self, t: f64) -> Point {
+        lerp(self.from, self.to, t)
+    }
+
+    pub(super) fn is_level_link(&self, depth: f64) -> bool {
+        self.kind == MoveKind::Link
+            && self.planar > EPS
+            && self.z.iter().all(|z| (z - depth).abs() <= DEPTH_TOL)
+            && (self.z[0] - self.z[1]).abs() <= EPS
+    }
+
+    pub(super) fn lifts(&self, depth: f64) -> bool {
+        rapid(self.kind) || (self.z[1] - self.z[0] > EPS && self.z[1] > depth + DEPTH_TOL)
+    }
+
+    pub(super) fn active_interval(&self, depth: f64) -> Option<(f64, f64)> {
+        let plane = depth + DEPTH_TOL;
+        match (self.z[0] <= plane, self.z[1] <= plane) {
+            (true, true) => Some((0.0, 1.0)),
+            (false, false) => None,
+            (start_active, _) => {
+                let crossing = (plane - self.z[0]) / (self.z[1] - self.z[0]);
+                Some(if start_active {
+                    (0.0, crossing)
+                } else {
+                    (crossing, 1.0)
+                })
+            }
+        }
+    }
+
+    pub(super) fn length(&self) -> f64 {
+        self.length
+    }
+
+    pub(super) fn duration(&self, start: f64, end: f64) -> f64 {
+        (self.seconds_at(end) - self.seconds_at(start)).max(0.0)
+    }
+
+    fn seconds_at(&self, fraction: f64) -> f64 {
+        let distance = self.length * fraction;
+        let [u, v] = [self.start_speed, self.end_speed];
+        let peak = ((2.0 * ACCEL * self.length + u * u + v * v) * 0.5)
+            .sqrt()
+            .min(self.feed);
+        let accel_distance = ((peak * peak - u * u) / (2.0 * ACCEL)).max(0.0);
+        let decel_distance = ((peak * peak - v * v) / (2.0 * ACCEL)).max(0.0);
+        let cruise_distance = (self.length - accel_distance - decel_distance).max(0.0);
+        if distance <= accel_distance {
+            ((u * u + 2.0 * ACCEL * distance).sqrt() - u) / ACCEL
+        } else if distance <= accel_distance + cruise_distance {
+            (peak - u) / ACCEL + (distance - accel_distance) / peak
+        } else {
+            let full_time = (2.0 * peak - u - v) / ACCEL + cruise_distance / peak;
+            full_time - ((v * v + 2.0 * ACCEL * (self.length - distance)).sqrt() - v) / ACCEL
+        }
+    }
+}
+
+pub(super) fn lerp(a: Point, b: Point, t: f64) -> Point {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+pub(super) fn rapid(kind: MoveKind) -> bool {
+    matches!(kind, MoveKind::Rapid | MoveKind::Retract)
+}
+
+pub(super) fn cutting(kind: MoveKind) -> bool {
+    matches!(kind, MoveKind::Cut | MoveKind::Lead | MoveKind::Ramp)
+}
+
+pub(super) fn timed(path: &[PathPoint]) -> Vec<Motion> {
+    let mut motions = path
+        .windows(2)
+        .filter_map(|pair| Motion::new(&pair[0], &pair[1]))
+        .collect::<Vec<_>>();
+    let mut junctions = vec![0.0_f64; motions.len() + 1];
+    for (i, pair) in motions.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        if a.feed == b.feed {
+            let dot = a.unit.iter().zip(b.unit).map(|(x, y)| x * y).sum::<f64>();
+            let half_turn = dot.clamp(-1.0, 1.0).acos() * 0.5;
+            let cosine = half_turn.cos();
+            let radius = (CORNER_DEVIATION * cosine / (1.0 - cosine))
+                .min(0.5 * a.length.min(b.length) / half_turn.tan());
+            junctions[i + 1] = a.feed.min((ACCEL * radius).sqrt());
+        }
+    }
+    for (i, segment) in motions.iter().enumerate() {
+        let reachable = junctions[i].hypot((2.0 * ACCEL * segment.length).sqrt());
+        junctions[i + 1] = junctions[i + 1].min(reachable);
+    }
+    for (i, segment) in motions.iter_mut().enumerate().rev() {
+        let reachable = junctions[i + 1].hypot((2.0 * ACCEL * segment.length).sqrt());
+        junctions[i] = junctions[i].min(reachable);
+        segment.start_speed = junctions[i];
+        segment.end_speed = junctions[i + 1];
+    }
+    motions
+}

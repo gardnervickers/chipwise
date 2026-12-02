@@ -1,0 +1,223 @@
+//! Planner-owned stock for angular probes. The contour raster is coarser.
+//! The independent evaluator constructs and replays its own stock.
+use std::collections::VecDeque;
+
+use crate::section::{Level, Point, bounds, segments};
+
+use super::geometry::{distance, dot, sub};
+
+#[derive(Clone)]
+pub(super) struct Material {
+    pub(super) pitch: f64,
+    pub(super) radius: f64,
+    origin: Point,
+    width: usize,
+    height: usize,
+    words: usize,
+    bits: Vec<u64>,
+    recent: VecDeque<(f64, Point)>,
+    travel: f64,
+}
+
+impl Material {
+    pub(super) fn new(level: &Level) -> Result<Self, String> {
+        let radius = level.tool_radius;
+        let pitch = radius / 64.0;
+        let section = &level.section;
+        let (lo, hi) = bounds(&section.stock_polylines)
+            .or_else(|| bounds(&section.protected_polylines))
+            .unwrap_or(([0.0; 2], [0.0; 2]));
+        let width = ((hi[0] - lo[0] + 4.0 * radius) / pitch).ceil() as usize;
+        let height = ((hi[1] - lo[1] + 4.0 * radius) / pitch).ceil() as usize;
+        if width.saturating_mul(height) > 100_000_000 {
+            return Err(format!(
+                "unsupported planning probe raster {width} × {height}"
+            ));
+        }
+        let words = width.div_ceil(64);
+        let mut result = Self {
+            pitch,
+            radius,
+            origin: [lo[0] - 2.0 * radius, lo[1] - 2.0 * radius],
+            width,
+            height,
+            words,
+            bits: vec![0; height * words],
+            recent: VecDeque::new(),
+            travel: 0.0,
+        };
+        let stock = result.region(&section.stock_polylines);
+        let protected = result.region(&section.protected_polylines);
+        result.bits = result.region(&section.removable_polylines);
+        for ((bits, stock), protected) in result.bits.iter_mut().zip(stock).zip(protected) {
+            *bits &= stock & !protected;
+        }
+        Ok(result)
+    }
+
+    pub(super) fn residue_points(&self) -> impl Iterator<Item = Point> + '_ {
+        self.bits
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, &word)| {
+                let y = index / self.words;
+                let base_x = (index % self.words) * 64;
+                let mut set = word;
+                std::iter::from_fn(move || {
+                    if set == 0 {
+                        return None;
+                    }
+                    let x = base_x + set.trailing_zeros() as usize;
+                    set &= set - 1;
+                    Some([self.coord(0, x), self.coord(1, y)])
+                })
+            })
+            .filter(|&p| self.occupied(p))
+    }
+
+    fn coord(&self, axis: usize, i: usize) -> f64 {
+        self.origin[axis] + (i as f64 + 0.5) * self.pitch
+    }
+
+    fn range(&self, axis: usize, lo: f64, hi: f64, inclusive: bool) -> (usize, usize) {
+        let cap = [self.width, self.height][axis] as f64;
+        let index = |v| (v - self.origin[axis]) / self.pitch - 0.5;
+        let first = index(lo).ceil().clamp(0.0, cap);
+        let end = if inclusive {
+            index(hi).floor() + 1.0
+        } else {
+            index(hi).ceil()
+        };
+        (first as usize, end.clamp(first, cap) as usize)
+    }
+
+    fn region(&self, rings: &[Vec<Point>]) -> Vec<u64> {
+        let edges: Vec<_> = segments(rings).collect();
+        let mut bits = vec![0; self.height * self.words];
+        let mut crossings = Vec::new();
+        for y in 0..self.height {
+            let at = self.coord(1, y);
+            crossings.clear();
+            for &(a, b) in &edges {
+                if (a[1] > at) != (b[1] > at) {
+                    let t = (at - a[1]) / (b[1] - a[1]);
+                    crossings.push((a[0] + (b[0] - a[0]) * t, if b[1] > a[1] { 1 } else { -1 }));
+                }
+            }
+            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut winding = 0;
+            for pair in crossings.windows(2) {
+                winding += pair[0].1;
+                if winding != 0 {
+                    let (start, end) = self.range(0, pair[0].0, pair[1].0, false);
+                    for (word, mask) in row_masks(start, end) {
+                        bits[y * self.words + word] |= mask;
+                    }
+                }
+            }
+        }
+        bits
+    }
+
+    fn stamp_disc(&mut self, p: Point, changes: &mut Option<&mut Vec<(usize, u64)>>) {
+        let r = self.radius;
+        let (lo, hi) = self.range(1, p[1] - r, p[1] + r, true);
+        for y in lo..hi {
+            let dy = self.coord(1, y) - p[1];
+            let dx = (r * r - dy * dy).max(0.0).sqrt();
+            let (start, end) = self.range(0, p[0] - dx, p[0] + dx, true);
+            for (word, mask) in row_masks(start, end) {
+                let index = y * self.words + word;
+                let old = self.bits[index];
+                let cleared = old & !mask;
+                if cleared != old {
+                    if let Some(journal) = changes.as_mut() {
+                        journal.push((index, old));
+                    }
+                    self.bits[index] = cleared;
+                }
+            }
+        }
+    }
+
+    pub(super) fn stamp(&mut self, p: Point) {
+        self.stamp_with(p, &mut None);
+    }
+
+    fn stamp_with(&mut self, p: Point, changes: &mut Option<&mut Vec<(usize, u64)>>) {
+        if let Some(&(_, last)) = self.recent.back() {
+            let length = distance(last, p);
+            if length <= 1e-10 {
+                return;
+            }
+            self.travel += length;
+        }
+        self.recent.push_back((self.travel, p));
+        while self
+            .recent
+            .front()
+            .is_some_and(|(s, _)| self.travel - s > self.radius / 4.0)
+        {
+            let (_, center) = self.recent.pop_front().unwrap();
+            self.stamp_disc(center, changes);
+        }
+    }
+
+    /// Replay a proposed sweep using the planner's own stock. A rejected
+    /// sample rolls back the committed words and recent analytic stamps.
+    pub(super) fn try_sweep<E>(
+        &mut self,
+        start: Point,
+        points: impl Iterator<Item = Point>,
+        mut check: impl FnMut(&Self, Point) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let recent = self.recent.clone();
+        let travel = self.travel;
+        let mut changes = Vec::new();
+        self.stamp_with(start, &mut Some(&mut changes));
+        for point in points {
+            if let Err(error) = check(self, point) {
+                for (index, old) in changes.into_iter().rev() {
+                    self.bits[index] = old;
+                }
+                self.recent = recent;
+                self.travel = travel;
+                return Err(error);
+            }
+            self.stamp_with(point, &mut Some(&mut changes));
+        }
+        Ok(())
+    }
+
+    pub(super) fn occupied(&self, p: Point) -> bool {
+        let x = ((p[0] - self.origin[0]) / self.pitch).floor();
+        let y = ((p[1] - self.origin[1]) / self.pitch).floor();
+        if !(x >= 0.0 && x < self.width as f64 && y >= 0.0 && y < self.height as f64) {
+            return false;
+        }
+        let (x, y) = (x as usize, y as usize);
+        self.bits[y * self.words + x / 64] & (1 << (x % 64)) != 0
+            && !self.recent.iter().rev().any(|(_, center)| {
+                let d = sub(p, *center);
+                dot(d, d) <= self.radius * self.radius
+            })
+    }
+}
+
+fn row_masks(start: usize, end: usize) -> impl Iterator<Item = (usize, u64)> {
+    let first = start / 64;
+    let last = if start < end { end.div_ceil(64) } else { first };
+    (first..last).map(move |word| {
+        let low = if word == first {
+            u64::MAX << (start % 64)
+        } else {
+            u64::MAX
+        };
+        let high = if word + 1 == last {
+            u64::MAX >> ((64 - end % 64) % 64)
+        } else {
+            u64::MAX
+        };
+        (word, low & high)
+    })
+}

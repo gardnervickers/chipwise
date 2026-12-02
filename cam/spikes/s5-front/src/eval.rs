@@ -1,0 +1,751 @@
+//! Independent replay of a planar roughing level, shared by both planners.
+
+mod grid;
+mod motion;
+#[cfg(test)]
+mod tests;
+
+use std::collections::VecDeque;
+
+use serde::Serialize;
+
+use crate::section::{Level, MoveKind, PathPoint, Point, bounds, segments};
+use grid::{Lattice, Mask};
+use motion::{EPS, Motion, cutting, lerp, rapid, timed};
+
+const ANGLE_STEP: f64 = 0.5;
+const ANGLE_BINS: usize = 360;
+pub(crate) type EngagementAngles = [Point; ANGLE_BINS];
+const PROTECTED_RESIDUE_TOL: f64 = 0.05;
+const REVERSAL_DOT: f64 = -0.848_048_096_156_426; // cos(148 degrees)
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub(crate) struct Metrics {
+    pub cut_mm: f64,
+    pub link_mm: f64,
+    pub rapid_mm: f64,
+    pub pass_count: usize,
+    pub short_passes: usize,
+    pub short_runs_project: usize,
+    pub short_run_s: f64,
+    pub in_cut_reversals: usize,
+    pub station_returns: usize,
+    pub station_return_s: f64,
+    pub engaged_cut_mm: f64,
+    pub counter_flow_fraction: f64,
+    pub straddled_mm: f64,
+    pub engagement_p50_deg: f64,
+    pub engagement_p95_deg: f64,
+    pub engagement_max_deg: f64,
+    pub aim_deg: f64,
+    pub engagement_mae_deg: f64,
+    pub over_110_aim_fraction: f64,
+    pub over_125_aim_fraction: f64,
+    pub under_half_aim_fraction: f64,
+    pub under_load_s: f64,
+    pub tight_radius_mm: f64,
+    pub tight_turns: usize,
+    pub lifts: usize,
+    pub retract_groups: usize,
+    pub gouge_mm: f64,
+    pub gouge_samples: usize,
+    pub reachable_residue_mm2: f64,
+    pub total_residue_mm2: f64,
+    pub est_cycle_s: f64,
+    pub cut_s: f64,
+    pub link_s: f64,
+    pub rapid_s: f64,
+    pub air_cut_fraction: f64,
+}
+
+pub(crate) struct Evaluation {
+    pub metrics: Metrics,
+    pub strokes: Vec<Stroke>,
+    pub passes: Vec<PassStart>,
+    pub reversals: Vec<Point>,
+    pub station_return_points: Vec<Point>,
+    load: Load,
+}
+
+pub(crate) struct Stroke {
+    pub from: Point,
+    pub to: Point,
+    pub kind: MoveKind,
+    pub engagement_deg: Option<f64>,
+}
+
+pub(crate) struct PassStart {
+    pub at: Point,
+    pub heading: Point,
+}
+
+struct Load {
+    // Length by engagement bin, with zero (air) in its own bin.
+    bins: [f64; ANGLE_BINS + 1],
+    abs_error: f64,
+    left_mm: f64,
+    over_110_mm: f64,
+    over_125_mm: f64,
+    under_half_mm: f64,
+}
+
+impl Default for Load {
+    fn default() -> Self {
+        Self {
+            bins: [0.0; ANGLE_BINS + 1],
+            abs_error: 0.0,
+            left_mm: 0.0,
+            over_110_mm: 0.0,
+            over_125_mm: 0.0,
+            under_half_mm: 0.0,
+        }
+    }
+}
+
+impl Load {
+    fn observe(&mut self, right: usize, left: usize, length: f64, aim: f64) -> f64 {
+        let bins = right + left;
+        let angle = engagement_degrees([right, left]);
+        self.bins[bins] += length;
+        if bins > 0 {
+            self.abs_error += (angle - aim).abs() * length;
+        }
+        self.left_mm += if left > right { length } else { 0.0 };
+        self.over_110_mm += if angle > 1.10 * aim { length } else { 0.0 };
+        self.over_125_mm += if angle > 1.25 * aim { length } else { 0.0 };
+        self.under_half_mm += if angle < 0.5 * aim { length } else { 0.0 };
+        angle
+    }
+
+    fn merge(&mut self, source: &Self) {
+        for (target, source) in self.bins.iter_mut().zip(source.bins) {
+            *target += source;
+        }
+        self.abs_error += source.abs_error;
+        self.left_mm += source.left_mm;
+        self.over_110_mm += source.over_110_mm;
+        self.over_125_mm += source.over_125_mm;
+        self.under_half_mm += source.under_half_mm;
+    }
+
+    fn finish(&self, metrics: &mut Metrics) {
+        let engaged: f64 = self.bins[1..].iter().sum();
+        metrics.engaged_cut_mm = engaged;
+        if engaged > 0.0 {
+            let quantile = |fraction: f64| {
+                let mut accumulated = 0.0;
+                for (index, weight) in self.bins.iter().enumerate().skip(1) {
+                    accumulated += weight;
+                    if accumulated >= engaged * fraction {
+                        return index as f64 * ANGLE_STEP;
+                    }
+                }
+                0.0
+            };
+            metrics.engagement_p50_deg = quantile(0.50);
+            metrics.engagement_p95_deg = quantile(0.95);
+            metrics.engagement_max_deg =
+                self.bins.iter().rposition(|&w| w > 0.0).unwrap_or(0) as f64 * ANGLE_STEP;
+            metrics.engagement_mae_deg = self.abs_error / engaged;
+            metrics.counter_flow_fraction = self.left_mm / engaged;
+        }
+        let all = self.bins[0] + engaged;
+        if all > 0.0 {
+            metrics.over_110_aim_fraction = self.over_110_mm / all;
+            metrics.over_125_aim_fraction = self.over_125_mm / all;
+            metrics.under_half_aim_fraction = self.under_half_mm / all;
+            metrics.air_cut_fraction = self.bins[0] / all;
+        }
+    }
+}
+
+#[derive(Default)]
+struct CuttingRun {
+    length: f64,
+    time: f64,
+    removed: usize,
+}
+
+impl CuttingRun {
+    fn finish(&mut self, metrics: &mut Metrics, radius: f64, cell_area: f64, stepdown: f64) {
+        let volume = self.removed as f64 * cell_area * stepdown;
+        if self.length > EPS && self.length < 2.0 * radius && volume < 0.12 * radius.powi(3) {
+            metrics.short_runs_project += 1;
+            metrics.short_run_s += self.time;
+        }
+        *self = Self::default();
+    }
+}
+
+/// Keep recent discs analytic for angular probes. Rounding these fresh
+/// boundaries to cell centres would bias the engagement down during slow
+/// advancement and can create apparent engagement on a retrace. The residue
+/// oracle still stamps every disc immediately in its own mask.
+struct RecentSweeps {
+    committed: Mask,
+    radius: f64,
+    travelled: f64,
+    pending: VecDeque<(f64, Point)>,
+}
+
+impl RecentSweeps {
+    fn new(original: &Mask, radius: f64) -> Self {
+        Self {
+            committed: original.clone(),
+            radius,
+            travelled: 0.0,
+            pending: VecDeque::new(),
+        }
+    }
+
+    fn stamp(&mut self, point: Point) {
+        if let Some(&(_, last)) = self.pending.back() {
+            let distance = (point[0] - last[0]).hypot(point[1] - last[1]);
+            if distance <= EPS {
+                return;
+            }
+            self.travelled += distance;
+        }
+        self.pending.push_back((self.travelled, point));
+        while self
+            .pending
+            .front()
+            .is_some_and(|(s, _)| self.travelled - s > self.radius / 4.0)
+        {
+            let (_, point) = self.pending.pop_front().unwrap();
+            self.committed.stamp(point, self.radius);
+        }
+    }
+
+    fn occupied(&self, p: Point) -> bool {
+        let radius_squared = self.radius * self.radius;
+        self.committed.occupied(p)
+            && !self.pending.iter().rev().any(|(_, at)| {
+                let dx = p[0] - at[0];
+                let dy = p[1] - at[1];
+                dx * dx + dy * dy <= radius_squared
+            })
+    }
+}
+
+struct Reversals {
+    diameter: f64,
+    cutting_s: f64,
+    intervening_link: f64,
+    sample_history: VecDeque<(f64, Point)>,
+}
+
+impl Reversals {
+    fn new(diameter: f64) -> Self {
+        Self {
+            diameter,
+            cutting_s: 0.0,
+            intervening_link: 0.0,
+            sample_history: VecDeque::new(),
+        }
+    }
+
+    fn break_run(&mut self) {
+        self.sample_history.clear();
+        self.cutting_s = 0.0;
+        self.intervening_link = 0.0;
+    }
+
+    fn link(&mut self, length: f64) {
+        self.intervening_link += length;
+        if self.intervening_link + EPS >= self.diameter {
+            self.break_run();
+        }
+    }
+
+    fn cut(&mut self, heading: Point, length: f64) -> bool {
+        self.intervening_link = 0.0;
+        self.cutting_s += length;
+        while self
+            .sample_history
+            .front()
+            .is_some_and(|(s, _)| self.cutting_s - s > self.diameter + EPS)
+        {
+            self.sample_history.pop_front();
+        }
+        let reversing = self
+            .sample_history
+            .iter()
+            .any(|(_, d)| dot(*d, heading) < REVERSAL_DOT);
+        if reversing {
+            // Rebase on the new heading. Consecutive samples on this
+            // heading describe the same turn, while another nearby turn
+            // can still qualify relative to this one.
+            self.sample_history.clear();
+        }
+        self.sample_history.push_back((self.cutting_s, heading));
+        reversing
+    }
+}
+
+struct Curvature {
+    spacing: f64,
+    length: f64,
+    next_sample: f64,
+    last: [Point; 2],
+    samples: usize,
+    in_turn: bool,
+}
+
+impl Curvature {
+    fn new(spacing: f64) -> Self {
+        Self {
+            spacing,
+            length: 0.0,
+            next_sample: 0.0,
+            last: [[0.0; 2]; 2],
+            samples: 0,
+            in_turn: false,
+        }
+    }
+
+    fn sample_chord(
+        &mut self,
+        a: Point,
+        b: Point,
+        length: f64,
+        radius: f64,
+        metrics: &mut Metrics,
+    ) {
+        while self.next_sample <= self.length + length + EPS {
+            let t = ((self.next_sample - self.length) / length).clamp(0.0, 1.0);
+            let c = lerp(a, b, t);
+            if self.samples >= 2 {
+                let [a, b] = self.last;
+                let ab = [b[0] - a[0], b[1] - a[1]];
+                let bc = [c[0] - b[0], c[1] - b[1]];
+                let cross = ab[0] * bc[1] - ab[1] * bc[0];
+                let dot = dot(ab, bc);
+                let angle = cross.abs().atan2(dot).to_degrees();
+                let [ac_x, ac_y] = [c[0] - a[0], c[1] - a[1]];
+                let local_radius = if cross.abs() > EPS {
+                    ab[0].hypot(ab[1]) * bc[0].hypot(bc[1]) * ac_x.hypot(ac_y) / (2.0 * cross.abs())
+                } else if dot < 0.0 {
+                    // A collinear cusp has an instantaneous reversal.
+                    0.0
+                } else {
+                    f64::INFINITY
+                };
+                if local_radius < radius / 2.0 {
+                    metrics.tight_radius_mm += self.spacing;
+                }
+                let tight = local_radius < radius && angle >= 8.0;
+                if tight && !self.in_turn {
+                    metrics.tight_turns += 1;
+                }
+                self.in_turn = tight;
+            }
+            self.last = [self.last[1], c];
+            self.samples += 1;
+            self.next_sample += self.spacing;
+        }
+        self.length += length;
+    }
+
+    fn break_run(&mut self) {
+        if self.samples > 0 {
+            *self = Self::new(self.spacing);
+        }
+    }
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn overlaps_protected(edges: &[(Point, Point)], point: Point, radius: f64) -> bool {
+    // Raster cell centres can fall on the wrong side of a tangent cutter.
+    // Test the sampled pose against the dumped polylines directly.
+    let radius_sq = (radius - EPS).max(0.0).powi(2);
+    let [x, y] = point;
+    let mut winding = 0;
+    for &(a, b) in edges {
+        let edge = [b[0] - a[0], b[1] - a[1]];
+        let offset = [x - a[0], y - a[1]];
+        if x > a[0].min(b[0]) - radius
+            && x < a[0].max(b[0]) + radius
+            && y > a[1].min(b[1]) - radius
+            && y < a[1].max(b[1]) + radius
+        {
+            let t = (dot(offset, edge) / dot(edge, edge)).clamp(0.0, 1.0);
+            let delta = [offset[0] - edge[0] * t, offset[1] - edge[1] * t];
+            if dot(delta, delta) < radius_sq {
+                return true;
+            }
+        }
+        if (a[1] > y) != (b[1] > y) && a[0] + offset[1] * edge[0] / edge[1] > x {
+            winding += if b[1] > a[1] { 1 } else { -1 };
+        }
+    }
+    winding != 0
+}
+
+/// The same physical gauge can probe either replay stock or planner stock.
+pub(crate) fn engagement_angles() -> EngagementAngles {
+    std::array::from_fn(|i| {
+        let angle = (-90.0 + (i as f64 + 0.5) * ANGLE_STEP).to_radians();
+        let (sine, cosine) = angle.sin_cos();
+        [cosine, sine]
+    })
+}
+
+pub(crate) fn engagement_degrees(sides: [usize; 2]) -> f64 {
+    (sides[0] + sides[1]) as f64 * ANGLE_STEP
+}
+
+pub(crate) fn forward_engagement(
+    occupied: impl Fn(Point) -> bool,
+    p: Point,
+    heading: Point,
+    angles: &EngagementAngles,
+    radius: f64,
+    pitch: f64,
+) -> [usize; 2] {
+    let mut sides = [0, 0];
+    let outer = radius;
+    let inner = radius - pitch;
+    for (bin, &[cosine, sine]) in angles.iter().enumerate() {
+        let x = heading[0] * cosine - heading[1] * sine;
+        let y = heading[1] * cosine + heading[0] * sine;
+        if occupied([p[0] + x * outer, p[1] + y * outer])
+            || occupied([p[0] + x * inner, p[1] + y * inner])
+        {
+            // Negative angular offsets are right of travel in chart x/y.
+            sides[usize::from(bin >= ANGLE_BINS / 2)] += 1;
+        }
+    }
+    sides
+}
+
+fn count_station_returns(motions: &[Motion], level: &Level, result: &mut Evaluation) {
+    let depth = level.depth;
+    let mut first = 0;
+    while first < motions.len() {
+        if !motions[first].is_level_link(depth) {
+            first += 1;
+            continue;
+        }
+        let mut next = first + 1;
+        while motions.get(next).is_some_and(|m| m.is_level_link(depth)) {
+            next += 1;
+        }
+        let arrival = &motions[next - 1];
+        if let Some(departure) = motions.get(next)
+            && departure.kind == MoveKind::Cut
+            && departure.planar > EPS
+            && departure
+                .active_interval(depth)
+                .is_some_and(|(start, _)| start <= EPS)
+            && dot(arrival.heading(), departure.heading()) < REVERSAL_DOT
+        {
+            result.station_return_points.push(arrival.to);
+            result.metrics.station_return_s += motions[first..next]
+                .iter()
+                .map(|m| m.duration(0.0, 1.0))
+                .sum::<f64>();
+            let mut remaining = 2.0 * level.tool_radius;
+            for motion in &motions[next..] {
+                let Some((start, end)) = motion.active_interval(depth) else {
+                    break;
+                };
+                if motion.kind != MoveKind::Cut || motion.planar <= EPS || start > EPS {
+                    break;
+                }
+                let fraction = end.min(remaining / motion.planar);
+                result.metrics.station_return_s += motion.duration(0.0, fraction);
+                remaining -= fraction * motion.planar;
+                if remaining <= EPS || end < 1.0 - EPS {
+                    break;
+                }
+            }
+        }
+        first = next;
+    }
+    result.metrics.station_returns = result.station_return_points.len();
+}
+
+fn finish_pass(metrics: &mut Metrics, pass_length: &mut f64, diameter: f64) {
+    if *pass_length > EPS && *pass_length < diameter {
+        metrics.short_passes += 1;
+    }
+    *pass_length = 0.0;
+}
+
+fn unscored_stroke(result: &mut Evaluation, motion: &Motion, start: f64, end: f64, kind: MoveKind) {
+    if end > start + EPS && (motion.planar > EPS || rapid(kind)) {
+        result.strokes.push(Stroke {
+            from: motion.point(start),
+            to: motion.point(end),
+            engagement_deg: None,
+            kind,
+        });
+    }
+}
+
+pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, String> {
+    level.validate(path)?;
+    let radius = level.tool_radius;
+    let aim = level.max_engagement_rad.to_degrees();
+    let pitch = radius / 64.0;
+    let cell_area = pitch * pitch;
+    let section = &level.section;
+    let (low, high) = bounds(&section.stock_polylines)
+        .or_else(|| bounds(&section.protected_polylines))
+        .unwrap_or(([0.0; 2], [0.0; 2]));
+    let lattice = Lattice::new(low, high, radius)?;
+    let stock = Mask::region(lattice, &section.stock_polylines);
+    let protected = Mask::region(lattice, &section.protected_polylines);
+    let mut material = Mask::region(lattice, &section.removable_polylines);
+    material.intersect(&stock);
+    material.subtract(&protected);
+    let mut recent = RecentSweeps::new(&material, radius);
+    let retained_buffer =
+        Mask::dilated(lattice, &section.protected_polylines, PROTECTED_RESIDUE_TOL);
+    let protected_edges: Vec<_> = segments(&section.protected_polylines).collect();
+    let angles = engagement_angles();
+
+    let mut result = Evaluation {
+        metrics: Metrics {
+            aim_deg: aim,
+            ..Metrics::default()
+        },
+        strokes: Vec::new(),
+        passes: Vec::new(),
+        reversals: Vec::new(),
+        station_return_points: Vec::new(),
+        load: Load::default(),
+    };
+    let mut reversal = Reversals::new(2.0 * radius);
+    let mut curvature = Curvature::new(radius / 4.0);
+    let mut run = CuttingRun::default();
+    let mut pass_length = 0.0;
+    let mut seen_cut = false;
+    let mut lift_groups = 0;
+    let mut in_lift = false;
+
+    let motions = timed(path);
+    count_station_returns(&motions, level, &mut result);
+    for motion in &motions {
+        let interval = motion.active_interval(level.depth);
+        let (start, end) = interval.unwrap_or((0.0, 0.0));
+        let duration = motion.duration(0.0, 1.0);
+        let lateral = motion.planar * (end - start);
+        let is_cut = cutting(motion.kind) && lateral > EPS;
+        let is_pass = is_cut && motion.kind == MoveKind::Cut;
+        let is_lift = motion.lifts(level.depth);
+        if is_lift && !is_cut && !in_lift {
+            lift_groups += 1;
+        }
+        in_lift = is_lift && !is_cut;
+
+        if !is_pass || start > EPS {
+            finish_pass(&mut result.metrics, &mut pass_length, 2.0 * radius);
+        }
+        if !is_cut || start > EPS {
+            run.finish(&mut result.metrics, radius, cell_area, level.stepdown());
+            curvature.break_run();
+            if motion.is_level_link(level.depth) {
+                reversal.link(motion.planar);
+            } else {
+                reversal.break_run();
+            }
+        }
+
+        let cutting_length = if is_cut { lateral } else { 0.0 };
+        let cutting_time = if is_cut {
+            motion.duration(start, end)
+        } else if motion.kind == MoveKind::Plunge {
+            duration
+        } else {
+            0.0
+        };
+        if rapid(motion.kind) {
+            result.metrics.rapid_mm += motion.length();
+            result.metrics.rapid_s += duration;
+        } else {
+            result.metrics.cut_mm += cutting_length;
+            result.metrics.cut_s += cutting_time;
+            result.metrics.link_mm += motion.planar - cutting_length;
+            result.metrics.link_s += (duration - cutting_time).max(0.0);
+        }
+
+        if is_cut {
+            if seen_cut {
+                result.metrics.lifts += lift_groups;
+            }
+            seen_cut = true;
+            lift_groups = 0;
+            let a = motion.point(start);
+            let b = motion.point(end);
+            let heading = motion.heading();
+            if is_pass && pass_length == 0.0 {
+                result.passes.push(PassStart { at: a, heading });
+            }
+            if is_pass {
+                pass_length += lateral;
+            }
+            let gap_kind = if is_lift {
+                MoveKind::Retract
+            } else {
+                MoveKind::Link
+            };
+            unscored_stroke(&mut result, motion, 0.0, start, gap_kind);
+            let first_stroke = result.strokes.len();
+            let samples = (lateral / pitch).ceil() as usize;
+            let weight = lateral / samples as f64;
+            let mut previous_t = start;
+            let mut previous = a;
+            run.length += lateral;
+            run.time += cutting_time;
+            run.removed += material.stamp(a, radius);
+            recent.stamp(a);
+            curvature.sample_chord(a, b, lateral, radius, &mut result.metrics);
+            for i in 1..=samples {
+                let t = start + (end - start) * (i as f64 / samples as f64);
+                let point = motion.point(t);
+                let [right, left] = forward_engagement(
+                    |p| recent.occupied(p),
+                    point,
+                    heading,
+                    &angles,
+                    radius,
+                    pitch,
+                );
+                let angle = result.load.observe(right, left, weight, aim);
+                if left > 0 && right > 0 && left.abs_diff(right) <= 4 {
+                    result.metrics.straddled_mm += weight;
+                }
+                if angle < 0.5 * aim {
+                    result.metrics.under_load_s += motion.duration(previous_t, t);
+                }
+                run.removed += material.stamp(point, radius);
+                recent.stamp(point);
+                if overlaps_protected(&protected_edges, point, radius) {
+                    result.metrics.gouge_mm += motion.length() * (t - previous_t);
+                    result.metrics.gouge_samples += 1;
+                }
+                if reversal.cut(heading, weight) {
+                    result.reversals.push(point);
+                }
+                // Preserve each heading change, coalescing equal load
+                // colors within a single straight chord.
+                if result.strokes.len() > first_stroke
+                    && let Some(last) = result.strokes.last_mut()
+                    && last.engagement_deg == Some(angle)
+                {
+                    last.to = point;
+                } else {
+                    result.strokes.push(Stroke {
+                        from: previous,
+                        to: point,
+                        kind: motion.kind,
+                        engagement_deg: Some(angle),
+                    });
+                }
+                previous = point;
+                previous_t = t;
+            }
+            unscored_stroke(&mut result, motion, end, 1.0, gap_kind);
+            if end < 1.0 - EPS {
+                run.finish(&mut result.metrics, radius, cell_area, level.stepdown());
+                curvature.break_run();
+                reversal.break_run();
+                finish_pass(&mut result.metrics, &mut pass_length, 2.0 * radius);
+                if is_lift {
+                    lift_groups += 1;
+                    in_lift = true;
+                }
+            }
+        } else {
+            if let Some((start, end)) = interval {
+                if motion.kind == MoveKind::Plunge || cutting(motion.kind) {
+                    // A purely axial entry stamps a footprint without
+                    // inventing a lateral heading or engagement sample.
+                    let point = motion.point(end);
+                    material.stamp(point, radius);
+                    recent.stamp(point);
+                }
+                let length = motion.length() * (end - start);
+                let samples = ((length / pitch).ceil() as usize).max(1);
+                for i in 1..=samples {
+                    let t = start + (end - start) * (i as f64 / samples as f64);
+                    if overlaps_protected(&protected_edges, motion.point(t), radius) {
+                        result.metrics.gouge_mm += length / samples as f64;
+                        result.metrics.gouge_samples += 1;
+                    }
+                }
+            }
+            let kind = if rapid(motion.kind) {
+                motion.kind
+            } else if is_lift {
+                MoveKind::Retract
+            } else {
+                MoveKind::Link
+            };
+            unscored_stroke(&mut result, motion, 0.0, 1.0, kind);
+        }
+    }
+
+    run.finish(&mut result.metrics, radius, cell_area, level.stepdown());
+    finish_pass(&mut result.metrics, &mut pass_length, 2.0 * radius);
+    result.metrics.pass_count = result.passes.len();
+    result.metrics.in_cut_reversals = result.reversals.len();
+    result.metrics.retract_groups = result.metrics.lifts;
+    result.metrics.est_cycle_s =
+        result.metrics.cut_s + result.metrics.link_s + result.metrics.rapid_s;
+    result.metrics.total_residue_mm2 = material.count() as f64 * cell_area;
+    material.subtract(&retained_buffer);
+    let reachable = Mask::dilated(lattice, &section.centre_domain_polylines, radius);
+    result.metrics.reachable_residue_mm2 =
+        material.count_intersection(&reachable) as f64 * cell_area;
+    result.load.finish(&mut result.metrics);
+    Ok(result)
+}
+
+pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
+    let mut metrics = Metrics::default();
+    let mut weighted_aim = 0.0;
+    let mut load = Load::default();
+    for evaluation in evaluations {
+        let m = evaluation.metrics;
+        metrics.cut_mm += m.cut_mm;
+        metrics.link_mm += m.link_mm;
+        metrics.rapid_mm += m.rapid_mm;
+        metrics.pass_count += m.pass_count;
+        metrics.short_passes += m.short_passes;
+        metrics.short_runs_project += m.short_runs_project;
+        metrics.short_run_s += m.short_run_s;
+        metrics.in_cut_reversals += m.in_cut_reversals;
+        metrics.station_returns += m.station_returns;
+        metrics.station_return_s += m.station_return_s;
+        metrics.straddled_mm += m.straddled_mm;
+        metrics.under_load_s += m.under_load_s;
+        metrics.tight_radius_mm += m.tight_radius_mm;
+        metrics.tight_turns += m.tight_turns;
+        metrics.lifts += m.lifts;
+        metrics.retract_groups += m.retract_groups;
+        metrics.gouge_mm += m.gouge_mm;
+        metrics.gouge_samples += m.gouge_samples;
+        metrics.reachable_residue_mm2 += m.reachable_residue_mm2;
+        metrics.total_residue_mm2 += m.total_residue_mm2;
+        metrics.est_cycle_s += m.est_cycle_s;
+        metrics.cut_s += m.cut_s;
+        metrics.link_s += m.link_s;
+        metrics.rapid_s += m.rapid_s;
+        weighted_aim += m.aim_deg * m.cut_mm;
+        load.merge(&evaluation.load);
+    }
+    if metrics.cut_mm > 0.0 {
+        metrics.aim_deg = weighted_aim / metrics.cut_mm;
+    } else if !evaluations.is_empty() {
+        metrics.aim_deg =
+            evaluations.iter().map(|e| e.metrics.aim_deg).sum::<f64>() / evaluations.len() as f64;
+    }
+    load.finish(&mut metrics);
+    metrics
+}

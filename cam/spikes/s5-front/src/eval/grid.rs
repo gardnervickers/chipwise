@@ -1,0 +1,213 @@
+//! Deterministic cell-centre stock masks. All region booleans use the same lattice.
+
+use crate::section::{Point, segments};
+
+#[derive(Clone, Copy)]
+pub(super) struct Lattice {
+    origin: Point,
+    pitch: f64,
+    cols: usize,
+    rows: usize,
+    words: usize,
+}
+
+impl Lattice {
+    pub(super) fn new(low: Point, high: Point, radius: f64) -> Result<Self, String> {
+        let pitch = radius / 64.0;
+        let cols = (((high[0] - low[0]) + 4.0 * radius) / pitch).ceil() as usize;
+        let rows = (((high[1] - low[1]) + 4.0 * radius) / pitch).ceil() as usize;
+        if cols == 0 || rows == 0 || cols.saturating_mul(rows) > 100_000_000 {
+            return Err(format!("unsupported evaluator raster size {cols} × {rows}"));
+        }
+        Ok(Self {
+            origin: [low[0] - 2.0 * radius, low[1] - 2.0 * radius],
+            pitch,
+            cols,
+            rows,
+            words: cols.div_ceil(64),
+        })
+    }
+
+    fn centre(self, axis: usize, index: usize) -> f64 {
+        self.origin[axis] + (index as f64 + 0.5) * self.pitch
+    }
+
+    fn range(self, axis: usize, low: f64, high: f64, inclusive: bool) -> (usize, usize) {
+        let cap = [self.cols, self.rows][axis] as f64;
+        let to_index = |p| (p - self.origin[axis]) / self.pitch - 0.5;
+        let start = to_index(low).ceil();
+        let end = if inclusive {
+            to_index(high).floor() + 1.0
+        } else {
+            to_index(high).ceil()
+        };
+        (start.clamp(0.0, cap) as usize, end.clamp(0.0, cap) as usize)
+    }
+
+    fn cell(self, point: Point) -> Option<(usize, usize)> {
+        let [x, y] = point;
+        let col = ((x - self.origin[0]) / self.pitch).floor();
+        let row = ((y - self.origin[1]) / self.pitch).floor();
+        (0.0 <= col && col < self.cols as f64 && 0.0 <= row && row < self.rows as f64)
+            .then_some((col as usize, row as usize))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Mask {
+    lattice: Lattice,
+    bits: Vec<u64>,
+}
+
+impl Mask {
+    pub(super) fn region(lattice: Lattice, loops: &[Vec<Point>]) -> Self {
+        let mut mask = Self {
+            lattice,
+            bits: vec![0; lattice.rows * lattice.words],
+        };
+        let mut crossings = Vec::new();
+        let edges = segments(loops).collect::<Vec<_>>();
+        for row in 0..lattice.rows {
+            let y = lattice.centre(1, row);
+            crossings.clear();
+            for &(a, b) in &edges {
+                if (a[1] > y) != (b[1] > y) {
+                    let t = (y - a[1]) / (b[1] - a[1]);
+                    let x = a[0] + (b[0] - a[0]) * t;
+                    crossings.push((x, if b[1] > a[1] { 1 } else { -1 }));
+                }
+            }
+            crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let mut winding = 0;
+            for pair in crossings.windows(2) {
+                winding += pair[0].1;
+                if winding != 0 {
+                    let (left, right) = lattice.range(0, pair[0].0, pair[1].0, false);
+                    mask.set_span(row, left, right);
+                }
+            }
+        }
+        mask
+    }
+
+    pub(super) fn intersect(&mut self, with: &Self) {
+        for (bits, other) in self.bits.iter_mut().zip(&with.bits) {
+            *bits &= *other;
+        }
+    }
+
+    pub(super) fn subtract(&mut self, from: &Self) {
+        for (bits, other) in self.bits.iter_mut().zip(&from.bits) {
+            *bits &= !*other;
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.bits
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum()
+    }
+
+    pub(super) fn count_intersection(&self, with: &Self) -> usize {
+        self.bits
+            .iter()
+            .zip(&with.bits)
+            .map(|(bits, other)| (bits & other).count_ones() as usize)
+            .sum()
+    }
+
+    pub(super) fn occupied(&self, p: Point) -> bool {
+        self.lattice
+            .cell(p)
+            .is_some_and(|(col, row)| self.has_bit(col, row))
+    }
+
+    fn has_bit(&self, col: usize, row: usize) -> bool {
+        self.bits[row * self.lattice.words + col / 64] & (1 << (col % 64)) != 0
+    }
+
+    fn set_span(&mut self, row: usize, left: usize, right: usize) {
+        for (bits, mask) in self.span(row, left, right) {
+            *bits |= mask;
+        }
+    }
+
+    fn span(
+        &mut self,
+        row: usize,
+        left: usize,
+        right: usize,
+    ) -> impl Iterator<Item = (&mut u64, u64)> {
+        let first = left / 64;
+        let end = if left < right {
+            right.div_ceil(64)
+        } else {
+            first
+        };
+        let row_start = row * self.lattice.words;
+        let left_mask = u64::MAX << (left % 64);
+        let right_mask = u64::MAX >> ((64 - right % 64) % 64);
+        self.bits[row_start + first..row_start + end]
+            .iter_mut()
+            .enumerate()
+            .map(move |(i, bits)| {
+                let low = if i == 0 { left_mask } else { u64::MAX };
+                let high = if first + i + 1 == end {
+                    right_mask
+                } else {
+                    u64::MAX
+                };
+                (bits, low & high)
+            })
+    }
+
+    pub(super) fn stamp(&mut self, at: Point, radius: f64) -> usize {
+        let [x, y] = at;
+        let (bottom, top) = self.lattice.range(1, y - radius, y + radius, true);
+        let mut removed = 0;
+        for row in bottom..top {
+            let dy = self.lattice.centre(1, row) - y;
+            let half_width = (radius * radius - dy * dy).max(0.0).sqrt();
+            let (left, right) = self.lattice.range(0, x - half_width, x + half_width, true);
+            for (bits, mask) in self.span(row, left, right) {
+                removed += (*bits & mask).count_ones() as usize;
+                *bits &= !mask;
+            }
+        }
+        removed
+    }
+
+    /// Dilate the continuum region, sampled at cell centres. The new area
+    /// outside the fill is precisely the union of its boundary capsules.
+    pub(super) fn dilated(lattice: Lattice, loops: &[Vec<Point>], radius: f64) -> Self {
+        let mut mask = Self::region(lattice, loops);
+        for (a, b) in segments(loops) {
+            mask.add_capsule(a, b, radius);
+        }
+        mask
+    }
+
+    fn add_capsule(&mut self, a: Point, b: Point, radius: f64) {
+        let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        let (bottom, top) =
+            self.lattice
+                .range(1, a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, true);
+        for row in bottom..top {
+            let y = self.lattice.centre(1, row) - a[1];
+            let extent = |t: f64| (radius * radius - (y - dy * t).powi(2)).max(0.0).sqrt();
+            let (left, right) = if dy.abs() > f64::EPSILON {
+                // Extreme horizontal positions occur on a circular end cap
+                // or on the straight tangent between the two caps.
+                let normal_y = radius * dx / dx.hypot(dy) * dy.signum();
+                let left = ((y - normal_y) / dy).clamp(0.0, 1.0);
+                let right = ((y + normal_y) / dy).clamp(0.0, 1.0);
+                (dx * left - extent(left), dx * right + extent(right))
+            } else {
+                (dx.min(0.0) - extent(0.0), dx.max(0.0) + extent(0.0))
+            };
+            let (left, right) = self.lattice.range(0, a[0] + left, a[0] + right, true);
+            self.set_span(row, left, right);
+        }
+    }
+}
