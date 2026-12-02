@@ -415,6 +415,8 @@ pub enum MachineEvent {
         /// Whether to stop only when optional stops are enabled.
         optional: bool,
     },
+    /// Label a section of the program without changing controller state.
+    Comment(String),
 }
 
 /// Dimensionless spindle rotation direction, seen from the spindle toward the tip.

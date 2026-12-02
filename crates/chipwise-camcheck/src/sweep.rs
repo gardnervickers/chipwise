@@ -575,7 +575,7 @@ impl SpanReplay<'_> {
             }
             MachineEvent::Coolant(_) => COOLANT_CHANGE_S,
             MachineEvent::Dwell { seconds } => *seconds,
-            MachineEvent::Stop { .. } => 0.0,
+            MachineEvent::Stop { .. } | MachineEvent::Comment(_) => 0.0,
         };
         self.gap(seconds)
     }

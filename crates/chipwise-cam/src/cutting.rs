@@ -18,6 +18,19 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
 pub(crate) const DEFAULT_FLOOR_SKIN_MM: f64 = 0.2;
+/// Largest authored stepdown for a flat finish, before stock-query tolerance.
+pub const FLAT_FINISH_MAX_STEPDOWN_MM: f64 = 0.6;
+
+/// The stepover must fit within the overlapping flat portion of the cutter.
+pub fn flat_finish_max_stepover_mm(tool: &Value) -> Option<f64> {
+    let diameter = tool["diameter"].as_f64()?;
+    let corner = tool["corner_radius"].as_f64().unwrap_or(0.0);
+    Some(floor_overlap_width(diameter, corner))
+}
+
+fn floor_overlap_width(diameter: f64, corner_radius: f64) -> f64 {
+    (diameter - 2.0 * corner_radius).min(99.0 * diameter / 100.0)
+}
 
 const POWER_FRACTION: f64 = 0.85;
 pub(crate) const SOLID_ENTRY_ROUGHING_STEP_RATIO: f64 = 0.35;
@@ -766,7 +779,7 @@ fn calculate_cut(
                 .as_f64()
                 .unwrap_or(DEFAULT_FLOOR_SKIN_MM);
             let overlap_width =
-                (diameter - 2. * snapshot.tool.corner_radius_mm.unwrap_or(0.)).min(diameter * 0.99);
+                floor_overlap_width(diameter, snapshot.tool.corner_radius_mm.unwrap_or(0.0));
             (
                 allowance,
                 Some(allowance),
