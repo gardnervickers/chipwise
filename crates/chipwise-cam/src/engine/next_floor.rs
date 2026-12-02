@@ -1,21 +1,18 @@
 //! Resolve the workbench floor operation and submit it to the job stock chain.
 
-use std::collections::BTreeSet;
-
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanErrorKind, Projection},
     select::Target,
 };
-use chipwise_geom::FaceId;
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
-use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
+
+use crate::finish_selection::flat_target_faces;
 
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    environment, input_error, next_surface::selection_for_target,
+    input_error, next_surface::selection_for_target,
 };
 
 pub(super) struct Planner;
@@ -123,9 +120,9 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(error)?;
-        let chart = PlaneChart::new(frame);
-        let faces = target_faces(input.geometry).map_err(error)?;
+        let resolved = input.frame.clone().map_err(error)?;
+        let chart = resolved.chart();
+        let faces = flat_target_faces(input.geometry).map_err(error)?;
         let detect_z = if faces.is_empty() {
             Some(
                 input.geometry["floor_z"]
@@ -173,13 +170,14 @@ impl NextPlanner for Planner {
         }
         let skin = calculated["floor_skin_mm"].as_f64().unwrap_or(nominal_skin);
         let links = pattern.link_options(max_depth, skin.min(max_depth));
+        let one_way = links.full_retract_between_pieces;
         let job = OpInput {
             op: OpId(op.id.clone()),
             tool: ToolId(tool_id.into()),
             chart: &chart,
             region: None,
             pattern: &pattern,
-            policy: &Fixed(axis),
+            policy: &resolved.policy(),
             projection: Projection::CheckOnlyAnalytic,
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,
@@ -199,15 +197,9 @@ impl NextPlanner for Planner {
         };
         let selected = job.with_selection(&selection);
         let mut planned = chain(&selected.as_input(), links)
-            .map_err(|error| floor_link_error(error, input.resolved_setup))?;
-        if let Some(path) = &mut planned.path {
-            path.spans.insert(
-                0,
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-            );
+            .map_err(|error| floor_link_error(error, input.resolved_setup, one_way))?;
+        planned.spindle_rpm = Some(rpm);
+        if planned.path.is_some() {
             planned.execution = Some(OperationExecution {
                 readouts: json!({"floorFinish": {"faces": faces}}),
                 notes: Vec::new(),
@@ -217,23 +209,7 @@ impl NextPlanner for Planner {
     }
 }
 
-fn target_faces(geometry: &Value) -> Result<BTreeSet<FaceId>, String> {
-    let regions = geometry["regions"]
-        .as_array()
-        .map_or_else(|| std::slice::from_ref(geometry), Vec::as_slice);
-    let mut faces = BTreeSet::new();
-    for region in regions {
-        if let Some(ids) = region.get("target_faces").or_else(|| region.get("faces")) {
-            faces.extend(
-                serde_json::from_value::<Vec<FaceId>>(ids.clone())
-                    .map_err(|error| format!("Invalid floor face selection. {error}"))?,
-            );
-        }
-    }
-    Ok(faces)
-}
-
-fn floor_link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {
+fn floor_link_error(mut error: NextPlanError, setup: &Value, one_way: bool) -> NextPlanError {
     if let NextPlanError::Pipeline {
         source, message, ..
     } = &mut error
@@ -268,8 +244,13 @@ fn floor_link_error(mut error: NextPlanError, setup: &Value) -> NextPlanError {
             .map_or_else(String::new, |(_, height)| {
                 format!(" Incoming stock stands {height}")
             });
+        let advice = if one_way {
+            "One-way finishing needs a cleared entry opening or room to ramp in the cutting direction before the row."
+        } else {
+            "Rough an entry opening or select a cutter with room to ramp within the floor."
+        };
         *message = format!(
-            "The cutter has no clear approach or withdrawal at this floor.{stock} Rough an entry opening or select a cutter with room to ramp within the floor."
+            "The cutter has no clear approach or withdrawal at this floor.{stock} {advice}"
         );
         if let Some(point) = source.location
             && let Ok(transform) = crate::plan::setup_transform(setup)

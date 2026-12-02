@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use chipwise_toolpath::MoveKind;
+use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 
 use super::*;
 use crate::{Job, analyse_step, effective_tool_library, engine};

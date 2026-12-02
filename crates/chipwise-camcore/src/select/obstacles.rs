@@ -8,7 +8,7 @@ use chipwise_contact::{
     swept_clearance, swept_clearance_batch, swept_gouge, swept_gouge_batch,
 };
 use chipwise_cutter::Assembly;
-use chipwise_geom::{Aabb3, Bvh, Point3, TriMesh, region::restrict_faces};
+use chipwise_geom::{Aabb3, Bvh, FaceId, Point3, TriMesh, region::restrict_faces};
 
 use super::AvoidGeometry;
 use crate::pipeline::{OpInput, PlanError, PlanErrorKind, PlanWork, Stage, stats};
@@ -18,6 +18,7 @@ struct AvoidMesh<'a> {
     mesh: Cow<'a, TriMesh>,
     clearance: f64,
     volume: bool,
+    protected_faces: &'a [FaceId],
 }
 
 pub(crate) struct AvoidMeshes<'a>(Vec<AvoidMesh<'a>>);
@@ -52,7 +53,7 @@ impl<'a> AvoidMeshes<'a> {
                 )
             };
             let (mesh, volume) = match &avoid.geometry {
-                AvoidGeometry::Faces(faces) => {
+                AvoidGeometry::Faces(faces) | AvoidGeometry::ProtectedFaces(faces) => {
                     if faces.is_empty()
                         || faces
                             .iter()
@@ -83,6 +84,10 @@ impl<'a> AvoidMeshes<'a> {
                 mesh,
                 clearance: avoid.clearance,
                 volume,
+                protected_faces: match &avoid.geometry {
+                    AvoidGeometry::ProtectedFaces(faces) => faces,
+                    _ => &[],
+                },
             });
         }
         Ok(Self(meshes))
@@ -135,6 +140,7 @@ impl<'a> AvoidMeshes<'a> {
                 name: mesh.name,
                 scene,
                 volume: mesh.volume,
+                protected_faces: mesh.protected_faces,
             });
         }
         Ok(AvoidScenes(scenes))
@@ -215,6 +221,7 @@ struct AvoidScene<'a> {
     name: &'a str,
     scene: ClearanceScene<'a>,
     volume: bool,
+    protected_faces: &'a [FaceId],
 }
 
 pub(crate) struct AvoidScenes<'a>(Vec<AvoidScene<'a>>);
@@ -225,6 +232,7 @@ type AvoidSweep<'a> = (Result<Option<AvoidHit<'a>>, ContactError>, PlanWork);
 pub(crate) struct AvoidHit<'a> {
     pub(crate) name: &'a str,
     pub(crate) at: Point3,
+    pub(crate) trim_pass: bool,
 }
 
 impl AvoidHit<'_> {
@@ -244,6 +252,12 @@ impl AvoidHit<'_> {
 }
 
 impl<'a> AvoidScenes<'a> {
+    pub(crate) fn protects_contact(&self, face: FaceId) -> bool {
+        self.0
+            .iter()
+            .any(|zone| zone.protected_faces.contains(&face))
+    }
+
     pub(crate) fn pose_hit(
         &self,
         assembly: &Assembly,
@@ -268,6 +282,7 @@ impl<'a> AvoidScenes<'a> {
                 return Ok(Some(AvoidHit {
                     name: zone.name,
                     at: pose.tip,
+                    trim_pass: !zone.protected_faces.is_empty(),
                 }));
             }
         }
@@ -298,6 +313,7 @@ impl<'a> AvoidScenes<'a> {
                 return Ok(Some(AvoidHit {
                     name: zone.name,
                     at: motion.pose(fraction).tip,
+                    trim_pass: !zone.protected_faces.is_empty(),
                 }));
             }
         }
@@ -339,6 +355,7 @@ impl<'a> AvoidScenes<'a> {
                     fraction.map(|s| AvoidHit {
                         name: zone.name,
                         at: curve.pose(s).tip,
+                        trim_pass: !zone.protected_faces.is_empty(),
                     })
                 });
             }

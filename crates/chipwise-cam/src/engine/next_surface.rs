@@ -1,22 +1,26 @@
 //! Map setup-local finishing parameters onto the shared strategy chain.
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::PlaneChart,
-    link::{EntryProbe, EntryStyle, LinkOptions, OrderingMode, StockLinking},
+    link::{
+        EntryProbe, EntryStyle, LinkOptions, OrderingMode, PARTIAL_COVERAGE_NOTE, StockLinking,
+    },
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
-    select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment},
+    select::{
+        Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
+    },
 };
 use chipwise_geom::{
-    Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Polyline3, Rigid, plane2d::Region2,
+    Aabb2, Aabb3, Bvh, Point2, Point3, PointIn, Polyline3, Rigid,
+    plane2d::Region2,
+    tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
     scallop::{Scallop, Source},
     waterline::Waterline,
 };
-use chipwise_toolpath::{MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_range};
@@ -100,16 +104,17 @@ impl NextPlanner for FinishingPlanner {
                 })?;
         let mut selection = selection(&input)?;
 
-        let (frame, axis) =
-            super::environment::operation_frame(input.operation_setup).map_err(error)?;
+        let resolved = input.frame.clone().map_err(error)?;
+        let frame = resolved.frame;
         let bounds = bounds_in_chart(input.part.bbox, frame);
-        let chart = PlaneChart::new(frame)
+        let chart = resolved
+            .chart()
             .with_domain(Aabb2 {
                 min: bounds.min.truncate(),
                 max: bounds.max.truncate(),
             })
             .map_err(|err| error(err.to_string()))?;
-        let axis = Fixed(axis);
+        let axis = resolved.policy();
         let depth = cut["params"]["floor_z_mm"]["value"]
             .as_f64()
             .or(wanted("floor_z_mm")?)
@@ -133,8 +138,11 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
+        let partial_coverage =
+            geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
             options.spline_stay_down = spline_stay_down;
+            options.allow_partial_coverage = partial_coverage;
             let job = OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
@@ -155,6 +163,11 @@ impl NextPlanner for FinishingPlanner {
             chain(&selected.as_input(), options)
         };
         let submit = |pattern: &dyn Pattern, prefix: &dyn Pattern, limit, options: LinkOptions| {
+            if partial_coverage {
+                return run(pattern, options).map_err(|err| {
+                    finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
+                });
+            }
             let probe = EntryProbe::default();
             let attempt = run(
                 &EntryPrefix {
@@ -322,15 +335,23 @@ impl NextPlanner for FinishingPlanner {
                 },
             )?
         };
-        if let Some(path) = &mut planned.path {
-            path.spans.insert(
-                0,
-                Span::Event(MachineEvent::Spindle {
-                    rpm,
-                    direction: SpindleDirection::Cw,
-                }),
-            );
+        if let Some(path) = &planned.path
+            && let Some(chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(
+                note,
+            ))) = path.spans.first()
+            && note.starts_with(PARTIAL_COVERAGE_NOTE)
+        {
+            let note = note.clone();
+            planned
+                .execution
+                .get_or_insert_with(|| OperationExecution {
+                    readouts: json!({}),
+                    notes: Vec::new(),
+                })
+                .notes
+                .push(note);
         }
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }
@@ -475,7 +496,38 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
     } else {
         Target::WholePart
     };
-    selection_for_target(input, target)
+    let mut flat_protection = input
+        .geometry
+        .get("flat_finish_protection")
+        .map(|value| serde_json::from_value::<Vec<Avoid>>(value.clone()))
+        .transpose()
+        .map_err(|err| input_error(input.operation, format!("Flat finish faces: {err}")))?
+        .unwrap_or_default();
+    // Protection keeps automatic surface finishes off flats that a flat
+    // finish owns. Faces the operator explicitly selects for this operation
+    // are an intended refinish, so they stay cuttable.
+    if let Target::Faces(faces) = &target {
+        for zone in &mut flat_protection {
+            if let AvoidGeometry::ProtectedFaces(ids) = &mut zone.geometry {
+                ids.retain(|id| !faces.contains(id));
+            }
+        }
+        flat_protection.retain(
+            |zone| !matches!(&zone.geometry, AvoidGeometry::ProtectedFaces(ids) if ids.is_empty()),
+        );
+    }
+    let mut selection = selection_for_target(input, target)?;
+    if !flat_protection.is_empty() {
+        let post_deviation = ToleranceBudget::finishing()
+            .scaled_to(input.job.finish_tolerance_mm)
+            .map_err(|err| input_error(input.operation, err.to_string()))?
+            .share(ToleranceStage::Post);
+        for zone in &mut flat_protection {
+            zone.clearance += post_deviation;
+        }
+        selection.avoid.extend(flat_protection);
+    }
+    Ok(selection)
 }
 
 pub(super) fn selection_for_target(

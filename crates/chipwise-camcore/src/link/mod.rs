@@ -34,7 +34,7 @@ use chipwise_stockview::{
     AnalyticStock, CommitOptions, LocalClearanceStats, LocalStockClearance, StockBlank, StockError,
     StockView, ToolTable,
 };
-use chipwise_toolpath::{Clearance, Move, MoveTag, Span, Toolpath};
+use chipwise_toolpath::{Clearance, MachineEvent, Move, MoveTag, Span, Toolpath};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,9 @@ use crate::pipeline::{
     Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, ResolvedPasses, Stage,
     resolved_spans, stats, validate_resolved_curves, validation_options,
 };
+
+/// Prefix of the path note emitted when an operation retains partial coverage.
+pub const PARTIAL_COVERAGE_NOTE: &str = "Partial surface coverage";
 use crate::select::obstacles::AvoidMeshes;
 
 use self::{
@@ -602,9 +605,9 @@ impl<'a> StandardLinker<'a> {
                         .zip(before)
                         .map(|(profile, before)| (profile, count.load(Ordering::Relaxed) - before));
                     match result {
-                        Ok(()) => {
+                        Ok(cut_piece) => {
                             linked += 1;
-                            if let Some((profile, queries)) = profile {
+                            if cut_piece && let Some((profile, queries)) = profile {
                                 profile.accept(
                                     state.reports.last().expect("accepted link").incoming,
                                     queries,
@@ -701,6 +704,18 @@ impl<'a> StandardLinker<'a> {
 
         if let Some(check) = &finish_stock {
             check.entries(&state.spans)?;
+        }
+        if state.skipped_entries > 0 {
+            if state.reports.is_empty() {
+                return Err(state.first_entry_refusal.expect("entry refusal"));
+            }
+            state.spans.insert(
+                0,
+                Span::Event(MachineEvent::Comment(format!(
+                    "{PARTIAL_COVERAGE_NOTE}. No clear entry for {} cutting pieces.",
+                    state.skipped_entries,
+                ))),
+            );
         }
         if let Some(mut work) = local_profile {
             if let Some(stock) = &local_incoming {

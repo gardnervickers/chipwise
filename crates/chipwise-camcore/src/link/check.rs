@@ -244,8 +244,9 @@ impl<'a> LinkAvoids<'a> {
 
     fn record(&self, hit: AvoidHit<'a>) {
         let order = |a: AvoidHit<'_>, b: AvoidHit<'_>| {
-            a.name
-                .cmp(b.name)
+            a.trim_pass
+                .cmp(&b.trim_pass)
+                .then_with(|| a.name.cmp(b.name))
                 .then_with(|| a.at.x.total_cmp(&b.at.x))
                 .then_with(|| a.at.y.total_cmp(&b.at.y))
                 .then_with(|| a.at.z.total_cmp(&b.at.z))
@@ -393,12 +394,26 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn avoid_error(&self, pass: u32) -> Option<PlanError> {
-        self.avoid
+        self.avoid_hit()
+            .map(|hit| hit.error(self.job, Stage::Linking, Some(pass)))
+    }
+
+    pub(super) fn entry_avoid_error(&self, pass: u32) -> Option<PlanError> {
+        // A rejected candidate near an automatically protected flat does not
+        // establish why the cutting piece has no entry. Preserve the entry
+        // diagnostic and its incoming stock witness in that case.
+        self.avoid_hit()
+            .filter(|hit| !hit.trim_pass)
+            .map(|hit| hit.error(self.job, Stage::Linking, Some(pass)))
+    }
+
+    fn avoid_hit(&self) -> Option<AvoidHit<'a>> {
+        *self
+            .avoid
             .as_ref()?
             .block
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .map(|hit| hit.error(self.job, Stage::Linking, Some(pass)))
     }
 
     pub(super) fn line_clear(&self, motion: Motion) -> Result<bool, PlanError> {

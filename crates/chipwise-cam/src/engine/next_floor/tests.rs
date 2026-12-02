@@ -2,10 +2,10 @@ use std::time::Instant;
 
 use chipwise_geom::{Aabb3, Point3, PointIn};
 use chipwise_stockview::{DexelSettings, DexelStock, StockBlank};
-use chipwise_toolpath::MoveKind;
+use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 
 use super::*;
-use crate::{Bounds, Job, analyse_step, effective_tool_library, engine};
+use crate::{Bounds, Job, analyse_step, effective_tool_library, engine, engine::environment};
 
 const SAMPLES: [(&str, &[u8], usize); 3] = [
     (

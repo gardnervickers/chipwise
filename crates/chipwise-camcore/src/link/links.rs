@@ -27,6 +27,8 @@ const RECENT_CHORDS: usize = 128;
 pub(super) struct State {
     pub(super) spans: Vec<Span>,
     pub(super) reports: Vec<PieceLinkReport>,
+    pub(super) skipped_entries: usize,
+    pub(super) first_entry_refusal: Option<PlanError>,
     end: Option<Endpoint>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
     section: Option<PassSection>,
@@ -82,7 +84,7 @@ impl State {
         surface: Clearance,
         pass: &ResolvedPass,
         item: PieceOrder,
-    ) -> Result<(), PlanError> {
+    ) -> Result<bool, PlanError> {
         checks
             .env
             .cancellation
@@ -142,8 +144,14 @@ impl State {
             }
         }
         let Some((lead, connection)) = selected else {
+            if checks.options.allow_partial_coverage && wear.is_none() {
+                self.skipped_entries += 1;
+                self.first_entry_refusal
+                    .get_or_insert_with(|| checks.no_entry(at(&pass.samples[0])));
+                return Ok(false);
+            }
             return Err(checks
-                .avoid_error(pass.info.id)
+                .entry_avoid_error(pass.info.id)
                 .unwrap_or_else(|| {
                     if wear.is_some() {
                         checks.error(
@@ -276,7 +284,7 @@ impl State {
             lead_out: out.selection,
             entry: connection.entry,
         });
-        Ok(())
+        Ok(true)
     }
 
     // Endpoints and recent cut chords in this restricted prefix depend on the
@@ -420,6 +428,7 @@ impl State {
                     && matches!(
                         style,
                         EntryStyle::RampAlongPass { .. }
+                            | EntryStyle::RampBeforePass { .. }
                             | EntryStyle::RampFollowingPass { .. }
                             | EntryStyle::RampZigzag { .. }
                     ) {
@@ -442,7 +451,7 @@ impl State {
                 }
             }
         }
-        if checks.fixture_relink && lead.motion.is_none() {
+        if checks.fixture_relink && !checks.options.disable_fixture_ramps && lead.motion.is_none() {
             for access in entry::fixture_ramps(checks, pass) {
                 stats::link_candidate();
                 if checks.station_air(access.start, checks.options.stock_margin)?

@@ -14,8 +14,7 @@
 use std::collections::BTreeMap;
 
 use chipwise_camcore::{
-    axis::Fixed,
-    chart::{ChartGeometry, PlaneChart},
+    chart::ChartGeometry,
     link::{ClearanceChoice, LinkOptions, OrderingMode},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind},
     select::{AvoidGeometry, Selection, Target, select_hole_mouths},
@@ -26,7 +25,7 @@ use chipwise_geom::{
 use chipwise_ops_prismatic::holes::{
     Hole, HoleKind, HoleNote, Holes, Thread, ThreadMill, ThreadMillForm,
 };
-use chipwise_toolpath::{CoolantMode, MachineEvent, OpId, Span, SpindleDirection, ToolId};
+use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
@@ -47,8 +46,9 @@ impl NextPlanner for Planner {
         if regions(geometry).all(|group| group["centers"].as_array().is_none_or(Vec::is_empty)) {
             return Ok(PlannedOperation::default());
         }
-        let (frame, axis) = environment::operation_frame(input.operation_setup).map_err(invalid)?;
-        let chart = PlaneChart::new(frame);
+        let resolved = input.frame.clone().map_err(invalid)?;
+        let axis = resolved.axis;
+        let chart = resolved.chart();
         let tool = input.tool.ok_or_else(|| {
             invalid(
                 operation
@@ -267,7 +267,7 @@ impl NextPlanner for Planner {
             chart: &chart,
             region: None,
             pattern: &empty_pattern,
-            policy: &Fixed(axis),
+            policy: &resolved.policy(),
             projection: Default::default(),
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,
@@ -404,7 +404,7 @@ impl NextPlanner for Planner {
         } else {
             None
         };
-        let mut planned = input.chain.with_input(&op, link_options, |env_input| {
+        let planned = input.chain.with_input(&op, link_options, |env_input| {
             let fixtures;
             let env_input = if let Some(support) = &support {
                 fixtures = [env_input.fixtures, &[support.as_mesh()]].concat();
@@ -436,28 +436,11 @@ impl NextPlanner for Planner {
                 scene_error(failure)
             })
         })?;
-        if let Some(path) = &mut planned.path {
-            let coolant = match parameter(operation, "coolant").and_then(Value::as_str) {
-                Some("flood") => CoolantMode::Flood,
-                Some("mist") => CoolantMode::Mist,
-                Some("air") => CoolantMode::Air,
-                _ => CoolantMode::Off,
-            };
-            path.spans.splice(
-                ..0,
-                [
-                    Span::Event(MachineEvent::Spindle {
-                        rpm,
-                        direction: SpindleDirection::Cw,
-                    }),
-                    Span::Event(MachineEvent::Coolant(coolant)),
-                ],
-            );
-        }
         Ok(PlannedOperation {
             path: planned.path,
             hole_notes: planned.notes,
             authorized_removal,
+            spindle_rpm: Some(rpm),
             ..Default::default()
         })
     }

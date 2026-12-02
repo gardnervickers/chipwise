@@ -5,6 +5,7 @@ mod catalogs;
 pub mod chain;
 pub mod cutting;
 pub mod engine;
+pub use engine::spec;
 mod feature_coverage;
 pub mod finish_selection;
 pub mod fixtures;
@@ -254,330 +255,35 @@ impl Planned {
 }
 
 pub fn operation_catalog() -> Value {
-    let cut = ["spindle_rpm", "feed_mm_min", "stickout_mm"];
-    let kinds = [
-        (
-            "facing",
-            "Face stock",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "stepover_mm",
-                "floor_z_mm",
-                "total_depth_mm",
-                "bottom_allowance_mm",
-                "surface_finish_ra",
-                "pattern",
-                "pass_angle_deg",
-                "linking",
-                "cut_direction",
-            ][..],
-        ),
-        (
-            "roughing",
-            "3D roughing",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "stepover_mm",
-                "floor_z_mm",
-                "radial_allowance_mm",
-                "bottom_allowance_mm",
-                "max_engagement_pct",
-                "strategy",
-                "cut_direction",
-                "chip_clearance",
-            ],
-        ),
-        (
-            "parallel_finish",
-            "3D parallel finishing",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepover_mm",
-                "surface_finish_ra",
-                "floor_z_mm",
-                "cut_direction",
-                "containment",
-                "boundary",
-                "avoid",
-                "height",
-                "slope_from_deg",
-                "slope_to_deg",
-            ],
-        ),
-        (
-            "waterline_finish",
-            "3D waterline finishing",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "surface_finish_ra",
-                "floor_z_mm",
-                "cut_direction",
-                "containment",
-                "boundary",
-                "avoid",
-                "height",
-                "slope_from_deg",
-                "slope_to_deg",
-            ],
-        ),
-        (
-            "swarf_finish",
-            "Swarf flank finishing",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "radial_allowance_mm",
-                "cut_direction",
-                "containment",
-                "floor_offset_mm",
-                "max_segment_mm",
-                "max_fanning_deg_per_mm",
-                "max_tilt_deg",
-                "near_ruled_tolerance_mm",
-            ],
-        ),
-        (
-            "scallop_finish",
-            "3D scallop finishing",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepover_mm",
-                "surface_finish_ra",
-                "floor_z_mm",
-                "cut_direction",
-                "containment",
-                "boundary",
-                "avoid",
-                "height",
-                "slope_from_deg",
-                "slope_to_deg",
-            ],
-        ),
-        (
-            "flat_finish",
-            "Finish flat faces",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "stepover_mm",
-                "radial_allowance_mm",
-                "bottom_allowance_mm",
-                "surface_finish_ra",
-                "pattern",
-                "pass_angle_deg",
-                "linking",
-                "boundary_cleanup",
-                "cut_direction",
-                "containment",
-            ],
-        ),
-        (
-            "outside_profile",
-            "Outside profile",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "stepover_mm",
-                "roughing_stepdown_mm",
-                "roughing_stepover_mm",
-                "roughing_feed_mm_min",
-                "floor_z_mm",
-                "radial_allowance_mm",
-                "bottom_allowance_mm",
-                "spring_passes",
-                "cut_direction",
-                "tabs",
-                "surface_finish_ra",
-                "breakthrough_mm",
-                "compensation",
-                "lead_in_type",
-                "lead_in_mm",
-                "lead_out_type",
-                "lead_out_mm",
-                "start_point",
-            ],
-        ),
-        (
-            "spot",
-            "Spot drill",
-            &["tool", "spot_diameter_mm", "dwell_s", "depth_z_mm"],
-        ),
-        (
-            "tap",
-            "Tap",
-            &[
-                "tool",
-                "tap_mode",
-                "tap_drill_mm",
-                "pitch_mm",
-                "tap_lead_mm",
-                "radial_passes",
-                "spring_passes",
-                "thread_direction",
-                "thread_hand",
-            ],
-        ),
-        (
-            "drilling",
-            "Drill",
-            &[
-                "tool",
-                "cycle",
-                "peck_mm",
-                "chip_break_mm",
-                "dwell_s",
-                "depth_z_mm",
-                "pilot_diameter_mm",
-            ],
-        ),
-        (
-            "reaming",
-            "Ream",
-            &["tool", "cycle", "dwell_s", "floor_z_mm"],
-        ),
-        (
-            "holes",
-            "Drill or bore holes",
-            &[
-                "tool",
-                "cycle",
-                "peck_mm",
-                "chip_break_mm",
-                "dwell_s",
-                "depth_z_mm",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "stepover_mm",
-                "bore_finish_allowance_mm",
-                "radial_allowance_mm",
-                "bottom_allowance_mm",
-            ],
-        ),
-        (
-            "counterbore",
-            "Counterbore",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "stepover_mm",
-                "bore_finish_allowance_mm",
-                "radial_allowance_mm",
-                "bottom_allowance_mm",
-                "dwell_s",
-                "floor_z_mm",
-            ],
-        ),
-        (
-            "slot",
-            "Mill slot",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "stepover_mm",
-                "radial_allowance_mm",
-                "bottom_allowance_mm",
-                "floor_z_mm",
-                "chip_clearance",
-            ],
-        ),
-        (
-            "thread",
-            "Thread mill",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "radial_passes",
-                "spring_passes",
-                "thread_direction",
-                "thread_hand",
-            ],
-        ),
-        (
-            "wall_finish",
-            "Finish walls",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "stepdown_mm",
-                "floor_z_mm",
-                "radial_allowance_mm",
-                "bottom_allowance_mm",
-                "cut_direction",
-                "spring_passes",
-                "surface_finish_ra",
-            ],
-        ),
-        (
-            "edge_chamfer",
-            "Chamfer edges",
-            &[
-                "tool",
-                "plunge_mm_min",
-                "width_mm",
-                "angle_deg",
-                "cut_direction",
-            ],
-        ),
-    ];
-    let mut catalog: Vec<_> = kinds.into_iter().map(|(kind, name, extras)| {
-        let fields = cut.iter().chain(extras).chain(["clearance_z_mm"].iter()).filter(|key| kind != "tap" || **key != "feed_mm_min");
-        let mut result = json!({"id":kind, "display_name":name, "editable_params": fields.collect::<Vec<_>>()});
-        if kind == "holes" {
-            result["parameter_condition"] = json!({"peck_mm":"drilling", "plunge_mm_min":"bore", "stepdown_mm":"bore", "stepover_mm":"bore"});
-        }
-        result
-    }).collect();
-    catalog.extend(
-        [
-            (
-                "rest",
-                "Rest finishing",
-                &[
-                    "finish_strategy",
-                    "rest_slope_deg",
-                    "pass_angle_deg",
-                    "stepdown_mm",
-                ][..],
-            ),
-            ("rest_rough", "Rest roughing", &["stepdown_mm"][..]),
-            ("pencil", "Pencil finishing", &["offset_passes"][..]),
-        ]
-        .into_iter()
-        .map(|(id, name, extra)| {
-            let fields = cut
-                .iter()
-                .chain(
-                    [
-                        "tool",
-                        "plunge_mm_min",
-                        "stepover_mm",
-                        "floor_z_mm",
-                        "clearance_z_mm",
-                        "slope_from_deg",
-                        "slope_to_deg",
-                    ]
-                    .iter(),
-                )
-                .chain(operation_settings::REST_FIELDS)
-                .chain(extra)
-                .collect::<Vec<_>>();
-            json!({"id": id, "display_name": name, "editable_params": fields})
-        }),
-    );
-    Value::Array(catalog)
+    Value::Array(
+        spec::specs()
+            .iter()
+            .filter(|strategy| strategy.listed)
+            .map(|strategy| {
+                let primary = &strategy.ui_kinds[0];
+                let fields: Vec<_> = strategy
+                    .settings
+                    .iter()
+                    .map(|setting| setting.native)
+                    .collect();
+                let mut entry = json!({
+                    "id": primary.kind,
+                    "display_name": primary.label,
+                    "editable_params": fields,
+                });
+                if !strategy.parameter_condition.is_empty() {
+                    entry["parameter_condition"] = Value::Object(
+                        strategy
+                            .parameter_condition
+                            .iter()
+                            .map(|&(key, condition)| (key.into(), json!(condition)))
+                            .collect(),
+                    );
+                }
+                entry
+            })
+            .collect(),
+    )
 }
 
 pub fn unavailable_operation_reason(_kind: &str) -> Option<&'static str> {
@@ -2289,6 +1995,7 @@ fn normalize_operations(
             entries.push((operation, geometry));
         }
         entries.sort_by(|(a, _), (b, _)| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        finish_selection::assign_flat_faces(&mut entries, &templates, job.finish_tolerance_mm);
         let mut ops = Vec::with_capacity(entries.len());
         for (operation, mut geometry) in entries {
             geometry["params"]["rigidTap"] = settings::rigid_tap_param(job.rigid_tapping());

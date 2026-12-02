@@ -744,6 +744,30 @@ fn narrow_entry_uses_straight_ramp_when_the_helix_hits_the_walls() {
 }
 
 #[test]
+fn forward_entry_uses_a_runway_before_the_row_or_refuses() {
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let ramp_angle = 0.30;
+    let options = entry_options(vec![EntryStyle::RampBeforePass { ramp_angle }]);
+    let (path, _) = linked(&tool, Some(&stock), &[], DQuat::IDENTITY, options.clone()).unwrap();
+    let ramp = fixed_moves(&path)
+        .find(|m| m.kind == MoveKind::Ramp)
+        .unwrap();
+    let Curve3::Line { from, to } = ramp.curve else {
+        panic!("Expected a straight ramp");
+    };
+    assert_eq!(to, START);
+    assert!(from.x < START.x && from.y == START.y);
+    assert!(from.z > START.z && from.z.atan2(-from.x) <= ramp_angle + 1e-8);
+    replay(&path, &tool, &stock);
+
+    let wall = bounds([-4.0, -2.0, -0.5], [-0.43, 2.0, 2.0]);
+    let error = linked(&tool, Some(&stock), &[wall], DQuat::IDENTITY, options)
+        .expect_err("the upstream wall blocks the forward ramp runway");
+    assert_entry_failure(&error);
+}
+
+#[test]
 fn open_side_entry_starts_outside_the_blank_at_cut_depth() {
     let x_min = -0.45;
     let stock = blank(x_min);
