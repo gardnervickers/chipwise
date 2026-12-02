@@ -3,9 +3,9 @@ use crate::common::*;
 #[tokio::test]
 async fn default_bracket_flip_posts_and_replays_both_setups() {
     let job = Job::sample("bracket").await;
-    let sheet = assert_default_flip(&job, "Bracket").await;
+    let (_, sheet) = assert_default_flip(&job, "Bracket").await;
     let flip = &sheet["setups"][1];
-    let datums = ["X0 end stop", "Y0 fixed jaw", "Z0 top of parallels"];
+    let datums = ["X0 end stop", "Y0 fixed jaw", "Z0 top of supports"];
     assert_eq!(flip["origin"], datums.join("\n"));
     let touch_off = flip["hold"]
         .as_array()
@@ -16,7 +16,7 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
     assert_eq!(
         touch_off["value"],
         "X0 = the part-facing side of the end stop, Y0 = the fixed jaw's contact plane, \
-         Z0 = the common top of the seating parallels"
+         Z0 = the common top of the seating supports"
     );
 
     let response = request("GET", &job.path("/setup-sheet.txt"), "", "", None).await;
@@ -31,39 +31,42 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
 }
 
 #[tokio::test]
-async fn default_mold_flip_warns_about_an_unstable_seat_and_posts_g54() {
-    let job = Job::sample("mold").await;
-    let plan = job.plan(1).await;
-    assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
-    assert_eq!(plan["setups"][0]["wcs"], "G54");
-    let refusal = plan["readiness"]["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|note| note["kind"] == "flip_workholding_refused")
-        .expect("Mold should identify the automatic flip workholding failure");
-    let diagnostic = &refusal["diagnostic"];
-    assert_eq!(diagnostic["code"], "flip_no_stable_seat");
-    assert_eq!(diagnostic["setup"], "bottom");
-    assert_eq!(diagnostic["grip_available_mm"], 6.0);
-    assert_eq!(diagnostic["fixture"], "Flip parallels");
-    assert_eq!(diagnostic["face_ids"], json!([9, 11, 12, 24, 25]));
+async fn default_mold_flip_finishes_the_outside_band() {
+    let (plan, sheet) = assert_default_flip(&Job::sample("mold").await, "Mold").await;
+    for op in ops(&plan).filter(|op| op["enabled"] == true) {
+        assert_eq!(op["status"], "generated", "{op}");
+    }
+    let [(top_cut, _), (flip_cut, contour)] =
+        [&plan["setups"][0], &plan["setups"][1]].map(|setup| {
+            let contour = setup["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| op["kind"] == "contour")
+                .expect("outside profile");
+            let origin = setup["frame"]["originModel"][2].as_f64().unwrap();
+            let up = setup["frame"]["rotation"][2][2].as_f64().unwrap();
+            (origin + up * contour["zMin"].as_f64().unwrap(), contour)
+        });
     assert!(
-        diagnostic["suggestion"]
-            .as_str()
-            .unwrap()
-            .contains("soft-jaw nest")
+        flip_cut > top_cut,
+        "G55 cut to {flip_cut}, G54 cut to {top_cut}"
     );
-    assert_eq!(refusal["severity"], "warning");
-    assert_eq!(refusal["target"]["setup"], plan["setups"][0]["id"]);
-    assert_eq!(refusal["target"]["oppositeSide"], "bottom");
-    assert!(refusal["text"].as_str().unwrap().contains("soft-jaw nest"));
-    let report = job.verify(1).await;
-    assert_simulation_available(&report);
-    let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
-    assert_eq!(post["export"]["eligible"], true, "{}", post["export"]);
-    assert_eq!(post["files"].as_array().unwrap().len(), 1);
-    assert_eq!(post["files"][0]["setup"], plan["setups"][0]["id"]);
+    let passes = &contour["readouts"]["contourPasses"];
+    assert!(
+        passes["finishing"]["stepdownMm"].as_f64().unwrap() > 0.0,
+        "{contour}"
+    );
+
+    let instructions = sheet["setups"][1]["steps"].to_string();
+    for text in [
+        "Seat machined face 3 on both supports",
+        "Support 1 spans X55.5",
+        "Support 2 spans X106.50–109.50 Y",
+        "touch off X110.00 at the part-facing side of the end stop",
+    ] {
+        assert!(instructions.contains(text), "{instructions}");
+    }
 }
 
 #[tokio::test]
@@ -73,7 +76,7 @@ async fn default_challenge_flip_posts_and_replays_both_setups() {
     assert_default_flip(&Job::upload_step(name, step).await, "Challenge").await;
 }
 
-async fn assert_default_flip(job: &Job, name: &str) -> Value {
+async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
     let plan = job.plan(1).await;
     assert_no_rubbing(name, &plan);
     let setups = plan["setups"].as_array().unwrap();
@@ -171,7 +174,7 @@ async fn assert_default_flip(job: &Job, name: &str) -> Value {
     for text in ["180", "axis", "machined face", "g55", "stop", "touch off"] {
         assert!(sheet_text.contains(text), "Setup sheet is missing {text}");
     }
-    sheet
+    (plan, sheet)
 }
 
 #[tokio::test]

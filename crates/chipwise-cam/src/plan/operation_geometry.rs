@@ -666,3 +666,48 @@ pub(super) fn attach_exterior_wall_band(
         wall::exterior(&section, geometry, chain, slice_z, floor);
     }
 }
+
+/// Find the STEP edges where the selected exterior walls meet the face now up.
+/// The lower wall section still defines the cutter boundary for the contour.
+pub(super) fn exterior_contour_edges(
+    mesh: &Value,
+    frame: &Frame,
+    faces: &HashMap<u64, &Value>,
+    profile: &Value,
+    top: f64,
+) -> Vec<String> {
+    let walls = &profile["target_faces"];
+    mesh["edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(id, edge)| {
+            let mut owners = mesh["edge_face_ids"][id].as_array()?.iter();
+            let [a, b] = [owners.next()?, owners.next()?];
+            if owners.next().is_some() {
+                return None;
+            }
+            let is_up = |owner: &Value| {
+                owner
+                    .as_u64()
+                    .and_then(|id| faces.get(&id))
+                    .filter(|face| face["kind"] == "plane")
+                    .and_then(|face| v3(&face["direction"]).ok())
+                    .is_some_and(|normal| dot(normal, frame.rows[2]) > 1. - AXIS_TOLERANCE)
+            };
+            if !walls
+                .as_array()
+                .is_some_and(|walls| walls.contains(a) && is_up(b) || walls.contains(b) && is_up(a))
+            {
+                return None;
+            }
+            let points = nums(edge).ok()?;
+            (points.len() >= 6
+                && points
+                    .chunks_exact(3)
+                    .all(|p| (frame.point([p[0], p[1], p[2]])[2] - top).abs() <= LEVEL_EPS))
+            .then(|| id.to_string())
+        })
+        .collect()
+}

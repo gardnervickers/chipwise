@@ -41,7 +41,18 @@ impl SetupContext {
             .as_str()
             .zip(touch["y"].as_str())
             .zip(touch["z"].as_str())
-            .map(|((x, y), z)| format!("X0 = {x}, Y0 = {y}, Z0 = {z}"));
+            .map(|((x, y), z)| {
+                // A datum at the touched surface reads as X0, as elsewhere on the sheet.
+                let word = |axis: &str, key: &str| match touch[key].as_f64() {
+                    Some(mm) if mm.abs() >= 0.005 => format!("{axis}{mm:.2}"),
+                    _ => format!("{axis}0"),
+                };
+                format!(
+                    "{} = {x}, {} = {y}, Z0 = {z}",
+                    word("X", "x_mm"),
+                    word("Y", "y_mm")
+                )
+            });
         let flip_jaws = flip["predecessor"].as_str().and_then(|_| {
             let jaws = geometry["fixtures"]
                 .as_array()?

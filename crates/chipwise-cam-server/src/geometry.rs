@@ -258,6 +258,7 @@ pub(crate) fn features(
     let hole_edge_labels = &setup["hole_edge_labels"];
     let hole_edge_diameters = &setup["hole_edge_diameters"];
     let outer_top_edges = values(&setup["outer_top_edge_ids"]);
+    let exterior_contour = &setup["exterior_contour"];
     let vertices = part_positions(part)?;
     let top = vertices
         .iter()
@@ -277,11 +278,21 @@ pub(crate) fn features(
         if is_top {
             top_faces.insert(index);
         }
+        let mut tags = Vec::new();
+        if is_top {
+            tags.push("top");
+        }
+        if values(&exterior_contour["faces"])
+            .iter()
+            .any(|id| *id == index)
+        {
+            tags.push("outer-wall");
+        }
         let name = face_name(face);
         result.push(json!({
             "id":id, "kind":"face", "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
             "adjacent":values(&part.mesh["face_adjacency"][index]),
-            "tags": if is_top {vec!["top"]} else {vec![]}
+            "tags":tags,
         }));
     }
     for (feature, kind) in machining_features(part) {
@@ -342,6 +353,12 @@ pub(crate) fn features(
             tags.push("hole-edge");
         } else if outer {
             tags.push("outer");
+        }
+        if values(&exterior_contour["edges"])
+            .iter()
+            .any(|id| *id == native_id)
+        {
+            tags.push("contour-edge");
         }
         let name = hole_name.map_or_else(
             || {

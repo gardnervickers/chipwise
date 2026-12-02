@@ -84,24 +84,30 @@ export function targetControls(s, op, panel) {
         check('panel-tangent','Pick tangent faces together',panel.tangent,'panel-tangent') +
         (panel.tangent ? field('panel-angle','Maximum tangent angle',panel.angle,{type:'number',unit:'°',min:0,max:180,bind:'panel-angle'}) : '') : '')) +
     `<section class="sect"><details id="panel-checklist-${h(op.id)}"><summary>From a list</summary>
-      ${featuresPanel(s,draft,filter || '',query || '')}</details></section>`;
+      ${featuresPanel(s,draft,filter || '',query || '',op.kind)}</details></section>`;
 }
 
 export function matchesFilter(feature, filter) {
   const tags = feature.tags || [];
   return (filter === 'allTopFaces' && feature.kind === 'face' && tags.includes('top')) ||
+    (filter === 'outerContourWalls' && feature.kind === 'face' && tags.includes('outer-wall')) ||
     (filter === 'allHoleEdges' && feature.kind === 'edge' && tags.includes('hole-edge')) ||
     (filter === 'allOuterTopEdges' && feature.kind === 'edge' && tags.includes('outer'));
 }
 
-export function featuresPanel(s, draft, filter, query) {
+export function featuresPanel(s, draft, filter, query, kind) {
+  const contourRim = kind === 'contour' && filter === 'allOuterTopEdges' &&
+    s.features.some((feature) => feature.tags?.includes('contour-edge'));
   const list = s.features.filter((feature) => {
+    if (contourRim && !feature.tags?.includes('contour-edge')) return false;
     const category = featureTargets(feature);
     return (!filter || (filter === 'holes' ? feature.kind === 'hole' : filter === 'faces' || filter === 'edges' || filter === 'features' ? category === filter : matchesFilter(feature,filter))) &&
       `${feature.id} ${featureLabel(feature)} ${feature.tags?.join(' ') || ''}`.toLowerCase().includes(query.toLowerCase());
   });
+  const outerWalls = s.features.some((feature) => matchesFilter(feature,'outerContourWalls'))
+    ? [['outerContourWalls','Outer contour walls']] : [];
   const count = Object.values(draft).flat().length;
-  return field('target-filter','Show geometry',filter,{options:choices(['','All geometry'],['faces','Faces'],['edges','Edges'],['features','Features'],...filters,['holes','All holes']),bind:'target-filter'}) +
+  return field('target-filter','Show geometry',filter,{options:choices(['','All geometry'],['faces','Faces'],['edges','Edges'],['features','Features'],...filters,...outerWalls,['holes','All holes']),bind:'target-filter'}) +
     field('target-search','Find by ID, size, or hole diameter',query,{bind:'target-search'}) +
     `<p class="actions">${button('Select all shown','all-targets')}${button('Clear checked','clear-targets')} <span>${count} selected</span></p>
     <div class="target-list">${list.map((feature) => check(`geometry-${feature.id}`,

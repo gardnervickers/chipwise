@@ -733,7 +733,7 @@ fn plan_with_assemblies(
                     let face = &setup["automatic_flip"]["seat_face"];
                     Some(json!({
                         "kind":"missing_predecessor_stock", "severity":"error",
-                        "text":format!("Setup {setup_id} needs a checked stock replay from setup {predecessor} to confirm that face {face} can seat on the parallels. Generate the locating cuts and resolve any stock replay errors in setup {predecessor}."),
+                        "text":format!("Setup {setup_id} needs a checked stock replay from setup {predecessor} to confirm that face {face} can seat on the supports. Generate the locating cuts and resolve any stock replay errors in setup {predecessor}."),
                         "target":{"setup":setup_id, "predecessor":predecessor},
                     }))
                 }

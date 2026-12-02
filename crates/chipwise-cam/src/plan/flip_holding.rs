@@ -39,8 +39,18 @@ pub(crate) struct FlipTouchOff {
     pub x: String,
     pub y: String,
     pub z: String,
+    pub x_mm: f64,
+    pub y_mm: f64,
     #[serde(default)]
     pub labels: Option<[String; 3]>,
+}
+
+impl FlipHolding {
+    /// The support rectangles share their longitudinal span, so their
+    /// convex hull is the rectangle between their outer limits.
+    pub(crate) fn supports(&self, center: V3, margin: f64) -> bool {
+        supports(self.seat_bounds, center, margin)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -228,8 +238,8 @@ pub(super) fn resolve(
         .flat_map(face_ids)
         .collect();
 
-    // The nominal part and starting blank must both center inside the seat.
-    // The actual retained stock can also be checked against the resolved fixture.
+    // Locate the uniform-density part on a machined plane. The predecessor
+    // replay separately verifies the center of the workpiece as loaded.
     let part_center = volume_center(triangles).ok_or_else(|| {
         FlipHoldingRefusal::new(
             candidate,
@@ -287,14 +297,17 @@ pub(super) fn resolve(
             let Some(jaw_faces) = contact(MIN_CONTACT_MM) else {
                 continue;
             };
-            let Some((seat_face, seat_bounds)) = seat(
-                &planes,
-                &seat_faces,
-                extents,
-                part_center,
-                stock_center,
-                along,
-            ) else {
+            let Some((seat_face, seat_bounds)) = [along, across].into_iter().find_map(|axis| {
+                seat(
+                    &planes,
+                    &seat_faces,
+                    extents,
+                    part_center,
+                    stock_center,
+                    axis,
+                    tolerance,
+                )
+            }) else {
                 continue;
             };
             seat_available = true;
@@ -318,20 +331,36 @@ pub(super) fn resolve(
             } else {
                 (jaw_datum, stop_datum)
             };
-            let (z, z_label) = (
-                "the common top of the seating parallels",
-                "top of parallels",
-            );
+            let stop_at = if stop_bounds.max[along] > hi[along] + LEVEL_EPS {
+                stop_bounds.min[along]
+            } else {
+                stop_bounds.max[along]
+            };
+            let (z, z_label) = ("the common top of the seating supports", "top of supports");
             let touch_off = FlipTouchOff {
                 origin_model: opposite.origin_model,
                 x: x.into(),
                 y: y.into(),
                 z: z.into(),
                 labels: Some([x_label, y_label, z_label].map(str::to_owned)),
+                x_mm: if along == 0 { stop_at } else { lo[across] },
+                y_mm: if along == 1 { stop_at } else { lo[across] },
             };
+            let [a, b] = seat_bounds.map(|rect| {
+                format!(
+                    "X{:.2}–{:.2} Y{:.2}–{:.2} mm",
+                    rect.min[0], rect.max[0], rect.min[1], rect.max[1],
+                )
+            });
             let operator_note = format!(
-                "Before loading, touch off X0 at {x}, Y0 at {y}, and Z0 at {z}. Turn the blank 180° about the primary {} axis. Seat machined face {seat_face} on both parallels. Locate machined face {stop_face} against the end stop and close the jaws across {} on machined faces {} and {} (nominal gap {opening:.2} mm, jaw height {grip:.2} mm). Keep the retained web attached until the opposite program removes it.",
-                axis[flip_axis], axis[across], jaw_faces[0], jaw_faces[1],
+                "Before loading, touch off X{:.2} at {x}, Y{:.2} at {y}, and Z0 at the support tops. Turn the blank 180° about the primary {} axis. Seat machined face {seat_face} on both supports at Z{:.2} mm in this work offset. Support 1 spans {a}. Support 2 spans {b}. Leave clearance under the rest of the face. Locate machined face {stop_face} against the end stop and close the jaws across {} on machined faces {} and {} (nominal gap {opening:.2} mm, jaw height {grip:.2} mm). Keep the retained web attached until the opposite program removes it.",
+                touch_off.x_mm,
+                touch_off.y_mm,
+                axis[flip_axis],
+                seat_bounds[0].max[2],
+                axis[across],
+                jaw_faces[0],
+                jaw_faces[1],
             );
             return Ok(FlipHolding {
                 predecessor: candidate.primary_setup.clone(),
@@ -367,7 +396,7 @@ pub(super) fn resolve(
         (
             "flip_no_stable_seat",
             format!(
-                "The finished walls provide {available:.2} mm of jaw contact, but there is no common machined seating plane for two parallels spanning the part and blank centers."
+                "The finished walls provide {available:.2} mm of jaw contact, but no two support patches on the lowest machined plane enclose the finished part's center of gravity."
             ),
         )
     };
@@ -414,42 +443,88 @@ fn seat(
     part_center: V3,
     stock_center: V3,
     along: usize,
+    tolerance: f64,
 ) -> Option<(u64, [Bounds; 2])> {
     let across = 1 - along;
     let z = part.min[2];
-    let low = part_center[along].min(stock_center[along]) - CONTACT_LENGTH_MM;
-    let high = part_center[along].max(stock_center[along]) + CONTACT_LENGTH_MM;
-    for inset in [2., 4., 6., 8.] {
-        let a = part.min[across] + inset;
-        let b = part.max[across] - inset;
-        if part_center[across].min(stock_center[across]) <= a + SEAT_WIDTH_MM
-            || part_center[across].max(stock_center[across]) >= b - SEAT_WIDTH_MM
-        {
-            continue;
-        }
-        let intervals = [[a, a + SEAT_WIDTH_MM], [b - SEAT_WIDTH_MM, b]];
-        let plane = planes.iter().find(|plane| {
+    let candidates = || {
+        planes.iter().filter(|plane| {
             faces.contains(&plane.id)
                 && plane.axis == 2
                 && plane.direction < 0.
                 && (plane.offset - z).abs() <= LEVEL_EPS
-                && intervals
-                    .iter()
-                    .all(|&span| covers(plane, [along, across], [[low, high], span]))
-        });
-        if let Some(plane) = plane {
-            return Some((
-                plane.id,
-                intervals.map(|span| {
-                    fixture_box(
-                        [along, across, 2],
-                        [[low, high], span, [z - SEAT_WIDTH_MM, z]],
-                    )
-                }),
-            ));
+        })
+    };
+    let patches = |plane: &Plane<'_>, span: [f64; 2], limits: [f64; 2], inset: f64| {
+        let a = limits[0] + inset;
+        let b = limits[1] - inset;
+        if b - a <= 2. * SEAT_WIDTH_MM {
+            return None;
+        }
+        let strips = [[a, a + SEAT_WIDTH_MM], [b - SEAT_WIDTH_MM, b]];
+        let patches = strips
+            .map(|strip| fixture_box([along, across, 2], [span, strip, [z - SEAT_WIDTH_MM, z]]));
+        (supports(patches, part_center, tolerance)
+            && strips
+                .iter()
+                .all(|&strip| covers(plane, [along, across], [span, strip])))
+        .then_some((plane.id, patches))
+    };
+
+    // Prefer the usual edge supports when they also enclose the blank center.
+    let span = [
+        part_center[along].min(stock_center[along]) - CONTACT_LENGTH_MM,
+        part_center[along].max(stock_center[along]) + CONTACT_LENGTH_MM,
+    ];
+    let limits = [part.min[across], part.max[across]];
+    for inset in [2., 4., 6., 8.] {
+        for plane in candidates() {
+            if let Some((face, seat)) = patches(plane, span, limits, inset)
+                && supports(seat, stock_center, tolerance)
+            {
+                return Some((face, seat));
+            }
         }
     }
-    None
+
+    // A step may leave only part of the planform at the seating height.
+    // Derive inset support patches from the boundary of the machined land.
+    let span = [
+        part_center[along] - CONTACT_LENGTH_MM,
+        part_center[along] + CONTACT_LENGTH_MM,
+    ];
+    candidates()
+        .filter_map(|plane| {
+            let limits = plane
+                .triangles
+                .iter()
+                .flatten()
+                .map(|p| p[across])
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], v| {
+                    [lo.min(v), hi.max(v)]
+                });
+            let seat = [0.5, 1., 2., 4., 6., 8.]
+                .into_iter()
+                .find_map(|inset| patches(plane, span, limits, inset))?;
+            let area = plane
+                .triangles
+                .iter()
+                .map(|&[a, b, c]| {
+                    ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+                })
+                .sum::<f64>();
+            Some((area, seat))
+        })
+        .max_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, seat)| seat)
+}
+
+fn supports(patches: [Bounds; 2], center: V3, margin: f64) -> bool {
+    (0..2).all(|axis| {
+        let low = patches[0].min[axis].min(patches[1].min[axis]);
+        let high = patches[0].max[axis].max(patches[1].max[axis]);
+        center[axis] > low + margin && center[axis] < high - margin
+    })
 }
 
 fn stop(
@@ -460,22 +535,34 @@ fn stop(
     grip: f64,
 ) -> Option<(u64, Bounds)> {
     let across = 1 - along;
-    let at = part.min[along];
     let height = [grip - MIN_CONTACT_MM, grip];
-    for fraction in [0.5, 0.25, 0.75] {
-        let center = part.min[across] + fraction * (part.max[across] - part.min[across]);
-        let span = [center - STOP_WIDTH_MM / 2., center + STOP_WIDTH_MM / 2.];
-        if let Some(plane) = planes.iter().find(|plane| {
-            faces.contains(&plane.id)
-                && plane.axis == along
-                && plane.direction < 0.
-                && (plane.offset - at).abs() <= LEVEL_EPS
-                && covers(plane, [across, 2], [span, height])
-        }) {
-            return Some((
-                plane.id,
-                fixture_box([along, across, 2], [[at - STOP_WIDTH_MM, at], span, height]),
-            ));
+    for (at, direction, extent) in [
+        (
+            part.min[along],
+            -1.,
+            [part.min[along] - STOP_WIDTH_MM, part.min[along]],
+        ),
+        (
+            part.max[along],
+            1.,
+            [part.max[along], part.max[along] + STOP_WIDTH_MM],
+        ),
+    ] {
+        for fraction in [0.5, 0.25, 0.75] {
+            let center = part.min[across] + fraction * (part.max[across] - part.min[across]);
+            let span = [center - STOP_WIDTH_MM / 2., center + STOP_WIDTH_MM / 2.];
+            if let Some(plane) = planes.iter().find(|plane| {
+                faces.contains(&plane.id)
+                    && plane.axis == along
+                    && plane.direction == direction
+                    && (plane.offset - at).abs() <= LEVEL_EPS
+                    && covers(plane, [across, 2], [span, height])
+            }) {
+                return Some((
+                    plane.id,
+                    fixture_box([along, across, 2], [extent, span, height]),
+                ));
+            }
         }
     }
     None
@@ -528,4 +615,41 @@ fn clip(polygon: &[[f64; 2]], axis: usize, edge: f64, side: f64) -> Vec<[f64; 2]
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_machined_land_to_one_side_of_the_center_cannot_seat_the_part() {
+        let triangles = [
+            [[16., 0., 0.], [16., 40., 0.], [40., 0., 0.]],
+            [[40., 0., 0.], [16., 40., 0.], [40., 40., 0.]],
+        ];
+        let planes = [Plane {
+            id: 1,
+            axis: 2,
+            direction: -1.,
+            offset: 0.,
+            triangles: &triangles,
+        }];
+        let part = Bounds {
+            min: [0.; 3],
+            max: [40., 40., 30.],
+        };
+        let find_seat = |center| {
+            seat(
+                &planes,
+                &BTreeSet::from([1]),
+                part,
+                center,
+                [20., 20., 15.],
+                1,
+                0.1,
+            )
+        };
+        assert!(find_seat([20., 20., 15.]).is_some());
+        assert!(find_seat([15., 20., 15.]).is_none());
+    }
 }

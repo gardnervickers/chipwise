@@ -613,7 +613,7 @@ function cornerDialog() {
 }
 
 function targetTemplate(session) {
-  return featuresPanel(s,session.draft,session.filter,session.query) +
+  return featuresPanel(s,session.draft,session.filter,session.query,session.add?.kind) +
     `<p>${button('Pick in 3D…','targets-in-view',{disabled:!viewport.renderer})}</p>`;
 }
 
