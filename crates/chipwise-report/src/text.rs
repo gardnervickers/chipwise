@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn older_flip_snapshots_use_the_detailed_touch_off_in_run_order() {
-        let touch_off = "X0 = the part-facing side of the end stop, \
+        let touch_off = "X110.00 = the part-facing side of the end stop, \
                          Y0 = the fixed jaw's contact plane, \
                          Z0 = the common top of the seating parallels";
         let input: ReportInput = serde_json::from_value(json!({
@@ -246,6 +246,7 @@ mod tests {
                     { "side": "top", "wcs": "G54" },
                     {
                         "side": "bottom", "wcs": "G55", "touchOff": touch_off,
+                        "touchOffLabels": ["end stop", "fixed jaw", "top of supports"],
                         "origin": { "reference": "part", "x": "min", "y": "min", "z": "bottom" },
                         "flipViseJaws": [
                             { "min": [0, 0, 0], "max": [1, 1, 6] },
@@ -261,7 +262,12 @@ mod tests {
         let text = render_text(&sheet);
         let (_, run_order) = text.split_once("RUN ORDER\n").unwrap();
         let run_order = run_order.split_once("\n\n").unwrap().0;
-        for datum in ["end stop", "fixed jaw's", "seating parallels"] {
+        for datum in [
+            "G55 X110.00",
+            "end stop",
+            "fixed jaw's",
+            "seating parallels",
+        ] {
             assert!(run_order.contains(datum), "{run_order}");
         }
         assert!(text.lines().all(|line| line.len() <= PAGE_WIDTH));

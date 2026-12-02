@@ -3,31 +3,7 @@ use crate::common::*;
 #[tokio::test]
 async fn default_bracket_flip_posts_and_replays_both_setups() {
     let job = Job::sample("bracket").await;
-    let (_, sheet) = assert_default_flip(&job, "Bracket").await;
-    let flip = &sheet["setups"][1];
-    let datums = ["X0 end stop", "Y0 fixed jaw", "Z0 top of supports"];
-    assert_eq!(flip["origin"], datums.join("\n"));
-    let touch_off = flip["hold"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|fact| fact["label"] == "Touch off")
-        .unwrap();
-    assert_eq!(
-        touch_off["value"],
-        "X0 = the part-facing side of the end stop, Y0 = the fixed jaw's contact plane, \
-         Z0 = the common top of the seating supports"
-    );
-
-    let response = request("GET", &job.path("/setup-sheet.txt"), "", "", None).await;
-    let text = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
-    let (_, run_order) = text.split_once("RUN ORDER\n").unwrap();
-    let run_order = run_order.split_once("\n\n").unwrap().0;
-    assert!(run_order.contains("G54 stock FL, Z0 top"), "{run_order}");
-    assert!(run_order.contains("G55 X0 end stop"), "{run_order}");
-    for datum in datums {
-        assert!(run_order.contains(datum), "{run_order}");
-    }
+    assert_default_flip(&job, "Bracket").await;
 }
 
 #[tokio::test]
@@ -63,7 +39,7 @@ async fn default_mold_flip_finishes_the_outside_band() {
         "Seat machined face 3 on both supports",
         "Support 1 spans X55.5",
         "Support 2 spans X106.50–109.50 Y",
-        "touch off X110.00 at the part-facing side of the end stop",
+        "X110.00 = the part-facing side of the end stop",
     ] {
         assert!(instructions.contains(text), "{instructions}");
     }
@@ -145,6 +121,7 @@ async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
     assert_eq!(post["export"]["eligible"], true, "{post}");
     let files = post["files"].as_array().unwrap();
     assert_eq!(files.len(), 2, "{post}");
+    let sheet = get(&job.path("/setup-sheet.json")).await;
     for (index, file) in files.iter().enumerate() {
         assert_eq!(file["setup"], setups[index]["id"]);
         assert_eq!(post["checks"][index]["status"], "pass", "{post}");
@@ -166,8 +143,12 @@ async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
             "Setup {} output is missing {wcs}",
             index + 1
         );
+        if index == 1 {
+            let response = request("GET", &job.path("/setup-sheet.txt"), "", "", None).await;
+            let text = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+            assert_flip_datums(&text, &nc, flip, &sheet["setups"][1]);
+        }
     }
-    let sheet = get(&job.path("/setup-sheet.json")).await;
     let holding = sheet["setups"][1]["holding"].as_str().unwrap();
     assert!(holding.contains("Vise") && !holding.contains("soft jaws"));
     let sheet_text = sheet.to_string().to_lowercase();
@@ -175,6 +156,77 @@ async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
         assert!(sheet_text.contains(text), "Setup sheet is missing {text}");
     }
     (plan, sheet)
+}
+
+fn assert_flip_datums(sheet: &str, nc: &str, flip: &Value, page: &Value) {
+    let (_, run_order) = sheet.split_once("RUN ORDER\n").unwrap();
+    let run_order = run_order.split_once("\n\n").unwrap().0;
+    assert!(run_order.contains("G54 stock FL, Z0 top"), "{run_order}");
+    let (_, flip_row) = run_order.split_once("G55 ").unwrap();
+    let run_words: Vec<_> = flip_row
+        .lines()
+        .zip(["end stop", "fixed jaw", "top of supports"])
+        .map(|(line, reference)| {
+            let (word, label) = line.trim_start().split_once(' ').unwrap();
+            assert!(label.starts_with(reference), "{line}");
+            word
+        })
+        .collect();
+
+    let (_, flip_page) = sheet.split_once("FLIP FROM SETUP 1\n").unwrap();
+    let (instructions, holding) = flip_page.split_once("HOLDING AND ORIGIN\n").unwrap();
+    let (_, detail) = holding.split_once("  Touch off ").unwrap();
+    let (detail, _) = detail.split_once("\n  Stock on entry").unwrap();
+    let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    let detailed_words: Vec<_> = detail
+        .split(", ")
+        .map(|datum| datum.split_once(" = ").unwrap().0)
+        .collect();
+    assert_eq!(run_words, detailed_words, "{run_order}\n{detail}");
+    let instructions = instructions
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(instructions.contains(&detail), "{instructions}");
+    let posted_datum = format!("(PROGRAM {detail})");
+    assert!(nc.lines().any(|line| line == posted_datum), "{detail}");
+    let top_svg = page["top_svg"].as_str().unwrap();
+    assert!(
+        top_svg.contains(&format!(
+            "G55 {} = the part-facing side of the end stop",
+            run_words[0]
+        )),
+        "{top_svg}"
+    );
+
+    // The setup's resolved fixtures are in the G55 frame used by the posted moves.
+    let stop = flip["fixtures"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|fixture| fixture["id"] == "flip-stop")
+        .unwrap();
+    let value = |word: &str, axis| word.strip_prefix(axis).unwrap().parse::<f64>().unwrap();
+    let x = value(run_words[0], 'X');
+    let y = value(run_words[1], 'Y');
+    let stop_center = stop["center"][0].as_f64().unwrap();
+    let half_width = stop["size"][0].as_f64().unwrap() / 2.0;
+    let part_min = flip["partBounds"]["min"][0].as_f64().unwrap();
+    let stop_plane = if stop_center < part_min {
+        stop_center + half_width
+    } else {
+        stop_center - half_width
+    };
+    let fixed_jaw_plane = flip["flipViseJaws"][0]["max"][1].as_f64().unwrap();
+    assert!(
+        (x - stop_plane).abs() < 0.005,
+        "{detail}, stop X{stop_plane}"
+    );
+    assert!(
+        (y - fixed_jaw_plane).abs() < 0.005,
+        "{detail}, jaw Y{fixed_jaw_plane}"
+    );
+    assert_eq!(value(run_words[2], 'Z'), 0.0);
 }
 
 #[tokio::test]
