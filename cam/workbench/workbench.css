@@ -208,6 +208,8 @@ details>.fields,details>.stack{margin-top:10px}
 #play{width:40px;height:40px;border-radius:50%;background:var(--scribe);color:#0b1d38;display:grid;place-items:center;grid-row:1 / span 2}
 #play svg{width:16px;height:16px;fill:currentColor}
 #barhead{display:flex;gap:10px;align-items:baseline;min-width:0}
+#speed{margin-left:auto;padding:1px 8px;border-radius:99px;border:1px solid var(--hair);color:var(--ink-2);white-space:nowrap}
+#speed:hover{border-color:var(--cyan);color:var(--cyan)}
 #now{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #clock{color:var(--ink-2);white-space:nowrap}
 #track{position:relative;height:50px;cursor:ew-resize;touch-action:none}

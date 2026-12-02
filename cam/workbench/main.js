@@ -258,6 +258,20 @@ function seek(t) {
   }
 }
 
+// Playback speed, a multiple of the normal pace. Remembered per browser.
+const SPEEDS = [.25, .5, 1, 2, 4, 8];
+function setSpeed(value) {
+  S.speed = SPEEDS.includes(value) ? value : 1;
+  $('#speed').textContent = `${S.speed}×`;
+  try { localStorage.setItem('chipwise.workbench.speed', String(S.speed)); } catch { /* storage unavailable */ }
+}
+function stepSpeed(dir) {
+  const k = SPEEDS.indexOf(S.speed);
+  setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length-1, k+dir))]);
+}
+$('#speed').addEventListener('click', (e) => stepSpeed(e.shiftKey ? -1 : 1));
+try { setSpeed(Number(localStorage.getItem('chipwise.workbench.speed')) || 1); } catch { setSpeed(1); }
+
 function togglePlay() {
   const tl = S.timeline;
   if (!tl.total) return;
@@ -274,7 +288,7 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
   if (!at) { S.playing = false; return; }
   const span = at.span, dur = span.t1-span.t0;
   // Each toolpath plays in a few seconds, longer ones a little longer.
-  const rate = dur/(2.2+Math.sqrt(dur)/6);
+  const rate = dur/(2.2+Math.sqrt(dur)/6)*S.speed;
   let t = S.t + dt*rate;
   if (t >= span.t1 && at.index < S.timeline.spans.length-1) t = Math.max(t, S.timeline.spans[at.index+1].t0);
   if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
@@ -677,6 +691,8 @@ window.addEventListener('keydown', (e) => {
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'Escape') { if (!closeCard()) closeMenu(); }
   else if (e.key === 'f') viewport.fit();
+  else if (e.key === ']') stepSpeed(1);
+  else if (e.key === '[') stepSpeed(-1);
 });
 
 // ---------- the shop ----------
