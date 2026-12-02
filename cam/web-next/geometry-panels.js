@@ -2,13 +2,15 @@ import { axisControls, axisDraft, axisSummary, editableAxes } from './axis-panel
 import { calculatedValue, field, fmt, hint, link, note, section } from './ui.js';
 import { avoidControls, avoidDraft, avoidValue, boundaryControls, boundaryDraft, boundaryPatch, boundarySummary, heightValue } from './surface-panels.js';
 export { geometryPickMode, updateZone } from './surface-panels.js';
+import { contour } from './strategies/contour.js';
+import { finish3d } from './strategies/finish3d.js';
 
 const restKinds = ['restRough','rest','pencil'];
 const surfaceKinds = ['parallel','waterline','scallop','finish3d',...restKinds];
-const limitFields = {
-  slopeMin:['Minimum slope','°',0], slopeMax:['Maximum slope','°',90],
-  floorZ:['Depth limit Z','mm'], breakthrough:['Breakthrough','mm',0],
-};
+// Focused limit captions and unset fallbacks come from the strategy hooks.
+const limitFields = Object.fromEntries(Object.entries({
+  ...finish3d.panelFields, breakthrough:contour.panelFields.breakthrough,
+}).map(([key,{label,unit,default:fallback}]) => [key,[label,unit,fallback]]));
 const reset = '$calc';
 const finishGroups = {boundary:['boundary','containment'],limits:['avoid','height','slopeMin','slopeMax']};
 const invalidSettings = (op,group) => (finishGroups[group] || []).filter((key) => op.params?.[key]?.valid === false);
