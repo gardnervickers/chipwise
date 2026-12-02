@@ -455,7 +455,10 @@ pub(super) fn solids(
                 }
                 other => {
                     regular.push(face);
-                    if let Some(slot) = other.and_then(|pocket| pocket.slot) {
+                    if let Some(mut slot) = other.and_then(|pocket| pocket.slot) {
+                        // The analytic fillets extend beyond the tessellated
+                        // pocket used by stock verification.
+                        slot["slot_mesh_reserve_mm"] = roughing["surface_error_mm"].clone();
                         filleted_slots.push(slot);
                     }
                 }
@@ -486,7 +489,19 @@ pub(super) fn solids(
             ops.push(flat);
         }
     }
-    ops.extend(wall::inner_walls(&section, &levels, thickness));
+    roughing["flat_floor_levels"] = json!(
+        levels
+            .iter()
+            .filter(|level| level.z < top - LEVEL_EPS)
+            .map(|level| json!({"z": level.z, "faces": level.faces}))
+            .collect::<Vec<_>>()
+    );
+    ops.extend(wall::inner_walls(
+        &section,
+        &levels,
+        thickness,
+        &roughing["surface_error_mm"],
+    ));
     if primary && let Some(outside) = profile(&section, part, floor) {
         ops.push(outside);
     }
@@ -518,6 +533,48 @@ fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces:
     flat["top_z"] = json!(z);
     flat["top_face"] = json!((z - top).abs() <= LEVEL_EPS);
     flat
+}
+
+pub(super) fn is_recessed_floor(op: &Value) -> bool {
+    op["kind"]
+        .as_str()
+        .is_some_and(strategy_targets::owns_flat_faces)
+        && op["top_face"] != true
+}
+
+/// Drill the bores whose reserved stock meets a recessed finishing surface.
+/// The roughing operation still leaves the bore for its dedicated strategy.
+pub(super) fn bores_next_to_finishes<'a>(ops: &[Value], holes: &'a [Hole]) -> HashSet<&'a str> {
+    let floors: Vec<_> = ops
+        .iter()
+        .filter(|op| is_recessed_floor(op))
+        .flat_map(|op| op["flat_levels"].as_array().into_iter().flatten())
+        .filter_map(|level| {
+            let z = level["z"].as_f64()?;
+            let triangles = serde_json::from_value::<Vec<Tri>>(level["triangles"].clone()).ok()?;
+            Some((z, triangles))
+        })
+        .collect();
+    holes
+        .iter()
+        .filter_map(|hole| {
+            let centre = (hole.center[0].as_f64()?, hole.center[1].as_f64()?);
+            let stages = std::iter::once((hole.diameter, hole.bore_top_z, hole.bottom_z))
+                .chain(hole.enlargements.iter().copied());
+            stages
+                .into_iter()
+                .any(|(diameter, top, bottom)| {
+                    floors.iter().any(|(z, triangles)| {
+                        *z >= bottom - LEVEL_EPS
+                            && *z <= top + LEVEL_EPS
+                            && triangles.iter().any(|triangle| {
+                                disk_meets(centre, diameter / 2.0 + LEVEL_EPS, triangle)
+                            })
+                    })
+                })
+                .then_some(hole.feature.as_str())
+        })
+        .collect()
 }
 
 pub(super) fn chamfers(
@@ -642,7 +699,14 @@ pub(super) fn outer_wall_target(
             "needs_roughing":true,
             "target_faces":target_faces,
         });
-        wall::exterior(&section, &mut geometry, &outer, floor + 0.05, r(floor));
+        wall::exterior(
+            &section,
+            &mut geometry,
+            &outer,
+            floor + 0.05,
+            r(floor),
+            Some(&json!(surface_error)),
+        );
         geometry
     }))
 }
@@ -663,7 +727,7 @@ pub(super) fn attach_exterior_wall_band(
         frame,
     };
     if let Some(floor) = geometry["floor_z"].as_f64() {
-        wall::exterior(&section, geometry, chain, slice_z, floor);
+        wall::exterior(&section, geometry, chain, slice_z, floor, None);
     }
 }
 

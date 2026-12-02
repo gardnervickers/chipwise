@@ -199,7 +199,12 @@ fn concave_corner(contour: &Contour2) -> Option<f64> {
         .reduce(f64::min)
 }
 
-fn set_bands(geometry: &mut Value, bands: &[WallBand], width: Option<f64>) {
+fn set_bands(
+    geometry: &mut Value,
+    bands: &[WallBand],
+    width: Option<f64>,
+    mesh_error: Option<&Value>,
+) {
     geometry["top_z"] = json!(bands.iter().map(|band| band.top_z).reduce(f64::max));
     geometry["target_faces"] = json!(
         bands
@@ -215,6 +220,7 @@ fn set_bands(geometry: &mut Value, bands: &[WallBand], width: Option<f64>) {
     geometry["max_tool_diameter"] = json!(
         width
             .into_iter()
+            .chain(bands.iter().filter_map(open_channel_width))
             .chain(
                 corner
                     .filter(|corner| *corner > 0.0)
@@ -223,6 +229,42 @@ fn set_bands(geometry: &mut Value, bands: &[WallBand], width: Option<f64>) {
             .reduce(f64::min)
     );
     geometry["wall_bands"] = json!(bands);
+    if let Some(error) = mesh_error
+        && bands
+            .iter()
+            .flat_map(|band| &band.profile)
+            .any(|vertex| vertex[2].is_finite() && vertex[2] != 0.0)
+    {
+        geometry["wall_mesh_reserve_mm"] = error.clone();
+    }
+}
+
+fn open_channel_width(band: &WallBand) -> Option<f64> {
+    if band.closed {
+        return None;
+    }
+    let contour = Contour2::from_bulges(&band.profile, false, GEOMETRY_TOLERANCE).ok()?;
+    let segments = contour.segments();
+    let [first, .., last] = segments else {
+        return None;
+    };
+    let (&Seg2::Line { from: a, to: b }, &Seg2::Line { from: c, to: d }) = (first, last) else {
+        return None;
+    };
+    let length = a.distance(b);
+    let along = (b - a) / length;
+    if along.dot((d - c).normalize()) > -0.999_999 {
+        return None;
+    }
+    let lo = (d - a).dot(along);
+    let hi = (c - a).dot(along);
+    if lo.max(0.0) >= hi.min(length) {
+        return None;
+    }
+    // The section keeps retained material on the left. Opposing runs on
+    // the right of the first line bound the cutter at an open pocket mouth.
+    let width = -along.perp_dot(c - a);
+    (width > 0.06).then_some(width - 0.06)
 }
 
 fn chain_faces(chain: &[Cut]) -> BTreeSet<usize> {
@@ -239,6 +281,7 @@ pub(super) fn inner_walls(
     section: &Section<'_>,
     levels: &[Level],
     thin_wall: Option<f64>,
+    mesh_error: &Value,
 ) -> Vec<Value> {
     let mut ops = Vec::new();
     for level in levels {
@@ -278,7 +321,7 @@ pub(super) fn inner_walls(
                 if bands.is_empty() {
                     unresolved(&mut shoulder);
                 } else {
-                    set_bands(&mut shoulder, &bands, None);
+                    set_bands(&mut shoulder, &bands, None, Some(mesh_error));
                 }
                 ops.push(shoulder);
                 continue;
@@ -341,7 +384,7 @@ pub(super) fn inner_walls(
                     "floor_z":level.z,"thin_wall_mm":thin_wall,
                 });
                 if let Some(band) = band {
-                    set_bands(&mut target, &[band], Some(width));
+                    set_bands(&mut target, &[band], Some(width), Some(mesh_error));
                 } else {
                     unresolved(&mut target);
                 }
@@ -357,7 +400,7 @@ pub(super) fn inner_walls(
                 target["islands"] = json!(island_outlines);
             }
             if let Some(pocket) = pocket {
-                set_bands(&mut target, &[pocket], Some(width));
+                set_bands(&mut target, &[pocket], Some(width), Some(mesh_error));
             } else {
                 unresolved(&mut target);
             }
@@ -417,10 +460,11 @@ pub(super) fn exterior(
     chain: &[Cut],
     slice_z: f64,
     floor: f64,
+    mesh_error: Option<&Value>,
 ) {
     let chain = oriented(chain, true);
     if let Some(band) = WallBand::from_chain(section, &chain, true, slice_z, floor) {
-        set_bands(geometry, &[band], None);
+        set_bands(geometry, &[band], None, mesh_error);
     }
 }
 

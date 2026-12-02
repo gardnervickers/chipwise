@@ -450,7 +450,13 @@ impl BoundaryEdge {
         }
         let pad = 128.0 * f64::EPSILON * (1.0 + edge_norm(delta) + self.length);
         let segment = (edge_norm(delta - self.dir * along) - pad).max(0.0);
-        let segment_bound = self.length / segment / segment;
+        let segment_squared = segment * segment;
+        let segment_bound = if segment_squared.is_normal() {
+            // Keep the rounded square a lower bound on the denominator.
+            self.length / segment_squared.next_down()
+        } else {
+            self.length / segment / segment
+        };
         // The line is at most as far away as the segment. For a short
         // edge the finite-segment bound already wins, even with slack
         // for rounding in the comparison.

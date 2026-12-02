@@ -2,8 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use chipwise_camcore::pipeline::{
-    CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
+use chipwise_camcore::{
+    link::StockLinking,
+    pipeline::{
+        CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
+    },
 };
 use chipwise_geom::{FaceId, Point3, PointIn, plane2d::Contour2};
 use chipwise_ops_prismatic::{
@@ -199,21 +202,23 @@ impl NextPlanner for Planner {
         }
         let floor_clearance = allowance("bottom_allowance_mm", DEFAULT_FLOOR_CLEARANCE_MM)?;
         let stepdown = positive("stepdown_mm")?;
-        let pattern = WallFinish::new(
-            bands,
-            WallOptions {
-                stepdown_mm: stepdown,
-                radial_allowance_mm: allowance("radial_allowance_mm", wall_stock)?,
-                max_radial_stock_mm: max_radial,
-                floor_clearance_mm: floor_clearance,
-                flute_length_mm: flute.min(stickout),
-                full_depth: operation.overrides.get("stepdown_mm").is_none()
-                    && input.job.prefs.full_depth_finish(&input.job.material),
-                spring_pass,
-                direction,
-                lead_radius_mm: (cutter_radius * 0.5).clamp(0.25, 2.0),
-            },
-        );
+        let reserve = regions
+            .iter()
+            .filter_map(|region| region["wall_mesh_reserve_mm"].as_f64())
+            .fold(0.0_f64, f64::max);
+        let options = WallOptions {
+            stepdown_mm: stepdown,
+            radial_allowance_mm: allowance("radial_allowance_mm", wall_stock)?,
+            max_radial_stock_mm: max_radial,
+            floor_clearance_mm: floor_clearance,
+            flute_length_mm: flute.min(stickout),
+            full_depth: operation.overrides.get("stepdown_mm").is_none()
+                && input.job.prefs.full_depth_finish(&input.job.material),
+            spring_pass,
+            direction,
+            lead_radius_mm: (cutter_radius * 0.5).clamp(0.25, 2.0),
+        };
+        let pattern = WallFinish::new(bands.clone(), options).with_mesh_reserve(reserve);
         let mut links = pattern.link_options();
         if let Some(clearance) = operation.overrides.get("clearance_z_mm") {
             let z = clearance
@@ -253,11 +258,34 @@ impl NextPlanner for Planner {
             clearance_margin,
             parameters: Default::default(),
         };
-        let mut planned =
-            chain(&job, links).map_err(|failure| link_error(failure, input.resolved_setup))?;
+        let retry_pattern;
+        let mut used_pattern = &pattern;
+        let plan = match chain(&job, links.clone()) {
+            Err(NextPlanError::Pipeline { source, .. })
+                if source.kind == PlanErrorKind::ExcessFinishStock =>
+            {
+                // An inside turn can move the cutter centre in two directions
+                // at once. Retry with smaller radial increments and certify
+                // each against the accepted cutting prefix.
+                retry_pattern = WallFinish::new(bands, options)
+                    .with_mesh_reserve(reserve)
+                    .with_radial_step_limit(max_radial * 0.5);
+                used_pattern = &retry_pattern;
+                links.stock_linking = StockLinking::Rolling;
+                chain(
+                    &OpInput {
+                        pattern: used_pattern,
+                        ..job
+                    },
+                    links,
+                )
+            }
+            result => result,
+        };
+        let mut planned = plan.map_err(|failure| link_error(failure, input.resolved_setup))?;
         planned.spindle_rpm = Some(rpm);
         if planned.path.is_some() {
-            let report = pattern.report().expect("planned wall pattern");
+            let report = used_pattern.report().expect("planned wall pattern");
             let bands: Vec<_> = report
                 .bands
                 .iter()

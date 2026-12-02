@@ -21,6 +21,7 @@ struct ResolvedSlot {
     rim_z: Option<f64>,
     floor_z: f64,
     ends: Option<[SlotEnd; 2]>,
+    slot_mesh_reserve_mm: Option<f64>,
 }
 
 pub(super) struct Planner;
@@ -101,7 +102,8 @@ impl NextPlanner for Planner {
                 .map_or(0.0, |z| (z - stock_top).max(0.0)),
             chip_clearance,
         };
-        let pattern = Slotting::new(slot, options);
+        let pattern = Slotting::new(slot, options)
+            .with_mesh_reserve(geometry.slot_mesh_reserve_mm.unwrap_or(0.0));
         let links = pattern.link_options(diameter);
         let resolved = input.frame.clone().map_err(invalid)?;
         let frame = resolved.frame;

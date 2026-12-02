@@ -29,6 +29,8 @@ use super::*;
 
 #[path = "tests/bottom_roughing.rs"]
 mod bottom_roughing;
+#[path = "tests/default_finishing.rs"]
+mod default_finishing;
 #[path = "tests/flat_finish_limits.rs"]
 mod flat_finish_limits;
 #[path = "tests/indexed.rs"]

@@ -20,7 +20,7 @@ use chipwise_camcore::{
     select::{AvoidGeometry, Selection, Target, select_hole_mouths},
 };
 use chipwise_geom::{
-    FaceId, Point2, Point3, RemovalCylinder, Unit3, Vec3, removal::RemovalVolumes,
+    FaceId, Point2, Point3, RemovalCylinder, TriMesh, Unit3, Vec3, removal::RemovalVolumes,
 };
 use chipwise_ops_prismatic::holes::{
     Hole, HoleKind, HoleNote, Holes, Thread, ThreadMill, ThreadMillForm,
@@ -151,6 +151,14 @@ impl NextPlanner for Planner {
                         Some(tap_pilot.map_or(diameter, |current: f64| current.max(diameter)));
                 }
             }
+            let tool_gap = dimensions.diameter - tool_diameter;
+            let cuts_modeled_wall = match kind {
+                HoleKind::Bore | HoleKind::Counterbore => {
+                    tool_gap - 2.0 * radial_stock > input.job.finish_tolerance_mm
+                }
+                HoleKind::Drilling => tool_gap.abs() <= 1e-6,
+                _ => false,
+            };
             for (index, center) in centers.iter().enumerate() {
                 let [x, y]: [f64; 2] = serde_json::from_value(center.clone())
                     .map_err(|error| invalid(format!("Invalid hole center: {error}")))?;
@@ -177,6 +185,22 @@ impl NextPlanner for Planner {
                 } else {
                     false
                 };
+                let bore_volume = (cuts_modeled_wall && operation.geometry.is_none())
+                    .then(|| {
+                        let bottom = group["bottom_z"]
+                            .as_f64()
+                            .or_else(|| group["floor_z"].as_f64())?;
+                        modeled_bore(
+                            input.part,
+                            input.part_mesh().ok()?,
+                            feature?,
+                            mouth,
+                            hole_axis,
+                            dimensions.diameter,
+                            dimensions.top - bottom,
+                        )
+                    })
+                    .flatten();
                 candidates.push((
                     Hole {
                         mouth,
@@ -198,13 +222,16 @@ impl NextPlanner for Planner {
                         face_match,
                     ),
                     group["left_hand"] == true,
+                    bore_volume,
                 ));
             }
         }
         // A tap has a full-diameter face at its tip. Leave room for the
         // stock clearance envelope over the tapered wall of the spot.
         let retract = if kind == HoleKind::Tapping
-            && candidates.iter().any(|(hole, _, _)| hole.thread.is_some())
+            && candidates
+                .iter()
+                .any(|(hole, _, _, _)| hole.thread.is_some())
         {
             1.0
         } else {
@@ -258,7 +285,7 @@ impl NextPlanner for Planner {
         // The mouth query also applies the chart containment and exclusions.
         let mouth_coordinates: Vec<_> = candidates
             .iter()
-            .map(|(_, selection, _)| *selection)
+            .map(|(_, selection, _, _)| *selection)
             .collect();
         let empty_pattern = strategy.clone();
         let op = OpInput {
@@ -336,9 +363,11 @@ impl NextPlanner for Planner {
         let selected: Vec<_> = candidates
             .into_iter()
             .zip(selected)
-            .filter_map(|((hole, _, left_hand), selected)| selected.then_some((hole, left_hand)))
+            .filter_map(|((hole, _, left_hand, bore_volume), selected)| {
+                selected.then_some((hole, left_hand, bore_volume))
+            })
             .collect();
-        let left_hand = selected.iter().any(|(_, left)| *left);
+        let left_hand = selected.iter().any(|(_, left, _)| *left);
         if left_hand {
             if kind == HoleKind::Tapping {
                 return Err(invalid(
@@ -346,7 +375,7 @@ impl NextPlanner for Planner {
                 ));
             }
             if let Some(settings) = &mut thread_mill {
-                if selected.iter().any(|(_, left)| !left)
+                if selected.iter().any(|(_, left, _)| !left)
                     || parameter(operation, "thread_hand").is_some_and(|value| value != "left")
                 {
                     return Err(invalid(
@@ -357,7 +386,7 @@ impl NextPlanner for Planner {
             }
         }
         strategy.thread_mill = thread_mill;
-        strategy.holes = selected.into_iter().map(|(hole, _)| hole).collect();
+        strategy.holes = selected.iter().map(|(hole, _, _)| *hole).collect();
         if thread_mill.is_some() {
             // Centreline approaches share the drilled pilot with the head.
             // Reserve half its nominal radial clearance for the stock check.
@@ -382,10 +411,12 @@ impl NextPlanner for Planner {
                 }
             }
         }
-        let cylinders = strategy
-            .holes
+        let cylinders = selected
             .iter()
-            .filter_map(|hole| {
+            .filter_map(|(hole, _, bore_volume)| {
+                if bore_volume.is_some() {
+                    return *bore_volume;
+                }
                 let thread = hole.thread?;
                 if hole.axis.angle_to(&axis) > 1e-4 {
                     return None;
@@ -916,6 +947,66 @@ fn hole_features(part: &crate::Part) -> BTreeMap<&str, &Value> {
         .filter(|feature| feature["family"] == "holes")
         .filter_map(|feature| Some((feature["id"].as_str()?, feature)))
         .collect()
+}
+
+fn modeled_bore(
+    part: &crate::Part,
+    mesh: &TriMesh,
+    feature: &Value,
+    nominal_mouth: Point3,
+    nominal_axis: Unit3,
+    nominal_diameter: f64,
+    nominal_depth: f64,
+) -> Option<RemovalCylinder> {
+    // Recognition identifies the faces of a complete opening. Verify the
+    // selected bore against one of its analytic cylinders and use that face's
+    // actual radius and trimmed axial extent. Programmed stock and depth
+    // can change the path only within this same geometric authorization.
+    let nominal_floor = nominal_mouth - nominal_axis.get() * nominal_depth;
+    feature["faces"].as_array()?.iter().find_map(|member| {
+        let id = u32::try_from(member.as_u64()?).ok()?;
+        let face = part.analysis["faces"].get(id as usize)?;
+        if face["kind"] != "cylinder" || face["id"].as_u64() != Some(u64::from(id)) {
+            return None;
+        }
+        let radius = face["radius"].as_f64()?;
+        if (2.0 * radius - nominal_diameter).abs() > 0.001 {
+            return None;
+        }
+        let point = |key| {
+            serde_json::from_value::<[f64; 3]>(face[key].clone())
+                .ok()
+                .map(Point3::from_array)
+        };
+        let origin = point("origin")?;
+        let axis = Unit3::new(point("direction")?)?;
+        let axis = if axis.get().dot(nominal_axis.get()) < 0.0 {
+            -axis
+        } else {
+            axis
+        };
+        if axis.angle_to(&nominal_axis) > 1e-4 {
+            return None;
+        }
+        let (lo, hi) = mesh
+            .face_triangle_ranges(FaceId(id))
+            .iter()
+            .cloned()
+            .flatten()
+            .filter_map(|index| mesh.triangle(index))
+            .flatten()
+            .map(|vertex| (vertex - origin).dot(axis.get()))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), axial| {
+                (lo.min(axial), hi.max(axial))
+            });
+        let mouth = origin + axis.get() * hi;
+        let floor = origin + axis.get() * lo;
+        // Hole recognition rounds the axial step depth to two decimals.
+        if mouth.distance(nominal_mouth) > 0.01 || floor.distance(nominal_floor) > 0.01 {
+            return None;
+        }
+        RemovalCylinder::new(mouth, axis, hi - lo, radius)
+    })
 }
 
 fn feature_axis(

@@ -215,6 +215,10 @@ fn solid_angle(mesh: &TriMesh, index: u32, p: Point3) -> f64 {
 #[inline]
 fn unit_direction(vertex: Point3, probe: Point3) -> Option<Vec3> {
     let delta = vertex - probe;
+    let length_squared = delta.length_squared();
+    if length_squared.is_normal() {
+        return Some(delta * length_squared.sqrt().recip());
+    }
     let delta = if delta.is_finite() {
         delta
     } else {

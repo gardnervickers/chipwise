@@ -1,7 +1,72 @@
-use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
+use chipwise_cam::{
+    Job, Operation, OperationTargets, Planner, analyse_step, engine::NextRegistry, spec::targets,
+};
 use serde_json::json;
 
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
+const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
+
+#[test]
+fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let registry = NextRegistry::production();
+    let mut job = Job::default();
+    // Fresh jobs slot this pocket. A saved floor still needs its rest pass.
+    job.operations.push(Operation {
+        id: "top-flat_finish-016296e3242698e0".into(),
+        setup: "top".into(),
+        kind: targets::FLAT_FINISH.into(),
+        ..Operation::default()
+    });
+    let baseline = planner.outline(&part, job, registry).unwrap();
+    let geometry = baseline.plan["setups"][0]["operations"].as_array().unwrap();
+    let at_pocket = |op: &&serde_json::Value| op["target_faces"] == json!([6]);
+    let rest = geometry
+        .iter()
+        .filter(at_pocket)
+        .find(|op| op["generated_rest"] == true)
+        .expect("automatic open pocket preparation");
+    let finish = geometry
+        .iter()
+        .filter(at_pocket)
+        .find(|op| op["kind"] == targets::FLAT_FINISH)
+        .expect("open pocket floor finish");
+    let rest_id = rest["id"].as_str().unwrap();
+    let finish_id = finish["id"].as_str().unwrap();
+    let order = |id: &str| {
+        baseline
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap()
+            .order
+            .unwrap()
+    };
+    assert!(order(rest_id) < order(finish_id));
+
+    let mut job = baseline.job.clone();
+    job.operations
+        .iter_mut()
+        .find(|op| op.id == rest_id)
+        .unwrap()
+        .set_targets(OperationTargets {
+            faces: vec![28],
+            ..Default::default()
+        });
+    baseline
+        .validate_target_edit(job.clone(), rest_id, &part)
+        .unwrap();
+    let edited = planner.outline(&part, job, registry).unwrap();
+    let target = edited.plan["setups"][0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == rest_id)
+        .unwrap();
+    assert_eq!(target["target_faces"], json!([28]));
+}
 
 #[test]
 fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {

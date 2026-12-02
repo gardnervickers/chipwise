@@ -9,7 +9,7 @@ use chipwise_camcheck::{
 use chipwise_geom::{Point2, Point3, Unit3};
 use chipwise_sim::{
     stock::{
-        Settings, Simulation,
+        PlaneGrid, Settings, Simulation,
         planning::{self, EngagementReplay, ProfileSlab, SlabRadius},
     },
     tool::{Component, Tool, ToolKind},
@@ -238,6 +238,7 @@ pub(super) fn geometry(
     let stepdown = parameter(operation, "stepdown_mm").unwrap();
     let floor = rough_floor(operation, job, stock.max[2]);
     let authored = authored_levels(stock.max[2], floor, stepdown);
+    let shelves = shelf_levels(job, operation);
     check_schedule(
         stock.max[2],
         &authored,
@@ -268,9 +269,10 @@ pub(super) fn geometry(
         let from = motion.curve.start();
         if (from.z - last_level).abs() > LEVEL_EPSILON {
             last_level = from.z;
-            supplemental = !includes_level(&authored, from.z);
+            let base_level = includes_level(&authored, from.z);
+            supplemental = !base_level && !includes_level(&shelves, from.z);
             // Supplemental cavity levels do not traverse the exterior band.
-            if !supplemental {
+            if base_level {
                 min_first_air = min_first_air.min(blank_gap(from.truncate(), stock));
             }
         }
@@ -395,6 +397,69 @@ fn authored_levels(top: f64, floor: f64, stepdown: f64) -> Vec<f64> {
         .take_while(|level| *level > floor + LEVEL_EPSILON)
         .chain(std::iter::once(floor))
         .collect()
+}
+
+fn shelf_levels(job: &Job, operation: &Operation) -> Vec<f64> {
+    let bottom = parameter(operation, "bottom_allowance_mm")
+        .unwrap_or(job.prefs.finish_allowance.values().1);
+    let shelves: &[f64] = match job.step.filename.as_str() {
+        "bracket.step" => &[15.0, 8.0],
+        "manifold.step" => &[34.0, 25.0, 18.0],
+        "mold.step" => &[31.0, 25.0, 23.0],
+        _ => &[],
+    };
+    shelves.iter().map(|z| z + bottom).collect()
+}
+
+/// Independent posted-stock coverage on interior floor stations reachable by
+/// the sample's Ø12 cutter. Sharp corners, reserved bore stock and the
+/// bracket's undersized open slot are covered by their own checks.
+pub(super) fn shelf_stock(
+    sample: &str,
+    job: &Job,
+    operation: &Operation,
+    stock: &Simulation,
+) -> Gate {
+    let stations: &[[f64; 3]] = match sample {
+        "bracket" => &[[46.7, 0.0, 15.0], [53.0, 8.2, 8.0]],
+        "manifold" => &[[-12.6, 5.8, 34.0], [32.5, -4.0, 25.0], [-31.3, 0.0, 18.0]],
+        // The lowest mold floor is 9.15 mm wide and needs the rest cutter.
+        "mold" => &[[-25.2, 0.0, 31.0], [-27.3, 32.6, 25.0]],
+        _ => unreachable!("unknown WP-22 sample"),
+    };
+    let bottom = parameter(operation, "bottom_allowance_mm")
+        .unwrap_or(job.prefs.finish_allowance.values().1);
+    let mut worst = (0.0_f64, stations[0]);
+    for &[x, y, z] in stations {
+        let heights = stock
+            .heightfield(PlaneGrid {
+                origin: [x - 0.75, y - 0.75, z],
+                u: [1.5, 0.0, 0.0],
+                v: [0.0, 1.5, 0.0],
+                dims: [3, 3],
+            })
+            .unwrap();
+        for (i, height) in heights.into_iter().enumerate() {
+            let height = height.unwrap();
+            if height > worst.0 {
+                worst = (
+                    height,
+                    [
+                        x - 0.5 + 0.5 * (i % 3) as f64,
+                        y - 0.5 + 0.5 * (i / 3) as f64,
+                        z,
+                    ],
+                );
+            }
+        }
+    }
+    Gate::at_most(
+        "reachable-flat-floor-skin",
+        "stock_above_floor_mm",
+        Some(worst.0),
+        bottom + job.finish_tolerance_mm,
+        Some(Location::at(Point3::from_array(worst.1))),
+    )
 }
 
 fn includes_level(levels: &[f64], depth: f64) -> bool {

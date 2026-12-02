@@ -48,7 +48,7 @@ pub enum StockLinking {
     Incoming,
 }
 
-/// Engagement limits for fixed-axis finishing against the incoming stock.
+/// Engagement limits for fixed-axis finishing against the chosen stock snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinishStockLimits {
@@ -214,7 +214,7 @@ pub struct LinkOptions {
     /// Stock policy for this operation. Default is rolling replay.
     pub stock_linking: StockLinking,
     /// Refuse cuts that exceed the configured engagement limits. Rolling
-    /// stock certifies each prepared layer against the preceding replay.
+    /// stock certifies each pass against the preceding replay.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_stock: Option<FinishStockLimits>,
     /// Measure wall finish stock by radial thickness from the cutter rim.
@@ -380,6 +380,7 @@ impl LinkOptions {
                 }))
             && self.finish_stock.is_none_or(|limit| {
                 (self.stock_linking == StockLinking::Incoming
+                    || self.finish_wall_stock
                     || self.ordering == OrderingMode::AsPrepared)
                     && nonnegative(limit.skin_mm)
                     && (positive(limit.max_depth_mm)

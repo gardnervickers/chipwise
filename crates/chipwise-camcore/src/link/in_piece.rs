@@ -294,6 +294,14 @@ fn transfer(
         return Ok(None);
     };
     let transfer = [Some(up), across, Some(down)];
+    let continuity = crate::pipeline::validation_options(checks.env).continuity;
+    if transfer
+        .iter()
+        .flatten()
+        .any(|motion| motion.curve.length() <= continuity)
+    {
+        return Ok(None);
+    }
     let retrace = (start..end).try_fold(0.0, |total, i| {
         let Feed::PerMinute(feed) = pass.samples[i].feed else {
             return None;

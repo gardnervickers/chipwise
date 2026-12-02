@@ -61,12 +61,13 @@ impl Helix {
         descent: f64,
         tolerance: f64,
         clockwise: bool,
+        reaches_stock: impl Fn(Point2) -> bool,
     ) -> Option<Self> {
         let bounds = centre.bounds();
         let mut best = (f64::NEG_INFINITY, bounds.center());
         let mut consider = |point| {
             let clearance = centre.signed_clearance(point);
-            if clearance > best.0 {
+            if clearance > best.0 && reaches_stock(point) {
                 best = (clearance, point);
             }
         };
@@ -231,7 +232,7 @@ mod tests {
         let radius = 6.0;
         let descent = 12.0;
         let tolerance = 0.005;
-        let helix = Helix::fit(&centre, radius, descent, tolerance, true).unwrap();
+        let helix = Helix::fit(&centre, radius, descent, tolerance, true, |_| true).unwrap();
         let ramp = contour_ramp(&centre, &helix, radius, descent, tolerance, true, |a, b| {
             [a, a.lerp(b, 0.5), b]
                 .into_iter()
@@ -250,7 +251,7 @@ mod tests {
         let centre =
             Region2::rectangle(Point2::new(-7.0, -0.024), Point2::new(7.0, 0.024)).unwrap();
         let descent = 13.0;
-        let helix = Helix::fit(&centre, 6.0, descent, 0.005, true).unwrap();
+        let helix = Helix::fit(&centre, 6.0, descent, 0.005, true, |_| true).unwrap();
         assert!(!helix.within_motion_budget());
 
         let ramp = contour_ramp(&centre, &helix, 6.0, descent, 0.005, true, |a, b| {
@@ -267,7 +268,7 @@ mod tests {
         let top = 3.0;
         let floor = -2.0;
         let tool_radius = 4.0;
-        let helix = Helix::fit(&centre, tool_radius, top - floor, 0.005, true).unwrap();
+        let helix = Helix::fit(&centre, tool_radius, top - floor, 0.005, true, |_| true).unwrap();
         let path = helix.chart_path(top, floor, 500.0);
         assert_eq!(path.segments.len(), helix.turns * 2);
         assert_eq!(path.segments[0].from(), helix.point(0));

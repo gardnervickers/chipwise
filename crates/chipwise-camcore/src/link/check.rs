@@ -1283,7 +1283,7 @@ impl<'a> Checks<'a, '_, '_> {
             && ordinary
             && is_withdrawal
             && self.withdrawal_above_flutes_is_clear(from, stock_top, margin)
-            && self.stock_enclosure_clear(motion, true, margin)
+            && self.stock_clear(motion, true, margin)?
         {
             if !self.line_clear(motion)? {
                 return Ok(None);
@@ -1438,25 +1438,27 @@ impl<'a> Checks<'a, '_, '_> {
         if stock_top + margin < flute {
             return true;
         }
-        let Some(stock) = self
-            .local_stock
-            .as_ref()
-            .filter(|stock| stock.allows_boundary_fallback())
-        else {
+        let Some(stock) = self.local_stock.as_ref() else {
             return false;
         };
-        // Stock outside the bore can keep the blank's global enclosure high
-        // after facing. Look for material above the flute end only over the
+        // Stock elsewhere can keep the blank's global enclosure high after
+        // facing. Look for material above the flute end only over the
         // terminal cutter's footprint. The full cutter radius also covers
         // a relieved neck that might be narrower than the flutes.
         let axis = from.axis.get();
         let bottom = from.tip + axis * (flute - margin);
         let top = from.tip + axis * (stock_top + margin);
+        let radius = cutter.profile().max_radius() + margin;
+        if self.scoped_stock().is_some()
+            && stock.excludes_axial_cylinder(bottom.min(top), bottom.max(top), radius)
+        {
+            return true;
+        }
         let radial = Vec3::new(
             axis.y.hypot(axis.z),
             axis.x.hypot(axis.z),
             axis.x.hypot(axis.y),
-        ) * (cutter.profile().max_radius() + margin);
+        ) * radius;
         stock.excludes(Aabb3 {
             min: bottom.min(top) - radial,
             max: bottom.max(top) + radial,
@@ -1665,7 +1667,27 @@ impl<'a> Checks<'a, '_, '_> {
         let poses: Vec<_> = pass.samples.iter().map(at).collect();
         let path = PolylineMove::new(&poses, self.env.assembly)
             .map_err(|e| self.contact(poses[0].tip, e))?;
-        self.stock_sweep(&path, true, 0.0)
+        if self.stock_sweep(&path, true, 0.0)? {
+            return Ok(true);
+        }
+        // A long fixed-axis pass can exhaust a single swept stock query.
+        // Certify the same sweep as individual chords if the stock provides
+        // bounded local queries.
+        let axis = poses[0].axis;
+        if self.scoped_stock().is_none() || poses.iter().any(|pose| pose.axis != axis) {
+            return Ok(false);
+        }
+        let mut checked = false;
+        for motion in poses
+            .windows(2)
+            .filter_map(|pair| Motion::line(pair[0].tip, pair[1].tip, axis, MoveKind::Cut))
+        {
+            if !self.stock_clear(motion, true, 0.0)? {
+                return Ok(false);
+            }
+            checked = true;
+        }
+        Ok(checked)
     }
 
     fn linear_cut_enclosed(&self, pass: &ResolvedPass, bounds: Aabb3) -> bool {

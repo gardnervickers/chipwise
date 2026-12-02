@@ -10,7 +10,7 @@
     "gouge_location": null,
     "leftover_max_mm": 0.018842,
     "leftover_p95_mm": 0.06493,
-    "leftover_volume_mm3": 1.484497,
+    "leftover_volume_mm3": 1.472899,
     "faces": {
       "floor": {
         "gouge_max_mm": 0.0,
@@ -25,7 +25,7 @@
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.018842,
         "leftover_p95_mm": 0.08073,
-        "leftover_volume_mm3": 1.484497,
+        "leftover_volume_mm3": 1.472899,
         "leftover_location": {
           "op_id": null,
           "span": null,
@@ -46,7 +46,7 @@
           "gouge_volume_mm3": 0.0,
           "leftover_max_mm": 0.018842,
           "leftover_p95_mm": 0.06493,
-          "leftover_volume_mm3": 1.484497,
+          "leftover_volume_mm3": 1.472899,
           "leftover_location": {
             "op_id": "finish-floor",
             "span": null,
@@ -99,16 +99,16 @@
     "collisions": [],
     "regions": [],
     "region_summary": {
-      "count": 76,
+      "count": 74,
       "gouge_count": 0,
       "max_mm": 0.018842,
-      "volume_mm3": 1.484504
+      "volume_mm3": 1.472906
     },
     "engagement_max_deg": null,
     "engagement_p95_deg": null,
     "axial_engagement_max_mm": null,
     "air_cut_fraction": null,
-    "removed_volume_mm3": 158.814008,
+    "removed_volume_mm3": 158.818897,
     "cycle_time_s": 95.731322,
     "rotary_rate_max": 0.0,
     "joint_limit_margin": null,

@@ -60,15 +60,24 @@ fn recovery_without_load_steering_fails_the_independent_engagement_gate() {
         (raster, branch)
     };
     let (mut raster, mut branch) = initialize();
-    branch.steer(&ctx, &mut raster, &stock, true, 200).unwrap();
+    branch
+        .steer(&ctx, &mut raster, &stock, true, 200, None)
+        .unwrap();
     assert_eq!(branch.cut_count, 0, "a fresh slot has no legal side cut");
 
     let (mut raster, mut branch) = initialize();
     branch
-        .steer_with(&ctx, &mut raster, 2, 200, |stock, from, _| {
-            let end = from + Point2::X * 0.25;
-            (stock.legal(from, end) && !stock.swept_clear(from, end)).then_some(end)
-        })
+        .steer_with(
+            &ctx,
+            &mut raster,
+            2,
+            200,
+            |stock, from, _| {
+                let end = from + Point2::X * 0.25;
+                (stock.legal(from, end) && !stock.swept_clear(from, end)).then_some(end)
+            },
+            |_| false,
+        )
         .unwrap();
     assert!(branch.cut_count > 0);
     assert_eq!(branch.points[1].kind, MoveKind::Cut);

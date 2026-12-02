@@ -121,8 +121,7 @@ impl ToolDefinition {
     /// Build the clearance assembly using the same envelopes as stock replay.
     ///
     /// Simulator holder segments use their maximum diameter. Match those
-    /// cylinders here. Bullnose corners are analytic here and inscribed
-    /// frusta in the stock model, per the simulator's profile-error bound.
+    /// cylinders here. Bullnose corners are analytic in both models.
     /// Barrel tools share the exact catalog assembly with the stock model.
     pub fn assembly(&self) -> Result<Assembly, Error> {
         self.assembly_with_spindle_nose(None)

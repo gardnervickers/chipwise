@@ -42,9 +42,6 @@ use crate::pipeline::{
     Linker, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass, ResolvedPasses, Stage,
     resolved_spans, stats, validate_resolved_curves, validation_options,
 };
-
-/// Prefix of the path note emitted when an operation retains partial coverage.
-pub const PARTIAL_COVERAGE_NOTE: &str = "Partial surface coverage";
 use crate::select::obstacles::AvoidMeshes;
 
 use self::{
@@ -55,6 +52,9 @@ use self::{
     order::{order, reverse_piece},
     stock::{LocalStock, StockScenes, corners},
 };
+
+/// Prefix of the path note emitted when an operation retains partial coverage.
+pub const PARTIAL_COVERAGE_NOTE: &str = "Partial surface coverage";
 
 const BATCH_PIECES: usize = 16;
 const LOCAL_BATCH_PIECES: usize = 64;
@@ -334,7 +334,7 @@ impl<'a> StandardLinker<'a> {
             .stock
             .zip(local_scope)
             .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
-        let finish_stock = self
+        let incoming_finish_check = self
             .options
             .finish_stock
             .filter(|_| !rolling)
@@ -456,6 +456,7 @@ impl<'a> StandardLinker<'a> {
 
         let rolling_limits = self.options.finish_stock.filter(|_| rolling);
         let batch_size = if rolling_limits.is_some() {
+            // Check each pass against the stock left by its accepted predecessors.
             1
         } else if rolling && local_scope.is_some() && self.options.prefer_local_link {
             // A scoped stock checker can retry as soon as the available
@@ -483,7 +484,7 @@ impl<'a> StandardLinker<'a> {
                 } else {
                     local_incoming.as_ref()
                 };
-                let layer_check = rolling_limits
+                let rolling_finish_check = rolling_limits
                     .map(|limits| {
                         finish_stock::Check::new(
                             job,
@@ -496,7 +497,9 @@ impl<'a> StandardLinker<'a> {
                         )
                     })
                     .transpose()?;
-                let finish_stock = layer_check.as_ref().or(finish_stock.as_ref());
+                let finish_stock = rolling_finish_check
+                    .as_ref()
+                    .or(incoming_finish_check.as_ref());
                 let local_view = successor
                     .or(self.stock)
                     .filter(|_| self.local_stock || scoped.is_some());
@@ -595,7 +598,7 @@ impl<'a> StandardLinker<'a> {
                 for (item, (pass, work)) in chunk.iter().zip(checked) {
                     stats::record(|total| total.merge(work));
                     let pass = pass?;
-                    if let Some(check) = &finish_stock {
+                    if let Some(check) = finish_stock {
                         check.pass(pass.as_ref())?;
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
@@ -643,15 +646,17 @@ impl<'a> StandardLinker<'a> {
                 if cursor == schedule.len() {
                     state.finish(&checks, surface)?;
                 }
-                if let Some(check) = &layer_check {
+                if let Some(check) = finish_stock {
+                    // Check every emitted cutting approach and departure before
+                    // it can contribute to the next stock snapshot.
                     check.entries(&state.spans[from..])?;
                 }
                 if let (Some(total), Some(stock)) = (&mut local_profile, &local_successor) {
                     add_local_stats(total, stock);
                 }
             }
-            // Main's native hole path can omit the final private snapshot.
-            // Scoped rolling paths still replay every accepted batch.
+            // Native holes can omit the final private snapshot. Scoped rolling
+            // paths still replay every accepted batch.
             if simulate && (local_scope.is_some() || !self.local_stock || cursor < schedule.len()) {
                 env.cancellation.check(&job.op, Stage::Linking)?;
                 let source = snapshot.as_deref().or(self.stock);
@@ -702,9 +707,6 @@ impl<'a> StandardLinker<'a> {
             }
         }
 
-        if let Some(check) = &finish_stock {
-            check.entries(&state.spans)?;
-        }
         if state.skipped_entries > 0 {
             if state.reports.is_empty() {
                 return Err(state.first_entry_refusal.expect("entry refusal"));

@@ -6,25 +6,6 @@ use rayon::prelude::*;
 use super::{PassResolver, PlanError, Stage, fixed_cut_chord, linear_move, pose, stats};
 
 impl PassResolver<'_, '_, '_> {
-    pub(super) fn explicit_chord_clear(
-        &self,
-        from: &PoseSample,
-        to: &PoseSample,
-    ) -> Result<bool, PlanError> {
-        let motion = linear_move(
-            self.context.job,
-            self.context.env,
-            Stage::Clearance,
-            pose(from),
-            pose(to),
-        )?;
-        // Reuse the prepared assembly and check both rules in one traversal.
-        // If the combined bound is inconclusive, the caller still runs the
-        // original independent sweeps and reports their diagnostics.
-        stats::record(|work| work.bounded_path_checks += 1);
-        Ok(self.checker.move_clear(&motion))
-    }
-
     /// Check runs of explicit, fixed-axis lines with a shared travel bound.
     /// A failed envelope is inconclusive. Its constituent chords go through
     /// the ordinary checks, which identify the precise failing location.
@@ -100,6 +81,7 @@ impl PassResolver<'_, '_, '_> {
         const MAX_CHORDS: usize = 64;
         const MAX_TRAVEL: f64 = 0.75;
 
+        let mut chord_clear = self.checker.move_clear_checker();
         let mut start = 0;
         while start < certified.len() {
             self.context
@@ -148,7 +130,17 @@ impl PassResolver<'_, '_, '_> {
                 certified[start..end].fill(true);
             } else {
                 for i in start..end {
-                    certified[i] = self.explicit_chord_clear(&samples[i], &samples[i + 1])?;
+                    let motion = linear_move(
+                        self.context.job,
+                        self.context.env,
+                        Stage::Clearance,
+                        pose(&samples[i]),
+                        pose(&samples[i + 1]),
+                    )?;
+                    // An inconclusive combined bound leaves the original
+                    // independent sweeps and their diagnostics to the caller.
+                    stats::record(|work| work.bounded_path_checks += 1);
+                    certified[i] = chord_clear(&motion);
                 }
             }
             start = end;

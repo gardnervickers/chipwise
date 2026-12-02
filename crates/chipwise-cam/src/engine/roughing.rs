@@ -1,12 +1,13 @@
 //! Resolve the app's setup-local roughing inputs for the stock-aware patterns.
 
 use chipwise_camcore::{
+    link::StockLinking,
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::Region2;
 use chipwise_ops_prismatic::{
-    adaptive::{Adaptive, LevelFamily, PlanarLevels, RoughingParams, link_options},
+    adaptive::{Adaptive, LevelFamily, PlanarFloor, PlanarLevels, RoughingParams, link_options},
     facing::CutDirection,
     pocket::Pocket,
 };
@@ -15,7 +16,10 @@ use serde_json::Value;
 
 use crate::{
     Operation, operation_settings,
-    operation_targets::{WORKBENCH_TARGETS, roughing::min_bore_diameter},
+    operation_targets::{
+        WORKBENCH_TARGETS,
+        roughing::{extend_open_mouth, min_bore_diameter},
+    },
 };
 
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
@@ -142,6 +146,23 @@ impl NextPlanner for Planner {
                 ));
             }
         };
+        let approach_region = if !pocket
+            && input.chain.stock.is_some()
+            && input.geometry["generated_rest"] != true
+            && input.geometry["roughing_bores"].is_null()
+        {
+            // With prior cuts, a selected floor can approach through its
+            // open end. On the blank, keep the picked footprint so a narrow
+            // pocket uses a ramp inside the material it needs to remove.
+            region
+                .clone()
+                .map(|region| extend_open_mouth(region, input.operation_setup))
+                .transpose()
+                .map_err(|error| invalid(format!("Extending the open floor approach: {error}")))?
+        } else {
+            None
+        };
+        let clearing_region = approach_region.as_ref().or(region.as_ref());
         let resolved = input.frame.clone().map_err(invalid)?;
         let frame = resolved.frame;
         let chart = resolved.chart();
@@ -160,7 +181,20 @@ impl NextPlanner for Planner {
         } else {
             Vec::new()
         };
-        let reserved = planar.reserving_bores(&reservations);
+        let floor_levels: Vec<PlanarFloor> =
+            if region.is_none() && !pocket && op.orientation.is_none() {
+                input
+                    .geometry
+                    .get("flat_floor_levels")
+                    .map(|floors| serde_json::from_value(floors.clone()))
+                    .transpose()
+                    .map_err(|error| invalid(format!("Invalid roughing floor targets: {error}")))?
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+        let picked_floor = approach_region.as_ref().and(region.as_ref());
+        let reserved = planar.with_features(&reservations, &floor_levels, picked_floor);
         let levels: &dyn LevelFamily = match &picked {
             Some(picked) => picked,
             None => &reserved,
@@ -187,6 +221,13 @@ impl NextPlanner for Planner {
         };
         let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adaptive };
         let mut options = link_options();
+        options.local_stock_clearance = region.is_some();
+        if !floor_levels.is_empty() {
+            // The prepared entries use the same incoming section as the
+            // level kernel. Proving their links against that snapshot avoids
+            // rebuilding stock after each batch of supplemental shelf cuts.
+            options.stock_linking = StockLinking::Incoming;
+        }
         if let Some(value) = parameter(op, "chip_clearance") {
             options.chip_clearance = value
                 .as_bool()
@@ -197,7 +238,7 @@ impl NextPlanner for Planner {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool_id.into()),
                 chart: &chart,
-                region: region.as_ref(),
+                region: clearing_region,
                 pattern,
                 policy: &axis,
                 projection: Projection::CheckOnly,

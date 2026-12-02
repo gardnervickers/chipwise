@@ -465,6 +465,12 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     };
     let coverage =
         oracles::sample_coverage(&case, operation, &planned.job, &replay.sweep.simulation);
+    let shelf_stock =
+        oracles::shelf_stock(sample, &planned.job, operation, &replay.sweep.simulation);
+    if !shelf_stock.pass {
+        failures.push(format!("{shelf_stock:?}"));
+    }
+    gates.push(shelf_stock);
     let allowance = parameter(operation, "radial_allowance_mm")
         .unwrap_or(planned.job.prefs.finish_allowance.values().0);
     let efficiency = efficiency::Efficiency::measure(
@@ -521,12 +527,13 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         "mold" => (18.0, 4.0),
         _ => unreachable!("unknown WP-22 sample"),
     };
-    // Each fixture has a different stock shape and entry cost. Keep bounds
-    // on both cutting efficiency and removal over the whole posted cycle.
+    // Intermediate shelf cuts have a lower axial engagement than bulk cuts.
+    // Both MRR gates include this work. See the STEP roughing sample notes in
+    // cam/acceptance/metrics/README.md for the measured rebaseline.
     let (light_cut_limit, cutting_mrr_floor, cycle_mrr_floor) = match sample {
-        "bracket" => (0.32, 4_400.0, 2_300.0),
-        "manifold" => (0.37, 2_850.0, 1_900.0),
-        "mold" => (0.27, 4_000.0, 2_200.0),
+        "bracket" => (0.32, 3_650.0, 1_900.0),
+        "manifold" => (0.37, 2_500.0, 1_620.0),
+        "mold" => (0.27, 3_400.0, 2_050.0),
         _ => unreachable!("unknown WP-22 sample"),
     };
     let quality = [

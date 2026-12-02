@@ -271,6 +271,12 @@ pub trait StockView: Send + Sync {
         false
     }
 
+    /// Prove that prior cutting motion removed the entire closed box.
+    /// Available independently of dexel sampling for finishing stock checks.
+    fn cutting_history_covers_box(&self, _bounds: Aabb3) -> bool {
+        false
+    }
+
     /// Replay canonical motion and return a successor without changing this snapshot.
     /// Report replay collisions on the successor through [Self::last_commit]
     /// or return a commit error.
@@ -334,6 +340,10 @@ trait Model: Sync + Sized {
         false
     }
 
+    fn cutting_history_covers_box(&self, _bounds: Aabb3) -> bool {
+        false
+    }
+
     fn excludes_axial_cylinder(&self, _start: Point3, _end: Point3, _radius: f64) -> bool {
         false
     }
@@ -370,6 +380,7 @@ struct Cache {
     cylinders: Cached<CylinderSection>,
     bitmaps: Cached<Bitmap>,
     engagement: Cached<engagement::Prepared>,
+    cutting_history: OnceLock<chipwise_sim::stock::planning::CuttingReplay>,
     entry_probe_bounds: OnceLock<Option<Aabb3>>,
     mesh: OnceLock<Result<Option<TriMesh>>>,
 }
@@ -616,6 +627,10 @@ impl<M: Model + Send> StockView for M {
         } else {
             Model::excludes_box(self, bounds)
         }
+    }
+
+    fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
+        Model::cutting_history_covers_box(self, bounds)
     }
 
     fn commit(

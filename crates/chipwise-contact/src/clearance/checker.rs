@@ -6,7 +6,7 @@ use rayon::prelude::*;
 
 use super::{
     pose_query::{Certificate, PoseReport, Query, evaluate, query, validate_pose},
-    scene::ClearanceScene,
+    scene::{ClearanceScene, DistanceSource},
     solid::{
         MAX_COORDINATE, PlacedTool, Prepared, prepare_assembly, prepare_cutting, radial_scale,
     },
@@ -230,65 +230,66 @@ impl<'scene> ClearanceChecker<'scene> {
     /// for example on a projected tool envelope. It does not check
     /// distances from the assembly to the obstacle boundary.
     pub fn open_probes_clear(&self, tip: Point3, axis: Unit3, travel: f64) -> bool {
-        self.open_probe_radius(tip, axis, travel).is_some()
+        if !valid_probe_request(tip, travel) {
+            return false;
+        }
+        let placed = PlacedTool::new(ToolPose { tip, axis });
+        self.open_probes().all(|(source, probe)| {
+            exterior_probe_radius(source, placed.part(probe), travel).is_some()
+        })
     }
 
     /// Check successive fixed-axis translations against this scene and
-    /// assembly. The returned check can reuse an exterior ball when it
+    /// assembly. Each probe can reuse its own exterior ball when it
     /// contains all the requested travel.
     pub fn open_probe_checker(&self, axis: Unit3) -> impl FnMut(Point3, f64) -> bool + '_ {
-        let mut anchor: Option<(Point3, f64)> = None;
+        let at_origin = PlacedTool::new(ToolPose {
+            tip: Point3::ZERO,
+            axis,
+        });
+        let mut probes: Vec<_> = self
+            .open_probes()
+            .map(|(source, probe)| (source, at_origin.part(probe), None::<(Point3, f64)>))
+            .collect();
         move |tip, travel| {
-            if !tip.is_finite() || !travel.is_finite() || travel < 0.0 {
+            if !valid_probe_request(tip, travel) {
                 return false;
             }
-            if let Some((centre, radius)) = anchor {
-                let reach = centre.distance(tip) + travel;
-                let guard =
-                    64.0 * f64::EPSILON * (1.0 + centre.abs().max(tip.abs()).max_element() + reach);
-                let extent = reach + guard;
-                if extent.is_finite() && extent <= radius {
-                    return true;
+            probes.iter_mut().all(|(source, offset, anchor)| {
+                let centre = *offset + tip;
+                if let Some((previous, radius)) = *anchor {
+                    let reach = previous.distance(centre) + travel;
+                    let scale = previous.abs().max(centre.abs()).max_element();
+                    let guard = 64.0 * f64::EPSILON * (1.0 + scale + reach);
+                    let extent = reach + guard;
+                    if extent.is_finite() && extent <= radius {
+                        return true;
+                    }
                 }
-            }
-            let Some(radius) = self.open_probe_radius(tip, axis, travel) else {
-                return false;
-            };
-            anchor = Some((tip, radius));
-            true
+                let Some(radius) = exterior_probe_radius(*source, centre, travel) else {
+                    return false;
+                };
+                *anchor = Some((centre, radius));
+                true
+            })
         }
     }
 
-    fn open_probe_radius(&self, tip: Point3, axis: Unit3, travel: f64) -> Option<f64> {
-        if !tip.is_finite() || !travel.is_finite() || travel < 0.0 {
-            return None;
-        }
-        let placed = PlacedTool::new(ToolPose { tip, axis });
-        let mut exterior = f64::INFINITY;
-        let clear = self.scene.obstacles.iter().all(|obstacle| {
-            let source = obstacle.source.as_ref();
-            if source.signed_distance_is_lipschitz() || source.bounds().is_none() {
-                return true;
-            }
-            Query::All
-                .solids(&self.solids, obstacle.kind)
-                .into_iter()
-                .flat_map(|(solids, _)| solids)
-                .all(|solid| {
-                    let centre = placed.part(solid.probe);
-                    let Some(hit) = source.nearest_boundary(centre) else {
-                        return false;
-                    };
-                    let distance = centre.distance(hit.point);
-                    let guard = 64.0 * f64::EPSILON * (1.0 + centre.abs().max_element() + distance);
-                    let (inside, radius) = source.open_probe(centre, (distance - guard).max(0.0));
-                    // Reuse a slightly smaller ball to cover arithmetic at
-                    // the probe centre as well as the boundary distance.
-                    exterior = exterior.min((radius.min(distance) - 2.0 * guard).max(0.0));
-                    !inside && radius >= travel + guard
-                })
-        });
-        clear.then_some(exterior)
+    fn open_probes(&self) -> impl Iterator<Item = (&dyn DistanceSource, Point3)> {
+        self.scene
+            .obstacles
+            .iter()
+            .filter(|obstacle| {
+                !obstacle.source.signed_distance_is_lipschitz()
+                    && obstacle.source.bounds().is_some()
+            })
+            .flat_map(|obstacle| {
+                Query::All
+                    .solids(&self.solids, obstacle.kind)
+                    .into_iter()
+                    .flat_map(|(solids, _)| solids)
+                    .map(move |solid| (obstacle.source.as_ref(), solid.probe))
+            })
     }
 
     /// Detailed gouge and collision reports at the same pose.
@@ -404,6 +405,32 @@ impl<'scene> ClearanceChecker<'scene> {
     ///
     /// Invalid and unresolved moves fail certification.
     pub fn move_clear(&self, curve: &dyn PoseCurve) -> bool {
+        self.move_clear_with(curve, |pose| self.pose_lower(pose))
+    }
+
+    /// Certifies successive moves with the same scene and assembly, retaining
+    /// the previous endpoint's lower bound for an exactly matching pose.
+    pub fn move_clear_checker(&self) -> impl FnMut(&dyn PoseCurve) -> bool + '_ {
+        let mut previous = None;
+        move |curve| {
+            self.move_clear_with(curve, |pose| {
+                if let Some((prior, lower)) = previous
+                    && pose == prior
+                {
+                    return lower;
+                }
+                let lower = self.pose_lower(pose);
+                previous = Some((pose, lower));
+                lower
+            })
+        }
+    }
+
+    fn move_clear_with(
+        &self,
+        curve: &dyn PoseCurve,
+        mut pose_lower: impl FnMut(ToolPose) -> f64,
+    ) -> bool {
         if threshold::enabled()
             && self.options.max_evaluations >= 2
             && curve
@@ -411,11 +438,15 @@ impl<'scene> ClearanceChecker<'scene> {
                 .is_none_or(|covered| covered.is_finite() && covered >= self.radius)
         {
             let travel = curve.displacement_bound(0.0, 1.0);
-            if travel.is_finite()
-                && travel >= 0.0
-                && self.span_clear(self.pose_lower(curve.pose(0.0)), curve.pose(1.0), travel)
-            {
-                return true;
+            if travel.is_finite() && travel >= 0.0 {
+                let from = pose_lower(curve.pose(0.0));
+                let to = pose_lower(curve.pose(1.0));
+                if from > f64::NEG_INFINITY
+                    && to > f64::NEG_INFINITY
+                    && two_sided(from, to, travel) > self.options.required_margin
+                {
+                    return true;
+                }
             }
         }
         self.move_margin(curve) >= 0.0
@@ -526,11 +557,18 @@ impl<'scene> ClearanceChecker<'scene> {
     fn pose_lower(&self, pose: ToolPose) -> f64 {
         threshold::pose_lower(self.scene, &self.solids, pose, self.options.tolerance)
     }
+}
 
-    fn span_clear(&self, from: f64, to: ToolPose, travel: f64) -> bool {
-        let to = self.pose_lower(to);
-        from > f64::NEG_INFINITY
-            && to > f64::NEG_INFINITY
-            && two_sided(from, to, travel) > self.options.required_margin
-    }
+fn valid_probe_request(tip: Point3, travel: f64) -> bool {
+    tip.is_finite() && travel.is_finite() && travel >= 0.0
+}
+
+fn exterior_probe_radius(source: &dyn DistanceSource, centre: Point3, travel: f64) -> Option<f64> {
+    let hit = source.nearest_boundary(centre)?;
+    let distance = centre.distance(hit.point);
+    let guard = 64.0 * f64::EPSILON * (1.0 + centre.abs().max_element() + distance);
+    let (inside, radius) = source.open_probe(centre, (distance - guard).max(0.0));
+    // Reuse a slightly smaller ball to cover arithmetic at the probe
+    // centre as well as the boundary distance.
+    (!inside && radius >= travel + guard).then(|| (radius.min(distance) - 2.0 * guard).max(0.0))
 }

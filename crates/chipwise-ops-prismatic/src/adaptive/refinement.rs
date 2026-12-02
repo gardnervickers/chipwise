@@ -13,7 +13,7 @@ pub(super) fn levels(
     ctx: &PatternCtx<'_>,
     strategy: &Adaptive<'_>,
     schedule: &[RoughingLevel],
-    sections: &[AdaptiveSection],
+    sections: &[&AdaptiveSection],
 ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
     let tolerance = ctx.tolerance.total();
     let radius = ctx.cutter.profile().max_radius();

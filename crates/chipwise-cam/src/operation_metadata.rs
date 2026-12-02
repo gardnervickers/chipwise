@@ -1,5 +1,5 @@
 //! Job display metadata for source operations and their native machining regions.
-use crate::{Operation, OperationRegion};
+use crate::{Operation, OperationRegion, spec::targets};
 use serde_json::{Value, json};
 
 pub(crate) fn tap_designation(major: f64, pitch: f64) -> String {
@@ -21,7 +21,13 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
     };
     match kind {
         "facing" => "Face stock".into(),
-        "roughing" => "Rough stock".into(),
+        targets::ROUGHING => {
+            if geometry["generated_rest"] == true {
+                z("Rough floor rest", &geometry["floor_z"])
+            } else {
+                "Rough stock".into()
+            }
+        }
         "flat_finish" => z(
             if geometry["floor_rest_tool"].is_string() {
                 "Finish floor rest"
@@ -57,7 +63,13 @@ pub(crate) fn name(kind: &str, geometry: &Value) -> String {
         "waterline_finish" => "Waterline surface finish".into(),
         "swarf_finish" => "Swarf flank finish".into(),
         "scallop_finish" => "Scallop surface finish".into(),
-        "outside_profile" => "Mill outside profile".into(),
+        targets::OUTSIDE_PROFILE => {
+            if geometry["wall_stock_preparation"] == true {
+                "Rough outside wall stock".into()
+            } else {
+                "Mill outside profile".into()
+            }
+        }
         "slot" => geometry["width"]
             .as_f64()
             .map_or_else(|| "Mill slot".into(), |w| format!("Mill {w} mm slot")),

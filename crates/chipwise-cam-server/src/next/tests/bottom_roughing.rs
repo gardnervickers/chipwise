@@ -131,6 +131,21 @@ pub(super) fn posted_replay(
     program: &SetupProgram,
     spacing_mm: f64,
 ) -> (Case, PostedReplay) {
+    let (case, evidence) = posted_evidence(part, planned, program);
+    let replay = evidence.replay(&case, spacing_mm).unwrap();
+    assert!(
+        replay.fidelity_gates.iter().all(|gate| gate.pass),
+        "{:?}",
+        replay.fidelity_gates
+    );
+    (case, replay)
+}
+
+pub(super) fn posted_evidence(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+) -> (Case, PostedCase) {
     let setup = geometry::display_setup(planned, Some(&program.setup)).unwrap();
     let ids: Vec<_> = program
         .toolpaths
@@ -188,13 +203,16 @@ pub(super) fn posted_replay(
     }
     let dialect = output::lookup(&planned.job.postprocessor).unwrap();
     let options = output::tcp_options(planned, None).unwrap();
+    let index = output::setup_index(planned, program);
+    let number =
+        output::program_number(planned.effective_post_options.program_number, index).unwrap();
     let checked = output::post_setup(
         part,
         planned,
         program,
         dialect.as_ref(),
         &options,
-        1001,
+        number,
         &DiagnosticLabels::new(None, Some(planned)),
         &[],
     )
@@ -207,11 +225,5 @@ pub(super) fn posted_replay(
         levers,
     )
     .unwrap();
-    let replay = evidence.replay(&case, spacing_mm).unwrap();
-    assert!(
-        replay.fidelity_gates.iter().all(|gate| gate.pass),
-        "{:?}",
-        replay.fidelity_gates
-    );
-    (case, replay)
+    (case, evidence)
 }

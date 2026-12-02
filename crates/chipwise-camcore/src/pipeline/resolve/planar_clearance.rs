@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use chipwise_geom::{Aabb2, Curve3, Point2, Point3, Unit3, plane2d::BoundsIndex};
+use chipwise_geom::{Aabb2, Curve3, Point2, Point3, Unit3, Vec2, plane2d::BoundsIndex};
 use chipwise_toolpath::PoseSample;
 
 use super::PlanEnv;
@@ -74,9 +74,19 @@ pub(super) struct Level {
 }
 
 struct Shadow {
-    triangles: Vec<[Point2; 3]>,
+    triangles: Vec<Triangle>,
     index: BoundsIndex,
     radius: f64,
+}
+
+struct Triangle {
+    edges: [ProjectedLine; 3],
+}
+
+struct ProjectedLine {
+    start: Point2,
+    direction: Vec2,
+    length_squared: f64,
 }
 
 impl Level {
@@ -137,8 +147,9 @@ impl Level {
                     .iter()
                     .flat_map(|triangle| clip_above(triangle.map(|i| points[i as usize]), low))
                     .flatten()
+                    .map(Triangle::new)
                     .collect::<Vec<_>>();
-                let index = BoundsIndex::new(triangles.iter().map(Aabb2::from_points));
+                let index = BoundsIndex::new(triangles.iter().map(Triangle::bounds));
                 shadows.push(Shadow {
                     triangles,
                     index,
@@ -208,12 +219,14 @@ impl Level {
 
     fn footprint_clear(&self, segment: [Point2; 2], extra_radius: f64) -> bool {
         let bounds = Aabb2::from_points(segment);
+        let line = ProjectedLine::new(segment);
         self.shadows.iter().all(|shadow| {
             let radius = shadow.radius + extra_radius;
+            let radius_squared = radius * radius;
             shadow
                 .index
                 .visit_overlaps(bounds.expanded(radius), |index| {
-                    triangle_clear(segment, shadow.triangles[index], radius)
+                    shadow.triangles[index].clear(segment, &line, bounds, radius_squared)
                 })
         })
     }
@@ -245,39 +258,71 @@ fn clip_above(points: [Point3; 3], low: f64) -> [Option<[Point2; 3]>; 2] {
     ]
 }
 
-fn triangle_clear(segment: [Point2; 2], triangle: [Point2; 3], radius: f64) -> bool {
-    let edges = std::array::from_fn::<_, 3, _>(|i| [triangle[i], triangle[(i + 1) % 3]]);
-    // A segment can start inside the triangle without crossing its edges.
-    let sides = edges.map(|edge| side(edge, segment[0]));
-    if sides.iter().all(|&side| side >= 0) || sides.iter().all(|&side| side <= 0) {
-        return false;
+impl Triangle {
+    fn new(points: [Point2; 3]) -> Self {
+        Self {
+            edges: std::array::from_fn(|i| ProjectedLine::new([points[i], points[(i + 1) % 3]])),
+        }
     }
-    let radius2 = radius * radius;
-    edges.into_iter().all(|edge| {
-        let same_side = |line, [a, b]: [Point2; 2]| side(line, a) * side(line, b) > 0;
-        // Ambiguous orientations near roundoff take the fallback when the
-        // projected boxes touch. Otherwise endpoints bound the closest pair.
-        (same_side(segment, edge)
-            || same_side(edge, segment)
-            || !Aabb2::from_points(segment).intersects(&Aabb2::from_points(edge)))
-            && segment.iter().all(|&p| distance2(p, edge) > radius2)
-            && edge.iter().all(|&p| distance2(p, segment) > radius2)
-    })
+
+    fn bounds(&self) -> Aabb2 {
+        Aabb2::from_points(self.edges.iter().map(|edge| edge.start))
+    }
+
+    fn clear(
+        &self,
+        segment: [Point2; 2],
+        line: &ProjectedLine,
+        bounds: Aabb2,
+        radius_squared: f64,
+    ) -> bool {
+        // A segment can start inside the triangle without crossing its edges.
+        let sides = self.edges.each_ref().map(|edge| edge.side(segment[0]));
+        if sides.iter().all(|&side| side >= 0) || sides.iter().all(|&side| side <= 0) {
+            return false;
+        }
+        let vertex_sides = self.edges.each_ref().map(|edge| line.side(edge.start));
+        self.edges.iter().enumerate().all(|(i, edge)| {
+            let next = (i + 1) % 3;
+            let endpoints = [edge.start, self.edges[next].start];
+            // Ambiguous orientations near roundoff take the fallback when the
+            // projected boxes touch. Otherwise endpoints bound the closest pair.
+            (vertex_sides[i] * vertex_sides[next] > 0
+                || sides[i] * edge.side(segment[1]) > 0
+                || !bounds.intersects(&Aabb2::from_points(endpoints)))
+                && segment.iter().all(|&p| edge.distance2(p) > radius_squared)
+                && endpoints
+                    .iter()
+                    .all(|&p| line.distance2(p) > radius_squared)
+        })
+    }
 }
 
-fn side([a, b]: [Point2; 2], p: Point2) -> i8 {
-    let u = b - a;
-    let v = p - a;
-    let area = u.perp_dot(v);
-    let error = 32.0 * f64::EPSILON * (u.x.abs() * v.y.abs() + u.y.abs() * v.x.abs());
-    i8::from(area > error) - i8::from(area < -error)
-}
-
-fn distance2(p: Point2, [a, b]: [Point2; 2]) -> f64 {
-    let d = b - a;
-    let length2 = d.length_squared();
-    if length2 == 0.0 {
-        return p.distance_squared(a);
+impl ProjectedLine {
+    fn new([start, end]: [Point2; 2]) -> Self {
+        let direction = end - start;
+        Self {
+            start,
+            direction,
+            length_squared: direction.length_squared(),
+        }
     }
-    (p - a - d * ((p - a).dot(d) / length2).clamp(0.0, 1.0)).length_squared()
+
+    fn side(&self, point: Point2) -> i8 {
+        let delta = point - self.start;
+        let area = self.direction.perp_dot(delta);
+        let error = 32.0
+            * f64::EPSILON
+            * (self.direction.x.abs() * delta.y.abs() + self.direction.y.abs() * delta.x.abs());
+        i8::from(area > error) - i8::from(area < -error)
+    }
+
+    fn distance2(&self, point: Point2) -> f64 {
+        if self.length_squared == 0.0 {
+            return point.distance_squared(self.start);
+        }
+        let delta = point - self.start;
+        let t = (delta.dot(self.direction) / self.length_squared).clamp(0.0, 1.0);
+        (delta - self.direction * t).length_squared()
+    }
 }
