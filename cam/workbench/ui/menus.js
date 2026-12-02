@@ -27,3 +27,18 @@ export function postMenu({manifest, job, result, busy, error}) {
 let sheet = () => '#';
 export function setSheetUrl(fn) { sheet = fn; }
 const sheetUrl = (job) => sheet(job);
+
+// Everything open on the job, worst first. Rows select what they are about.
+export function issuesMenu({issues, loading}) {
+  const tone = {'blocks-post':'bad', warn:'warn', info:''};
+  if (loading && !issues) return '<h3>Issues</h3><p class="note">Loading…</p>';
+  const list = issues ?? [];
+  const post = '<p class="row"><button class="btn primary" data-menu="to-post">Post G-code</button></p>';
+  if (!list.length) return `<h3>Issues</h3><p class="note">Nothing open. The job is clear to post.</p>${post}`;
+  const open = list.filter((i) => !i.accepted);
+  const blocking = open.some((i) => i.severity === 'blocks-post');
+  return `<h3>${open.length} open issue${open.length === 1 ? '' : 's'}</h3>${blocking ? '' : post}<div class="issues">${list.map((i, k) =>
+    `<div class="issue ${tone[i.severity] ?? ''}${i.accepted ? ' accepted' : ''}">
+      <button class="row" data-menu="issue" data-index="${k}"><i></i><span>${h(i.text)}</span></button>
+      ${i.acceptable ? `<button class="link" data-menu="accept" data-index="${k}" title="Mark it reviewed. It stays in the setup sheet.">Accept</button>` : i.accepted ? '<span class="note">accepted</span>' : ''}</div>`).join('')}</div>`;
+}

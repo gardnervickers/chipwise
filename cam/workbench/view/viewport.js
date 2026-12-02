@@ -618,7 +618,7 @@ export class Viewport extends EventTarget {
 
   setMarker(point) {
     this.marker.visible = Boolean(point);
-    if (point) this.marker.position.copy(point);
+    if (point) this.marker.position.fromArray(Array.isArray(point) ? point : point.toArray());
     this.dirty();
   }
 

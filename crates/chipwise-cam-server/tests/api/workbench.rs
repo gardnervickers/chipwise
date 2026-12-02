@@ -129,3 +129,27 @@ async fn commands_are_all_or_nothing() {
     )
     .await;
 }
+
+/// Readiness, refusals and verification findings arrive as one list.
+#[tokio::test]
+async fn issues_list_the_job_in_one_place() {
+    let job = Job::cube().await;
+    job.verify(1).await;
+    let snapshot = job.plan(1).await;
+    let report = get(&job.path("/issues")).await;
+    assert_eq!(report["rev"], 1);
+    assert_eq!(report["verified"], true);
+    let issues = report["issues"].as_array().unwrap();
+    let blockers = snapshot["readiness"]["blockers"].as_array().unwrap().len();
+    assert_eq!(
+        issues.iter().filter(|i| i["source"] == "readiness").count(),
+        blockers
+    );
+    for issue in issues {
+        assert!(matches!(
+            issue["severity"].as_str(),
+            Some("blocks-post" | "warn" | "info")
+        ));
+        assert!(issue["text"].as_str().is_some_and(|t| !t.is_empty()));
+    }
+}

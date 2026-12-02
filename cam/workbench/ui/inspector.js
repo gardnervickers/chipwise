@@ -120,6 +120,7 @@ export class Inspector {
     const more = fields.filter((f) => f.tier === 'standard' && (f.editable || values[f.key].value != null));
     let out = `<div class="sec"><div class="fields">${renderFields(essential, values, fctx)}</div></div>`;
     if (more.length) out += `<div class="sec"><details data-id="more"><summary>More settings</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
+    if (entity.type === 'setup') out += setupActions(ctx, entity);
     if (ctx.proposals?.length) {
       out += `<div class="sec sugg"><details data-id="sugg" open><summary>${ctx.proposals.length} suggestion${ctx.proposals.length > 1 ? 's' : ''}</summary>
         ${ctx.proposals.map((p, i) => `<button class="opt" data-action="proposal" data-index="${i}">${icon()}<span><b>${h(p.label)}</b><small>${h(p.summary ?? '')}</small></span></button>`).join('')}</details></div>`;
@@ -127,6 +128,25 @@ export class Inspector {
     this.render(out);
     this.open();
   }
+}
+
+// A setup holds toolpaths: add any kind to it, bring back the suggested
+// ones, or add another setup from the sides the manifest offers.
+function setupActions({manifest, job}, entity) {
+  const kinds = [...manifest.kinds.values()].sort((a, b) => a.name.localeCompare(b.name));
+  let out = `<div class="sec"><details data-id="add"><summary>Add a toolpath</summary><div class="stack">${kinds.map((k) => {
+    const {available, why} = manifest.availability(k.id);
+    return `<button class="opt" data-action="add-kind" data-kind="${h(k.id)}" ${available ? '' : `disabled title="${h(why)}"`}>${icon()}<span><b>${h(k.name)}</b><small>${h(available ? 'Plans on this setup' : why)}</small></span></button>`;
+  }).join('')}</div></details></div>`;
+  out += `<div class="sec"><div class="acts"><button class="btn" data-action="restore" title="Bring back toolpaths you deleted or switched off from the suggested plan">Restore suggested toolpaths</button></div></div>`;
+  const create = manifest.entity('setup').create;
+  const taken = new Set(job.setups.map((s) => s.side));
+  const free = (create?.choices ?? []).filter((c) => !taken.has(c.value));
+  if (free.length) {
+    out += `<div class="sec"><span class="label">${h(create.label ?? 'Add a setup')}</span><div class="chips">${free.map((c) =>
+      `<button class="chip" data-action="add-setup" data-value="${h(c.value)}">${h(c.label)}</button>`).join('')}</div></div>`;
+  }
+  return out;
 }
 
 const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="11" width="18" height="13" rx="1.5" stroke-dasharray="3 3"/></svg>';
@@ -146,15 +166,19 @@ export function featureLabel(manifest, feature) {
 function cutChips(manifest, features, op) {
   if (!features) return '';
   const byId = new Map(features.map((f) => [f.id, f]));
-  const ids = op.targets?.features?.length ? op.targets.features : (op.targets?.faces ?? []);
+  const faceOwner = new Map();
+  for (const f of features) if (manifest.feature(f.kind).address === 'faces') for (const face of f.faces ?? []) faceOwner.set(String(face), f);
+  const picked = [
+    ...(op.targets?.features ?? []).map((id) => byId.get(id)),
+    ...(op.targets?.edges ?? []).map((id) => byId.get(id)),
+    ...(op.targets?.faces ?? []).map((face) => faceOwner.get(String(face))),
+  ].filter(Boolean);
   const seen = new Map();
-  for (const id of ids) {
-    const f = byId.get(id);
-    if (!f) continue;
+  for (const f of new Set(picked)) {
     const {name} = featureLabel(manifest, f);
-    if (!seen.has(name)) seen.set(name, {id, count:0});
-    seen.get(name).count++;
+    if (!seen.has(name)) seen.set(name, []);
+    seen.get(name).push(f.id);
   }
-  return [...seen].slice(0, 12).map(([name, {id, count}]) =>
-    `<button class="chip" data-feature="${h(id)}">${h(name)}${count > 1 ? ` ×${count}` : ''}</button>`).join('');
+  return [...seen].slice(0, 12).map(([name, ids]) =>
+    `<span class="chip"><button data-feature="${h(ids[0])}">${h(name)}${ids.length > 1 ? ` ×${ids.length}` : ''}</button><button class="x" data-action="untarget" data-ids="${h(ids.join(' '))}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`).join('');
 }

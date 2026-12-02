@@ -159,3 +159,13 @@ test('workbench code names no kind ids', () => {
   }
   assert.deepEqual(offenders, []);
 });
+
+test('targets gain and lose features by their address', async () => {
+  const { withTarget, withoutTarget } = await import('../contracts/proposals.js');
+  const face = {id:'x', kind:'f2', faces:[3, 4]};
+  const bore = {id:'h1', kind:'f1', faces:[1]};
+  assert.deepEqual(withTarget(manifest, {faces:[3]}, face), {faces:[3, 4]});
+  assert.deepEqual(withTarget(manifest, {faces:[3]}, bore), {faces:[3], features:['h1']});
+  assert.deepEqual(withoutTarget(manifest, {faces:[3, 4, 5], features:['h1']}, face), {faces:[5], features:['h1']});
+  assert.deepEqual(withoutTarget(manifest, {features:['h1']}, bore), {});
+});

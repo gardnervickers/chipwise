@@ -8,12 +8,17 @@ export class Tree {
     this.list = $('#tree', pane);
     this.shut = new Set();
     this.list.addEventListener('click', (e) => {
+      // The chevron folds a setup; the rest of its row opens the setup itself.
       const setup = e.target.closest('.setup');
       if (setup) {
         const id = setup.dataset.setup;
-        if (this.shut.has(id)) this.shut.delete(id); else this.shut.add(id);
+        const fold = e.target.closest('.chev');
+        if (fold || !this.shut.has(id)) {
+          if (fold) { if (this.shut.has(id)) this.shut.delete(id); else this.shut.add(id); }
+        } else this.shut.delete(id);
         setup.setAttribute('aria-expanded', String(!this.shut.has(id)));
         setup.nextElementSibling.classList.toggle('shut', this.shut.has(id));
+        if (!fold) onSelect(`setup:${id}`, 'setup');
         onSetup?.(id);
         return;
       }
@@ -32,10 +37,10 @@ export class Tree {
     let out = ent(doc.stock, true) + ent(doc.machine);
     for (const setup of doc.setups) {
       const shut = this.shut.has(setup.id);
-      out += `<button class="setup" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
+      out += `<button class="setup${selected === setup.entity.id ? ' on' : ''}" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
         <span class="sq">S${setup.index+1}</span><span class="label t fade">Setup ${setup.index+1} · ${h(setup.name)}</span>
         <span class="num fade">${clock(setup.time)}</span>
-        <svg class="fade" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button>
+        <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
         <div class="kids${shut ? ' shut' : ''}"><div>${ent(setup.fixture)}${setup.ops.map((op) => opRow(op, {selected, current, done})).join('')}</div></div>`;
     }
     this.list.innerHTML = out;

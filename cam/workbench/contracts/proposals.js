@@ -49,3 +49,23 @@ export function machineFeature(manifest, job, features, feature, setupId) {
   const others = options.filter((o) => !suggested.includes(o));
   return {suggested, others};
 }
+
+// A toolpath's targets with a feature added or taken away, addressed the way
+// the manifest says. Lists stay unique; empty lists are dropped.
+export function withTarget(manifest, targets, feature) {
+  const out = structuredClone(targets ?? {});
+  for (const [key, ids] of Object.entries(featureTargets(manifest, feature))) {
+    out[key] = [...new Set([...(out[key] ?? []), ...ids])];
+  }
+  return out;
+}
+
+export function withoutTarget(manifest, targets, feature) {
+  const out = structuredClone(targets ?? {});
+  for (const [key, ids] of Object.entries(featureTargets(manifest, feature))) {
+    const drop = new Set(ids.map(String));
+    out[key] = (out[key] ?? []).filter((id) => !drop.has(String(id)));
+    if (!out[key].length) delete out[key];
+  }
+  return out;
+}

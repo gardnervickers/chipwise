@@ -93,6 +93,8 @@ export const api = {
   reorder: (id, body) => request(job(id, '/ops/reorder'), { method: 'POST', body }),
   suggest: (id, body) => request(job(id, '/suggest'), { method: 'POST', body }),
   proposals: (id, body, signal) => request(job(id, '/proposals'), { method: 'POST', body, signal }),
+  issues: (id) => request(job(id, '/issues')),
+  accept: (id, key) => request(job(id, `/verify/problems/${encodeURIComponent(key)}/accept`), { method: 'POST', body: {} }),
   commands: (id, commands) => request(job(id, '/commands'), { method: 'POST', body: { commands } }),
   addSetup: (id, body) => request(job(id, '/setups'), { method: 'POST', body }),
   verify: (id) => request(job(id, '/verify'), { method: 'POST', body: {} }),
@@ -102,6 +104,7 @@ export const api = {
   saveFile: (id) => request(job(id, '/file'), { format: 'text' }),
   restoreFile: (id, body) => request(job(id, '/file'), { method: 'PUT', body }),
   history: (id, action) => request(`/api/${action}`, { method: 'POST', body: { jobId: id } }),
+  saveTool: (id, toolId, body) => request(job(id, `/tools/${encodeURIComponent(toolId)}`), { method: 'PUT', body }),
   library: (name) => request(`/api/${name}`),
   // Contracts served by the workbench adapters. Each returns 404 on a server
   // that predates it, and the client falls back to building it locally.

@@ -6,13 +6,14 @@ import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { machineFeature, machinedBy } from './contracts/proposals.js';
+import { machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { Scrubber } from './ui/scrubber.js';
-import { Card, optionButton } from './ui/card.js';
-import { postMenu, setSheetUrl } from './ui/menus.js';
+import { Card, OPTION_ICON, optionButton } from './ui/card.js';
+import { issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
+import { Shop } from './ui/shop.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold']];
 const STORE = 'chipwise.workbench.job';
@@ -49,6 +50,7 @@ function toast(text, bad = false, ms = 4500) {
 async function boot() {
   try {
     S.manifest = await Manifest.load();
+    shop = makeShop(S.manifest);
   } catch (error) {
     S.offline = error.message;
     renderStatus();
@@ -116,6 +118,7 @@ async function refresh() {
 
 function onEvent(event) {
   if (event.type === 'phase') { S.phase = event; renderStatus(); }
+  if (event.type === 'verify' && event.pct >= 100) S.issues = null;
   if (event.type === 'rev' || event.type === 'verify' && event.pct >= 100) refreshSoon();
   if (event.type === 'verify') renderStatus();
 }
@@ -137,7 +140,8 @@ function apply(job) {
   renderTree();
   renderInspector();
   renderStatus();
-  if (!$('#menu').hidden && S.menu === 'post') renderMenu();
+  shop?.update(job);
+  if (!$('#menu').hidden && S.menu) renderMenu();
   loadGeometry(job);
   const planned = job.planRevision === job.rev && !job.planning;
   if (planned) loadPlan(job);
@@ -221,6 +225,13 @@ function rebuildTimeline() {
     S.selected ??= span.op;
     seek(span.t0 + (span.t1-span.t0)*.45);
     renderInspector();
+    return;
+  }
+  // A toolpath just added plays from its start once it has time on the clock.
+  const fresh = S.fresh && timeline.span(S.fresh);
+  if (fresh && sims.size) {
+    S.fresh = null;
+    seek(fresh.t0 + (fresh.t1-fresh.t0)*.5);
     return;
   }
   seek(Math.min(S.t, timeline.total));
@@ -343,11 +354,37 @@ $('#status').addEventListener('click', () => {
   const p = S.pill;
   if (!p) return;
   if (p.retry) { void api.verify(S.jobId).then(refreshSoon); return; }
-  if (p.post) { openMenu('post'); return; }
-  const target = p.target;
-  if (target?.op) select(target.op);
-  else if (!S.job) showStart();
+  if (!S.job) { showStart(); return; }
+  S.menu === 'issues' ? closeMenu() : openMenu('issues');
 });
+
+async function loadIssues() {
+  if (!S.jobId) return;
+  const rev = S.job?.rev;
+  S.issues = {...S.issues, loading:true};
+  try {
+    const result = await api.issues(S.jobId);
+    if (S.job?.rev !== rev) return;
+    S.issues = {issues:result.issues, rev:result.rev};
+  } catch (error) {
+    S.issues = {issues:[], error:error.message};
+  }
+  if (S.menu === 'issues') renderMenu();
+}
+
+// Selects what an issue is about and marks where it is on the part.
+function showIssue(issue) {
+  closeMenu();
+  const t = issue.target ?? {};
+  if (t.op && S.doc.ops.has(t.op)) select(t.op);
+  else if (t.entity) select(t.entity);
+  else if (t.setup) select(`setup:${t.setup}`);
+  const at = issue.at;
+  if (at?.xyz) {
+    if (at.setup && at.setup !== viewport.active) viewport.activate(at.setup, true);
+    viewport.setMarker(at.xyz);
+  } else viewport.setMarker(null);
+}
 
 // ---------- edits ----------
 
@@ -396,6 +433,7 @@ function edit(target, field, value, reset) {
 }
 
 function action(target, name, data) {
+  if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
   const op = target.op;
   if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
@@ -407,9 +445,36 @@ function action(target, name, data) {
   else if (name === 'delete') {
     S.selected = null;
     enqueue('Delete', (id) => api.deleteOp(id, op.id));
+  } else if (name === 'untarget') {
+    let targets = op.targets;
+    for (const fid of data.ids.split(' ')) {
+      const feature = featureById(fid);
+      if (feature) targets = withoutTarget(S.manifest, targets, feature);
+    }
+    enqueue('Change what it cuts', (id) => api.editOp(id, op.id, {targets}));
   } else if (name === 'patch') {
     const patch = op.refusal?.actions?.[Number(data.index)]?.patch;
     if (patch) enqueue(op.refusal.actions[Number(data.index)].label, (id) => api.editOp(id, op.id, patch));
+  }
+}
+
+function setupAction(setup, name, data) {
+  if (name === 'add-kind') {
+    enqueue(`Add ${S.manifest.kindLabel(data.kind)}`, async (id) => {
+      const result = await api.commands(id, [{action:'add', body:{kind:data.kind, setup:setup.id}}]);
+      if (result?.op?.id) { S.selected = result.op.id; S.fresh = result.op.id; }
+      return result;
+    });
+  } else if (name === 'restore') {
+    enqueue('Restore suggested toolpaths', (id) => api.suggest(id, {setup:setup.id, keepEdited:true}));
+  } else if (name === 'add-setup') {
+    enqueue('Add a setup', async (id) => {
+      const create = S.manifest.entity('setup').create;
+      const result = await api.commands(id, [{action:create.route, body:{[create.field]:data.value}}]);
+      const added = result?.results?.[0]?.setupId ?? result?.setup?.id;
+      if (added) S.selected = `setup:${added}`;
+      return result;
+    });
   }
 }
 
@@ -517,6 +582,12 @@ function renderCard() {
   const {name, dims} = featureLabel(S.manifest, feature);
   const by = machinedBy(S.job, feature);
   let html = `<h3>${h(name)}</h3><div class="dim">${h(dims || ' ')}</div>`;
+  // The selected toolpath can take this feature on, or let it go.
+  const sel = S.doc.ops.get(S.selected);
+  if (sel && S.doc.opSetup.get(sel.id) === S.card.setup) {
+    const has = by.some(({op}) => op.id === sel.id);
+    html += `<button class="opt" data-pick="${has ? 'release' : 'extend'}" data-op="${h(sel.id)}">${OPTION_ICON}<span><b>${has ? 'Remove from' : 'Add to'} ${h(sel.name)}</b><small>${h(has ? 'It stops cutting this feature' : 'The selected toolpath cuts this too')}</small></span></button>`;
+  }
   if (by.length) {
     html += `<span class="label">Machined by</span>` + by.map(({op}) => `<button class="opt" data-pick="go" data-op="${h(op.id)}">
       <span class="n">${h(op.n)}</span><span><b>${h(op.name)}</b><small>${h(op.toolDescription ?? '')}</small></span></button>`).join('');
@@ -541,6 +612,16 @@ function closeCard() {
 
 function cardPick(kind, data) {
   if (kind === 'go') { closeCard(); select(data.op); return; }
+  if (kind === 'extend' || kind === 'release') {
+    const op = S.doc.ops.get(data.op);
+    const feature = S.card.feature;
+    if (!op) return;
+    const targets = (kind === 'extend' ? withTarget : withoutTarget)(S.manifest, op.targets, feature);
+    closeCard();
+    enqueue(kind === 'extend' ? `Add to ${op.name}` : `Remove from ${op.name}`,
+      (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets}}]));
+    return;
+  }
   if (kind === 'add') {
     const proposal = S.card.options.find((p) => p.id === data.id);
     if (!proposal) return;
@@ -589,6 +670,7 @@ $('#home').addEventListener('click', () => viewport.home());
 $('#fit').addEventListener('click', () => viewport.fit());
 
 window.addEventListener('keydown', (e) => {
+  if (shop?.open) return;
   if (e.target.closest('input,select,textarea,#track')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
   if (e.target.closest('button')) return;
@@ -596,6 +678,36 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') { if (!closeCard()) closeMenu(); }
   else if (e.key === 'f') viewport.fit();
 });
+
+// ---------- the shop ----------
+
+let shop = null;
+function makeShop(manifest) {
+  return new Shop($('#shop'), {
+    manifest,
+    onClose: () => { shop.hide(); viewport.canvas.focus(); },
+    onUse: (section, record) => {
+      if (!S.job || !record) return;
+      const {route, path} = section.use;
+      if (route === 'settings') enqueue(section.use.label ?? 'Use for this job', (id) => api.settings(id, set({}, path, record.id)));
+    },
+    onSave: (section, record, patch) => {
+      if (!S.job || !record || section.write?.route !== 'tool') return;
+      enqueue(`Edit ${record.name ?? 'tool'}`, (id) => api.saveTool(id, record.id, patch));
+    },
+    onCreate: (section, record) => {
+      if (!S.job || section.write?.route !== 'tool') return;
+      const toolId = `tool-${Date.now().toString(36)}`;
+      enqueue(section.new ?? 'New', async (id) => {
+        const result = await api.saveTool(id, toolId, record ? {copyFrom:record.id} : {name:'New tool', type:'end_mill', diameter:6});
+        shop.sel[section.id] = toolId;
+        return result;
+      });
+    },
+  });
+}
+
+$('#shopbtn').addEventListener('click', () => { closeMenu(); closeCard(); shop?.update(S.job); shop?.show(); });
 
 // ---------- menus ----------
 
@@ -608,6 +720,10 @@ function closeMenu() { $('#menu').hidden = true; S.menu = null; }
 
 function renderMenu() {
   if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post});
+  if (S.menu === 'issues') {
+    $('#menu').innerHTML = issuesMenu(S.issues ?? {loading:true});
+    if (S.issues?.rev !== S.job?.rev && !S.issues?.loading) void loadIssues();
+  }
 }
 
 $('#postbtn').addEventListener('click', () => S.menu === 'post' ? closeMenu() : openMenu('post'));
@@ -618,6 +734,13 @@ $('#menu').addEventListener('change', (e) => {
 $('#menu').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-menu]');
   if (!b) return;
+  if (b.dataset.menu === 'to-post') { openMenu('post'); return; }
+  if (b.dataset.menu === 'issue') { showIssue(S.issues.issues[Number(b.dataset.index)]); return; }
+  if (b.dataset.menu === 'accept') {
+    const issue = S.issues.issues[Number(b.dataset.index)];
+    enqueue('Accept finding', (id) => api.accept(id, issue.accept));
+    return;
+  }
   if (b.dataset.menu === 'run-post') {
     const job = S.job;
     const entry = S.manifest.library('posts').find((p) => p.id === job.settings.post);

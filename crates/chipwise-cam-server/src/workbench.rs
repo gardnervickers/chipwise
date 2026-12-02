@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
 
+#[path = "workbench/issues.rs"]
+mod issues;
 #[path = "workbench/proposals.rs"]
 mod proposals;
 
@@ -26,6 +28,7 @@ pub(super) fn router() -> Router<Arc<App>> {
         .route("/api/manifest", get(|| async { Json(manifest()) }))
         .route("/api/jobs/{id}/proposals", post(proposals::proposals))
         .route("/api/jobs/{id}/commands", post(commands))
+        .route("/api/jobs/{id}/issues", get(issues::issues))
         .route("/wb", get(|| async { Redirect::permanent("/wb/") }))
         .route("/wb/", get(|| async { asset("index.html") }))
         .route(
@@ -151,6 +154,7 @@ workbench_assets!(
     "ui/card.js",
     "ui/scrubber.js",
     "ui/menus.js",
+    "ui/shop.js",
     "vendor/three.module.min.js",
     "vendor/GLTFLoader.js",
     "vendor/BufferGeometryUtils.js",
@@ -265,6 +269,10 @@ fn entity_kinds() -> Value {
                 with(field("touchOff","Touch off","text","touchOff",Value::Null), json!({"tier":"essential","wide":true})),
                 with(field("operatorNote","Operator note","text","operatorNote",Value::Null), json!({"tier":"standard","wide":true})),
             ],
+            // A new setup is named by the side of the part facing the spindle.
+            "create": {"route":"setup","field":"side","label":"Add a setup","choices":choices(&[
+                ("top","Top"),("bottom","Bottom"),("front","Front"),("back","Back"),("left","Left"),("right","Right"),
+            ])},
         },
     })
 }
@@ -287,6 +295,86 @@ fn feature_kinds() -> Value {
         kind("fillet", "Fillet", "at Z{z}"),
         generic("face", "Face", "at Z{z}", "faces"),
         generic("edge", "Edge", "", "edges"),
+    ])
+}
+
+/// The Shop: what the operator has on hand. Each section lists records from
+/// a library or from the job, shows them with grouped fields, and says how a
+/// record is chosen for the job (`use`) or edited (`write`). The workbench
+/// draws every section from this description.
+fn shop_sections() -> Value {
+    let f = |key: &str, label: &str, unit: &str| json!({"key":key,"label":label,"unit":unit,"type":"number"});
+    let text = |key: &str, label: &str| json!({"key":key,"label":label,"unit":"","type":"text"});
+    let tool_types = choices(&[
+        ("end_mill", "End mill"),
+        ("bull_mill", "Bull nose mill"),
+        ("ball_mill", "Ball mill"),
+        ("face_mill", "Face mill"),
+        ("chamfer_mill", "Chamfer mill"),
+        ("drill", "Drill"),
+        ("spot_drill", "Spot drill"),
+        ("tap", "Tap"),
+        ("thread_mill", "Thread mill"),
+    ]);
+    json!([
+        {
+            "id": "machines", "label": "Machines", "new": null,
+            "list": {"library": "machines"}, "title": "{name}",
+            "summary": "{travelX} × {travelY} × {travelZ} · {toolSlots} tools",
+            "current": "machine.profileId",
+            "use": {"route": "settings", "path": "machine.profileId", "label": "Use for this job"},
+            "drawing": "machine",
+            "note": "Jobs check travel, spindle and tool slots against this machine.",
+            "groups": [
+                {"label": "Travel", "fields": [f("travelX","X","mm"), f("travelY","Y","mm"), f("travelZ","Z","mm")]},
+                {"label": "Spindle", "fields": [f("rpmMax","Max speed","rpm"), f("rpmMin","Min speed","rpm"), f("powerKw","Power","kW")]},
+                {"label": "Motion", "fields": [f("rapid","Rapid","mm/min"), f("maxFeed","Max cutting feed","mm/min")]},
+                {"label": "Tool change", "fields": [f("toolSlots","Slots",""), f("toolChangeSeconds","Change time","s")]},
+                {"label": "About", "fields": [with(text("description","Description"), json!({"wide":true}))]},
+            ],
+        },
+        {
+            "id": "tools", "label": "Tools", "new": "New tool",
+            "list": {"job": "toolLibrary"}, "title": "T{number} · {name}", "summary": "{description}",
+            "write": {"route": "tool"},
+            "drawing": "tool", "rack": true,
+            "note": "Tools belong to this job's library. Toolpaths pick from here.",
+            "groups": [
+                {"label": "Cutter", "fields": [
+                    with(text("name","Name"), json!({"wide":true})),
+                    with(text("type","Type"), json!({"type":"choice","choices":tool_types})),
+                    f("diameter","Diameter","mm"), f("flutes","Flutes",""),
+                    f("flute_length","Flute length","mm"), f("corner_radius","Corner radius","mm"),
+                    f("point_angle","Point angle","°"),
+                ]},
+                {"label": "In the holder", "fields": [
+                    f("stickout","Stickout","mm"), f("overall_length","Overall length","mm"),
+                    f("shank_diameter","Shank","mm"),
+                    f("holder_diameter","Holder diameter","mm"), f("holder_length","Holder length","mm"),
+                ]},
+            ],
+        },
+        {
+            "id": "materials", "label": "Materials", "new": null,
+            "list": {"library": "materials"}, "title": "{name}", "summary": "{group}",
+            "current": "material",
+            "use": {"route": "settings", "path": "material", "label": "Use for this job"},
+            "note": "Tools read the material to work out their starting speeds and feeds.",
+            "groups": [
+                {"label": "Material", "fields": [text("group","Family"), text("recommendedCoolant","Coolant"),
+                    with(text("description","Notes"), json!({"wide":true}))]},
+            ],
+        },
+        {
+            "id": "posts", "label": "Posts", "new": null,
+            "list": {"library": "posts"}, "title": "{name}", "summary": "{ext} · {source}",
+            "current": "post",
+            "use": {"route": "settings", "path": "post", "label": "Use for this job"},
+            "note": "The post turns toolpaths into the program your controller runs.",
+            "groups": [
+                {"label": "Post", "fields": [text("ext","File type"), text("version","Version"), text("source","Source")]},
+            ],
+        },
     ])
 }
 
@@ -320,6 +408,7 @@ pub(crate) fn manifest() -> &'static Value {
             "entityKinds": entity_kinds(),
             "featureKinds": feature_kinds(),
             "layerTypes": layer_types(),
+            "shop": shop_sections(),
             "providers": providers(),
             "libraries": {
                 "materials": libraries["materials"],
@@ -387,6 +476,35 @@ mod tests {
                     field["key"]
                 );
                 assert_eq!(field["editable"], json!(!write.is_null()));
+            }
+        }
+    }
+
+    #[test]
+    fn shop_sections_name_their_source_and_how_they_change_the_job() {
+        let libraries = presentation::libraries();
+        for section in shop_sections().as_array().unwrap() {
+            let id = section["id"].as_str().unwrap();
+            let list = &section["list"];
+            if let Some(name) = list["library"].as_str() {
+                assert!(
+                    libraries[name].is_array(),
+                    "{id} lists unknown library {name}"
+                );
+            } else {
+                assert_eq!(list["job"], "toolLibrary", "{id}");
+            }
+            assert!(
+                section["use"].is_null() || section["use"]["route"] == "settings",
+                "{id} use"
+            );
+            for group in section["groups"].as_array().unwrap() {
+                for field in group["fields"].as_array().unwrap() {
+                    assert!(
+                        field["key"].is_string() && field["label"].is_string(),
+                        "{id}"
+                    );
+                }
             }
         }
     }
