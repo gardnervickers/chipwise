@@ -30,6 +30,8 @@ mod program;
 mod sessions;
 mod setup_context;
 mod simulation;
+#[cfg(test)]
+mod spec_parity;
 
 pub use api::{router, router_with_event_log};
 

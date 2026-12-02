@@ -496,14 +496,12 @@ pub(super) fn solids(
             .map(|level| json!({"z": level.z, "faces": level.faces}))
             .collect::<Vec<_>>()
     );
-    ops.extend(
-        wall::inner_walls(&section, &levels, thickness)
-            .into_iter()
-            .map(|mut wall| {
-                set_wall_mesh_reserve(&mut wall, &roughing["surface_error_mm"]);
-                wall
-            }),
-    );
+    ops.extend(wall::inner_walls(
+        &section,
+        &levels,
+        thickness,
+        &roughing["surface_error_mm"],
+    ));
     if primary && let Some(outside) = profile(&section, part, floor) {
         ops.push(outside);
     }
@@ -537,16 +535,11 @@ fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces:
     flat
 }
 
-fn set_wall_mesh_reserve(wall: &mut Value, error: &Value) {
-    let curved = wall["wall_bands"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|band| band["profile"].as_array().into_iter().flatten())
-        .any(|vertex| vertex[2].as_f64().is_some_and(|bulge| bulge != 0.0));
-    if curved {
-        wall["wall_mesh_reserve_mm"] = error.clone();
-    }
+pub(super) fn is_recessed_floor(op: &Value) -> bool {
+    op["kind"]
+        .as_str()
+        .is_some_and(strategy_targets::owns_flat_faces)
+        && op["top_face"] != true
 }
 
 /// Drill the bores whose reserved stock meets a recessed finishing surface.
@@ -554,7 +547,7 @@ fn set_wall_mesh_reserve(wall: &mut Value, error: &Value) {
 pub(super) fn bores_next_to_finishes<'a>(ops: &[Value], holes: &'a [Hole]) -> HashSet<&'a str> {
     let floors: Vec<_> = ops
         .iter()
-        .filter(|op| op["kind"] == "flat_finish" && op["top_face"] != true)
+        .filter(|op| is_recessed_floor(op))
         .flat_map(|op| op["flat_levels"].as_array().into_iter().flatten())
         .filter_map(|level| {
             let z = level["z"].as_f64()?;
@@ -706,8 +699,14 @@ pub(super) fn outer_wall_target(
             "needs_roughing":true,
             "target_faces":target_faces,
         });
-        wall::exterior(&section, &mut geometry, &outer, floor + 0.05, r(floor));
-        set_wall_mesh_reserve(&mut geometry, &json!(surface_error));
+        wall::exterior(
+            &section,
+            &mut geometry,
+            &outer,
+            floor + 0.05,
+            r(floor),
+            Some(&json!(surface_error)),
+        );
         geometry
     }))
 }
@@ -728,7 +727,7 @@ pub(super) fn attach_exterior_wall_band(
         frame,
     };
     if let Some(floor) = geometry["floor_z"].as_f64() {
-        wall::exterior(&section, geometry, chain, slice_z, floor);
+        wall::exterior(&section, geometry, chain, slice_z, floor, None);
     }
 }
 

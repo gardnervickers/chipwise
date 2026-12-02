@@ -3,6 +3,8 @@
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
+use crate::spec::targets as strategy_targets;
+
 const TOOL_KEYS: [&str; 8] = [
     "id",
     "type",
@@ -460,7 +462,7 @@ impl<'a> Library<'a> {
                 "facing" => self
                     .preferred(&["face_mill"], face_mill)
                     .or_else(|| self.preferred(&["end_mill"], |_| true)),
-                "roughing" if target["generated_rest"] == true => {
+                strategy_targets::ROUGHING if target["generated_rest"] == true => {
                     ["preferred_rest_tool_diameter", "max_tool_diameter"]
                         .into_iter()
                         .filter_map(|key| target[key].as_f64())
@@ -583,7 +585,7 @@ impl<'a> Library<'a> {
                     })
                     .or_else(|| self.preferred(&["end_mill"], reaches))
                 }
-                "flat_finish" => self.floor_finisher(target),
+                strategy_targets::FLAT_FINISH => self.floor_finisher(target),
                 "wall_finish" => {
                     let floor = wanted["floor_z_mm"]
                         .as_f64()
@@ -1331,14 +1333,16 @@ impl CutContext<'_> {
         if crate::operation_targets::rest_kind(&operation.kind) {
             operation_settings::resolve_rest(&mut settings, wanted, &operation.kind);
         }
-        if matches!(kind, "facing" | "flat") {
+        let facing = strategy_targets::is_facing(kind);
+        let flat = kind == "flat";
+        if facing || flat {
             // Recessed floors can need an in-floor ramp through the skin
             // left by roughing. Top lands default to one-way cutting.
-            let automatic_zigzag = kind == "flat"
+            let automatic_zigzag = flat
                 && target["top_face"] == false
                 && wanted["pattern"].is_null()
                 && wanted["linking"].is_null();
-            let pattern = if kind == "facing" || automatic_zigzag {
+            let pattern = if facing || automatic_zigzag {
                 "zigzag"
             } else {
                 "parallel"

@@ -6,7 +6,9 @@ use std::{
 };
 
 use chipwise_cam::{
-    Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned, cutting, engine::NextRegistry,
+    Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned, cutting,
+    engine::NextRegistry,
+    spec::{self, settings as fields},
 };
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde::Deserialize;
@@ -86,7 +88,10 @@ pub fn libraries() -> &'static Value {
             })
             .collect::<Vec<_>>();
         let tools = tool_views(&catalog["tool_library"]["tools"]);
-        let operation_kinds = operation_kinds();
+        let mut operation_kinds = operation_kinds();
+        for choice in &mut operation_kinds {
+            choice["schema"] = operation_schema(choice);
+        }
         json!({"materials":materials, "machines":machines, "tools":tools, "posts":output::posts(),
             "operationKinds":operation_kinds})
     })
@@ -121,42 +126,31 @@ fn tool_views(tools: &Value) -> Vec<Value> {
     tools
 }
 
-fn operation_kinds() -> Vec<Value> {
+pub(crate) fn operation_kinds() -> Vec<Value> {
     engine_catalog()
         .iter()
         .flat_map(|native| {
             let kind = native["id"].as_str().unwrap_or_default();
-            let choices: Vec<(&str, &str)> = match kind {
-                "holes" => vec![
-                    ("drill", "Drill"),
-                    ("peck", "Peck drill"),
-                    ("bore", "Helical bore"),
-                ],
-                "roughing" => vec![
-                    ("rough3d", "3D roughing"),
-                    ("adaptive", "Adaptive pocket"),
-                    ("pocket", "Pocket"),
-                ],
-                _ => vec![(
-                    display_kind_id(kind),
-                    native["display_name"].as_str().unwrap_or(kind),
-                )],
-            };
-            let fields = rows(&native["editable_params"])
-                .filter_map(Value::as_str)
-                .flat_map(|key| match key {
-                    "tool" => vec!["toolId"],
-                    "tabs" => vec![
-                        "holdingTabs",
-                        "tabCount",
-                        "tabWidth",
-                        "tabHeight",
-                        "tabPlacement",
-                        "tabPositions",
-                    ],
-                    _ => vec![client_param(key)],
-                })
-                .collect::<Vec<_>>();
+            let label = native["display_name"].as_str().unwrap_or(kind);
+            let clients = spec::spec_for_display(kind).map_or(&[][..], |spec| spec.client_kinds);
+            let mut choices: Vec<_> = clients
+                .iter()
+                .filter(|client| client.choice)
+                .map(|client| (client.id, client.label.unwrap_or(label)))
+                .collect();
+            if choices.is_empty() {
+                choices.push((clients.first().map_or(kind, |client| client.id), label));
+            }
+            let mut fields = Vec::new();
+            for key in rows(&native["editable_params"]).filter_map(Value::as_str) {
+                if key == fields::TABS.native {
+                    fields.extend(fields::HOLDING_TABS.iter().map(|setting| setting.client));
+                } else if key == fields::TOOL.native {
+                    fields.push(fields::TOOL.client);
+                } else {
+                    fields.push(client_param(key));
+                }
+            }
             choices.into_iter().map(move |(id, name)| {
                 let mut choice =
                     json!({"id":id,"name":name,"nativeKind":kind,"editableParams":fields});
@@ -178,6 +172,165 @@ fn operation_kinds() -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn operation_schema(choice: &Value) -> Value {
+    let id = choice["id"].as_str().expect("operation choice id");
+    let kind = choice["nativeKind"]
+        .as_str()
+        .expect("native operation kind");
+    let strategy = spec::spec_for_display(kind).expect("operation catalog spec");
+    let client = strategy.client_kinds.iter().find(|client| client.id == id);
+    let inspector_fields = client
+        .and_then(|client| client.inspector_fields)
+        .unwrap_or(strategy.inspector_fields);
+    let visible = strategy
+        .inspector_common
+        .iter()
+        .chain(inspector_fields)
+        .copied()
+        .collect::<Vec<_>>();
+    let hidden = strategy
+        .settings
+        .iter()
+        .copied()
+        .filter(|field| !visible.iter().any(|shown| shown.client == field.client));
+    let client_overrides = client.map_or(&[][..], |client| client.overrides);
+    let editable = &choice["editableParams"];
+    let fields = visible
+        .iter()
+        .copied()
+        .map(|field| (field, false))
+        .chain(hidden.map(|field| (field, true)))
+        .map(|(field, hidden)| {
+            let mut label = field.label;
+            let mut tier = field.tier;
+            let mut choices = field.choices;
+            let mut default = field.default;
+            // A field outside the fixed inspector rows stays hidden unless the
+            // spec names the tier the workbench renders it at.
+            let mut named_tier = None;
+            for (key, setting) in strategy.overrides.iter().chain(client_overrides) {
+                if *key == field.client {
+                    label = setting.label.unwrap_or(label);
+                    tier = setting.tier.unwrap_or(tier);
+                    named_tier = setting.tier.or(named_tier);
+                    choices = setting.choices.unwrap_or(choices);
+                    default = setting.default.or(default);
+                }
+            }
+            let (value_kind, input_type) = schema_value_kind(field.kind);
+            let is_choice = input_type == "choice" || !choices.is_empty();
+            let choices = is_choice.then(|| {
+                if hidden {
+                    return Vec::new();
+                }
+                choices
+                    .iter()
+                    .map(|choice| json!({"value":choice.value,"label":choice.label}))
+                    .collect::<Vec<_>>()
+            });
+            let input_type = if choices.is_some() {
+                "choice"
+            } else if field.compound {
+                "compound"
+            } else if field.client == fields::TOOL.client {
+                "panel"
+            } else {
+                input_type
+            };
+            // Tool selection and tabs map through dedicated edit paths. Some
+            // native values are already exposed under their native key.
+            let native = (field.maps
+                || field.client == fields::TOOL.client
+                || fields::HOLDING_TABS
+                    .iter()
+                    .any(|tab| tab.client == field.client)
+                || (field.client == field.native
+                    && strategy
+                        .settings
+                        .iter()
+                        .any(|setting| setting.client == field.client)))
+            .then_some(field.native);
+            let default = match default {
+                Some(spec::DefaultValue::Number(value)) => json!(value),
+                Some(spec::DefaultValue::Text(value)) => json!(value),
+                Some(spec::DefaultValue::Bool(value)) => json!(value),
+                None => Value::Null,
+            };
+            let tier = match if hidden {
+                named_tier.unwrap_or(spec::Tier::Hidden)
+            } else {
+                tier
+            } {
+                spec::Tier::Essential => "essential",
+                spec::Tier::Standard => "standard",
+                spec::Tier::Advanced => "advanced",
+                spec::Tier::Panel => "panel",
+                spec::Tier::Hidden => "hidden",
+            };
+            let display_unit = if hidden {
+                unit(field.client)
+            } else {
+                field.unit.as_str()
+            };
+            json!({
+                "key":field.client, "native":native, "label":label, "unit":display_unit,
+                "type":input_type, "valueKind":value_kind, "choices":choices, "default":default,
+                "tier":tier, "editable":rows(editable).any(|key| key == field.client),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({"fields":fields,"capabilities":schema_capabilities(&strategy.capabilities)})
+}
+
+fn schema_value_kind(kind: spec::ValueKind) -> (&'static str, &'static str) {
+    use spec::ValueKind;
+
+    match kind {
+        ValueKind::Positive => ("Positive", "number"),
+        ValueKind::NonNegative => ("NonNegative", "number"),
+        ValueKind::Signed => ("Signed", "number"),
+        ValueKind::Whole { .. } => ("Whole", "number"),
+        ValueKind::Percent => ("Percent", "number"),
+        ValueKind::TabCount { .. } => ("TabCount", "number"),
+        ValueKind::Slope => ("Slope", "number"),
+        ValueKind::Choice(_) => ("Choice", "choice"),
+        ValueKind::Bool(_) => ("Bool", "bool"),
+        ValueKind::Text => ("Text", "text"),
+        ValueKind::Containment => ("Containment", "compound"),
+        ValueKind::ProfileStart => ("ProfileStart", "compound"),
+        ValueKind::TabPositions => ("TabPositions", "compound"),
+    }
+}
+
+fn schema_capabilities(capabilities: &spec::Capabilities) -> Value {
+    let library = capabilities.library.map(|library| match library {
+        "RestRough" => "rest-rough".to_owned(),
+        _ => library.to_ascii_lowercase(),
+    });
+    let supported = capabilities
+        .supported
+        .iter()
+        .map(|(chart, axis, machine)| {
+            let chart = match chart {
+                spec::ChartKind::Plane => "plane",
+                spec::ChartKind::Tilted => "tilted",
+                spec::ChartKind::Cylinder => "cylinder",
+            };
+            let axis = match axis {
+                spec::AxisMode::Fixed => "fixed",
+                spec::AxisMode::LeadLean => "lead-lean",
+            };
+            let machine = match machine {
+                spec::Machine::Xyz => "xyz",
+                spec::Machine::XyzaTable => "xyza-table",
+                spec::Machine::XyzacTableTable => "xyzac-table-table",
+            };
+            json!({"chart":chart,"axis":axis,"machine":machine})
+        })
+        .collect::<Vec<_>>();
+    json!({"library":library,"supported":supported})
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1329,33 +1482,31 @@ fn calculated_params(
 fn client_params(tags: &Map<String, Value>) -> Map<String, Value> {
     let mut params = Map::new();
     for (native, tag) in tags {
-        if native == "tool" {
+        if native == fields::TOOL.native {
             continue;
         }
-        if native == "tabs" {
+        if native == fields::TABS.native {
             let tabs = &tag["value"];
             let source = tag["source"].as_str().unwrap_or("auto");
             params.insert(
-                "holdingTabs".into(),
+                fields::TABS.client.into(),
                 parameter(json!(tabs.is_object()), source, ""),
             );
-            for (key, native) in [
-                ("tabCount", "count"),
-                ("tabWidth", "width"),
-                ("tabHeight", "height"),
-                ("tabPlacement", "placement"),
-                ("tabPositions", "positions"),
-            ] {
-                if let Some(value) = tabs.get(native) {
-                    params.insert(key.into(), parameter(value.clone(), source, unit(key)));
+            for setting in fields::HOLDING_TABS.iter().skip(1) {
+                if let Some(value) = tabs.get(setting.native) {
+                    params.insert(
+                        setting.client.into(),
+                        parameter(value.clone(), source, unit(setting.client)),
+                    );
                 }
             }
-            if tabs.get("count").is_none()
-                && let Some(positions) = tabs["positions"].as_array()
+            if tabs.get(fields::TAB_COUNT.native).is_none()
+                && let Some(positions) = tabs[fields::TAB_POSITIONS.native].as_array()
             {
+                let key = fields::TAB_COUNT.client;
                 params.insert(
-                    "tabCount".into(),
-                    parameter(json!(positions.len()), "calc", unit("tabCount")),
+                    key.into(),
+                    parameter(json!(positions.len()), "calc", unit(key)),
                 );
             }
             continue;
@@ -1648,22 +1799,10 @@ fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
     display_kind_id(&op.kind)
 }
 
-fn display_kind_id(kind: &str) -> &str {
-    match kind {
-        "roughing" => "rough3d",
-        "rest_pocket" => "rest",
-        "rest_rough" => "restRough",
-        "flat_finish" => "flatFinish",
-        "parallel_finish" => "parallel",
-        "waterline_finish" => "waterline",
-        "swarf_finish" => "swarf",
-        "scallop_finish" => "scallop",
-        "thread" => "threadMill",
-        "wall_finish" => "wallFinish",
-        "outside_profile" => "contour",
-        "edge_chamfer" => "chamfer",
-        _ => kind,
-    }
+pub(crate) fn display_kind_id(kind: &str) -> &str {
+    spec::spec_for_display(kind)
+        .and_then(|strategy| strategy.client_kinds.first())
+        .map_or(kind, |client| client.id)
 }
 
 pub(crate) fn operation_display_name(
@@ -1749,28 +1888,8 @@ fn parameter(value: Value, source: &str, unit: &str) -> Value {
     json!({"value":value, "source":source, "valid":true, "unit":unit})
 }
 
-fn unit(key: &str) -> &'static str {
-    match key {
-        "feed" | "plunge" | "roughingFeed" => "mm/min",
-        "rpm" => "rpm",
-        "dwell" => "s",
-        "ra" => "µm",
-        "passAngle" | "angle" | "slopeMin" | "slopeMax" | "drillPointAngle" | "maxTilt" => "°",
-        "maxFanning" => "°/mm",
-        "stepoverPct" | "radialEngagementPct" => "%",
-        "finishPasses" | "passes" | "springPasses" | "radialPasses" => "passes",
-        "tabCount" => "tabs",
-        "boreFinishAllowance" => "mm",
-        "stickout" | "clearance" | "retract" | "lead" | "stepdown" | "stepover" | "peck"
-        | "depth" | "totalDepth" | "breakthrough" | "retractR" | "leave" | "leaveWalls"
-        | "leaveFloors" | "finishStepdown" | "scallopHeight" | "chamferWidth" | "tipOffset"
-        | "tabWidth" | "tabHeight" | "floorZ" | "floor_z_mm" | "depthZ" | "pitch"
-        | "leadInSize" | "leadOutSize" | "profileStart" | "holeEntryZ" | "boreEntryZ"
-        | "modelBoreEndZ" | "modelBoreDepth" | "modelTipLimitZ" | "drillTipLength"
-        | "drillTipZ" | "drillDepth" | "fullDiameterDepth" | "roughingStepdown"
-        | "roughingStepover" | "floorOffset" | "maxSegment" | "nearRuledTolerance" => "mm",
-        _ => "",
-    }
+pub(crate) fn unit(key: &str) -> &'static str {
+    fields::display_unit(key).as_str()
 }
 
 fn rows(value: &Value) -> impl Iterator<Item = &Value> {

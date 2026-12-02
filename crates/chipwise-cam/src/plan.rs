@@ -2,6 +2,7 @@
 //! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
 //! minimum corner of the rotated original blank and Z0 is on its top.
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
+use crate::spec::targets as strategy_targets;
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -2512,7 +2513,10 @@ fn plan_impl(
         }
         let adjacent_bores = operation_geometry::bores_next_to_finishes(&ops, holes);
         if let Some(first_finish) = ops.iter().position(|op| {
-            op["kind"] == "wall_finish" || op["kind"] == "flat_finish" && op["top_face"] != true
+            op["kind"]
+                .as_str()
+                .is_some_and(strategy_targets::is_wall_finish)
+                || operation_geometry::is_recessed_floor(op)
         }) && !adjacent_bores.is_empty()
         {
             let (adjacent, remaining): (Vec<_>, Vec<_>) = hole_ops.into_iter().partition(|op| {
@@ -2583,12 +2587,14 @@ fn plan_impl(
         }
         // Chamfers follow the outside profile, which prepares the outer
         // wall below the edges they break.
-        if let Some(wall) = outside_profile
-            .as_ref()
-            .filter(|op| op["kind"] == "wall_finish" && op["needs_roughing"] == true)
-        {
+        if let Some(wall) = outside_profile.as_ref().filter(|op| {
+            op["kind"]
+                .as_str()
+                .is_some_and(strategy_targets::is_wall_finish)
+                && op["needs_roughing"] == true
+        }) {
             let mut preparation = wall.clone();
-            preparation["kind"] = json!("outside_profile");
+            preparation["kind"] = json!(strategy_targets::OUTSIDE_PROFILE);
             preparation["target_key"] = json!("prepare-outside-wall");
             preparation["boundaries"] = json!("outer");
             preparation["wall_stock_preparation"] = json!(true);

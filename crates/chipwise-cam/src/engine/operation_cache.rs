@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use super::{
     JobInputs, NextPlanError, NextPlanner, OperationPathStore, PlannedOperation, prepare_sweep,
     run,
+    spec::targets,
     stock::{Committed, JobStock, StockKey, Sweep},
 };
 use crate::{Job, Operation, OperationPlanning, Part};
@@ -351,7 +352,7 @@ fn operation_key(
                 .find(|setup| setup.id == operation.setup)?,
         )
     };
-    let finish_stock = matches!(operation.kind.as_str(), "flat_finish" | "wall_finish");
+    let finish_stock = targets::checks_finish_stock(&operation.kind);
     let stock_key = if !inputs.production {
         // Custom planners can inspect the full replay history.
         digest(stock.key()?)?

@@ -6,7 +6,7 @@ use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, Seg2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::OperationTargets;
+use crate::{OperationTargets, spec::targets};
 
 use super::{SurfaceTargets, selected_triangles};
 
@@ -108,7 +108,7 @@ pub(crate) fn floor_rest(
         return None;
     }
     Some(json!({
-        "kind":"roughing",
+        "kind":targets::ROUGHING,
         "floor_z":z,
         "selected_floor_z":z,
         "top_z":setup["stock"]["max"][2],

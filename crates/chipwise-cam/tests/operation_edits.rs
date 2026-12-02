@@ -1,4 +1,6 @@
-use chipwise_cam::{Job, Operation, OperationTargets, Planner, analyse_step, engine::NextRegistry};
+use chipwise_cam::{
+    Job, Operation, OperationTargets, Planner, analyse_step, engine::NextRegistry, spec::targets,
+};
 use serde_json::json;
 
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
@@ -14,7 +16,7 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
     job.operations.push(Operation {
         id: "top-flat_finish-016296e3242698e0".into(),
         setup: "top".into(),
-        kind: "flat_finish".into(),
+        kind: targets::FLAT_FINISH.into(),
         ..Operation::default()
     });
     let baseline = planner.outline(&part, job, registry).unwrap();
@@ -28,7 +30,7 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
     let finish = geometry
         .iter()
         .filter(at_pocket)
-        .find(|op| op["kind"] == "flat_finish")
+        .find(|op| op["kind"] == targets::FLAT_FINISH)
         .expect("open pocket floor finish");
     let rest_id = rest["id"].as_str().unwrap();
     let finish_id = finish["id"].as_str().unwrap();

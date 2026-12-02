@@ -796,12 +796,9 @@ fn replay(
         assert!(!words.contains_key("G33.1"));
         let text: Vec<_> = posted.program.text.lines().collect();
         for (index, path) in program.toolpaths.iter().enumerate() {
-            if !plan
-                .job
-                .operations
-                .iter()
-                .any(|operation| operation.id == path.op.0 && operation.kind == "thread")
-            {
+            if !plan.job.operations.iter().any(|operation| {
+                operation.id == path.op.0 && crate::spec::targets::is_thread(&operation.kind)
+            }) {
                 continue;
             }
             assert!(case.authorized_removal.contains_key(&path.op.0));

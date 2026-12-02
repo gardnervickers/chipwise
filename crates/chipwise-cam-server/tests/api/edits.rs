@@ -1,4 +1,5 @@
 use axum::http::{Request, header};
+use chipwise_cam::spec::targets;
 use tower::ServiceExt;
 
 use crate::common::*;
@@ -157,7 +158,7 @@ async fn edits_answered_before_their_plan_can_follow_each_other() {
 async fn bracket_open_pocket_floor_plans_after_added_adaptive() {
     let (job, fresh) = bracket().await;
     let slot = ops(&fresh)
-        .find(|op| op["kind"] == "slot" && op["name"] == "Mill 12 mm slot")
+        .find(|op| op["kind"] == targets::SLOT && op["name"] == "Mill 12 mm slot")
         .expect("default operation for the open pocket");
     // Existing jobs still use the pre-slot floor operation for this pocket.
     let finish_id = "top-flat_finish-016296e3242698e0";
@@ -168,7 +169,7 @@ async fn bracket_open_pocket_floor_plans_after_added_adaptive() {
         .iter_mut()
         .find(|op| op["id"] == slot["id"])
         .expect("saved slot");
-    *saved_slot = json!({"id": finish_id, "setup": "top", "kind": "flat_finish"});
+    *saved_slot = json!({"id": finish_id, "setup": "top", "kind": targets::FLAT_FINISH});
     saved["ops"][finish_id]["enabledEdited"] = json!(true);
     let restored = job.edit("PUT", "/file", saved, rev(&fresh)).await;
     let initial = job.plan(rev(&restored)).await;

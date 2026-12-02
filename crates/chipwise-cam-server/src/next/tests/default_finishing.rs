@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use chipwise_cam::{Operation, Planner, analyse_step, engine::NextRegistry};
+use chipwise_cam::{Operation, Planner, analyse_step, engine::NextRegistry, spec::targets};
 use chipwise_sim::stock::RegionKind;
 
 use super::{BRACKET, bottom_roughing::posted_evidence};
@@ -63,7 +63,7 @@ fn default_finishing_after_roughing() {
             draft.engine.operations.push(Operation {
                 id: id.into(),
                 setup: "top".into(),
-                kind: "flat_finish".into(),
+                kind: targets::FLAT_FINISH.into(),
                 ..Operation::default()
             });
             let mut edit = OpEdit::default();
@@ -79,14 +79,18 @@ fn default_finishing_after_roughing() {
             .outline(&part, job.clone(), NextRegistry::production())
             .unwrap();
         let finishes = outline.job.operations.iter().filter(|op| {
-            op.enabled && matches!(op.kind.as_str(), "flat_finish" | "wall_finish" | "slot")
+            op.enabled
+                && matches!(
+                    op.kind.as_str(),
+                    targets::FLAT_FINISH | targets::WALL_FINISH | targets::SLOT
+                )
         });
         // The outline preserves intent before any incoming-stock refusal can
         // switch a finish off. Require the previously recognized finish counts.
         for (kind, minimum) in [
-            ("flat_finish", min_floors),
-            ("wall_finish", min_walls),
-            ("slot", min_slots),
+            (targets::FLAT_FINISH, min_floors),
+            (targets::WALL_FINISH, min_walls),
+            (targets::SLOT, min_slots),
         ] {
             let operations: Vec<_> = finishes
                 .clone()
@@ -122,7 +126,7 @@ fn default_finishing_after_roughing() {
                 .iter()
                 .position(|path| path.op.0 == finish.id)
                 .unwrap_or_else(|| panic!("{sample}: {} has no path", finish.name));
-            if finish.kind == "slot" {
+            if finish.kind == targets::SLOT {
                 continue;
             }
             let setup = crate::geometry::display_setup(&outline, Some(&finish.setup)).unwrap();
@@ -130,7 +134,9 @@ fn default_finishing_after_roughing() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|target| target["kind"] == "roughing" && target["roughing_region"].is_null())
+                .find(|target| {
+                    target["kind"] == targets::ROUGHING && target["roughing_region"].is_null()
+                })
                 .unwrap_or_else(|| panic!("{sample}: {} has no default rougher", finish.setup));
             if !program.toolpaths[..finish_index]
                 .iter()

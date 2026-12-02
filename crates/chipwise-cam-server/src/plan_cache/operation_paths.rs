@@ -192,10 +192,9 @@ mod tests {
                 .iter()
                 .flat_map(|setup| &setup.authorized_removal)
                 .filter(|(id, _)| {
-                    plan.job
-                        .operations
-                        .iter()
-                        .any(|op| op.id == id.as_str() && op.kind == "thread")
+                    plan.job.operations.iter().any(|op| {
+                        op.id == id.as_str() && chipwise_cam::spec::targets::is_thread(&op.kind)
+                    })
                 })
                 .collect();
             assert_eq!(threaded.len(), 1);

@@ -978,7 +978,11 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
     let mut saved = get(&job.path("/file")).await;
     // Exercise the outside approach before the neighboring flats and their
     // rest roughing clear the entry stock.
-    for floor in ops(&initial).filter(|op| op["kind"] == "flatFinish") {
+    let floor_kind = chipwise_cam::spec::spec(chipwise_cam::spec::targets::FLAT_FINISH)
+        .unwrap()
+        .client_kinds[0]
+        .id;
+    for floor in ops(&initial).filter(|op| op["kind"] == floor_kind) {
         let id = floor["id"].as_str().unwrap();
         let operation = saved["engine"]["operations"]
             .as_array_mut()

@@ -41,6 +41,7 @@ use chipwise_toolpath::{CoolantMode, MachineEvent, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use spec::targets as strategy_targets;
 use specify_core::{api, mesh, part};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -1234,11 +1235,9 @@ fn plan_with_assemblies(
             // verify_flip_preparation still checks the locator faces.
             let preparation_satisfied = cutting_operations.contains(&id)
                 || no_material
-                    && match operation.kind.as_str() {
-                        "facing" => true,
-                        "roughing" => target["roughing_region"].is_null(),
-                        _ => false,
-                    };
+                    && (strategy_targets::is_facing(&operation.kind)
+                        || strategy_targets::is_roughing(&operation.kind)
+                            && target["roughing_region"].is_null());
             if generated_cut
                 && !outline
                 && flip_blocker.is_none()
@@ -1947,7 +1946,7 @@ fn normalize_operations(
                 let mut operation = saved.unwrap_or_default();
                 operation.id = target_id;
                 operation.setup.clone_from(&id);
-                operation.kind = "roughing".into();
+                operation.kind = strategy_targets::ROUGHING.into();
                 operation.order = operation.order.or(order);
                 apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
                 if let Some(fields) = geometry.as_object_mut() {
@@ -2058,7 +2057,7 @@ fn adjoining_walls<'a>(
         .collect();
     entries
         .iter()
-        .filter(|(wall, _)| wall.enabled && wall.kind == "wall_finish")
+        .filter(|(wall, _)| wall.enabled && strategy_targets::is_wall_finish(&wall.kind))
         .flat_map(|(wall, geometry)| {
             geometry["wall_bands"]
                 .as_array()
@@ -2087,7 +2086,7 @@ fn automatic_floor_rest(
     let Some((rougher, _)) = entries.iter().find(|(operation, target)| {
         operation.enabled
             && operation.orientation.is_none()
-            && operation.kind == "roughing"
+            && strategy_targets::is_roughing(&operation.kind)
             && target["roughing_region"].is_null()
             && target["refusal"].is_null()
     }) else {
@@ -2109,7 +2108,7 @@ fn automatic_floor_rest(
                 && op.targets.is_none()
                 && op.geometry.is_none()
                 && op.orientation.is_none()
-                && op.kind == "flat_finish"
+                && strategy_targets::owns_flat_faces(&op.kind)
                 && op.order > rougher.order
                 && target["top_face"] != true
                 && target["refusal"].is_null()
@@ -2152,7 +2151,7 @@ fn automatic_floor_rest(
                 .filter(|(hole, geometry)| {
                     hole.enabled
                         && hole.order < operation.order
-                        && hole.kind == "holes"
+                        && strategy_targets::is_holes(&hole.kind)
                         && geometry["bore_top_z"].as_f64() == Some(floor)
                 })
                 .filter_map(|(_, geometry)| {
