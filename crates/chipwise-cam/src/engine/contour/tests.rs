@@ -15,7 +15,7 @@ use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOption
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Lead, boundaries, lead, profile_start};
+use super::{LEAD_IN, Lead, boundaries, lead, profile_start};
 use crate::{
     Job, OperationPlanningSource, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain,
     effective_tool_library,
@@ -70,16 +70,16 @@ fn bulges_and_explicit_start_are_in_the_setup_chart() {
 fn lead_size_zero_disables_the_legacy_lead() {
     let settings = json!({"lead_in_mm": 0.});
     assert_eq!(
-        lead(&settings, &Value::Null, "lead_in", false).unwrap(),
+        lead(&settings, &Value::Null, LEAD_IN, false).unwrap(),
         Lead::None
     );
     for kind in [json!(true), json!("arc"), json!("line")] {
         let settings = json!({"lead_in_type":kind, "lead_in_mm":0.});
-        assert!(lead(&settings, &Value::Null, "lead_in", false).is_err());
+        assert!(lead(&settings, &Value::Null, LEAD_IN, false).is_err());
     }
     let entry = json!({"lead_in":{"kind":"arc", "size_mm":1.5}});
     assert_eq!(
-        lead(&Value::Null, &entry, "lead_in", false).unwrap(),
+        lead(&Value::Null, &entry, LEAD_IN, false).unwrap(),
         Lead::Arc(1.5)
     );
 }

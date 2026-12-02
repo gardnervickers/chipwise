@@ -22,6 +22,7 @@ use chipwise_ops_prismatic::contour::{
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
+use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 pub(super) struct Planner;
@@ -56,20 +57,36 @@ impl NextPlanner for Planner {
                 )
             })?;
         let settings = Value::Object(operation.overrides.clone());
-        let sizing = |field: &str| number(settings.get(field).unwrap_or(&calculated[field]), field);
-        let resolved = |field: &str| number(&operation.params[field]["value"], field);
+        let sizing = |param: &Param<f64>| {
+            number(
+                param,
+                param.get(&settings).or_else(|| param.get(calculated)),
+                param.key(),
+            )
+            .map_err(invalid)
+        };
         let stock = crate::plan::stock_bounds(input.stock_bounds, input.operation_setup, false)
             .ok_or_else(|| invalid("Missing setup stock bounds".into()))?;
         let top = stock.max[2];
-        let floor = resolved("floor_z_mm").map_err(invalid)?;
-        let breakthrough = optional_number(settings.get("breakthrough_mm"), "breakthrough", 0.)
-            .map_err(invalid)?;
+        let floor = number(
+            &params::FLOOR_Z,
+            params::FLOOR_Z.get_resolved(&operation.params),
+            params::FLOOR_Z.key(),
+        )
+        .map_err(invalid)?;
+        let breakthrough = optional_number(
+            &params::BREAKTHROUGH,
+            params::BREAKTHROUGH.get(&settings),
+            "breakthrough",
+            0.,
+        )
+        .map_err(invalid)?;
         if breakthrough > 0. {
             let part = crate::plan::stock_bounds(input.part.bbox, input.operation_setup, false)
                 .ok_or_else(|| invalid("Missing setup part bounds".into()))?;
             if (stock.min[2] - part.min[2]).abs() > 1e-6
                 || crate::fixtures::lowest_side_depth(input.operation_setup).is_some()
-                || settings.get("floor_z_mm").is_some()
+                || params::FLOOR_Z.get(&settings).is_some()
             {
                 return Err(invalid(
                     "Breakthrough requires the part and stock bottoms to match, without a vise depth limit or an explicit floor".into(),
@@ -77,7 +94,8 @@ impl NextPlanner for Planner {
             }
         }
         let allowance = optional_number(
-            settings.get("bottom_allowance_mm"),
+            &params::LEAVE_FLOORS,
+            params::LEAVE_FLOORS.get(&settings),
             "floor stock to leave",
             0.,
         )
@@ -88,12 +106,15 @@ impl NextPlanner for Planner {
                 "The contour floor is below the allowed stock breakthrough".into(),
             ));
         }
-        let direction = match settings["cut_direction"]
-            .as_str()
-            .or_else(|| operation.params["cut_direction"]["value"].as_str())
+        let direction_override = params::CUT_DIRECTION.get(&settings);
+        let direction = match params::CUT_DIRECTION
+            .decode(direction_override)
+            .or_else(|| {
+                params::CUT_DIRECTION.decode(params::CUT_DIRECTION.get_resolved(&operation.params))
+            })
             .or(input.job.prefs.cut_direction.as_deref())
         {
-            None if settings["cut_direction"].is_null() => Direction::Climb,
+            None if direction_override.is_none_or(Value::is_null) => Direction::Climb,
             Some("climb") => Direction::Climb,
             Some("conventional") => Direction::Conventional,
             _ => {
@@ -102,36 +123,43 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let compensation = match settings["compensation"].as_str() {
-            None if settings["compensation"].is_null() => Compensation::Computer,
+        let compensation_override = params::COMPENSATION.get(&settings);
+        let compensation = match params::COMPENSATION.decode(compensation_override) {
+            None if compensation_override.is_none_or(Value::is_null) => Compensation::Computer,
             Some("computer") => Compensation::Computer,
             Some("wear") => Compensation::Wear,
             _ => return Err(invalid("Choose computer or wear compensation".into())),
         };
-        if !settings["containment"].is_null() {
+        if params::CONTAINMENT
+            .get(&settings)
+            .is_some_and(|value| !value.is_null())
+        {
             return Err(invalid(
                 "Contour containment requires the shared Selection API".into(),
             ));
         }
 
-        let profile_entry = settings
-            .get("profile_entry")
-            .unwrap_or(&input.geometry["profile_entry"]);
+        let profile_entry = params::PROFILE_ENTRY
+            .get(&settings)
+            .or_else(|| params::PROFILE_ENTRY.get(input.geometry))
+            .unwrap_or(&Value::Null);
         let profile_start = profile_start(&settings, profile_entry).map_err(invalid)?;
         let radial_stock = optional_number(
-            settings
-                .get("radial_allowance_mm")
-                .or_else(|| settings.get("leave")),
+            &params::LEAVE_WALLS,
+            params::LEAVE_WALLS
+                .get(&settings)
+                .or_else(|| params::LEAVE.get(&settings)),
             "radial stock to leave",
             0.,
         )
         .map_err(invalid)?;
         let finishing = finishing(&settings, calculated).map_err(invalid)?;
         let spring_pass = match count(
-            settings
-                .get("spring_passes")
-                .or_else(|| settings.get("springPasses"))
-                .or_else(|| operation.params["spring_passes"].get("value")),
+            &params::SPRING_PASSES,
+            params::SPRING_PASSES
+                .get(&settings)
+                .or_else(|| params::SPRING_PASSES.get_client(&settings))
+                .or_else(|| params::SPRING_PASSES.get_resolved(&operation.params)),
             "spring passes",
         )
         .map_err(invalid)?
@@ -145,8 +173,12 @@ impl NextPlanner for Planner {
             }
         };
         let tolerance = input.job.finish_tolerance_mm;
-        let mut boundaries =
-            boundaries(input.geometry, &settings["side"], tolerance).map_err(invalid)?;
+        let mut boundaries = boundaries(
+            input.geometry,
+            params::SIDE.get(&settings).unwrap_or(&Value::Null),
+            tolerance,
+        )
+        .map_err(invalid)?;
         if let Some(start) = profile_start {
             let [boundary] = boundaries.as_mut_slice() else {
                 return Err(invalid(
@@ -166,7 +198,11 @@ impl NextPlanner for Planner {
         } else {
             Ordering::ByDepth
         };
-        let tabs = tabs(&settings["tabs"], (stock.min[2] - floor).max(0.)).map_err(tab_error)?;
+        let tabs = tabs(
+            params::TABS.get(&settings).unwrap_or(&Value::Null),
+            (stock.min[2] - floor).max(0.),
+        )
+        .map_err(tab_error)?;
         if tabs.is_some() && floor > stock.min[2] + 1e-6 {
             let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
                 .is_some_and(|limit| limit > stock.min[2] + 1e-6)
@@ -186,10 +222,12 @@ impl NextPlanner for Planner {
             boundaries,
             top,
             floor,
-            stepdown: if calculated["full_depth_finish"] == true {
+            stepdown: if params::FULL_DEPTH_FINISH.decode(params::FULL_DEPTH_FINISH.get(calculated))
+                == Some(true)
+            {
                 top - floor
             } else {
-                sizing("stepdown_mm").map_err(invalid)?
+                sizing(&params::STEPDOWN)?
             },
             radial_stock,
             direction,
@@ -201,8 +239,8 @@ impl NextPlanner for Planner {
         };
         let wear = compensation == Compensation::Wear;
         let mut links = pattern.link_options(
-            lead(&settings, profile_entry, "lead_in", wear).map_err(invalid)?,
-            lead(&settings, profile_entry, "lead_out", wear).map_err(invalid)?,
+            lead(&settings, profile_entry, LEAD_IN, wear).map_err(invalid)?,
+            lead(&settings, profile_entry, LEAD_OUT, wear).map_err(invalid)?,
         );
         // When the horizontal lead cannot start in air, feed from outside the
         // blank or ramp along a checked straight portion of the contour.
@@ -215,9 +253,9 @@ impl NextPlanner for Planner {
             EntryStyle::RampAlongPass { ramp_angle },
             EntryStyle::RampZigzag { ramp_angle },
         ];
-        let clearance = settings
-            .get("clearance_z_mm")
-            .map(|value| number(value, "clearance height"))
+        let clearance = params::CLEARANCE
+            .get(&settings)
+            .map(|value| number(&params::CLEARANCE, Some(value), "clearance height"))
             .transpose()
             .map_err(invalid)?;
         if let Some(clearance) = clearance {
@@ -228,9 +266,9 @@ impl NextPlanner for Planner {
             }
             links.safe_distance = clearance - top;
         }
-        let feed = sizing("feed_mm_min").map_err(invalid)?;
-        let plunge = sizing("plunge_mm_min").map_err(invalid)?;
-        let rpm = sizing("spindle_rpm").map_err(invalid)?;
+        let feed = sizing(&params::FEED)?;
+        let plunge = sizing(&params::PLUNGE)?;
+        let rpm = sizing(&params::SPINDLE_RPM)?;
         if rpm <= 0. {
             return Err(invalid("Spindle speed must be positive".into()));
         }
@@ -241,34 +279,34 @@ impl NextPlanner for Planner {
         let mut rough_rpm = rpm;
         let mut finish_feed = feed;
         let cutting = if stock_profile {
-            let modeled = |field: &str| number(&calculated[field], field).map_err(invalid);
-            let rough_model_rpm = modeled("roughing_spindle_rpm")?;
-            let slot_model_rpm = modeled("slotting_spindle_rpm")?;
-            if settings.get("spindle_rpm").is_none() {
+            let modeled = |param: &Param<f64>| {
+                number(param, param.get(calculated), param.key()).map_err(invalid)
+            };
+            let rough_model_rpm = modeled(&params::ROUGHING_SPINDLE_RPM)?;
+            let slot_model_rpm = modeled(&params::SLOTTING_SPINDLE_RPM)?;
+            if params::SPINDLE_RPM.get(&settings).is_none() {
                 rough_rpm = rpm.min(rough_model_rpm).min(slot_model_rpm);
             }
             let scaled = |feed: f64, model_rpm: f64| feed * (rough_rpm / model_rpm).min(1.0);
-            finish_feed = if settings.get("feed_mm_min").is_some() {
+            finish_feed = if params::FEED.get(&settings).is_some() {
                 feed
             } else {
                 scaled(feed, rpm)
             };
-            let rough_feed = sizing("roughing_feed_mm_min").map_err(invalid)?;
-            let rough_feed = if settings.get("roughing_feed_mm_min").is_some() {
+            let rough_feed = sizing(&params::ROUGHING_FEED)?;
+            let rough_feed = if params::ROUGHING_FEED.get(&settings).is_some() {
                 rough_feed
             } else {
                 scaled(rough_feed, rough_model_rpm)
             };
             Some(StockCutting {
                 finish_stepover: finishing
-                    .map_or(sizing("stepover_mm").map_err(invalid)?, |finish| {
-                        finish.stepover
-                    }),
-                rough_stepover: sizing("roughing_stepover_mm").map_err(invalid)?,
-                rough_stepdown: sizing("roughing_stepdown_mm").map_err(invalid)?,
+                    .map_or(sizing(&params::STEPOVER)?, |finish| finish.stepover),
+                rough_stepover: sizing(&params::ROUGHING_STEPOVER)?,
+                rough_stepdown: sizing(&params::ROUGHING_STEPDOWN)?,
                 rough_feed,
-                slot_stepdown: modeled("slotting_stepdown_mm")?,
-                slot_feed: scaled(modeled("slotting_feed_mm_min")?, slot_model_rpm),
+                slot_stepdown: modeled(&params::SLOTTING_STEPDOWN)?,
+                slot_feed: scaled(modeled(&params::SLOTTING_FEED)?, slot_model_rpm),
             })
         } else {
             None
@@ -378,16 +416,20 @@ fn configure_error(
     }
 }
 
-fn number(value: &Value, label: &str) -> Result<f64, String> {
-    value
-        .as_f64()
-        .filter(|number| number.is_finite())
+fn number(param: &Param<f64>, value: Option<&Value>, label: &str) -> Result<f64, String> {
+    param
+        .decode(value)
         .ok_or_else(|| format!("{label} must be a finite number"))
 }
 
-fn optional_number(value: Option<&Value>, label: &str, default: f64) -> Result<f64, String> {
+fn optional_number(
+    param: &Param<f64>,
+    value: Option<&Value>,
+    label: &str,
+    default: f64,
+) -> Result<f64, String> {
     value.map_or(Ok(default), |value| {
-        let value = number(value, label)?;
+        let value = number(param, Some(value), label)?;
         if value < 0. {
             return Err(format!("{label} must be nonnegative"));
         }
@@ -395,9 +437,9 @@ fn optional_number(value: Option<&Value>, label: &str, default: f64) -> Result<f
     })
 }
 
-fn count(value: Option<&Value>, label: &str) -> Result<usize, String> {
+fn count(param: &Param<f64>, value: Option<&Value>, label: &str) -> Result<usize, String> {
     value.map_or(Ok(0), |value| {
-        let n = number(value, label)?;
+        let n = number(param, Some(value), label)?;
         if n.fract() != 0. || !(0. ..=256.).contains(&n) {
             return Err(format!("{label} must be a whole number between 0 and 256"));
         }
@@ -406,7 +448,7 @@ fn count(value: Option<&Value>, label: &str) -> Result<usize, String> {
 }
 
 fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Boundary>, String> {
-    let side = match side.as_str() {
+    let side = match params::SIDE.decode(Some(side)) {
         None if side.is_null() => None,
         Some("outside") => Some(Side::Outside),
         Some("inside") => Some(Side::Inside),
@@ -448,37 +490,65 @@ fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Bounda
 
 fn finishing(settings: &Value, calculated: &Value) -> Result<Option<Finishing>, String> {
     let passes = count(
-        settings
-            .get("finish_passes")
-            .or_else(|| settings.get("finishPasses")),
+        &params::FINISH_PASSES,
+        params::FINISH_PASSES
+            .get(settings)
+            .or_else(|| params::FINISH_PASSES.get_client(settings)),
         "finish passes",
     )?;
     if passes == 0 {
         return Ok(None);
     }
-    if settings["finish_stepdown_mode"] == "value" || settings["finishStepdownMode"] == "value" {
+    let mode = &params::FINISH_STEPDOWN_MODE;
+    if mode.decode(mode.get(settings)) == Some("value")
+        || mode.decode(mode.get_client(settings)) == Some("value")
+    {
         return Err("Radial finishing uses full depth; remove the separate finish stepdown".into());
     }
-    let stepover = settings
-        .get("finish_stepover_mm")
-        .or_else(|| settings.get("stepover_mm"))
-        .unwrap_or(&calculated["stepover_mm"]);
+    let stepover = params::FINISH_STEPOVER
+        .get(settings)
+        .or_else(|| params::STEPOVER.get(settings))
+        .or_else(|| params::STEPOVER.get(calculated));
     Ok(Some(Finishing {
         count: passes,
-        stepover: number(stepover, "finish stepover")?,
+        stepover: number(&params::FINISH_STEPOVER, stepover, "finish stepover")?,
     }))
 }
 
-fn lead(settings: &Value, entry: &Value, name: &str, wear: bool) -> Result<Lead, String> {
-    let kind = settings
-        .get(format!("{name}_type"))
-        .or_else(|| entry[name].get("kind"))
-        .map(|value| value.as_str().ok_or("Contour lead type must be a string"))
+struct LeadParams {
+    entry: &'static Param<Value>,
+    kind: &'static Param<str>,
+    size: &'static Param<f64>,
+}
+
+const LEAD_IN: LeadParams = LeadParams {
+    entry: &params::PROFILE_ENTRY_LEAD_IN,
+    kind: &params::LEAD_IN_TYPE,
+    size: &params::LEAD_IN_SIZE,
+};
+const LEAD_OUT: LeadParams = LeadParams {
+    entry: &params::PROFILE_ENTRY_LEAD_OUT,
+    kind: &params::LEAD_OUT_TYPE,
+    size: &params::LEAD_OUT_SIZE,
+};
+
+fn lead(settings: &Value, entry: &Value, lead: LeadParams, wear: bool) -> Result<Lead, String> {
+    let entry = lead.entry.get(entry).unwrap_or(&Value::Null);
+    let kind = lead
+        .kind
+        .get(settings)
+        .or_else(|| params::PROFILE_ENTRY_LEAD_KIND.get(entry))
+        .map(|value| {
+            lead.kind
+                .decode(Some(value))
+                .ok_or("Contour lead type must be a string")
+        })
         .transpose()?;
-    let size = settings
-        .get(format!("{name}_mm"))
-        .or_else(|| entry[name].get("size_mm"))
-        .map(|value| number(value, "lead size"))
+    let size = lead
+        .size
+        .get(settings)
+        .or_else(|| params::PROFILE_ENTRY_LEAD_SIZE.get(entry))
+        .map(|value| number(lead.size, Some(value), "lead size"))
         .transpose()?;
     let default = if (!wear && size.is_none()) || size == Some(0.) {
         "none"
@@ -497,7 +567,10 @@ fn lead(settings: &Value, entry: &Value, name: &str, wear: bool) -> Result<Lead,
 }
 
 fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, String> {
-    let value = settings.get("start_point").unwrap_or(&entry["start_xy_mm"]);
+    let value = params::START_POINT
+        .get(settings)
+        .or_else(|| params::PROFILE_ENTRY_START.get(entry))
+        .unwrap_or(&Value::Null);
     if value.is_null() || value == "auto" {
         return Ok(None);
     }
@@ -511,36 +584,58 @@ fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, Stri
 }
 
 fn tabs(value: &Value, breakthrough: f64) -> Result<Option<Tabs>, String> {
-    if value.is_null() || value == false {
+    if value.is_null() || params::TABS.decode(Some(value)) == Some(false) {
         return Ok(None);
     }
-    let placement = match value["placement"].as_str().unwrap_or("auto") {
+    let placement = match params::TAB_PLACEMENT
+        .decode(params::TAB_PLACEMENT.get(value))
+        .unwrap_or("auto")
+    {
         "auto" | "evenly" | "auto evenly" => {
-            if let Some(spacing) = value.get("spacing_mm") {
-                TabPlacement::Spacing(number(spacing, "tab spacing")?)
+            if let Some(spacing) = params::TAB_SPACING.get(value) {
+                TabPlacement::Spacing(number(&params::TAB_SPACING, Some(spacing), "tab spacing")?)
             } else {
-                TabPlacement::Count(count(value.get("count"), "tab count")?)
+                TabPlacement::Count(count(
+                    &params::TAB_COUNT,
+                    params::TAB_COUNT.get(value),
+                    "tab count",
+                )?)
             }
         }
         "positions" | "pick" | "typed" => {
-            let points: Vec<[f64; 2]> = serde_json::from_value(value["positions"].clone())
+            let positions = params::TAB_POSITIONS
+                .get(value)
+                .cloned()
+                .unwrap_or(Value::Null);
+            let points: Vec<[f64; 2]> = serde_json::from_value(positions)
                 .map_err(|error| format!("Tab positions must be setup XY coordinates: {error}"))?;
             TabPlacement::Positions(points.into_iter().map(Point2::from_array).collect())
         }
         _ => return Err("Choose automatic spacing or setup XY positions for tabs".into()),
     };
     let width = number(
-        value.get("width").unwrap_or(&value["width_mm"]),
+        &params::TAB_WIDTH,
+        params::TAB_WIDTH
+            .get(value)
+            .or_else(|| params::TAB_WIDTH_MM.get(value)),
         "tab width",
     )?;
     let height = number(
-        value.get("height").unwrap_or(&value["height_mm"]),
+        &params::TAB_HEIGHT,
+        params::TAB_HEIGHT
+            .get(value)
+            .or_else(|| params::TAB_HEIGHT_MM.get(value)),
         "tab height",
     )?;
-    let shape = match value["shape"].as_str() {
+    let shape = match params::TAB_SHAPE.decode(params::TAB_SHAPE.get(value)) {
         None | Some("rectangle") => TabShape::Rectangle,
         Some("trapezoid") => TabShape::Trapezoid {
-            rise_per_mm: optional_number(value.get("rise_per_mm"), "tab ramp rise", 1.)?,
+            rise_per_mm: optional_number(
+                &params::TAB_RISE,
+                params::TAB_RISE.get(value),
+                "tab ramp rise",
+                1.,
+            )?,
         },
         _ => return Err("Choose rectangle or trapezoid for tab shape".into()),
     };
@@ -550,11 +645,14 @@ fn tabs(value: &Value, breakthrough: f64) -> Result<Option<Tabs>, String> {
         width,
         height: height + breakthrough,
         corner_clearance: optional_number(
-            value.get("corner_clearance_mm"),
+            &params::TAB_CORNER_CLEARANCE,
+            params::TAB_CORNER_CLEARANCE.get(value),
             "tab corner clearance",
             0.,
         )?,
-        on_finishing: value["on_finishing"].as_bool().unwrap_or(true),
+        on_finishing: params::TAB_ON_FINISHING
+            .decode(params::TAB_ON_FINISHING.get(value))
+            .unwrap_or(true),
     }))
 }
 

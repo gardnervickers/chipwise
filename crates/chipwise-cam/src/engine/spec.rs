@@ -10,6 +10,7 @@ use super::{
 use crate::chain::{PlanInput, plan_roughing};
 
 mod capabilities;
+pub mod params;
 pub mod settings;
 pub(crate) mod targets;
 
