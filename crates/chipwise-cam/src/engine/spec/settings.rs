@@ -321,3 +321,9 @@ settings! {
     CHAMFER_LEAD_RADIUS = ("lead_radius_mm", "lead_radius_mm", "Chamfer lead radius", Mm, NonNegative, None, Hidden);
     SELECTION = ("selection", "selection", "Geometry selection", None, ValueKind::Text, None, Hidden, compound = true);
 }
+
+settings! {
+    LEGACY_DWELL = ("dwell", "dwell", "Dwell", Seconds, NonNegative, None, Hidden);
+    HELIX_PITCH = ("helix_pitch_mm", "helix_pitch_mm", "Helix pitch", Mm, Positive, None, Hidden);
+    RETRACT_DISTANCE = ("retract_mm", "retract_mm", "Retract distance", Mm, Positive, None, Hidden);
+}

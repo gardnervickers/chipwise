@@ -134,3 +134,30 @@ pub const CHAMFER_MAX_PASS_WIDTH: Param<f64> = Param::new(&settings::CHAMFER_MAX
 pub const STOCK_TO_LEAVE: Param<f64> = Param::new(&settings::STOCK_TO_LEAVE);
 pub const CHAMFER_LEAD_RADIUS: Param<f64> = Param::new(&settings::CHAMFER_LEAD_RADIUS);
 pub const SELECTION: Param<Value> = Param::new(&settings::SELECTION);
+
+impl Param<usize> {
+    /// Decode a JSON unsigned integer that fits in a native pass count.
+    pub fn decode(&self, value: Option<&Value>) -> Option<usize> {
+        usize::try_from(value?.as_u64()?).ok()
+    }
+}
+
+pub const CHIP_CLEARANCE: Param<bool> = Param::new(&settings::CHIP_CLEARANCE);
+pub const DWELL: Param<f64> = Param::new(&settings::DWELL);
+pub const LEGACY_DWELL: Param<f64> = Param::new(&settings::LEGACY_DWELL);
+pub const PECK: Param<f64> = Param::new(&settings::PECK);
+pub const CHIP_BREAK: Param<f64> = Param::new(&settings::CHIP_BREAK);
+pub const CYCLE: Param<str> = Param::new(&settings::CYCLE);
+pub const HELIX_PITCH: Param<f64> = Param::new(&settings::HELIX_PITCH);
+pub const SPOT_DIAMETER: Param<f64> = Param::new(&settings::SPOT_DIAMETER);
+pub const TAP_LEAD: Param<f64> = Param::new(&settings::TAP_LEAD);
+pub const BORE_FINISH_ALLOWANCE: Param<f64> = Param::new(&settings::BORE_FINISH_ALLOWANCE);
+pub const RETRACT_DISTANCE: Param<f64> = Param::new(&settings::RETRACT_DISTANCE);
+pub const TAP_MODE: Param<str> = Param::new(&settings::TAP_MODE);
+pub const RADIAL_PASSES: Param<usize> = Param::new(&settings::RADIAL_PASSES);
+pub const THREAD_SPRING_PASSES: Param<usize> = Param::new(&settings::SPRING_PASSES);
+pub const THREAD_DIRECTION: Param<str> = Param::new(&settings::THREAD_DIRECTION);
+pub const THREAD_HAND: Param<str> = Param::new(&settings::THREAD_HAND);
+pub const PITCH: Param<f64> = Param::new(&settings::PITCH);
+pub const DEPTH_Z: Param<f64> = Param::new(&settings::DEPTH_Z);
+pub const PILOT_DIAMETER: Param<f64> = Param::new(&settings::PILOT_DIAMETER);
