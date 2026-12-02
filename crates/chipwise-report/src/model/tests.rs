@@ -211,6 +211,36 @@ fn blocked_sheet_shows_material_left_with_the_blocker() {
 }
 
 #[test]
+fn blocked_sheet_shows_switched_off_count_with_the_blocker() {
+    let mut value = ready();
+    value["job"]["readiness"] = json!({
+        "state":"blocked", "leftoverCount":0, "blockers":["Fix the clamp"],
+        "notes":[
+            {"kind":"switchedOff","count":4,"text":"Finish floor switched off"},
+            {"kind":"switchedOff","count":2,"text":"Finish wall switched off"},
+        ],
+    });
+    let sheet = build(value.clone());
+    assert_eq!(sheet.status.label, "NOT READY — DO NOT RUN");
+    assert_eq!(
+        sheet.status.sentences,
+        [
+            "Fix the clamp.",
+            "6 operations switched off.",
+            "0 places with material left."
+        ]
+    );
+    assert!(crate::render_html(&sheet).contains("6 operations switched off."));
+    assert!(crate::render_text(&sheet).contains("6 operations switched off."));
+    value["job"]["readiness"]["notes"] =
+        json!([{"kind":"switchedOff","count":1,"text":"Finish floor switched off"}]);
+    assert_eq!(
+        build(value).status.sentences[1],
+        "1 operation switched off."
+    );
+}
+
+#[test]
 fn bracket_hole_bottoms_match_the_posted_cycle_words() {
     let sheet = build(json!({
         "job": {"file":{"name":"bracket.step"}, "rev":1, "setups":[{"id":"top", "ops":[

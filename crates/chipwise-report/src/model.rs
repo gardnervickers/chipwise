@@ -377,7 +377,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         } else {
             None
         };
-        blockers.extend(readiness::blocked_material_left(job));
+        blockers.extend(readiness::blocked_coverage(job));
         return Status {
             class: "bad",
             label: "NOT READY — DO NOT RUN",
