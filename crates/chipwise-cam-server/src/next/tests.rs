@@ -106,6 +106,23 @@ async fn wait_for_plan_with_deadline(app: &Router, job: &str, deadline: Duration
     .expect("planning uploaded STEP")
 }
 
+async fn wait_for_current_verification(app: &Router, job: &str) -> Value {
+    // Posting rejects a verification report that changes mid-request, so
+    // tests post only after the automatic verification has settled.
+    let route = format!("{job}/verify");
+    timeout(Duration::from_secs(60), async {
+        loop {
+            let check = call(app, "GET", &route, Value::Null, StatusCode::OK).await;
+            if check["current"] == true {
+                return check;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("verification settled before posting")
+}
+
 async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value) {
     upload(app, filename, step, None).await
 }
@@ -188,6 +205,7 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
     assert_eq!(row["status"], "generated", "{row}");
     let finishing_rpm = row["params"]["rpm"]["value"].as_f64().unwrap();
 
+    wait_for_current_verification(&app, &job).await;
     let posted = call(
         &app,
         "POST",

@@ -301,7 +301,7 @@ export function opPanel(s) {
   });
   const existing = new Set([...common,...strategy].map(([key]) => key));
   const extra = Object.entries(op.params || {}).filter(([key,p]) =>
-    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative','boundaryCleanup'].includes(key) &&
+    !existing.has(key) && !['holdingTabs','tabCount','tabWidth','tabHeight','tabPlacement','tabPositions','containment','boundary','avoid','height','material','tool','wcs','rigidTap','strategy','finishStrategy','thread_mill_alternative','chipClearance','boundaryCleanup'].includes(key) &&
     ['string','number','boolean'].includes(typeof p?.value));
   const source = `${nameFor(s.materials,s.job.settings.material)} · ${nameFor(s.machines,s.job.settings.machine?.profileId)}`;
   const toolSettings = s.job.settings.tools || {};
@@ -417,7 +417,8 @@ export function opPanel(s) {
             }).join('')}</fieldset>` : ''))}
         ${regions(s,op)}
         ${kind === 'contour' ? section('Workholding',tabs(op)) : ''}
-        ${advancedStrategy || finishNote ? section('Strategy',advancedStrategy + finishNote) : ''}
+        ${advancedStrategy || finishNote || op.params?.chipClearance ? section('Strategy',advancedStrategy + finishNote +
+          (op.params?.chipClearance && canEdit('chipClearance') ? booleanParameter(op,'chipClearance','Clear chips in deep closed cavities') : '')) : ''}
         ${section('Cutting data',`<p class="muted">${h(source)}</p>` + param(common[2]) + param(common[3]) +
           (readouts.mrr == null ? '' : hint(`Material removal rate ${fmt(readouts.mrr,' cm³/min')}`)) +
           (readouts.powerKw == null ? '' : hint(`Spindle power ${fmt(readouts.powerKw,' kW')} / ${fmt(power,' kW')}`)))}

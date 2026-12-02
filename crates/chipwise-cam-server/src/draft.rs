@@ -1515,6 +1515,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("springPasses", "spring_passes"),
     ("ra", "surface_finish_ra"),
     ("radialEngagementPct", "max_engagement_pct"),
+    ("chipClearance", "chip_clearance"),
     ("passAngle", "pass_angle_deg"),
     ("linking", "linking"),
     ("boundaryCleanup", "boundary_cleanup"),
@@ -1629,6 +1630,10 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
     }
     if key == "holdingTabs" {
         return (!value.is_boolean()).then(|| "Choose whether to leave holding tabs.".into());
+    }
+    if key == "chipClearance" {
+        return (!value.is_boolean())
+            .then(|| "Choose whether to retract for chip clearance.".into());
     }
     if key == "boundaryCleanup" {
         return (!value.is_boolean())

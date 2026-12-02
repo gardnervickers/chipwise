@@ -2,8 +2,8 @@ use super::{FeedsError, positive};
 use chipwise_feeds::{
     CalculationOptions, CoolantMode, CutPoint, CutResult, EngagementRequest, ExplainRequest,
     Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile, ProfileSnapshot,
-    ProfiledOptions, Range, RecommendationRequest, ToolProfile, calculate_profiled_with_coolant,
-    calculate_with_intent,
+    ProfiledOptions, Range, RecommendationRequest, ToolProfile,
+    calculate_profiled_with_cam_defaults, calculate_with_intent,
     calculator::{builtin_material, builtin_strategy, builtin_tool_family},
     deflection_limited_engagement, evaluate_cut, explain_cut,
     path_feed::{PlanarFeedInput, PlanarFeedReference, Side, planar_circular_feed},
@@ -818,11 +818,6 @@ fn milling(
             .then(|| tool.material_overrides.get(&snapshot.material.name))
             .flatten()
             .and_then(|limits| limits.surface_speed_m_min),
-        radial_chip_thinning: (!chipwise_feeds::plastic_finish_profile(
-            &snapshot.material.name,
-            profile,
-        ))
-        .then_some(adaptive),
         max_deflection_mm: long.then_some(tool.max_deflection_mm),
         restarts: 8,
         ..Default::default()
@@ -857,20 +852,7 @@ fn milling(
                 options.fixed_doc_mm = Some(doc);
                 options.min_doc_mm = None;
             }
-            let mut cut = calculate_profiled_with_coolant(profiles, &options, coolant);
-            if adaptive
-                && options.min_doc_mm.is_some()
-                && !cut.as_ref().is_ok_and(|cut| {
-                    cut.outcome
-                        .result
-                        .as_ref()
-                        .is_some_and(|result| result.valid)
-                })
-            {
-                options.min_doc_mm = None;
-                cut = calculate_profiled_with_coolant(profiles, &options, coolant);
-            }
-            cut
+            calculate_profiled_with_cam_defaults(profiles, options, coolant, adaptive)
         },
     )?;
 

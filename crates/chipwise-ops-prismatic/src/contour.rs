@@ -351,7 +351,7 @@ impl Contour {
                             )
                         })
                         .transpose()
-                        .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
+                        .map_err(|error| boundary.tab_error(ctx, step.depth, frame, error))?;
                     let (contour, tabs) = part_tabs.unwrap_or((ring, Vec::new()));
                     let pattern = ContourPath {
                         contour,
@@ -359,7 +359,11 @@ impl Contour {
                         tabs,
                     };
                     let mut generated = pattern.generate(ctx).map_err(|error| {
-                        boundary.error(ctx, step.depth, error.kind, error.message)
+                        if error.kind == PlanErrorKind::HoldingTabPlacement {
+                            error
+                        } else {
+                            boundary.error(ctx, step.depth, error.kind, error.message)
+                        }
                     })?;
                     for pass in &mut generated {
                         if let Pass::Chart {
@@ -485,7 +489,9 @@ impl Contour {
                 || matches!(&tabs.placement, TabPlacement::Spacing(value) if !positive(*value))
                 || matches!(&tabs.shape, TabShape::Trapezoid { rise_per_mm } if !positive(*rise_per_mm))
             {
-                return Err(invalid(
+                return Err(self.error(
+                    ctx,
+                    PlanErrorKind::HoldingTabPlacement,
                     "Supply positive tab sizes and placement, a tab top within the cut, and nonnegative corner clearance.",
                 ));
             }
@@ -497,7 +503,7 @@ impl Contour {
                 return Err(boundary.error(
                     ctx,
                     self.floor,
-                    PlanErrorKind::InvalidInput,
+                    PlanErrorKind::HoldingTabPlacement,
                     "Holding tabs require closed boundaries.".into(),
                 ));
             }
@@ -620,6 +626,32 @@ impl Boundary {
             _ => PlanErrorKind::InvalidInput,
         };
         self.error(ctx, depth, kind, error.to_string())
+    }
+
+    fn tab_error(
+        &self,
+        ctx: &PatternCtx<'_>,
+        depth: f64,
+        frame: MetricFrame,
+        error: Plane2dError,
+    ) -> PlanError {
+        let location = match &error {
+            Plane2dError::TabSite {
+                point: Some(point), ..
+            } => ctx
+                .chart
+                .lift(frame.chart(*point), depth)
+                .ok()
+                .map(|at| at.point),
+            _ => self.location(ctx, depth),
+        };
+        PlanError::new(
+            ctx.op,
+            Stage::Pattern,
+            location,
+            PlanErrorKind::HoldingTabPlacement,
+            error.to_string(),
+        )
     }
 
     fn offset(

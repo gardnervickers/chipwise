@@ -105,7 +105,8 @@ pub(super) fn targeted_operation_notes(
     job.readiness.notes.iter().flat_map(move |note| {
         let details = match note {
             Note::Details(details)
-                if details.kind == "operation" && check_tag(note.status(), "Note") == "Note" =>
+                if matches!(details.kind.as_str(), "operation" | "chip_evacuation")
+                    && check_tag(note.status(), "Note") == "Note" =>
             {
                 Some(details)
             }
@@ -232,7 +233,7 @@ fn covered_operation_summary(job: &Job, text: &str) -> bool {
 
 fn covered_operation_group(job: &Job, note: &NoteDetails, count: usize) -> bool {
     let targets = note.targets();
-    if note.kind != "operation" || targets.len() != count {
+    if !matches!(note.kind.as_str(), "operation" | "chip_evacuation") || targets.len() != count {
         return false;
     }
     let parts: Vec<_> = targets
