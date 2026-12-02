@@ -297,6 +297,17 @@ pub(super) fn clearance_surface(
             }
         }
     };
+    let surface = if let Some(minimum) = options.minimum_transfer_plane_point {
+        let Clearance::Plane { point, normal } = surface else {
+            return Err(error());
+        };
+        // Links use the retract surface for entry, lateral clearance and
+        // final withdrawal. Keep the automatic enclosure when it is higher.
+        let extra = (minimum - point).dot(normal.get()) - options.retract_distance;
+        raise(surface, extra.max(0.0))
+    } else {
+        surface
+    };
     let valid = match surface {
         Clearance::Plane { point, .. } => point.is_finite(),
         Clearance::Cylinder { point, radius, .. }

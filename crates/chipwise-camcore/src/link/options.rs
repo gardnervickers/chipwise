@@ -286,6 +286,11 @@ pub struct LinkOptions {
     pub allow_partial_coverage: bool,
     /// Clearance surface selection. Default is automatic.
     pub clearance: ClearanceChoice,
+    /// Point on the minimum transfer plane for automatic fixed-axis links.
+    /// Its projection onto the tool axis is the minimum height for full
+    /// approach, transfer and retract, including the retract separation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_transfer_plane_point: Option<Point3>,
     /// Minimum gap from the support envelope in mm. Default is 2.
     pub safe_distance: f64,
     /// Additional separation when withdrawing to the clearance surface. Default is 3 mm.
@@ -345,6 +350,7 @@ impl Default for LinkOptions {
             disable_fixture_ramps: false,
             allow_partial_coverage: false,
             clearance: ClearanceChoice::Auto,
+            minimum_transfer_plane_point: None,
             safe_distance: 2.0,
             retract_distance: 3.0,
             reposition_axis_change: 10.0_f64.to_radians(),
@@ -370,6 +376,9 @@ impl LinkOptions {
         ]
         .into_iter()
         .all(nonnegative)
+            && self
+                .minimum_transfer_plane_point
+                .is_none_or(|point| point.is_finite() && self.clearance == ClearanceChoice::Auto)
             && (!self.allow_partial_coverage || self.stock_linking == StockLinking::Incoming)
             && (!self.finish_wall_stock || self.finish_stock.is_some())
             && (!self.require_lateral_leads

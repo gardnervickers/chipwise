@@ -13,6 +13,44 @@ use super::{
     mutate,
 };
 
+#[test]
+fn xyz_readback_requires_a_certificate_for_low_lateral_rapid() {
+    // Smoke bracket setup 1, line 16422. The preceding Z lift is fed.
+    let from = [-4.365, 9.7804, 0.0797, 0.0, 0.0, 0.0];
+    let to = [-4.3688, 9.9998, 0.0797, 0.0, 0.0, 0.0];
+    let mut job = Job::new(
+        "xyz",
+        vec![
+            super::line([from[0], from[1], -19.8, 0.0, 0.0, 0.0], from),
+            LoweredItem::Move(movement(TcpMotion::Rapid, from, to)),
+        ],
+    );
+    let options = Options::default();
+    let historical = job.post("linuxcnc-tcp", &options);
+    let line = historical
+        .text
+        .lines()
+        .position(|block| block == "G0 X-4.3688 Y9.9998 Z0.0797")
+        .unwrap()
+        + 1;
+    job.options
+        .xyz_rapid_clearance_by_op
+        .insert("fixture-op".into(), 15.0);
+    let error = job.verify("linuxcnc-tcp", &options, &historical.text);
+    assert_eq!(error.kind, ErrorKind::Readback);
+    assert_eq!(error.line, Some(line));
+    assert!(error.message.contains("has no clearance certificate"));
+
+    let LoweredItem::Move(rapid) = &mut job.lowered.items[1] else {
+        unreachable!();
+    };
+    rapid.tag = Some(chipwise_toolpath::MoveTag {
+        rapid_clearance_certified: true,
+        ..Default::default()
+    });
+    assert_eq!(job.post("linuxcnc-tcp", &options).text, historical.text);
+}
+
 fn program() -> Job {
     let first = movement(
         TcpMotion::Linear,

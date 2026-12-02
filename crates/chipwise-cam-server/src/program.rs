@@ -4,9 +4,12 @@ use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 use chipwise_cam::{
     NO_TOOLPATHS, Part, Planned, SetupProgram, chain, effective_tool_library,
-    engine::environment::{
-        ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
-        tool_definition,
+    engine::{
+        environment::{
+            ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
+            tool_definition,
+        },
+        spec::{settings::CLEARANCE, targets::ROUGHING},
     },
 };
 use chipwise_kinematics::lower::LowerControl;
@@ -62,6 +65,7 @@ impl LoweredSetup {
         let mut definitions = BTreeMap::new();
         let mut assignments = BTreeMap::<String, ToolAssignment>::new();
         let mut explicit_registers = BTreeMap::new();
+        let mut roughing_clearances = Vec::new();
         for path in &program.toolpaths {
             let id = &path.tool.0;
             let operation = planned
@@ -70,6 +74,12 @@ impl LoweredSetup {
                 .iter()
                 .find(|operation| operation.id == path.op.0)
                 .ok_or_else(|| format!("Unknown canonical operation {}", path.op.0))?;
+            if post.is_some() && operation.kind == ROUGHING {
+                let requested = operation.params[CLEARANCE.native]["value"]
+                    .as_f64()
+                    .or_else(|| operation.overrides.get(CLEARANCE.native)?.as_f64());
+                roughing_clearances.push((&operation.id, requested));
+            }
             if let Some(post) = post.as_deref_mut()
                 && matches!(
                     operation.kind.as_str(),
@@ -172,7 +182,7 @@ impl LoweredSetup {
             cancel: canceled,
             progress: None,
         };
-        let lowering = if program.rotary_indexes.is_empty() {
+        let mut lowering = if program.rotary_indexes.is_empty() {
             chain::lower(input, &control)
         } else {
             chain::lower_indexed(
@@ -182,6 +192,9 @@ impl LoweredSetup {
                 &program.incoming_stock,
             )
         }?;
+        for (operation, requested) in roughing_clearances {
+            lowering.require_xyz_rapid_clearance(operation, requested);
+        }
         if let Some(post) = post
             && post.path_mode == Some(PathMode::Blend)
             && env.machine.rotaries().is_empty()

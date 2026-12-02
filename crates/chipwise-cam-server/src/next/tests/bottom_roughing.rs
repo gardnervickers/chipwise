@@ -18,6 +18,128 @@ use serde_json::{Value, json};
 use crate::{geometry, output, presentation::DiagnosticLabels, program::LoweredSetup};
 
 #[test]
+#[ignore = "saved smoke job settings and whole-stock posted replay"]
+fn smoke_roughing_clearance_posted_replay() {
+    let cases = [
+        (
+            "bracket.step",
+            include_bytes!("../../../../../cam/samples/bracket.step").as_slice(),
+            json!({"params":{"clearance":15}}),
+            15.0,
+        ),
+        (
+            "challenge-16653068502039449290.step",
+            include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step")
+                .as_slice(),
+            json!({
+                "params":{"clearance":22,"rpm":8000,"feed":750,"plunge":150,
+                          "stepdown":2,"stepover":0.9,"leaveFloors":0,"leaveWalls":0.1},
+                "toolId":"em6",
+            }),
+            22.0,
+        ),
+    ];
+    for (filename, step, saved_edit, floor) in cases {
+        let part = analyse_step(step).unwrap();
+        let mut draft = crate::draft::Draft::new(filename, &part.sha256);
+        let roughing_id = "top-roughing-94b94e787248beee";
+        draft.engine.operations = serde_json::from_value(json!([{
+            "id":roughing_id, "setup":"top", "kind":chipwise_cam::spec::targets::ROUGHING,
+            "name":"Rough stock", "enabled":true, "order":1,
+        }]))
+        .unwrap();
+        draft.ops.insert(
+            roughing_id.into(),
+            serde_json::from_value(saved_edit).unwrap(),
+        );
+        let job = crate::read_job_file(&part, &serde_json::to_vec(&draft).unwrap()).unwrap();
+        let planned = crate::plan_for_part(&part, filename, job).unwrap();
+        let mut top = planned
+            .programs
+            .iter()
+            .find(|program| program.setup == "top")
+            .unwrap()
+            .clone();
+        let roughing = top
+            .toolpaths
+            .iter()
+            .position(|path| path.op.0 == roughing_id)
+            .unwrap();
+        assert_eq!(roughing, 1, "{filename} needs facing and then roughing");
+        top.toolpaths.truncate(roughing + 1);
+        let (case, posted) = posted_evidence(&part, &planned, &top);
+        let heights = &posted.program.operation_heights[roughing];
+        // Challenge setup 1 lines 55–57 and 45325–45327 used Z10.1
+        // before this override reached the linker.
+        assert_eq!(
+            heights.safe_z_after_tool_change_mm,
+            Some(floor),
+            "{filename}"
+        );
+        assert!(
+            heights.retract_z_mm.is_some_and(|z| z >= floor),
+            "{filename}"
+        );
+
+        let decoded = chipwise_gcode::linuxcnc::interpret(
+            &posted.program.text,
+            &posted.program.machine_config,
+        );
+        let motions = decoded
+            .segments
+            .iter()
+            .filter(|segment| !segment.is_dwell());
+        assert_eq!(motions.clone().count(), posted.program.decoded_moves.len());
+        for (attribution, segment) in posted.program.decoded_moves.iter().zip(motions) {
+            assert_eq!(attribution.line, segment.line);
+            if posted.program.move_lines[attribution.move_index].operation == roughing
+                && segment.is_rapid()
+                && segment.start_work[..2] != segment.end_work[..2]
+            {
+                assert!(
+                    segment.start_work[2].min(segment.end_work[2]) + 1e-8 >= floor,
+                    "{filename}: below-clearance roughing rapid on line {}",
+                    segment.line,
+                );
+                if floor == 15.0 {
+                    // Bracket setup 1 line 16422 lifted about 20 mm for
+                    // this 0.22 mm move. Keep the existing fed retrace.
+                    let matches_xy = |point: [f64; 3], [x, y]: [f64; 2]| {
+                        (point[0] - x).abs() < 1e-4 && (point[1] - y).abs() < 1e-4
+                    };
+                    assert!(
+                        !(matches_xy(segment.start_work, [-4.365, 9.7804])
+                            && matches_xy(segment.end_work, [-4.3688, 9.9998])),
+                        "bracket short retrace was replaced with a rapid"
+                    );
+                }
+            }
+        }
+        let replay = posted.replay(&case, 0.35).unwrap();
+        assert!(
+            replay.fidelity_gates.iter().all(|gate| gate.pass),
+            "{filename}: {:?}",
+            replay.fidelity_gates
+        );
+        assert!(
+            replay.sweep.fixture_collisions.is_empty(),
+            "{filename}: {:?}",
+            replay.sweep.fixture_collisions
+        );
+        assert!(
+            replay.sweep.part_collisions.is_empty(),
+            "{filename}: {:?}",
+            replay.sweep.part_collisions
+        );
+        assert!(
+            replay.sweep.simulation.collisions.is_empty(),
+            "{filename}: {:?}",
+            replay.sweep.simulation.collisions
+        );
+    }
+}
+
+#[test]
 #[ignore = "whole-stock posted replay of both manifold setups"]
 fn manifold_bottom_roughing_posted_replay() {
     const SPACING: f64 = 0.25;

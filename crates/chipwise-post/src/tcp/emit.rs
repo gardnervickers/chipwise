@@ -978,6 +978,13 @@ impl<'a> Writer<'a> {
                 if self.plan.multi || start[2] + 1e-9 < clearance {
                     return Err(self.bad("Lowered XYZ entry does not start at clearance"));
                 }
+                if super::readback::xyz_rapid_floor(self.request, motion.op)
+                    .is_some_and(|floor| tip[2] + 1e-8 < floor)
+                {
+                    return Err(self.bad(
+                        "Posted XYZ tool-change entry is below the operation's clearance plane",
+                    ));
+                }
                 self.xyz_entry_blocks(tip)?;
                 let safe_z =
                     &mut self.plan.posted.operation_heights[motion.op].safe_z_after_tool_change_mm;

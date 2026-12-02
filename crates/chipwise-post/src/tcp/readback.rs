@@ -22,6 +22,14 @@ use super::{
 const NUMERIC: f64 = 1e-8;
 const ROTARY_SECONDS: f64 = 1e-5;
 
+pub(super) fn xyz_rapid_floor(request: &Request<'_>, operation: usize) -> Option<f64> {
+    request
+        .lowering_options?
+        .xyz_rapid_clearance_by_op
+        .get(&request.lowered.ops[operation].0)
+        .copied()
+}
+
 pub(super) struct Evidence {
     pub checks: Checks,
     pub mapping: Vec<DecodedMove>,
@@ -185,8 +193,24 @@ pub(super) fn verify(
         }
         let bound = incoming_blend_mm.max(blend_mm);
         incoming_blend_mm = blend_mm;
-        check_piece(request, plan, piece, segment, &mut checks, bound)?;
         let (item, motion) = plan.moves[piece.move_index];
+        if !plan.multi {
+            if segment.is_rapid()
+                && segment.start_work[..2] != segment.end_work[..2]
+                && let Some(floor) = xyz_rapid_floor(request, motion.op)
+                && segment.start_work[2].min(segment.end_work[2]) + NUMERIC < floor
+                && !motion
+                    .tag
+                    .as_ref()
+                    .is_some_and(|tag| tag.rapid_clearance_certified)
+            {
+                return Err(fail(
+                    Some(segment.line),
+                    format!("XY rapid below clearance Z{floor} mm has no clearance certificate"),
+                ));
+            }
+        }
+        check_piece(request, plan, piece, segment, &mut checks, bound)?;
         if !plan.multi {
             // The lift at the start of a same-tool transfer establishes its
             // traverse plane. The operation's own retract occurs in its path.

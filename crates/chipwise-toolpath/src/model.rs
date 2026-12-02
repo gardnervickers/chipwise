@@ -197,6 +197,10 @@ pub struct MoveTag {
     /// Axial withdrawal or fed return for chip evacuation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chip_clearance: bool,
+    /// The linker checked this linear rapid against the fixed scene and the
+    /// whole assembly sweep against in-process stock with execution margin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rapid_clearance_certified: bool,
 }
 
 /// Maximum absolute radial wear correction supported by checked contour leads, in mm.
