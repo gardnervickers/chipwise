@@ -6,11 +6,33 @@ async fn default_bracket_flip_posts_and_replays_both_setups() {
 }
 
 #[tokio::test]
-async fn default_mold_flip_lists_its_seating_patches() {
-    let job = Job::sample("mold").await;
-    let plan = job.plan(1).await;
-    assert_eq!(plan["setups"][1]["wcs"], "G55", "{}", plan["readiness"]);
-    let sheet = get(&job.path("/setup-sheet.json")).await;
+async fn default_mold_flip_finishes_the_outside_band() {
+    let (plan, sheet) = assert_default_flip(Job::sample("mold").await, "Mold").await;
+    for op in ops(&plan).filter(|op| op["enabled"] == true) {
+        assert_eq!(op["status"], "generated", "{op}");
+    }
+    let [(top_cut, _), (flip_cut, contour)] =
+        [&plan["setups"][0], &plan["setups"][1]].map(|setup| {
+            let contour = setup["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| op["kind"] == "contour")
+                .expect("outside profile");
+            let origin = setup["frame"]["originModel"][2].as_f64().unwrap();
+            let up = setup["frame"]["rotation"][2][2].as_f64().unwrap();
+            (origin + up * contour["zMin"].as_f64().unwrap(), contour)
+        });
+    assert!(
+        flip_cut > top_cut,
+        "G55 cut to {flip_cut}, G54 cut to {top_cut}"
+    );
+    let passes = &contour["readouts"]["contourPasses"];
+    assert!(
+        passes["finishing"]["stepdownMm"].as_f64().unwrap() > 0.0,
+        "{contour}"
+    );
+
     let instructions = sheet["setups"][1]["steps"].to_string();
     for text in [
         "Seat machined face 3 on both supports",
@@ -29,7 +51,7 @@ async fn default_challenge_flip_posts_and_replays_both_setups() {
     assert_default_flip(Job::upload_step(name, step).await, "Challenge").await;
 }
 
-async fn assert_default_flip(job: Job, name: &str) {
+async fn assert_default_flip(job: Job, name: &str) -> (Value, Value) {
     let plan = job.plan(1).await;
     assert_no_rubbing(name, &plan);
     let setups = plan["setups"].as_array().unwrap();
@@ -123,10 +145,11 @@ async fn assert_default_flip(job: Job, name: &str) {
     let sheet = get(&job.path("/setup-sheet.json")).await;
     let holding = sheet["setups"][1]["holding"].as_str().unwrap();
     assert!(holding.contains("Vise") && !holding.contains("soft jaws"));
-    let sheet = sheet.to_string().to_lowercase();
+    let sheet_text = sheet.to_string().to_lowercase();
     for text in ["180", "axis", "machined face", "g55", "stop", "touch off"] {
-        assert!(sheet.contains(text), "Setup sheet is missing {text}");
+        assert!(sheet_text.contains(text), "Setup sheet is missing {text}");
     }
+    (plan, sheet)
 }
 
 #[tokio::test]

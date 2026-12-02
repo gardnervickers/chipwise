@@ -52,6 +52,10 @@ The round seed `20261201` selected part seed `16653068502039449290`. The checked
 
 The incoming dexel boundary can exceed the full mesh budget. Facing can use a conservative stock enclosure to establish its row extents and levels. The sections and, when the boundary is unavailable, local swept-clearance checks use the carried stock. Both lowered replays report zero fixture collisions and gouges. The G55 replay confirms stock transfer and reports zero excess beyond 0.10 mm in the flip cleanup. Three primary residual regions near two blends and a hole total 4,448.16 mm³ with a maximum deviation of 3.875 mm.
 
-## Mold workholding refusal
+## Mold server replay
 
-The default G54 profile stops at Z−30 with a 7 mm web and 1 mm nominal jaw clearance. The available wall patches allow 6 mm of continuous nominal grip. The two top levels are 10 mm apart, and the planner cannot find a common machined plane that seats the part and stock centers between both parallels. Readiness reports `flip_no_stable_seat` as a warning with the available contact, affected cleanup faces, and the failed fixture component. The verified G54 program remains export-eligible. A soft-jaw nest with supports at both seating heights or a primary cut that establishes a common seating plane would provide a new candidate for stock and clearance verification.
+The default G54 profile stops at Z−30 with a 7 mm holding web. For G55, the sheet specifies two support patches on machined face 3, the high land. The locator at the far end sets X110.00 at its contact plane. The planner checks the center of volume of the stock carried from G54 against the support polygon before generating G55.
+
+The smoke run used an explicit Bottom (vise) setup with separate adaptive roughing and wall finishing. The G55 rough profile left a nominal 0.363 mm on the straight walls. The planner could not certify the 0.40 mm radial finishing limit at G55 X2.00 Y−4.30 Z−6.15 mm. The default automatic G55 contour roughs and finishes the outside band from the carried stock. It cuts to G55 Z28.50 from the support datum, overlapping the G54 profile by 0.50 mm.
+
+The default job generates all enabled operations and posts both programs. The G55 replay confirms stock transfer and shows no excess in the flip cleanup at 0.10 mm tolerance. Both replays report zero collisions and gouges. The final replay measures 412.79 mm³ of residual stock in the G54 scope, with a maximum deviation of 0.449 mm.
