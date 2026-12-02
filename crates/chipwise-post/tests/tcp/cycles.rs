@@ -349,6 +349,70 @@ fn linuxcnc_vertical_rigid_tap_replays_both_synchronized_legs() {
 }
 
 #[test]
+fn blended_cut_returns_to_exact_path_before_rigid_tap() {
+    let mut job = program_for_machine("xyz", CycleKind::RigidTap, 0.0, 1.0, 3.5, 1.25);
+    let cycle_start = job.lowered.moves().next().unwrap().from;
+    let mut start = cycle_start;
+    start[0] -= 2.0;
+    let mut midpoint = start;
+    midpoint[0] += 1.0;
+    midpoint[1] += 0.25;
+    job.setup.start_joints = Some(start);
+    // The first move establishes the tool and initial position. The following
+    // cut is eligible to blend until the synchronized tapping cycle opens.
+    let mut last = midpoint;
+    last[0] += 0.5;
+    let mut items = vec![
+        super::line(start, midpoint),
+        super::line(midpoint, last),
+        super::line(last, cycle_start),
+    ];
+    items.append(&mut job.lowered.items);
+    job.lowered.items = items;
+    let post = job.post(
+        "linuxcnc-tcp",
+        &Options {
+            path_mode: Some(chipwise_post::PathMode::Blend),
+            ..Options::default()
+        },
+    );
+    let blend = post.text.find("G64 P").unwrap();
+    let tap = post.text.find("G33.1").unwrap();
+    assert!(post.text[blend..tap].contains("\nG61\n"));
+    assert_eq!(post.decoded_moves[0].blend_mm, 0.0);
+    assert_eq!(post.decoded_moves[1].blend_mm, 0.0005);
+    assert_eq!(post.decoded_moves[2].blend_mm, 0.0005);
+    assert!(
+        post.decoded_moves
+            .iter()
+            .filter(|motion| {
+                post.text
+                    .lines()
+                    .nth(motion.line - 1)
+                    .unwrap()
+                    .contains("G33.1")
+            })
+            .all(|motion| motion.blend_mm == 0.0)
+    );
+    let kin = job.machine.kinematics(&Setup::default()).unwrap();
+    let replay = decode_with_tools(
+        &post.text,
+        &post.machine_config,
+        kin.as_ref(),
+        &[],
+        None,
+        &post.gauge_lengths,
+    );
+    assert_eq!(replay.moves.len(), post.decoded_moves.len());
+    assert!(
+        replay
+            .findings
+            .iter()
+            .all(|finding| finding.severity != Severity::Error)
+    );
+}
+
+#[test]
 fn iso_g84_replays_and_unsupported_tap_or_fine_bore_has_a_typed_item() {
     for retract in [0.0, 1.0] {
         let aligned = program(CycleKind::RigidTap, 90.0, retract, 3.5, 1.25);

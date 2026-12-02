@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import new_round
+import score_trial
 
 
 HERE = Path(__file__).resolve().parent
@@ -131,3 +132,22 @@ def test_score_captures_and_summarizes_round_events_without_a_program(tmp_path):
     assert "| Operation refusals | Stuck-pending episodes | Seek timeouts |" in summary
     assert "| 2 | 1 | 1 |" in summary
     assert "(events/summary.md)" in (round_dir / "summary.md").read_text(encoding="utf-8")
+
+
+def test_program_header_gives_the_stock_box_in_work_coordinates(tmp_path):
+    corner = tmp_path / "corner.ngc"
+    corner.write_text(
+        "(PROGRAM Program O1001)\n"
+        "(PROGRAM Z0 = stock top, X0 Y0 = front-left corner of stock)\n"
+        "(PROGRAM Stock = 124.00 x 84.00 x 27.00 mm)\nG21\n"
+    )
+    assert score_trial.header_stock(corner) == ((0.0, 0.0, -27.0), (124.0, 84.0, 0.0))
+    flipped = tmp_path / "flipped.ngc"
+    flipped.write_text(
+        "(PROGRAM Touch the stock face now up at Z2.000 mm, X0 Y0 = center of original blank)\n"
+        "(PROGRAM Stock = 100.00 x 60.00 x 20.00 mm)\nG21\n"
+    )
+    assert score_trial.header_stock(flipped) == ((-50.0, -30.0, -18.0), (50.0, 30.0, 2.0))
+    custom = tmp_path / "custom.ngc"
+    custom.write_text("(PROGRAM Work zero at STEP model X0 Y0 Z0 mm)\n(PROGRAM Stock = 1.00 x 1.00 x 1.00 mm)\n")
+    assert score_trial.header_stock(custom) is None

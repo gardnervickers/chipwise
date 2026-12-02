@@ -71,7 +71,7 @@ pub struct MoveOrigin {
     pub to: Pose,
     /// Pass and face tags, when provided by the canonical move.
     pub tag: MoveTag,
-    /// Spline-to-chord allowance reserved in assembly clearance sweeps.
+    /// Chord approximation and controller blend allowance for clearance sweeps.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub chord_bound_mm: f64,
 }

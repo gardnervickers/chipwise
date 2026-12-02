@@ -29,6 +29,17 @@ pub fn estimate(
     blend_tolerance_mm: f64,
     native_spline: impl Fn(usize) -> bool,
 ) -> Result<Option<f64>, FeedsError> {
+    estimate_with_blending(lowered, machine, |_| blend_tolerance_mm, native_spline)
+}
+
+/// Estimate with the modal deviation supplied for each flattened move index.
+/// A change in allowance starts a new timing run.
+pub fn estimate_with_blending(
+    lowered: &Lowered,
+    machine: &MachineModel,
+    blend_tolerance_mm: impl Fn(usize) -> f64,
+    native_spline: impl Fn(usize) -> bool,
+) -> Result<Option<f64>, FeedsError> {
     let Some(jerk_mm_s3) = machine.machine().max_jerk_mm_s3 else {
         return Ok(None);
     };
@@ -46,7 +57,7 @@ pub fn estimate(
         limits: Limits {
             acceleration_mm_s2,
             jerk_mm_s3,
-            deviation_mm: blend_tolerance_mm,
+            deviation_mm: 0.0,
         },
         segments: Vec::new(),
         previous: None,
@@ -63,6 +74,7 @@ pub fn estimate(
     while let Some(item) = items.next() {
         match item {
             LoweredItem::Move(movement) => {
+                timing.set_deviation(blend_tolerance_mm(index))?;
                 let key = (movement.op, movement.source.span, movement.source.index);
                 if let Some(spline) = splines.get(&key) {
                     let native = native_spline(index);
@@ -81,6 +93,7 @@ pub fn estimate(
                         if native {
                             velocity_only_s += next.duration_s;
                         } else {
+                            timing.set_deviation(blend_tolerance_mm(index))?;
                             timing.push_move(next)?;
                         }
                     }
@@ -98,10 +111,12 @@ pub fn estimate(
                 index += 1;
             }
             LoweredItem::Cycle(cycle) => {
+                timing.set_deviation(blend_tolerance_mm(index))?;
                 timing.isolated(&cycle.expanded)?;
                 index += cycle.expanded.len();
             }
             LoweredItem::Reposition(reposition) => {
+                timing.set_deviation(blend_tolerance_mm(index))?;
                 timing.isolated(&reposition.expanded)?;
                 index += reposition.expanded.len();
             }
@@ -128,6 +143,14 @@ struct Timing<'a> {
 }
 
 impl<'a> Timing<'a> {
+    fn set_deviation(&mut self, deviation_mm: f64) -> Result<(), FeedsError> {
+        if self.limits.deviation_mm != deviation_mm {
+            self.flush()?;
+            self.limits.deviation_mm = deviation_mm;
+        }
+        Ok(())
+    }
+
     fn flush(&mut self) -> Result<(), FeedsError> {
         self.seconds += jerk::estimate(&self.segments, self.limits)?;
         self.segments.clear();

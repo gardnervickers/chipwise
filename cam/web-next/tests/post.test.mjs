@@ -243,3 +243,38 @@ test('setup inspector uses its own setup, stock transfer evidence and findings',
   assert.match(panel,/Awaiting verification/);
   assert.doesNotMatch(panel,/invalid frame|Result of Setup/);
 });
+
+test('every setup lists its work offset and its own program', () => {
+  const file = (n,setup) => ({name:`part-setup${n}.ngc`,program:`O${1000+n}`,setup,textLines:Array(1200*n).fill('G1')});
+  const setups = [
+    {id:'top',name:'Top (vise)',wcs:'G54',ops:[makeOp(1,'contour')]},
+    {id:'bottom',name:'Bottom (vise)',wcs:'G55',ops:[makeOp(2,'facing')]},
+    {id:'left',name:'Left (vise)',wcs:'G56',ops:[]}];
+  const state = {
+    step:'post',verified:true,verification:{rev:1,problems:[]},
+    job:{jobId:'part',rev:1,file:{name:'part.step',size:[10,10,10]},settings:{post:'linuxcnc',wcs:'G54'},setups},
+    posts:[{id:'linuxcnc',name:'LinuxCNC',ext:'.ngc'}],postOptions:{options:{},programNumber:'O1001'},ackChecks:new Set(),
+    codeQuery:'',fileIndex:0,postFiles:[file(1,'top'),file(2,'bottom')],
+    postResult:{rev:1,checks:[],files:[],sections:[],export:{eligible:true}},
+  };
+  const panel = postPanel(state);
+  const rows = /<ul class="export-programs"[\s\S]*?<\/ul>/.exec(panel)[0].split('<li>').slice(1);
+  assert.equal(rows.length,3);
+  assert.match(rows[0],/G54[\s\S]*Setup 1 · Top \(vise\)[\s\S]*part-setup1\.ngc · O1001 · 1,200 lines/);
+  assert.match(rows[1],/G55[\s\S]*Setup 2 · Bottom \(vise\)[\s\S]*part-setup2\.ngc · O1002 · 2,400 lines/);
+  assert.match(rows[1],/data-action="download-file"\s+data-value="1" aria-label="Download part-setup2\.ngc"/);
+  assert.match(rows[2],/G56[\s\S]*No toolpaths to post/);
+  assert.doesNotMatch(rows[2],/<button/);
+  assert.match(panel,/Work offsets<\/dt><dd>G54, G55, G56</);
+  assert.match(panel,/Download 2 \.ngc files/);
+
+  state.postFiles.pop();
+  state.postResult.checks = [{id:'bottom-post',setup:'bottom',status:'fail',text:'Setup bottom: failed'}];
+  assert.match(postPanel(state),/Not posted\. See Export checks\./);
+
+  state.job.setups = [setups[1]];
+  state.postResult.checks = [];
+  const single = postPanel(state);
+  assert.doesNotMatch(single,/export-programs/);
+  assert.match(single,/Work offset<\/dt><dd>G55</);
+});

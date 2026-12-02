@@ -11,6 +11,7 @@ mod readback;
 pub use dialect::{
     AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, lookup, registry,
 };
+pub use emit::{blend_candidate, blend_tolerance_mm};
 
 use std::{collections::BTreeMap, fmt};
 
@@ -112,6 +113,24 @@ pub struct DecodedMove {
     /// points to the first lowered chord for provenance.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub spline: bool,
+    /// Maximum displacement of a controller blend from the nominal move.
+    #[serde(skip_serializing_if = "is_zero_mm")]
+    pub blend_mm: f64,
+}
+
+fn is_zero_mm(value: &f64) -> bool {
+    *value == 0.0
+}
+
+/// Path control applied to the emitted motion of one operation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationPathControl {
+    /// Modal code used for cutting. Exact transitions can surround blended motion.
+    pub mode: &'static str,
+    /// Maximum commanded blend tolerance in millimetres, when blending was used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance_mm: Option<f64>,
 }
 
 /// Evidence from mandatory program readback.
@@ -119,6 +138,9 @@ pub struct DecodedMove {
 pub struct Checks {
     /// Maximum part-frame tip deviation in mm, including chord error.
     pub max_tip_error_mm: f64,
+    /// Maximum controller deviation reserved along the decoded program.
+    #[serde(skip_serializing_if = "is_zero_mm")]
+    pub max_blend_deviation_mm: f64,
     /// Maximum post-induced axis deviation in radians.
     pub max_axis_error_rad: f64,
     /// Maximum unwrapped rotary endpoint error in degrees.
@@ -180,6 +202,10 @@ pub struct Posted {
     pub decoded_moves: Vec<DecodedMove>,
     /// Distinct spindle speeds during decoded feed motion, indexed by operation.
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
+    /// Path control used by each canonical operation.
+    pub path_control: Vec<OperationPathControl>,
+    /// Jerk-limited program estimate with the read-back path tolerances.
+    pub cycle_time_jerk_s: Option<f64>,
     /// Independent decoder inputs used by this post.
     pub machine_config: MachineConfig,
     /// Gauge lengths by controller tool number, for simulator replay.
@@ -266,6 +292,20 @@ pub fn post(
     plan.posted.checks = readback.checks;
     plan.posted.decoded_moves = readback.mapping;
     plan.posted.spindle_speeds_rpm = readback.spindle_speeds_rpm;
+    let mut timing = vec![(0.0_f64, false); plan.moves.len()];
+    for motion in &plan.posted.decoded_moves {
+        let entry = &mut timing[motion.move_index];
+        entry.0 = entry.0.max(motion.blend_mm);
+        entry.1 |= motion.spline;
+    }
+    plan.posted.cycle_time_jerk_s = chipwise_kinematics::jerk_time::estimate_with_blending(
+        request.lowered,
+        request.machine,
+        |i| timing[i].0,
+        |i| timing[i].1,
+    )
+    .ok()
+    .flatten();
     Ok(plan.posted)
 }
 

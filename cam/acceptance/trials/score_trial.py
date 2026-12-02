@@ -7,9 +7,39 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import re
 import tempfile
 
 from new_round import HERE, ROOT, read_json, write_json
+
+
+HEADER_STOCK = re.compile(r"\(PROGRAM Stock = ([0-9.]+) x ([0-9.]+) x ([0-9.]+) mm\)")
+HEADER_ORIGIN = re.compile(
+    r"\(PROGRAM (?:Z0 = (?:stock top|the stock face now up)|Touch (?:stock top|the stock face now up) at Z(-?[0-9.]+) mm), "
+    r"X0 Y0 = (front-left corner|front-right corner|back-left corner|back-right corner|center) of (?:stock|original blank)\)"
+)
+CORNER_MIN = {
+    "front-left corner": (0.0, 0.0), "front-right corner": (1.0, 0.0),
+    "back-left corner": (0.0, 1.0), "back-right corner": (1.0, 1.0), "center": (0.5, 0.5),
+}
+
+
+def header_stock(program):
+    """Return the stock box in work coordinates from the post's header comments."""
+    size = origin = None
+    with open(program, errors="replace") as lines:
+        for line in lines:
+            if not line.startswith("("):
+                break
+            size = size or HEADER_STOCK.search(line)
+            origin = origin or HEADER_ORIGIN.search(line)
+    if not (size and origin):
+        return None
+    length, width, height = (float(value) for value in size.groups())
+    top = float(origin.group(1) or 0.0)
+    fx, fy = CORNER_MIN[origin.group(2)]
+    low = (0.0 - fx * length, 0.0 - fy * width, top - height)
+    return low, (low[0] + length, low[1] + width, top)
 
 
 def capture_round_events(round_dir, source_dir):
@@ -166,7 +196,10 @@ def score(args):
     simulation = {}
     for program, row in zip(programs, checker["results"], strict=True):
         if binary:
-            sim = simulate(args, binary, output, program, row["stock_mm"])
+            box = None if stock else header_stock(program)
+            sim = simulate(args, binary, output, program, box or row["stock_mm"])
+            if box:
+                sim["stock_source"] = "program header"
         else:
             sim = {"status": "SKIPPED", "message": (
                 "No simulator machine supplied." if not args.machine else "chipwise-gcode executable unavailable."

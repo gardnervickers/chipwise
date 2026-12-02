@@ -67,9 +67,13 @@ pub enum ToolChangePolicy {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathMode {
+    /// Blend eligible motion within the operation's tolerance budget.
     #[default]
     Blend,
+    /// Follow the programmed path through all endpoints.
     Exact,
+    /// Leave path control to the dialect preamble.
+    Off,
 }
 
 const DEFAULT_BLEND_TOLERANCE_MM: f64 = 0.01;
@@ -99,10 +103,10 @@ pub struct PostOptions {
     pub units: String,
     #[serde(rename = "pathMode", alias = "path_mode")]
     pub path_mode: PathMode,
-    /// LinuxCNC G64 P tolerance in mm, including for inch programs.
+    /// Cap on LinuxCNC G64 P in mm, including for inch programs.
     #[serde(rename = "blendTolerance", alias = "blend_tolerance")]
     pub blend_tolerance: f64,
-    /// LinuxCNC G64 Q tolerance in mm. Zero disables the naive CAM detector.
+    /// Legacy LinuxCNC G64 Q setting. Checked TCP posts use Q0.
     #[serde(rename = "naiveCamTolerance", alias = "naive_cam_tolerance")]
     pub naive_cam_tolerance: f64,
     pub line_numbers: bool,

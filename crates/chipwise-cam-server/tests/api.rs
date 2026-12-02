@@ -1435,6 +1435,20 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
 
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let adaptive = ops(&plan)
+        .find(|op| op["kind"] == "rough3d")
+        .expect("default adaptive roughing operation");
+    let rough = posted["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["op"] == adaptive["id"])
+        .expect("posted adaptive section");
+    assert_eq!(
+        rough["pathControl"],
+        json!({"mode":"G64","toleranceMm":0.005}),
+        "{rough}"
+    );
     let section = posted["sections"]
         .as_array()
         .unwrap()
@@ -1445,6 +1459,51 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
     assert_eq!(speeds.len(), 1, "{section}");
     let posted_rpm = speeds[0].as_f64().unwrap();
     assert!((posted_rpm - planned_rpm).abs() < 1e-6, "{section}");
+    assert_eq!(
+        section["pathControl"],
+        json!({"mode":"G64","toleranceMm":0.005}),
+        "{section}"
+    );
+    let bytes = response_bytes(
+        request(
+            "GET",
+            &job.path("/setup-sheet.txt"),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .contains("Path control G64 P0.005 mm, Q0")
+    );
+    let exact = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({"options":{"path_mode":"exact"}}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(exact["checks"][0]["status"], "pass", "{exact}");
+    assert!(
+        exact["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|section| section["pathControl"]["mode"] == "G61")
+    );
+    let blended_s = posted["files"][0]["cycleTimeJerkS"].as_f64().unwrap();
+    let exact_s = exact["files"][0]["cycleTimeJerkS"].as_f64().unwrap();
+    assert!(
+        blended_s < exact_s,
+        "Mold jerk estimate: {blended_s:.3} s blended, {exact_s:.3} s exact"
+    );
+    eprintln!("Mold jerk estimate: {blended_s:.3} s blended, {exact_s:.3} s exact");
 }
 
 #[tokio::test]

@@ -19,20 +19,21 @@ pub(super) fn mesh(sim: &Simulation, box_blank: bool) -> Result<StockMesh, Strin
         return Ok(contour_box(sim.grid, rectangle));
     }
 
-    let exact = sampled_contour(sim, sim.grid, None).or_else(|error| {
-        if !box_blank {
-            return Err(error);
-        }
-        let retained = retained_samples(sim);
-        if (0..3).all(|axis| retained[axis].len() == sim.grid.dims[axis]) {
-            return Err(error);
-        }
-        compressed_contour(sim, &retained)
-    });
-    if exact.is_err() && !fits_lattice_budget(sim.grid.dims) {
-        return coarse_bound(sim);
-    }
-    exact
+    sampled_contour(sim, sim.grid, None)
+        .or_else(|error| {
+            if !box_blank {
+                return Err(error);
+            }
+            let retained = retained_samples(sim);
+            if (0..3).all(|axis| retained[axis].len() == sim.grid.dims[axis]) {
+                return Err(error);
+            }
+            compressed_contour(sim, &retained)
+        })
+        // A lattice that fits in memory can still generate too many triangles.
+        // Retry either budget failure with the same conservative boundary. The
+        // underlying stock and its machining sections keep their original pitch.
+        .or_else(|_| coarse_bound(sim))
 }
 
 fn fits_lattice_budget(dims: [usize; 3]) -> bool {
@@ -75,7 +76,7 @@ pub(super) fn boundary_within_grid(sim: &Simulation, box_blank: bool) -> bool {
         return false;
     }
     if !box_blank {
-        return fits;
+        return fits && coarse_grids(grid).all(direct);
     }
     // Compressed contour retains the first and last centres even if all
     // intervening slices can be omitted.
@@ -88,7 +89,7 @@ pub(super) fn boundary_within_grid(sim: &Simulation, box_blank: bool) -> bool {
                 .midpoint(grid.coordinate(axis, end)),
         )
     });
-    compressed && (fits || coarse_grids(grid).all(direct))
+    compressed && coarse_grids(grid).all(direct)
 }
 
 fn sampled_contour(
