@@ -9,7 +9,7 @@ use chipwise_cam::{Part, Planned};
 
 use chipwise_sim::{
     part::SurfaceHit,
-    stock::{Region, Simulation},
+    stock::{FlipCleanupScope, Region, Simulation},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -28,15 +28,7 @@ pub(crate) struct Coverage {
     predecessor_suppressed_mm3: f64,
 }
 
-pub(super) fn review(
-    stock: &Simulation,
-    setup: &Value,
-    part: &Part,
-    planned: &Planned,
-    canceled: &AtomicBool,
-    issues: &mut Vec<Value>,
-) -> Result<Coverage, String> {
-    let setup_id = setup["id"].as_str().ok_or("Flip setup is missing an ID")?;
+pub(crate) fn cleanup_scope(setup: &Value, planned: &Planned) -> Result<FlipCleanupScope, String> {
     let bottom_z = setup["part_bounds"]["max"][2]
         .as_f64()
         .ok_or("Flip setup is missing the nominal bottom plane")?;
@@ -56,12 +48,25 @@ pub(super) fn review(
         return Err("Flip setup is missing lower outside profile faces".into());
     }
 
-    let in_scope = |point: [f64; 3], hit: &SurfaceHit| {
-        point[2] > bottom_z + 1e-6
-            || bottom_faces.contains(&hit.face)
-            || profile_floor
-                .is_some_and(|floor| point[2] >= floor && profile_faces.contains(&hit.face))
-    };
+    Ok(FlipCleanupScope {
+        bottom_z,
+        bottom_faces,
+        profile_floor_z: profile_floor,
+        profile_faces,
+    })
+}
+
+pub(super) fn review(
+    stock: &Simulation,
+    setup: &Value,
+    part: &Part,
+    planned: &Planned,
+    canceled: &AtomicBool,
+    issues: &mut Vec<Value>,
+) -> Result<Coverage, String> {
+    let setup_id = setup["id"].as_str().ok_or("Flip setup is missing an ID")?;
+    let scope = cleanup_scope(setup, planned)?;
+    let in_scope = |point, hit: &SurfaceHit| scope.contains(point, hit.face);
     let cleanup = stock.leftover_review_where(in_scope, |_, _| false, canceled)?;
     let earlier =
         stock.leftover_review_where(|point, hit| !in_scope(point, hit), |_, _| false, canceled)?;

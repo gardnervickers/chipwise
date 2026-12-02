@@ -1,6 +1,6 @@
 use chipwise_gcode::contract::{Finding, Limits, MachineConfig, Report, Severity, Tolerances};
 use chipwise_gcode::{check, compare, linuxcnc, verify};
-use chipwise_gcode_cli::simulate_program;
+use chipwise_gcode_cli::{simulate_aligned_program, simulate_chain, simulate_program};
 use serde::de::DeserializeOwned;
 use std::ffi::OsString;
 use std::fs;
@@ -14,7 +14,9 @@ Usage:
   chipwise-gcode check <file.ngc> --limits <file> [--machine <file>] [--json]
   chipwise-gcode compare <file.ngc> --planned <file> [--tol <file>] [--machine <file>] [--json]
   chipwise-gcode verify <file.ngc> --limits <file> --planned <file> [--tol <file>] [--machine <file>] [--json]
-  chipwise-gcode sim <file.ngc> --machine <profile> --stock <box or JSON> [--part <STL or STEP>] [--json]";
+  chipwise-gcode sim <file.ngc> --machine <profile> --stock <box or JSON> [--part <STL or STEP>] [--json]
+  chipwise-gcode sim <file.ngc> --machine <profile> --alignment <file> --setup <ID> [--stock <box or JSON>] [--part <STL or STEP>] [--json]
+  chipwise-gcode sim-chain <file.ngc>... --machine <profile> --alignment <file> [--stock <box or JSON>] [--json]";
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -23,17 +25,20 @@ enum Command {
     Compare,
     Verify,
     Sim,
+    SimChain,
 }
 
 struct Args {
     command: Command,
-    source: PathBuf,
+    programs: Vec<PathBuf>,
     machine: Option<PathBuf>,
     limits: Option<PathBuf>,
     planned: Option<PathBuf>,
     tolerances: Option<PathBuf>,
     stock: Option<PathBuf>,
     part: Option<PathBuf>,
+    alignment: Option<PathBuf>,
+    setup: Option<String>,
     json: bool,
 }
 
@@ -63,16 +68,19 @@ fn parse_args() -> Result<Option<Args>, String> {
         Some("compare") => Command::Compare,
         Some("verify") => Command::Verify,
         Some("sim") => Command::Sim,
+        Some("sim-chain") => Command::SimChain,
         Some("--help" | "-h" | "help") => return Ok(None),
         _ => return Err(format!("unknown command {}", command.to_string_lossy())),
     };
-    let mut source = None;
+    let mut programs = Vec::new();
     let mut machine = None;
     let mut limits = None;
     let mut planned = None;
     let mut tolerances = None;
     let mut stock = None;
     let mut part = None;
+    let mut alignment = None;
+    let mut setup = None;
     let mut json = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -85,20 +93,27 @@ fn parse_args() -> Result<Option<Args>, String> {
             Some("--tol") => read_path(&mut tolerances, args.next(), "--tol")?,
             Some("--stock") => read_path(&mut stock, args.next(), "--stock")?,
             Some("--part") => read_path(&mut part, args.next(), "--part")?,
+            Some("--alignment") => read_path(&mut alignment, args.next(), "--alignment")?,
+            Some("--setup") => read_path(&mut setup, args.next(), "--setup")?,
             _ if arg.as_encoded_bytes().starts_with(b"-") => {
                 return Err(format!("unknown option {}", arg.to_string_lossy()));
             }
-            _ => read_path(&mut source, Some(arg), "program")?,
+            _ => programs.push(arg.into()),
         }
     }
-    let source = source.ok_or("a program file is required")?;
+    let chain = matches!(command, Command::SimChain);
+    if programs.is_empty() {
+        return Err("a program file is required".into());
+    }
+    if !chain && programs.len() != 1 {
+        return Err("this command accepts one program file".into());
+    }
     let needs_limits = matches!(command, Command::Check | Command::Verify);
     let needs_plan = matches!(command, Command::Compare | Command::Verify);
     let sim = matches!(command, Command::Sim);
     for (required, supplied, option) in [
         (needs_limits, limits.is_some(), "--limits"),
         (needs_plan, planned.is_some(), "--planned"),
-        (sim, stock.is_some(), "--stock"),
     ] {
         match (required, supplied) {
             (true, false) => return Err(format!("{option} is required for this command")),
@@ -109,21 +124,42 @@ fn parse_args() -> Result<Option<Args>, String> {
     if tolerances.is_some() && !needs_plan {
         return Err("--tol requires a comparison".into());
     }
-    if sim && machine.is_none() {
+    if (sim || chain) && machine.is_none() {
         return Err("--machine is required for simulation".into());
     }
+    if !sim && !chain && (stock.is_some() || alignment.is_some()) {
+        return Err("--stock and --alignment require simulation".into());
+    }
+    if chain && alignment.is_none() {
+        return Err("--alignment is required for sim-chain".into());
+    }
+    if sim && alignment.is_none() && stock.is_none() {
+        return Err("--stock or --alignment is required for sim".into());
+    }
+    if setup.is_some() != (sim && alignment.is_some()) {
+        return Err("--setup is required with --alignment in sim".into());
+    }
+    let setup = setup
+        .map(|id: PathBuf| {
+            id.into_os_string()
+                .into_string()
+                .map_err(|_| "Invalid setup ID")
+        })
+        .transpose()?;
     if !sim && part.is_some() {
         return Err("--part requires simulation".into());
     }
     Ok(Some(Args {
         command,
-        source,
+        programs,
         machine,
         limits,
         planned,
         tolerances,
         stock,
         part,
+        alignment,
+        setup,
         json,
     }))
 }
@@ -144,8 +180,9 @@ fn run(args: &Args) -> Result<Report, String> {
     let limits: Limits = read_or_default(args.limits.as_deref())?;
     let planned = args.planned.as_deref().map(read_json).transpose()?;
     let tolerances: Tolerances = read_or_default(args.tolerances.as_deref())?;
-    let source = fs::read_to_string(&args.source)
-        .map_err(|error| format!("{}: {error}", args.source.display()))?;
+    let program = &args.programs[0];
+    let source =
+        fs::read_to_string(program).map_err(|error| format!("{}: {error}", program.display()))?;
 
     if matches!(args.command, Command::Verify) {
         return Ok(verify(
@@ -267,7 +304,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if matches!(args.command, Command::Sim) {
+    if matches!(args.command, Command::Sim | Command::SimChain) {
         return run_simulation(&args);
     }
     match run(&args) {
@@ -286,12 +323,22 @@ fn main() -> ExitCode {
 }
 
 fn run_simulation(args: &Args) -> ExitCode {
-    let result = simulate_program(
-        &args.source,
-        args.machine.as_deref().expect("simulation machine"),
-        args.stock.as_deref().expect("simulation stock"),
-        args.part.as_deref(),
-    );
+    let machine = args.machine.as_deref().expect("simulation machine");
+    let stock = args.stock.as_deref();
+    let part = args.part.as_deref();
+    let result = match (args.alignment.as_deref(), args.setup.as_deref()) {
+        (Some(alignment), Some(setup)) => {
+            simulate_aligned_program(&args.programs[0], machine, alignment, setup, stock, part)
+        }
+        (Some(alignment), None) => simulate_chain(alignment, machine, &args.programs, stock),
+        (None, _) => simulate_program(
+            &args.programs[0],
+            machine,
+            stock.expect("simulation stock"),
+            part,
+            None,
+        ),
+    };
     let (report, errors) = match result {
         Ok(result) => result,
         Err(error) => {
@@ -304,14 +351,38 @@ fn run_simulation(args: &Args) -> ExitCode {
             "{}",
             serde_json::to_string_pretty(&report).expect("simulation report")
         );
+    } else if matches!(args.command, Command::SimChain) {
+        let summary = &report["summary"];
+        println!(
+            "{:.3} mm final excess, {:.3} mm maximum gouge, {:.3} mm authorized gouge, {} collisions",
+            summary["finalLeftoverMaxMm"].as_f64().unwrap_or_default(),
+            summary["gougeMaxMm"].as_f64().unwrap_or_default(),
+            summary["authorizedGougeMaxMm"].as_f64().unwrap_or_default(),
+            summary["collisions"].as_u64().unwrap_or_default(),
+        );
+        for setup in report["perSetup"].as_array().into_iter().flatten() {
+            println!(
+                "  {}: {} ({:.3} mm excess after setup)",
+                setup["setupId"].as_str().unwrap_or_default(),
+                setup["status"].as_str().unwrap_or_default(),
+                setup["summary"]["perSetupLeftoverMaxMm"]
+                    .as_f64()
+                    .unwrap_or_default(),
+            );
+            let fit = &setup["stockFit"];
+            if let Some(status) = fit["status"].as_str().filter(|&status| status != "fits") {
+                println!("    Incoming stock {status}: {}", fit);
+            }
+        }
     } else {
         let summary = &report["summary"];
         println!(
-            "{:.2} s, {:.3} mm³ remaining, {:.3} mm maximum excess, {:.3} mm maximum gouge, {} collisions",
+            "{:.2} s, {:.3} mm³ remaining, {:.3} mm maximum excess, {:.3} mm maximum gouge, {:.3} mm authorized gouge, {} collisions",
             report["total"].as_f64().unwrap_or_default(),
             summary["remainingMm3"].as_f64().unwrap_or_default(),
             summary["leftoverMaxMm"].as_f64().unwrap_or_default(),
             summary["gougeMaxMm"].as_f64().unwrap_or_default(),
+            summary["authorizedGougeMaxMm"].as_f64().unwrap_or_default(),
             summary["collisions"].as_u64().unwrap_or_default(),
         );
         for problem in report["problems"].as_array().into_iter().flatten() {

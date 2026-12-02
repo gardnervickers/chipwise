@@ -1,9 +1,9 @@
 use std::{fs, path::Path, process::Command};
 
 use chipwise_cam::Job;
-use chipwise_gcode_cli::simulate_program;
+use chipwise_gcode_cli::{simulate_aligned_program, simulate_chain};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Deserialize)]
 struct Alignment {
@@ -16,8 +16,6 @@ struct Setup {
     id: String,
     index: usize,
     work_offset: String,
-    stock_min: [f64; 3],
-    stock_max: [f64; 3],
     stock_size: [f64; 3],
     stl: String,
 }
@@ -45,12 +43,6 @@ fn translate_stl_x(source: &Path, destination: &Path, dx: f64) {
         }
     });
     fs::write(destination, shifted.collect::<String>()).unwrap();
-}
-
-fn simulate(program: &Path, stock: &Path, part: &Path) -> Value {
-    simulate_program(program, Path::new("generic-mill"), stock, Some(part))
-        .unwrap()
-        .0
 }
 
 fn gouge_operations(report: &Value) -> impl Iterator<Item = &str> {
@@ -104,40 +96,39 @@ fn default_bracket_aligned_and_shifted_replay() {
             .collect::<Vec<_>>(),
         ["G54", "G55"]
     );
-    let stock = root.join("stock.json");
+    let manifest_path = aligned.join("alignment.json");
+    let machine = Path::new("generic-mill");
     let shifted = root.join("shifted.stl");
+    let mut chain_programs = Vec::new();
+    let mut standalone_leftover = 0.0;
     for setup in manifest.setups {
         let program = programs.join(format!("bracket-setup{}.ngc", setup.index + 1));
         let source = fs::read_to_string(&program).unwrap();
         let [x, y, z] = setup.stock_size;
         assert!(source.contains(&format!("(PROGRAM Work offset = {})", setup.work_offset)));
         assert!(source.contains(&format!("(PROGRAM Stock = {x:.2} x {y:.2} x {z:.2} mm)")));
-        fs::write(
-            &stock,
-            json!({"min": setup.stock_min, "max": setup.stock_max}).to_string(),
-        )
-        .unwrap();
         let part = aligned.join(&setup.stl);
-
-        let aligned_report = simulate(&program, &stock, &part);
+        let simulate = |part| {
+            simulate_aligned_program(&program, machine, &manifest_path, &setup.id, None, part)
+                .unwrap()
+                .0
+        };
+        let aligned_report = simulate(None);
         let aligned_gouge = aligned_report["summary"]["gougeMaxMm"].as_f64().unwrap();
+        let authorized = aligned_report["summary"]["authorizedGougeMaxMm"]
+            .as_f64()
+            .unwrap();
+        assert_eq!(aligned_gouge, 0.0, "aligned setup {}", setup.id);
         if setup.work_offset == "G54" {
-            // The STEP models tap-drill holes. Standalone replay compares directly
-            // to the mesh, so the intended M5 thread cuts can register as gouges.
-            let unexpected: Vec<_> = gouge_operations(&aligned_report)
-                .filter(|op| !op.starts_with("Thread mill M5"))
-                .collect();
             assert!(
-                unexpected.is_empty(),
-                "aligned setup {}: {unexpected:?}",
-                setup.id
+                authorized > 0.0,
+                "expected positive authorized thread removal"
             );
-        } else {
-            assert_eq!(aligned_gouge, 0.0, "aligned setup {}", setup.id);
         }
+        standalone_leftover = aligned_report["summary"]["leftoverMaxMm"].as_f64().unwrap();
 
         translate_stl_x(&part, &shifted, 0.5);
-        let shifted_report = simulate(&program, &stock, &shifted);
+        let shifted_report = simulate(Some(&shifted));
         let shifted_gouge = shifted_report["summary"]["gougeMaxMm"].as_f64().unwrap();
         assert!(
             gouge_operations(&shifted_report).any(|op| op == "Mill outside profile")
@@ -145,5 +136,87 @@ fn default_bracket_aligned_and_shifted_replay() {
             "shifted setup {}: aligned {aligned_gouge}, shifted {shifted_gouge}",
             setup.id
         );
+        chain_programs.push(program);
     }
+    assert!(
+        simulate_chain(&manifest_path, machine, &chain_programs[..1], None)
+            .unwrap_err()
+            .contains("expected 2, found 1")
+    );
+    let (chain, errors) = simulate_chain(&manifest_path, machine, &chain_programs, None).unwrap();
+    assert!(!errors, "bracket should pass the posted replay");
+    assert_eq!(chain["summary"]["gougeMaxMm"], 0.0);
+    assert_eq!(chain["summary"]["finalLeftoverInScopeMaxMm"], 0.0);
+    assert_eq!(chain["perSetup"][1]["stockFit"]["status"], "fits");
+    let final_leftover = chain["summary"]["finalLeftoverMaxMm"].as_f64().unwrap();
+    eprintln!(
+        "Bracket final leftover {final_leftover:.3} mm, standalone bottom {standalone_leftover:.3} mm"
+    );
+    // The bottom program cannot remove the blank above the bracket's upper
+    // features by itself. The two-sided replay should remove most of it.
+    assert!(final_leftover < standalone_leftover / 2.0);
+}
+
+#[test]
+fn alignment_records_setup_without_toolpaths() {
+    let directory = tempfile::tempdir().unwrap();
+    let step = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/samples/bracket.step");
+    let part = chipwise_cam::analyse_step(&fs::read(step).unwrap()).unwrap();
+    let mut planned =
+        chipwise_cam_server::plan_for_part(&part, "bracket.step", Job::default()).unwrap();
+    let bottom = planned
+        .programs
+        .iter_mut()
+        .find(|program| program.setup == "bottom")
+        .unwrap();
+    bottom.toolpaths.clear();
+    chipwise_cam_server::write_aligned_parts(&part, &planned, directory.path()).unwrap();
+
+    let manifest_path = directory.path().join("alignment.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        manifest["setups"][1],
+        serde_json::json!({
+            "id": "bottom", "index": 1, "skipped": true, "reason": "No toolpaths to post",
+        }),
+    );
+    assert!(!directory.path().join("bottom.stl").exists());
+}
+
+#[test]
+fn replay_manifest_keeps_workbench_operation_labels() {
+    let directory = tempfile::tempdir().unwrap();
+    let step = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/samples/bracket.step");
+    let part = chipwise_cam::analyse_step(&fs::read(step).unwrap()).unwrap();
+    let planned =
+        chipwise_cam_server::plan_for_part(&part, "bracket.step", Job::default()).unwrap();
+    let op_id = &planned.programs[0].toolpaths[0].op.0;
+    let saved = serde_json::json!({
+        "engine": planned.job,
+        "settings": {
+            "material": planned.job.material,
+            "machine": {"profileId": planned.job.machine},
+            "post": "linuxcnc",
+            "wcs": "G54",
+            "prefs": {},
+            "tools": {},
+            "origin": {"x": "min", "y": "min", "z": "stockTop"},
+            "stock": {"mode": "offset", "sides": 2.0, "top": 1.0, "bottom": 1.0},
+        },
+        "fixtures": {"items": []},
+        "ops": {op_id: {"name": "Face casting (customer datum)"}},
+    });
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    chipwise_cam_server::write_aligned_job_parts(&part, "bracket.step", &bytes, directory.path())
+        .unwrap();
+    let posts =
+        chipwise_cam_server::post_job_file_for_part(&part, "bracket.step", &bytes, None).unwrap();
+    let alignment: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("alignment.json")).unwrap())
+            .unwrap();
+    let first = &alignment["setups"][0]["operations"][0];
+    assert_eq!(first["opId"], *op_id);
+    let label = first["label"].as_str().unwrap();
+    assert_eq!(label, "Face casting  customer datum");
+    assert!(posts.files[0].text.contains(&format!("(OP 1: {label} )")));
 }
