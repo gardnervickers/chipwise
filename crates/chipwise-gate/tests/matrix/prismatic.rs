@@ -267,6 +267,7 @@ fn floor(probe: &Probe<'_>) -> Observation {
             angle_rad: 0.0,
             zigzag: false,
         },
+        boundary_cleanup: false,
         direction: FloorDirection::Climb,
         detect_z: Some(0.0),
     });
