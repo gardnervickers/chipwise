@@ -232,7 +232,7 @@ fn corrupt_and_evicted_entries_are_misses() {
     test.assert_calls(&[second]);
 
     // Fill the entry budget and verify the least recently used prefix left.
-    for index in 0..(MAX_ENTRIES - 2) {
+    for index in 0..(MAX_PATH_ENTRIES - 2) {
         let key = digest(index).unwrap();
         cache.operations.paths.insert(
             key,
@@ -242,7 +242,7 @@ fn corrupt_and_evicted_entries_are_misses() {
             1,
         );
     }
-    assert_eq!(cache.operations.paths.entries.len(), MAX_ENTRIES);
+    assert_eq!(cache.operations.paths.entries.len(), MAX_PATH_ENTRIES);
     let oldest = &cache.operations.paths.entries.front().unwrap().1;
     assert_eq!(
         oldest.as_ref().unwrap().planned.path.as_ref().unwrap().op.0,
