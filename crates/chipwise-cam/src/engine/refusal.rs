@@ -48,7 +48,7 @@ impl NextPlanError {
                     {
                         ("wall_corner_fit", message.to_owned())
                     }
-                    PlanErrorKind::RegionEmpty
+                    PlanErrorKind::RegionEmpty | PlanErrorKind::NoMaterialRemaining
                         if message
                             != "No continuous cutting motion remains in the selected region." =>
                     {

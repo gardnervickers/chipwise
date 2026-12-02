@@ -728,7 +728,7 @@ fn empty_stock(ctx: &PatternCtx<'_>, depth: f64) -> PlanError {
     error(
         ctx,
         Stage::Pattern,
-        PlanErrorKind::RegionEmpty,
+        PlanErrorKind::NoMaterialRemaining,
         depth,
         "No incoming material remains above the roughing floor and bottom allowance.",
     )

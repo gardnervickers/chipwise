@@ -49,6 +49,8 @@ pub enum PlanErrorKind {
     },
     /// The requested region has no usable motion.
     RegionEmpty,
+    /// No incoming stock in the selected removal region within the planning tolerance.
+    NoMaterialRemaining,
     /// Required tolerance could not be met.
     ToleranceNotAchievable,
     /// Holding tabs could not be placed on the contour.
