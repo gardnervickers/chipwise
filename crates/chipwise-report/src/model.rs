@@ -1670,13 +1670,20 @@ fn setup_page(
         .zip(piece.stock)
         .map(|(jaw_top, stock)| stock.max[2] - jaw_top)
         .or_else(|| stock_size.zip(grip).map(|(size, grip)| size[2] - grip));
-    let origin = origin_words(
+    let mut origin = origin_words(
         setup.origin.as_ref().unwrap_or(&job.settings.origin),
         piece,
         finished,
         index > 0,
         native_frame,
     );
+    if let Some([x, y, z]) = &setup.touch_off_labels {
+        origin.xy = format!("{x} and {y}");
+        origin.z.clone_from(z);
+        origin.short = format!("X0 {x}\nY0 {y}\nZ0 {z}");
+    } else if generated_vise && !setup.touch_off.is_empty() {
+        origin.short = setup.touch_off.replace(", ", "\n");
+    }
     let stock_bottom = piece
         .stock
         .zip(origin.zero[2])

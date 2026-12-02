@@ -39,6 +39,8 @@ pub(crate) struct FlipTouchOff {
     pub x: String,
     pub y: String,
     pub z: String,
+    #[serde(default)]
+    pub labels: Option<[String; 3]>,
 }
 
 #[derive(Debug, Serialize)]
@@ -309,25 +311,26 @@ pub(super) fn resolve(
             let flip_axis = (0..2)
                 .find(|&i| primary.rows[i] == opposite.rows[i])
                 .unwrap_or(0);
-            let (x, y) = if along == 0 {
-                (
-                    "the part-facing side of the end stop",
-                    "the fixed jaw's contact plane",
-                )
+            let stop_datum = ("the part-facing side of the end stop", "end stop");
+            let jaw_datum = ("the fixed jaw's contact plane", "fixed jaw");
+            let ((x, x_label), (y, y_label)) = if along == 0 {
+                (stop_datum, jaw_datum)
             } else {
-                (
-                    "the fixed jaw's contact plane",
-                    "the part-facing side of the end stop",
-                )
+                (jaw_datum, stop_datum)
             };
+            let (z, z_label) = (
+                "the common top of the seating parallels",
+                "top of parallels",
+            );
             let touch_off = FlipTouchOff {
                 origin_model: opposite.origin_model,
                 x: x.into(),
                 y: y.into(),
-                z: "the common top of the seating parallels".into(),
+                z: z.into(),
+                labels: Some([x_label, y_label, z_label].map(str::to_owned)),
             };
             let operator_note = format!(
-                "Before loading, touch off X0 at {x}, Y0 at {y}, and Z0 at the top of the parallels. Turn the blank 180° about the primary {} axis. Seat machined face {seat_face} on both parallels. Locate machined face {stop_face} against the end stop and close the jaws across {} on machined faces {} and {} (nominal gap {opening:.2} mm, jaw height {grip:.2} mm). Keep the retained web attached until the opposite program removes it.",
+                "Before loading, touch off X0 at {x}, Y0 at {y}, and Z0 at {z}. Turn the blank 180° about the primary {} axis. Seat machined face {seat_face} on both parallels. Locate machined face {stop_face} against the end stop and close the jaws across {} on machined faces {} and {} (nominal gap {opening:.2} mm, jaw height {grip:.2} mm). Keep the retained web attached until the opposite program removes it.",
                 axis[flip_axis], axis[across], jaw_faces[0], jaw_faces[1],
             );
             return Ok(FlipHolding {

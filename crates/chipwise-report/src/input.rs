@@ -341,6 +341,7 @@ pub struct Setup {
     pub(crate) stock_bounds: Option<crate::diagram::Bounds>,
     pub(crate) part_bounds: Option<crate::diagram::Bounds>,
     pub touch_off: String,
+    pub touch_off_labels: Option<[String; 3]>,
     pub operator_note: String,
     /// Modeled jaws in work coordinates for a generated flip.
     pub(crate) flip_vise_jaws: Option<[crate::diagram::Bounds; 2]>,

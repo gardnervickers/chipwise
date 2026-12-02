@@ -2,7 +2,32 @@ use crate::common::*;
 
 #[tokio::test]
 async fn default_bracket_flip_posts_and_replays_both_setups() {
-    assert_default_flip(Job::sample("bracket").await, "Bracket").await;
+    let job = Job::sample("bracket").await;
+    let sheet = assert_default_flip(&job, "Bracket").await;
+    let flip = &sheet["setups"][1];
+    let datums = ["X0 end stop", "Y0 fixed jaw", "Z0 top of parallels"];
+    assert_eq!(flip["origin"], datums.join("\n"));
+    let touch_off = flip["hold"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|fact| fact["label"] == "Touch off")
+        .unwrap();
+    assert_eq!(
+        touch_off["value"],
+        "X0 = the part-facing side of the end stop, Y0 = the fixed jaw's contact plane, \
+         Z0 = the common top of the seating parallels"
+    );
+
+    let response = request("GET", &job.path("/setup-sheet.txt"), "", "", None).await;
+    let text = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+    let (_, run_order) = text.split_once("RUN ORDER\n").unwrap();
+    let run_order = run_order.split_once("\n\n").unwrap().0;
+    assert!(run_order.contains("G54 stock FL, Z0 top"), "{run_order}");
+    assert!(run_order.contains("G55 X0 end stop"), "{run_order}");
+    for datum in datums {
+        assert!(run_order.contains(datum), "{run_order}");
+    }
 }
 
 #[tokio::test]
@@ -45,10 +70,10 @@ async fn default_mold_flip_warns_about_an_unstable_seat_and_posts_g54() {
 async fn default_challenge_flip_posts_and_replays_both_setups() {
     let name = "challenge-16653068502039449290.step";
     let step = include_bytes!("../../../../cam/fixtures/challenge-16653068502039449290.step");
-    assert_default_flip(Job::upload_step(name, step).await, "Challenge").await;
+    assert_default_flip(&Job::upload_step(name, step).await, "Challenge").await;
 }
 
-async fn assert_default_flip(job: Job, name: &str) {
+async fn assert_default_flip(job: &Job, name: &str) -> Value {
     let plan = job.plan(1).await;
     assert_no_rubbing(name, &plan);
     let setups = plan["setups"].as_array().unwrap();
@@ -142,10 +167,11 @@ async fn assert_default_flip(job: Job, name: &str) {
     let sheet = get(&job.path("/setup-sheet.json")).await;
     let holding = sheet["setups"][1]["holding"].as_str().unwrap();
     assert!(holding.contains("Vise") && !holding.contains("soft jaws"));
-    let sheet = sheet.to_string().to_lowercase();
+    let sheet_text = sheet.to_string().to_lowercase();
     for text in ["180", "axis", "machined face", "g55", "stop", "touch off"] {
-        assert!(sheet.contains(text), "Setup sheet is missing {text}");
+        assert!(sheet_text.contains(text), "Setup sheet is missing {text}");
     }
+    sheet
 }
 
 #[tokio::test]

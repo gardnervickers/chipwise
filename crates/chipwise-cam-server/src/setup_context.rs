@@ -17,6 +17,7 @@ pub(crate) struct SetupContext {
     part: Bounds,
     flip_note: Option<String>,
     flip_touch_off: Option<String>,
+    flip_touch_off_labels: Option<[String; 3]>,
     flip_jaws: Option<[Bounds; 2]>,
 }
 
@@ -70,6 +71,7 @@ impl SetupContext {
             part,
             flip_note: flip["operator_note"].as_str().map(str::to_owned),
             flip_touch_off,
+            flip_touch_off_labels: <[String; 3]>::deserialize(&touch["labels"]).ok(),
             flip_jaws,
         })
     }
@@ -184,6 +186,9 @@ impl SetupContext {
         setup["frame"] = json!({"originModel":self.origin_model, "rotation":self.rotation});
         setup["wcs"] = json!(self.wcs);
         setup["touchOff"] = json!(self.touch_off());
+        if let Some(labels) = &self.flip_touch_off_labels {
+            setup["touchOffLabels"] = json!(labels);
+        }
         if let Some(note) = self.operator_note(&self.wcs) {
             setup["operatorNote"] = json!(note);
         }
