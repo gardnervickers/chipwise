@@ -66,6 +66,9 @@ pub struct LowerOptions {
     /// The caller bounds the entire setup below this plane. The controller
     /// must allow a vertical move from its M6 arrival position to the plane.
     pub xyz_entry_clearance_z: Option<f64>,
+    /// Work Z below which posted lateral rapids require a linker certificate,
+    /// keyed by canonical operation ID. Used by XYZ post readback.
+    pub xyz_rapid_clearance_by_op: BTreeMap<String, f64>,
     /// Radius in mm covering every clearance-checked material point about the
     /// tip, including the holder. Zero describes a point tool.
     pub clearance_radius_mm: f64,
@@ -83,6 +86,7 @@ impl Default for LowerOptions {
             indexed_rotaries: BTreeMap::new(),
             rewind_distance_mm: 10.0,
             xyz_entry_clearance_z: None,
+            xyz_rapid_clearance_by_op: BTreeMap::new(),
             clearance_radius_mm: 0.0,
         }
     }
