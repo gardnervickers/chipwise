@@ -1,0 +1,531 @@
+diff --git a/cam/spikes/s5-front/src/eval/grid.rs b/cam/spikes/s5-front/src/eval/grid.rs
+index ee894b50..92ae9d66 100644
+--- a/cam/spikes/s5-front/src/eval/grid.rs
++++ b/cam/spikes/s5-front/src/eval/grid.rs
+@@ -62,6 +62,10 @@ pub(super) struct Mask {
+ }
+
+ impl Mask {
++    pub(super) fn same_cells(&self, other: &Self) -> bool {
++        self.bits == other.bits
++    }
++
+     pub(super) fn empty(lattice: Lattice) -> Self {
+         Self {
+             lattice,
+diff --git a/cam/spikes/s5-front/src/eval/travel_stock.rs b/cam/spikes/s5-front/src/eval/travel_stock.rs
+index bc9401a1..03e59842 100644
+--- a/cam/spikes/s5-front/src/eval/travel_stock.rs
++++ b/cam/spikes/s5-front/src/eval/travel_stock.rs
+@@ -44,6 +44,10 @@ impl SectionTravelStock {
+         (z - self.depth) / self.frame.mm_per_unit <= DEPTH_TOL
+     }
+
++    pub(crate) fn same_remaining(&self, other: &Self) -> bool {
++        self.material.same_cells(&other.material)
++    }
++
+     pub(crate) fn clear(&self, from: Point, to: Point) -> bool {
+         !self.material.intersects_capsule(
+             self.frame.local(from),
+diff --git a/cam/spikes/s5-front/src/plan/field.rs b/cam/spikes/s5-front/src/plan/field.rs
+index 2a0b6448..90684d32 100644
+--- a/cam/spikes/s5-front/src/plan/field.rs
++++ b/cam/spikes/s5-front/src/plan/field.rs
+@@ -274,6 +274,33 @@ impl Field {
+             && self.domain.contains_chord(a, b)
+     }
+
++    pub(super) fn legal_front_blend(
++        &self,
++        a: Point,
++        b: Point,
++        deviation: f64,
++        cutter_radius: f64,
++    ) -> bool {
++        // The analytical blend lies in this chord's deviation capsule.
++        self.legal(a, b)
++            && self.clears_protected(a, b, cutter_radius + deviation)
++            && !self.domain.any_edge_in(
++                a[1].min(b[1]) - deviation,
++                a[1].max(b[1]) + deviation,
++                |c, d| {
++                    boxes_overlap(a, b, c, d, deviation)
++                        && [
++                            point_segment_distance2(a, c, d),
++                            point_segment_distance2(b, c, d),
++                            point_segment_distance2(c, a, b),
++                            point_segment_distance2(d, a, b),
++                        ]
++                        .into_iter()
++                        .any(|squared| squared < deviation.powi(2))
++                },
++            )
++    }
++
+     pub(super) fn legal_wall(
+         &self,
+         a: Point,
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/mod.rs b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+index e98214ab..2d70626f 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -11,6 +11,7 @@ mod entry_seed;
+ mod frame;
+ mod passes;
+ mod poisson;
++mod retessellate;
+ #[cfg(test)]
+ mod tests;
+ mod variable_front;
+@@ -135,6 +136,7 @@ impl Planner<'_> {
+         let mut deferred_tips = HashSet::new();
+         let mut attempted = HashMap::new();
+         let mut region_entries = closed_entry::Search::default();
++        let mut retessellation_stock = retessellate::Stock::default();
+         let variable = variable_front::enabled();
+         let mut finishing_tips = false;
+         let mut remaining = self.material.residue_cells().count();
+@@ -150,9 +152,13 @@ impl Planner<'_> {
+                     });
+                     break;
+                 }
+-                let Ok((candidate, after)) =
+-                    self.scheduled_wavefront_wall(&walls, grid.frame, remaining, 0.0)
+-                else {
++                let Ok((candidate, after)) = self.scheduled_wavefront_wall(
++                    &walls,
++                    grid.frame,
++                    remaining,
++                    0.0,
++                    &mut retessellation_stock,
++                ) else {
+                     break;
+                 };
+                 self.commit_wall(candidate, &mut stats);
+@@ -214,6 +220,7 @@ impl Planner<'_> {
+                     grid.frame,
+                     remaining,
+                     SHORT_FRONT_DIAMETERS * 2.0 * self.radius,
++                    &mut retessellation_stock,
+                 ) {
+                     Ok((candidate, after)) => {
+                         let sweep = candidate.cut.trial.chain.clone();
+@@ -294,14 +301,13 @@ impl Planner<'_> {
+             };
+             let result = result.and_then(|(mut candidate, family)| {
+                 let enclosed = closed::owns(self, &component);
+-                if family == PassFamily::OneWayOffset && !enclosed {
+-                    passes::certify_open_travel(self, &mut candidate.trial);
+-                } else {
+-                    closed::certify_travel(self, &mut candidate.trial, enclosed);
+-                }
+-                if enclosed {
+-                    arrival::check(self, &candidate.trial)?;
+-                }
++                retessellate::front(
++                    self,
++                    &mut retessellation_stock,
++                    &mut candidate.trial,
++                    family,
++                    enclosed,
++                )?;
+                 let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
+                     return Err(Block {
+                         at: component.seed,
+@@ -702,12 +708,11 @@ impl Planner<'_> {
+         frame: frame::Frame,
+         remaining: usize,
+         minimum_wall_body: f64,
++        retessellation_stock: &mut retessellate::Stock,
+     ) -> Result<(wall::Run, usize), Block> {
+-        if !arrival::wall_retry(self) {
+-            return self.wavefront_wall(walls, frame, remaining, minimum_wall_body);
+-        }
+         let (candidate, _) = self.wavefront_wall(walls, frame, remaining, minimum_wall_body)?;
+-        let checked = wedge::scheduled_wall(self, candidate, remaining, minimum_wall_body)?;
++        let mut checked = wedge::scheduled_wall(self, candidate, remaining, minimum_wall_body)?;
++        retessellate::wall(self, retessellation_stock, &mut checked, minimum_wall_body);
+         let after = checked.cut.trial.material.residue_cells().count();
+         Ok((checked, after))
+     }
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/wall.rs b/cam/spikes/s5-front/src/plan/wavefront/wall.rs
+index dfd4bdc8..193c84af 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/wall.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/wall.rs
+@@ -310,7 +310,7 @@ pub(super) fn recover_span(
+     Err(failure)
+ }
+
+-fn has_contiguous_body(trial: &Trial, minimum: f64) -> bool {
++pub(super) fn has_contiguous_body(trial: &Trial, minimum: f64) -> bool {
+     if minimum == 0.0 {
+         return true;
+     }
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/retessellate.rs b/cam/spikes/s5-front/src/plan/wavefront/retessellate.rs
+new file mode 100644
+index 00000000..ba1199be
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/wavefront/retessellate.rs
+@@ -0,0 +1,361 @@
++//! Fit a bounded path through a selected wavefront or wall run.
++
++use std::f64::consts::FRAC_PI_2;
++
++use crate::{
++    eval::SectionTravelStock,
++    section::{MoveKind, PassFamily, PathPoint, Point},
++};
++
++use super::super::{
++    Block, EPS, Planner, Shape, Trial,
++    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
++};
++use super::{arrival, chart::Chart, closed, crossings, passes, wall};
++
++#[derive(Default)]
++pub(super) struct Stock {
++    replay: Option<(SectionTravelStock, Chart)>,
++    consumed: usize,
++}
++
++impl Stock {
++    fn equivalent(&mut self, planner: &Planner<'_>, old: &Trial, fitted: &Trial) -> bool {
++        if self.replay.is_none() {
++            self.replay = crossings::in_world(|level, chart| {
++                SectionTravelStock::new(level, &level.before_path)
++                    .ok()
++                    .map(|stock| (stock, chart))
++            })
++            .flatten();
++        }
++        let Some((replay, chart)) = self.replay.as_mut() else {
++            return false;
++        };
++        for chord in planner.path.windows(2).skip(self.consumed) {
++            replay.stamp(chart.world_pose(chord[0]), chart.world_pose(chord[1]));
++        }
++        self.consumed = planner.path.len().saturating_sub(1);
++
++        // Equivalent sweeps on the planning lattice can differ after
++        // section-chart quantization and resampling.
++        let remaining = |trial: &Trial| {
++            let mut stock = replay.clone();
++            let pose = |[x, y]: Point| {
++                chart.world_pose(PathPoint {
++                    x,
++                    y,
++                    z_chart_depth: planner.level.depth,
++                    kind: MoveKind::Cut,
++                })
++            };
++            for (chord, clear) in trial.chain.windows(2).zip(&trial.clear_chords) {
++                if !clear {
++                    stock.stamp(pose(chord[0]), pose(chord[1]));
++                }
++            }
++            stock
++        };
++        remaining(old).same_remaining(&remaining(fitted))
++    }
++}
++
++pub(super) fn front(
++    planner: &mut Planner<'_>,
++    stock: &mut Stock,
++    original: &mut Trial,
++    family: PassFamily,
++    enclosed: bool,
++) -> Result<(), Block> {
++    let mut fitted = replacement(planner, original, family);
++    let travel = |planner: &mut Planner<'_>, trial: &mut Trial| {
++        if family == PassFamily::OneWayOffset && !enclosed {
++            passes::certify_open_travel(planner, trial);
++        } else {
++            closed::certify_travel(planner, trial, enclosed);
++        }
++    };
++    travel(planner, original);
++    if let Some(trial) = &mut fitted {
++        travel(planner, trial);
++    }
++    if let Some(trial) = fitted
++        && acceptable(planner, original, &trial, family)
++        && stock.equivalent(planner, original, &trial)
++        && (!enclosed || arrival::check(planner, &trial).is_ok())
++    {
++        *original = trial;
++        return Ok(());
++    }
++    if enclosed {
++        arrival::check(planner, original)?;
++    }
++    Ok(())
++}
++
++pub(super) fn wall(
++    planner: &mut Planner<'_>,
++    stock: &mut Stock,
++    run: &mut wall::Run,
++    minimum_body: f64,
++) {
++    let original = &run.cut.trial;
++    let Some(mut trial) = replacement(planner, original, PassFamily::WallOffset) else {
++        return;
++    };
++    wall::record_finishing_runs(&mut trial, planner.spacing);
++    let lead = trial.wall_front_lead.unwrap_or(0);
++    if trial.chain[..=lead].windows(2).any(|chord| {
++        trial
++            .finish
++            .iter()
++            .any(|finish| chord == [finish.from, finish.to])
++    }) {
++        return;
++    }
++    passes::certify_travel(planner, &mut trial);
++    arrival::certify_wall_travel(planner, &mut trial);
++    let Some(&end) = trial.chain.last() else {
++        return;
++    };
++    let exit_clear = std::iter::once(end)
++        .chain(run.exit.iter().copied())
++        .zip(run.exit.iter().copied())
++        .all(|(a, b)| {
++            planner.legal(a, b)
++                && trial
++                    .material
++                    .clear_capsule(a, b, passes::travel_radius(planner))
++        });
++    if exit_clear
++        && wall::has_contiguous_body(&trial, minimum_body)
++        && acceptable(planner, original, &trial, PassFamily::WallOffset)
++        && stock.equivalent(planner, original, &trial)
++        && arrival::check_wall(planner, &trial).is_ok()
++    {
++        run.cut.trial = trial;
++    }
++}
++
++fn acceptable(planner: &Planner<'_>, old: &Trial, fitted: &Trial, family: PassFamily) -> bool {
++    if !planner.finish_budget(fitted) && !fitted.finish.is_empty() {
++        return false;
++    }
++    let short = 2.0 * planner.radius * super::SHORT_FRONT_DIAMETERS;
++    if (old.length < short) != (fitted.length < short)
++        || !old
++            .material
++            .residue_cells()
++            .eq(fitted.material.residue_cells())
++    {
++        return false;
++    }
++    let prior = closed::prior_bodies(planner, family);
++    let crosses = |trial: &Trial| {
++        trial
++            .chain
++            .windows(2)
++            .zip(&trial.clear_chords)
++            .filter(|(chord, clear)| !**clear && crossings::crosses_prior(planner, &prior, chord))
++            .count()
++    };
++    let fitted_crossings = crosses(fitted);
++    fitted_crossings == 0 || fitted_crossings <= crosses(old)
++}
++
++fn replacement(planner: &mut Planner<'_>, original: &Trial, family: PassFamily) -> Option<Trial> {
++    if original.shape != Shape::Front || original.blocked.is_some() {
++        return None;
++    }
++    let section = &planner.level.section;
++    let declared = if family == PassFamily::WallOffset {
++        section.wall_geometry.as_ref()
++    } else {
++        section.domain_geometry.as_ref()
++    };
++    let tolerance = declared
++        .map(|region| region.approximation.chord_error_mm)
++        .filter(|value| value.is_finite() && *value > 0.0)
++        .unwrap_or_else(|| crate::tolerance::band(section, planner.radius))
++        .min(planner.material.pitch * 0.5);
++    if tolerance <= crate::tolerance::chart_roundoff(planner.radius) {
++        return None;
++    }
++    // Later scheduled arrivals can depend on an exact station on a wall
++    // sweep. Coalescing its straight edges can retain that sweep; moving
++    // the wall curve within the ordinary fit tolerance cannot.
++    let scheduled_wall = family == PassFamily::WallOffset && arrival::has_schedule(planner);
++
++    let source = &original.chain;
++    let first = original
++        .wall_contour_start
++        .into_iter()
++        .chain(original.wall_front_lead)
++        .fold(1, usize::max);
++    let last = source.len().checked_sub(2)?;
++    if last.saturating_sub(first) < 2 || source.len() != original.clear_chords.len() + 1 {
++        return None;
++    }
++
++    // Keep the entry and departure tangents and cut/travel transitions.
++    let mut chain = source[..=first].to_vec();
++    let mut start = first;
++    while start < last {
++        let clear = original.clear_chords[start];
++        let end = (start + 1..last)
++            .find(|&i| original.clear_chords[i] != clear)
++            .unwrap_or(last);
++        let span = &source[start..=end];
++        if clear || span.len() < 3 {
++            chain.extend_from_slice(&span[1..]);
++        } else {
++            let tessellated = if scheduled_wall {
++                tessellate(span, 0.0, |a, b| planner.legal(a, b))
++            } else {
++                let fitted = fit(planner, span, tolerance);
++                tessellate(&fitted, tolerance * 0.5, |a, b| planner.legal(a, b))
++            };
++            let selected = if tessellated.len() < span.len() {
++                tessellated.as_slice()
++            } else {
++                span
++            };
++            chain.extend_from_slice(&selected[1..]);
++        }
++        start = end;
++    }
++    chain.extend_from_slice(&source[last + 1..]);
++    if chain.len() >= source.len() {
++        return None;
++    }
++
++    let finishing = !original.finish.is_empty();
++    let mut fitted = passes::certify_with_join(planner, chain, finishing, original.join).ok()?;
++    fitted.lead.clone_from(&original.lead);
++    fitted.return_link.clone_from(&original.return_link);
++    fitted.spiral = original.spiral;
++    fitted.front = original.front;
++    fitted.wall_contour_start = original.wall_contour_start;
++    fitted.wall_front_lead = original.wall_front_lead;
++    Some(fitted)
++}
++
++fn fit(planner: &Planner<'_>, span: &[Point], tolerance: f64) -> Vec<Point> {
++    let max_deviation = planner.material.pitch * 0.5 - tolerance;
++    let sample_error = tolerance * 0.5;
++    let mut fitted = vec![span[0]];
++    for w in span.windows(3) {
++        let [a, corner, b] = [w[0], w[1], w[2]];
++        let before = unit(sub(a, corner));
++        let after = unit(sub(b, corner));
++        let bend = add(before, after);
++        let factor = bend[0].hypot(bend[1]) * 0.25;
++        if factor <= EPS || dot(before, after) >= 0.0 {
++            fitted.push(corner);
++            continue;
++        }
++        let trim = (0.5 * distance(a, corner).min(distance(corner, b))).min(max_deviation / factor);
++        let deviation = trim * factor;
++        let p = add(corner, scale(before, trim));
++        let q = add(corner, scale(after, trim));
++        if deviation <= sample_error / 4.0
++            || !planner
++                .field
++                .legal_front_blend(p, q, deviation, planner.radius)
++        {
++            fitted.push(corner);
++            continue;
++        }
++
++        // Quadratic Bézier. Its peak deviation scales with the square of
++        // the parameter interval. Half the budget is left for longer chords.
++        let intervals = (deviation / sample_error).sqrt().ceil() as usize;
++        if intervals > super::super::MAX_VERTICES {
++            fitted.push(corner);
++            continue;
++        }
++        fitted.push(p);
++        for i in 1..=intervals {
++            let t = i as f64 / intervals as f64;
++            fitted.push(lerp(lerp(p, corner, t), lerp(corner, q, t), t));
++        }
++    }
++    fitted.push(span[span.len() - 1]);
++    fitted.dedup_by(|a, b| distance(*a, *b) <= EPS);
++    fitted
++}
++
++fn tessellate(
++    fitted: &[Point],
++    tolerance: f64,
++    legal: impl Fn(Point, Point) -> bool,
++) -> Vec<Point> {
++    let Some(&first) = fitted.first() else {
++        return Vec::new();
++    };
++    let mut result = vec![first];
++    let mut start = 0;
++    while start + 1 < fitted.len() {
++        let span = &fitted[start..];
++        let heading = unit(sub(span[1], span[0]));
++        let normal = left(heading);
++        let angle = |delta| dot(delta, normal).atan2(dot(delta, heading));
++        let mut lower = -FRAC_PI_2;
++        let mut upper = FRAC_PI_2;
++        let mut endpoints = Vec::new();
++        for (i, pair) in span.windows(2).enumerate() {
++            let radial = sub(pair[1], span[0]);
++            let direction = angle(radial);
++            let length = distance(pair[1], span[0]);
++
++            // Each sampled step must project forward and each station
++            // must be within tolerance. The heading interval only narrows.
++            let tangent = angle(sub(pair[1], pair[0]));
++            lower = lower.max(tangent - FRAC_PI_2);
++            upper = upper.min(tangent + FRAC_PI_2);
++            if length > tolerance {
++                let half = (tolerance / length).asin();
++                lower = lower.max(direction - half);
++                upper = upper.min(direction + half);
++            }
++            if lower > upper {
++                break;
++            }
++            if i > 0 && length > EPS && (lower..=upper).contains(&direction) {
++                endpoints.push(start + i + 1);
++            }
++        }
++        let mut end = start + 1;
++        for candidate in endpoints.into_iter().rev() {
++            let from = fitted[start];
++            let to = fitted[candidate];
++            if legal(from, to)
++                && fitted[start + 1..candidate]
++                    .iter()
++                    .all(|&point| segment_distance(point, from, to) <= tolerance)
++            {
++                end = candidate;
++                break;
++            }
++        }
++        result.push(fitted[end]);
++        start = end;
++    }
++    result
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_later_station_can_fit_after_an_earlier_station_fails() {
++        let stations = [[0.0, 0.0], [1.0, 0.8], [2.0, -0.8], [3.0, 0.0]];
++        assert_eq!(
++            tessellate(&stations, 0.9, |_, _| true),
++            [stations[0], stations[3]]
++        );
++        let stops_at_wall = |a, b| (a, b) != (stations[0], stations[3]);
++        assert_eq!(tessellate(&stations, 0.9, stops_at_wall), stations);
++    }
++}
