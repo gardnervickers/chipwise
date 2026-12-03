@@ -1,0 +1,591 @@
+diff --git a/src/plan/motion.rs b/src/plan/motion.rs
+--- a/src/plan/motion.rs
++++ b/src/plan/motion.rs
+@@ -632,3 +632,7 @@
+             );
+-            CutRejection::check(p, sides, limit)
++            CutRejection::check(p, sides, limit).inspect_err(|rejection| {
++                if std::env::var_os("S5_MEASURE_BLEND_LEVELS").is_some() {
++                    super::wavefront::blend_probe::load_rejection(rejection);
++                }
++            })
+         })
+diff --git a/src/plan/wavefront/mod.rs b/src/plan/wavefront/mod.rs
+--- a/src/plan/wavefront/mod.rs
++++ b/src/plan/wavefront/mod.rs
+@@ -4,2 +4,3 @@
+ pub(super) mod arrival;
++pub(super) mod blend_probe;
+ mod chart;
+diff --git a/src/plan/wavefront/passes.rs b/src/plan/wavefront/passes.rs
+--- a/src/plan/wavefront/passes.rs
++++ b/src/plan/wavefront/passes.rs
+@@ -287,3 +287,3 @@
+             };
+-            if let Ok(candidate) = prepare_open(planner, &body, finishing, false, false, frame) {
++            if let Ok(candidate) = prepare_open(planner, &body, finishing, false, false, frame, Some(contour)) {
+                 return Ok(candidate);
+@@ -292,3 +292,3 @@
+     }
+-    prepare_open(planner, contour, finishing, wall, true, frame)
++    prepare_open(planner, contour, finishing, wall, true, frame, None)
+ }
+@@ -345,2 +345,3 @@
+     frame: Frame,
++    untrimmed: Option<&Contour>,
+ ) -> Result<Candidate, Block> {
+@@ -458,2 +459,5 @@
+     }
++    if !wall && failure.reason == "front has no certified approach from cleared stock" {
++        super::blend_probe::measure(planner, &points, untrimmed, finishing, allow_lift);
++    }
+     Err(failure)
+diff --git a/src/plan/wavefront/blend_probe.rs b/src/plan/wavefront/blend_probe.rs
+new file mode 100644
+--- /dev/null
++++ b/src/plan/wavefront/blend_probe.rs
+@@ -0,0 +1,544 @@
++//! Offline measurement. No proposal escapes the copy of the planner.
++use std::{cell::RefCell, rc::Rc};
++
++use serde_json::{Value, json};
++
++use crate::section::{MoveKind, Point, segments};
++
++use super::super::{
++    EPS, Join, LINK_MARGIN, Planner,
++    contour::Contour,
++    field::Polygon,
++    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
++};
++use super::{arrival, crossings, passes, wall};
++
++thread_local! {
++    static LOAD_REJECTION: RefCell<Option<Value>> = const { RefCell::new(None) };
++}
++
++pub(in super::super) fn load_rejection(rejection: impl serde::Serialize) {
++    LOAD_REJECTION.replace(serde_json::to_value(rejection).ok());
++}
++
++pub(super) fn measure(
++    source: &Planner<'_>,
++    body: &[Point],
++    untrimmed: Option<&Contour>,
++    finishing: bool,
++    allow_lift: bool,
++) {
++    if !std::env::var("S5_MEASURE_BLEND_LEVELS").is_ok_and(|levels| {
++        levels
++            .split(',')
++            .filter_map(|name| name.parse().ok())
++            .any(|level: usize| level == source.level.level)
++    }) {
++        return;
++    }
++    // Get world coordinates before the diagnostic invokes any replay helpers.
++    let Some(chart) = crossings::in_world(|_, chart| chart) else {
++        return;
++    };
++    let mut planner = source.clone();
++    planner.profile = Rc::default();
++    let mut record = json!({
++        "level": planner.level.level,
++        "path_points": planner.path.len(),
++        "schedule_wall_retry": arrival::wall_retry(&planner),
++        "allow_lift": allow_lift,
++        "finishing": finishing,
++        "scheduled_stock": arrival::has_schedule(&planner),
++        "body": body.iter().map(|&p| chart.world(p)).collect::<Vec<_>>(),
++    });
++    let original = untrimmed.and_then(|contour| {
++        let mut contour = contour.resample(source.spacing, super::super::MAX_VERTICES)?;
++        contour.smooth(1);
++        Some(contour.points)
++    });
++    let body = original.as_deref().unwrap_or(body);
++    if untrimmed.is_some() {
++        record["untrimmed_body"] = json!(body.iter().map(|&p| chart.world(p)).collect::<Vec<_>>());
++    }
++    record["outcome"] = experiment(&mut planner, body, finishing, chart, &mut record).into();
++    eprintln!("S5_BLEND_PROBE {record}");
++}
++
++#[derive(Clone, Copy)]
++struct Match {
++    chord: usize,
++    at: Point,
++    distance: f64,
++}
++
++fn project(a: Point, b: Point, p: Point) -> Point {
++    let edge = sub(b, a);
++    lerp(
++        a,
++        b,
++        (dot(sub(p, a), edge) / dot(edge, edge)).clamp(0.0, 1.0),
++    )
++}
++
++fn closest(points: &[Point], p: Point) -> Option<Match> {
++    points
++        .windows(2)
++        .enumerate()
++        .filter(|(_, edge)| distance(edge[0], edge[1]) > EPS)
++        .map(|(chord, edge)| {
++            let at = project(edge[0], edge[1], p);
++            Match {
++                chord,
++                at,
++                distance: distance(at, p),
++            }
++        })
++        .min_by(|a, b| a.distance.total_cmp(&b.distance))
++}
++
++fn experiment(
++    planner: &mut Planner<'_>,
++    body: &[Point],
++    finishing: bool,
++    chart: super::chart::Chart,
++    record: &mut Value,
++) -> &'static str {
++    let world_length = |a, b| distance(chart.world(a), chart.world(b));
++    let loaded = body.windows(2).position(|edge| {
++        distance(edge[0], edge[1]) > EPS
++            && !planner
++                .material
++                .clear_capsule(edge[0], edge[1], planner.radius)
++    });
++    record["first_live_body_chord"] = json!(loaded);
++    let Some(loaded) = loaded else {
++        return "no loaded body";
++    };
++    let [start, next] = [body[loaded], body[loaded + 1]];
++    let heading = unit(sub(next, start));
++    let mut support = Vec::with_capacity(loaded + 1);
++    let mut remaining = 0.0;
++    support.push((remaining, start));
++    for edge in body[..=loaded].windows(2).rev() {
++        let length = distance(edge[0], edge[1]);
++        if length > EPS {
++            remaining += length;
++            support.push((remaining, edge[0]));
++        }
++    }
++    let incoming = support
++        .last()
++        .zip(support.iter().rev().nth(1))
++        .map_or(heading, |(&(_, a), &(_, b))| unit(sub(b, a)));
++    record["fn_prefix_mm"] = json!(to_mm(chart, remaining));
++    let Some(current) = planner.path.last().copied() else {
++        return "no current scheduled pose";
++    };
++    let z_gap = (current.z_chart_depth - planner.level.depth).abs();
++    record["current_z_gap_mm"] = json!(to_mm(chart, z_gap));
++    record["current_pose_clear"] = json!(
++        z_gap <= EPS
++            && arrival::has_schedule(planner)
++            && arrival::clear_link(planner, current.xy(), current.xy())
++    );
++    // Match against the first body tangent on the cleared side. Only emitted
++    // cutting chords in the section plane can supply the predecessor.
++    let probe = lerp(start, next, 0.5);
++    let at_depth = |i: usize| (planner.path[i].z_chart_depth - planner.level.depth).abs() <= EPS;
++    let predecessor_cut =
++        |i: usize| planner.path[i].kind.is_cut_pass() && at_depth(i - 1) && at_depth(i);
++    let mut nearest = None;
++    let mut nearest_any = f64::INFINITY;
++    for (tag, pass) in planner.pass_tags.iter().enumerate().rev() {
++        for i in (pass.first_chord.max(1)..=pass.last_chord).rev() {
++            if !predecessor_cut(i) {
++                continue;
++            }
++            let [a, b] = [planner.path[i - 1].xy(), planner.path[i].xy()];
++            if distance(a, b) <= EPS {
++                continue;
++            }
++            let at = project(a, b, probe);
++            let gap = distance(at, probe);
++            nearest_any = nearest_any.min(gap);
++            if dot(sub(at, probe), left(heading)) < -EPS {
++                continue;
++            }
++            let reverse = dot(sub(b, a), heading) < 0.0;
++            if nearest.is_none_or(|(_, _, prior, _)| gap < prior) {
++                nearest = Some((tag, i, gap, reverse));
++            }
++        }
++    }
++    record["nearest_cut_mm"] = json!(to_mm(chart, nearest_any));
++    let Some((tag, chord, _, reverse)) = nearest else {
++        return "no same-side committed cutting front";
++    };
++    let pass = &planner.pass_tags[tag];
++    let anchor = project(
++        planner.path[chord - 1].xy(),
++        planner.path[chord].xy(),
++        start,
++    );
++    let (base, mut prior): (usize, Vec<_>) = if reverse {
++        let last = (chord + 1..=pass.last_chord)
++            .find(|&i| !predecessor_cut(i))
++            .map_or(pass.last_chord, |i| i - 1);
++        (
++            last,
++            planner.path[chord..=last]
++                .iter()
++                .rev()
++                .map(|p| p.xy())
++                .collect(),
++        )
++    } else {
++        let first = pass.first_chord.max(1);
++        let first = (first..chord)
++            .rev()
++            .find(|&i| !predecessor_cut(i))
++            .map_or(first, |i| i + 1);
++        (
++            first,
++            planner.path[first - 1..chord]
++                .iter()
++                .map(|p| p.xy())
++                .collect(),
++        )
++    };
++    prior.push(anchor);
++    let available: f64 = prior.windows(2).map(|p| distance(p[0], p[1])).sum();
++    let gap = distance(anchor, start);
++    record["predecessor_chord"] = json!(chord);
++    record["predecessor_reversed"] = json!(reverse);
++    record["join_gap_mm"] = json!(world_length(anchor, start));
++    record["available_mm"] = json!(to_mm(chart, available));
++    let spacing = planner.material.pitch * 0.5;
++    let mut length = (4.0 * gap).max(spacing);
++    let raw_prefix = remaining;
++    let true_prefix = &body[..=loaded];
++    if loaded > 0 {
++        let prefix: Vec<_> = true_prefix.windows(2).map(|w| (w[0], w[1])).collect();
++        record["original_air_prefix"] = link_checks(planner, &prefix, chart);
++    }
++    // A projected reach bound avoids searching farther up the tangent
++    // when even the closest predecessor is already more than L/4 away.
++    let reach = prior
++        .iter()
++        .map(|&p| dot(sub(body[0], p), incoming))
++        .fold(0.0, f64::max);
++    let mut lead = Vec::new();
++    let mut start_chord = 0;
++    for _ in 0..8 {
++        record["required_mm"] = json!(to_mm(chart, length));
++        record["fn_extension_mm"] = json!(to_mm(chart, (length - raw_prefix).max(0.0)));
++        let deficit = 0.75 * length - raw_prefix - reach;
++        if length > raw_prefix && deficit > EPS {
++            record["projected_gap_deficit_mm"] = json!(to_mm(chart, deficit));
++            return "predecessor cannot reach the four-gap ramp start";
++        }
++        let count = (length / spacing).ceil().max(2.0) as usize;
++        if count >= super::super::MAX_VERTICES {
++            return "four-gap blend exceeds contour tessellation capacity";
++        }
++        let mut widest = gap;
++        let mut candidate = Vec::with_capacity(count + 1);
++        let mut prior_chord = 0;
++        for i in 0..=count {
++            let t = i as f64 / count as f64;
++            let back = (1.0 - t) * length;
++            let q = if back <= spacing.min(raw_prefix) {
++                // Match the first loaded chord's tangent on the join.
++                add(start, scale(heading, -back))
++            } else if back < raw_prefix {
++                let upper = support.partition_point(|&(s, _)| s < back);
++                let [(lo, a), (hi, b)] = [support[upper - 1], support[upper]];
++                lerp(a, b, (back - lo) / (hi - lo))
++            } else {
++                add(body[0], scale(incoming, raw_prefix - back))
++            };
++            let Some(matched) = closest(&prior[prior_chord..], q) else {
++                return "no usable nearest correspondence";
++            };
++            prior_chord += matched.chord;
++            // Restrict subsequent projections to forward travel on Fp,
++            // including when two stations project onto the same chord.
++            let mut p = matched.at;
++            if let Some(&(_, last, chord)) = candidate.last()
++                && chord == prior_chord
++                && distance(prior[chord], last) > distance(prior[chord], p)
++            {
++                p = last;
++            }
++            if i == 0 {
++                start_chord = if reverse {
++                    base - prior_chord
++                } else {
++                    base + prior_chord
++                };
++            }
++            let p = if i == count { anchor } else { p };
++            widest = widest.max(distance(p, q));
++            let weight = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
++            candidate.push((lerp(p, q, weight), p, prior_chord));
++        }
++        record["maximum_gap_mm"] = json!(to_mm(chart, widest));
++        let arc: f64 = candidate.windows(2).map(|w| distance(w[0].0, w[1].0)).sum();
++        record["lead_length_mm"] = json!(to_mm(chart, arc));
++        let minimum = 4.0 * widest;
++        if length >= minimum && arc >= minimum - EPS {
++            lead = candidate.into_iter().map(|(p, _, _)| p).collect();
++            break;
++        }
++        length = minimum.max(length + (minimum - arc).max(0.0));
++    }
++    if lead.is_empty() {
++        return "four-gap length did not fit the nearest match";
++    }
++    record["lead"] = json!(lead.iter().map(|&p| chart.world(p)).collect::<Vec<_>>());
++    let lead_last = lead.len() - 1;
++    if let [.., a, b] = lead.as_slice() {
++        let cosine = dot(unit(sub(*b, *a)), heading).clamp(-1.0, 1.0);
++        record["join_chord_angle_deg"] = json!(cosine.acos().to_degrees());
++    }
++    let lead_start = lead[0];
++    lead.extend_from_slice(&body[loaded + 1..]);
++    let suffix = &planner.path[start_chord..];
++    let mut route: Vec<_> = suffix.iter().rev().skip(1).map(|p| p.xy()).collect();
++    let make_chords = |route: &[Point]| -> Vec<_> {
++        std::iter::once(current.xy())
++            .chain(route.iter().copied())
++            .zip(route.iter().copied().chain([lead_start]))
++            .filter(|(a, b)| distance(*a, *b) > EPS)
++            .collect()
++    };
++    let depth_gap = suffix
++        .iter()
++        .map(|p| (p.z_chart_depth - planner.level.depth).abs())
++        .fold(0.0, f64::max);
++    record["source_route_mm"] = json!(
++        make_chords(&route)
++            .iter()
++            .map(|&(a, b)| world_length(a, b))
++            .sum::<f64>()
++    );
++    let suffix_check = if !arrival::has_schedule(planner) {
++        json!({"check": "scheduled stock unavailable"})
++    } else if depth_gap > EPS {
++        json!({"check": "stay-down path interrupted by Z motion", "z_gap_mm": to_mm(chart, depth_gap)})
++    } else {
++        link_checks(planner, &make_chords(&route), chart)
++    };
++    record["suffix_entry"] = suffix_check.clone();
++    record["entry"] = suffix_check;
++    if record["entry"]["check"] != "clear" && z_gap <= EPS && arrival::has_schedule(planner) {
++        // If the raw suffix intervenes at another depth or leaves the swept
++        // bank, test a direct connector to the end of this predecessor chord.
++        // The final leg still travels the actual predecessor chord.
++        route = vec![planner.path[start_chord].xy()];
++        record["direct_entry"] = link_checks(planner, &make_chords(&route), chart);
++        if record["direct_entry"]["check"] == "clear" {
++            record["entry"] = record["direct_entry"].clone();
++        }
++    }
++    let route_chords = make_chords(&route);
++    let entry_clear = record["entry"]["check"] == "clear";
++    let guard = |trial: &mut Planner<'_>, path: Vec<Point>| {
++        trial.profile.last_guard.set(None);
++        let out = passes::certify(trial, path, finishing);
++        (out, trial.profile.last_guard.get())
++    };
++    let (full, last_guard) = guard(planner, lead.clone());
++    let prepared = match full {
++        Ok(trial) => {
++            record["certified_peak_deg"] = json!(trial.peak);
++            record["lead_chords_clear"] = json!(true);
++            record["chord"] = json!({"check": "clear"});
++            Some(trial)
++        }
++        Err(block) => {
++            let i = lead.iter().position(|&p| p == block.at).unwrap_or(0);
++            record["lead_chords_clear"] = json!(i > lead_last);
++            let a = lead[i.saturating_sub(1)];
++            let b = lead[i];
++            record["chord"] = json!({
++                "check": block.reason,
++                "at": chart.world(block.at),
++                "chord": i,
++                "phase": if i <= lead_last { "lead" } else { "body" },
++                "chord_mm": world_length(a, b),
++                "domain_or_protected_mm": (block.reason ==
++                    "centre-domain or protected-stock chord limit")
++                    .then(|| legal_deficit(planner, a, b).map(|mm| to_mm(chart, mm))),
++                "guard": last_guard.map(|g| json!({
++                    "check": g.check, "at": chart.world(g.at),
++                    "measured": g.measured, "limit": g.limit,
++                })),
++            });
++            None
++        }
++    };
++    // Independently record how far the scheduled checker gets even when the
++    // full candidate was rejected. A certified prefix never counts as a pass.
++    let mut draft = match prepared.as_ref() {
++        Some(trial) => Some(trial.clone()),
++        None => passes::certify_prefix(planner, lead.clone(), finishing, Join::Lift(None)).ok(),
++    };
++    if let Some(trial) = &mut draft {
++        trial.join = Join::Down;
++        trial.return_link = std::mem::take(&mut route);
++        let proposed = trial.return_link.clone();
++        LOAD_REJECTION.replace(None);
++        let check = arrival::check(planner, trial);
++        record["arrival"] = match check {
++            Ok(()) => json!({
++                "check": "clear",
++                "proposal_preserved": matches!(trial.join, Join::Down) && trial.return_link == proposed
++                    || matches!(trial.join, Join::Continue) && route_chords.is_empty(),
++                "complete": prepared.is_some(),
++            }),
++            Err(block) => json!({
++                "check": block.reason,
++                "at": chart.world(block.at),
++                "load": LOAD_REJECTION.take(),
++                "complete": prepared.is_some(),
++            }),
++        };
++    } else {
++        record["arrival"] = json!({"check": "no certified cut prefix"});
++    }
++    let Some(trial) = prepared else {
++        return "chord certificate refused";
++    };
++    record["certifies_entry_and_cut"] = json!(
++        entry_clear
++            && record["arrival"]["check"] == "clear"
++            && record["arrival"]["proposal_preserved"] == true
++    );
++    if let Some(edge) = trial
++        .chain
++        .windows(2)
++        .find(|edge| !wall::field_clear(planner, edge[0], edge[1]))
++    {
++        record["field_wall_at"] = json!(chart.world(edge[1]));
++        let nearest = segments(&planner.level.section.wall_offset_polylines)
++            .map(|(a, b)| segment_gap(edge[0], edge[1], a, b))
++            .fold(f64::INFINITY, f64::min);
++        record["field_wall_deficit_mm"] = json!(to_mm(chart, planner.step * 0.005 - nearest));
++        return "interior wall separation refused";
++    }
++    if !entry_clear {
++        return "predecessor travel refused";
++    }
++    if record["arrival"]["check"] != "clear" || record["arrival"]["proposal_preserved"] != true {
++        return "scheduled arrival refused exact route or load";
++    }
++    let Some(&end) = trial.chain.last() else {
++        return "empty certified chain";
++    };
++    let mut after = planner.clone();
++    // Replay the proposed cuts against the same schedule before retracing.
++    for (i, &p) in trial.chain.iter().enumerate() {
++        let kind = if i == 0 {
++            MoveKind::Link
++        } else {
++            MoveKind::Cut
++        };
++        after.emit(p, planner.level.depth, kind);
++    }
++    after.material = trial.material.clone();
++    let mut exit_path = Vec::new();
++    let mut last = end;
++    let mut outcome = "no clear departure on exact retrace";
++    for &p in trial.chain.iter().rev() {
++        if arrival::clear_link(&mut after, last, last) {
++            outcome = "clear";
++            break;
++        }
++        if last != p {
++            exit_path.push((last, p));
++            last = p;
++        }
++    }
++    if outcome != "clear" && arrival::clear_link(&mut after, last, last) {
++        outcome = "clear";
++    }
++    let mut exit = link_checks(&mut after, &exit_path, chart);
++    if exit["check"] == "clear" {
++        exit["check"] = json!(outcome);
++    }
++    record["exit"] = exit;
++    if record["exit"]["check"] != "clear" {
++        return "departure refused";
++    }
++    "certified"
++}
++
++fn to_mm(chart: super::chart::Chart, distance: f64) -> f64 {
++    distance / chart.local_length(1.0)
++}
++
++fn segment_gap(a: Point, b: Point, c: Point, d: Point) -> f64 {
++    if super::super::geometry::intersection(a, b, c, d).is_some() {
++        return 0.0;
++    }
++    segment_distance(a, c, d)
++        .min(segment_distance(b, c, d))
++        .min(segment_distance(c, a, b))
++        .min(segment_distance(d, a, b))
++}
++
++fn legal_deficit(planner: &Planner<'_>, a: Point, b: Point) -> Option<f64> {
++    let s = &planner.level.section;
++    let band = crate::tolerance::band(s, planner.radius);
++    let domain = Polygon::new(&s.centre_domain_polylines);
++    let outside = (0..=16)
++        .map(|i| lerp(a, b, i as f64 / 16.0))
++        .filter(|&p| !domain.contains_chord(p, p))
++        .map(|p| {
++            segments(&s.centre_domain_polylines)
++                .map(|(a, b)| segment_distance(p, a, b))
++                .fold(f64::INFINITY, f64::min)
++        })
++        .fold(0.0, f64::max);
++    let protected = segments(&s.protected_polylines)
++        .map(|(c, d)| segment_gap(a, b, c, d))
++        .fold(f64::INFINITY, f64::min);
++    let deficit = outside.max(planner.radius - protected) - band;
++    (deficit.is_finite() && deficit > 0.0).then_some(deficit)
++}
++
++fn link_checks(
++    planner: &mut Planner<'_>,
++    chords: &[(Point, Point)],
++    chart: super::chart::Chart,
++) -> Value {
++    let mut unproved_mm = 0.0;
++    let mut true_radius_mm = 0.0;
++    let mut first = None;
++    let mut penetration = 0.0_f64;
++    for &(a, b) in chords {
++        let mm = distance(chart.world(a), chart.world(b));
++        let true_clear = planner.material.clear_capsule(a, b, planner.radius);
++        if !true_clear {
++            true_radius_mm += mm;
++        }
++        if !arrival::clear_link(planner, a, b) || !true_clear {
++            first.get_or_insert(chart.world(b));
++            unproved_mm += mm;
++            let r = planner.radius + LINK_MARGIN;
++            let lo = [0, 1].map(|axis| a[axis].min(b[axis]) - r);
++            let hi = [0, 1].map(|axis| a[axis].max(b[axis]) + r);
++            for p in planner.material.residue_in_box(lo, hi) {
++                penetration = penetration.max(r - segment_distance(p, a, b));
++            }
++        }
++    }
++    json!({
++        "check": if first.is_none() { "clear" } else { "uncleared retrace" },
++        "first_blocked": first,
++        "unproved_mm": unproved_mm,
++        "live_true_radius_mm": true_radius_mm,
++        "planning_inflated_overlap_mm": to_mm(chart, penetration),
++    })
++}
