@@ -10,7 +10,7 @@
     ]
   ],
   "before": "/private/tmp/s5-run25/bracket-merged",
-  "candidate": "/private/tmp/s5-run25/final-bracket",
+  "candidate": "/private/tmp/s5-run25/frozen-bracket",
   "levels": {
     "0": {
       "exact_after_path": false,
