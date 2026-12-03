@@ -228,15 +228,16 @@ fn terminal_front(
         runs.extend(wedge::bank_fronts(planner, corner.at));
     }
     let mut allowance = None;
-    for mut run in runs {
+    for run in &runs {
+        let mut run = run.as_slice();
         if let Some(crossing) = run
             .windows(2)
             .position(|chord| crosses_prior(planner, prior, chord))
         {
-            run.truncate(crossing + 1);
+            run = &run[..=crossing];
         }
         for finishing in [false, true] {
-            let outcome = wedge::certify(planner, &run, finishing);
+            let outcome = wedge::certify(planner, run, finishing);
             if let Some(gap) = outcome
                 .leftover
                 .filter(|gap| gap.reason == wedge::ENGAGEMENT_AT_ALLOWANCE)
@@ -253,6 +254,25 @@ fn terminal_front(
             {
                 trial.wall_contour_start = None;
                 best = Some((after, trial));
+            }
+        }
+    }
+    if best.is_none() && dot(corner.incoming, corner.outgoing) < -0.5 {
+        for run in wedge::shaving_runs(planner, corner.at, inward) {
+            let outcome = wedge::certify(planner, &run, false);
+            if let Some(mut trial) = outcome.trial
+                && trial
+                    .chain
+                    .windows(2)
+                    .zip(&trial.clear_chords)
+                    .all(|(chord, &clear)| clear || !crosses_prior(planner, prior, chord))
+                && let Some(after) = remaining_after_pass(remaining, &trial.material)
+                && best.as_ref().is_none_or(|(current, _)| after < *current)
+            {
+                trial.wall_contour_start = None;
+                if super::arrival::planar_load(planner, &trial).is_ok() {
+                    best = Some((after, trial));
+                }
             }
         }
     }

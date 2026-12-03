@@ -470,7 +470,11 @@ pub(super) fn leads<'a>(
 /// A live wall strip can fall between the final field stations. Test exact
 /// wall chords after the sampled bank stops, including each side of a corner.
 pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
-    if planner.reused_entry_chords == 0 || !has_pocket_wall(planner) {
+    if planner.reused_entry_chords == 0 {
+        super::wedge::finish_exterior_rim(planner, frame);
+        return;
+    }
+    if !has_pocket_wall(planner) {
         return;
     }
     let mut spans = Vec::new();

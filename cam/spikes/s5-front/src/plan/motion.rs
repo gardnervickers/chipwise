@@ -1130,6 +1130,7 @@ struct Connections<'a> {
     travel_stock: Option<crate::eval::SectionTravelStock>,
     travel_stock_cursor: usize,
     require_clear_capsule: bool,
+    planar_transfer: Option<super::wavefront::PlanarTransfer>,
     radius: f64,
     depth: f64,
     router: Router,
@@ -1314,10 +1315,17 @@ impl Connections<'_> {
         let (reason, failing_point) = if (from.z_chart_depth - self.depth).abs() <= EPS
             && (target.z_chart_depth - self.depth).abs() <= EPS
         {
+            if let Some(planar) = &mut self.planar_transfer {
+                planar.sync(output);
+            }
             let section_stock = self.travel_stock.as_ref();
             let section_clear = |a, b| section_stock.is_none_or(|stock| stock.clear(a, b));
             let clear_fed = |a, b| {
                 !self.require_clear_capsule
+                    && self
+                        .planar_transfer
+                        .as_ref()
+                        .is_none_or(|planar| planar.allows(stock, a, b))
                     && (stock.retraces_cut(a, b, self.depth)
                         || stock.clear_fed_strip(a, b, self.depth)
                         || stock.exterior_leg(a, b, self.depth))
@@ -1569,6 +1577,11 @@ impl super::Planned {
                 .wavefront
                 .as_ref()
                 .is_some_and(|stats| stats.closed_regions),
+            planar_transfer: self
+                .wavefront
+                .as_ref()
+                .map(|_| super::wavefront::PlanarTransfer::new(level))
+                .transpose()?,
             radius: level.tool_radius,
             depth: level.depth,
             router: Router::default(),

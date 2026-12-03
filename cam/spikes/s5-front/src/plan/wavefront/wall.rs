@@ -152,6 +152,7 @@ pub(super) fn field_clear(planner: &Planner<'_>, a: Point, b: Point) -> bool {
 pub(super) struct Run {
     pub(super) cut: Candidate,
     pub(super) exit: Vec<Point>,
+    pub(super) scheduled: bool,
 }
 
 pub(super) fn open_lap(wall: &Contour, failure: Block, frame: Frame) -> Contour {
@@ -196,6 +197,7 @@ pub(super) fn recover_span(
         reason: "wall span has no certified approach from cleared stock",
     };
     let finishing = minimum_body == 0.0;
+    let scheduled = !arrival::wall_retry(planner);
     let mut narrow = Vec::new();
     if !finishing {
         let mut end = span.points.len().saturating_sub(1);
@@ -290,7 +292,7 @@ pub(super) fn recover_span(
                 continue;
             }
             arrival::certify_wall_travel(planner, &mut trial);
-            if let Err(block) = arrival::check(planner, &trial) {
+            if scheduled && let Err(block) = arrival::check(planner, &trial) {
                 failure = block;
                 continue;
             }
@@ -301,6 +303,7 @@ pub(super) fn recover_span(
                     endings: Some([start, ending]),
                 },
                 exit,
+                scheduled,
             });
         }
     }
@@ -413,6 +416,7 @@ pub(super) fn from_cleared_wall(
             endings: Some([Ending::Cleared, ending]),
         },
         exit,
+        scheduled: false,
     })
 }
 

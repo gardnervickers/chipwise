@@ -121,6 +121,7 @@ impl Planner<'_> {
             });
             return stats;
         };
+        stats.closed_regions = grid.enclosed;
         let interior = wall::interior_boundary(self);
         let walls = wall::contours(self);
         let mut wall_only_iterations = 0;
@@ -142,7 +143,7 @@ impl Planner<'_> {
                     break;
                 }
                 let Ok((candidate, after)) =
-                    self.wavefront_wall(&walls, grid.frame, remaining, 0.0)
+                    self.scheduled_wavefront_wall(&walls, grid.frame, remaining, 0.0)
                 else {
                     break;
                 };
@@ -200,7 +201,7 @@ impl Planner<'_> {
                 );
             }
             if visits <= COMPONENT_ITERATION_LIMIT && wall_refused_at != Some(remaining) {
-                match self.wavefront_wall(
+                match self.scheduled_wavefront_wall(
                     &walls,
                     grid.frame,
                     remaining,
@@ -348,6 +349,7 @@ impl Planner<'_> {
             }
         }
         closed::finish_walls(self, grid.frame);
+        closed_entry::recover_thin_floor(self);
         self.drop_terminal_wall_travel();
         stats
     }
@@ -595,6 +597,7 @@ impl Planner<'_> {
                 passes::prepare(self, &run, true, true, frame).map(|cut| wall::Run {
                     cut,
                     exit: Vec::new(),
+                    scheduled: false,
                 })
             } else {
                 wall::from_cleared_wall(self, &run, true)
@@ -670,6 +673,19 @@ impl Planner<'_> {
         Err(failure)
     }
 
+    fn scheduled_wavefront_wall(
+        &mut self,
+        walls: &[Contour],
+        frame: frame::Frame,
+        remaining: usize,
+        minimum_wall_body: f64,
+    ) -> Result<(wall::Run, usize), Block> {
+        let (candidate, _) = self.wavefront_wall(walls, frame, remaining, minimum_wall_body)?;
+        let checked = wedge::scheduled_wall(self, candidate, remaining, minimum_wall_body)?;
+        let after = checked.cut.trial.material.residue_cells().count();
+        Ok((checked, after))
+    }
+
     fn commit_wall(&mut self, run: wall::Run, stats: &mut Stats) {
         let Candidate { trial, endings } = run.cut;
         if let Some([start, end]) = endings {
@@ -709,6 +725,8 @@ impl Planner<'_> {
         }
     }
 }
+
+pub(super) use arrival::PlanarTransfer;
 
 fn contour_edges(contour: &Contour) -> impl Iterator<Item = (Point, Point)> + Clone + '_ {
     let points = contour.points.iter().copied();
