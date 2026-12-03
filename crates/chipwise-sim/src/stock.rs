@@ -13,9 +13,12 @@ use chipwise_kinematics::{Kinematics, Point, Pose, Transform, add, dot, norm, sc
 use classes::Classes;
 use metrics::Samples;
 use rayon::prelude::*;
+use replay_vec::ReplayVec;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
+    hash::{Hash, Hasher},
+    ops::Deref,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -264,9 +267,9 @@ pub struct Simulation {
     pub collisions: Vec<Collision>,
     pub regions: Vec<Region>,
     grid: Grid,
-    rays: [Vec<Ray>; 3],
-    sweeps: Vec<RecordedSweep>,
-    moves: Vec<RecordedMove>,
+    rays: [ReplayVec<Ray>; 3],
+    sweeps: ReplayVec<RecordedSweep>,
+    moves: ReplayVec<RecordedMove>,
     classes: Classes,
     part_columns: Vec<Vec<f64>>,
     final_deviation: Samples,
@@ -440,7 +443,7 @@ enum InitialStock<'a> {
     Cylinder(Sweep),
     Mesh(&'a PartMesh),
     Transferred(&'a StockTransfer<'a>),
-    Continued(&'a [Ray]),
+    Continued(&'a ReplayVec<Ray>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -531,29 +534,72 @@ struct Interval {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Ray {
-    intervals: Arc<Archive>,
+struct Ray(Arc<RayState>);
+
+#[derive(Debug, Default)]
+struct RayState {
+    intervals: Archive,
     material: Option<Range>,
     single_live: bool,
 }
 
+impl Deref for Ray {
+    type Target = RayState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl PartialEq for Ray {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+            || (self.material_key() == other.material_key()
+                && self.single_live == other.single_live
+                && self.intervals == other.intervals)
+    }
+}
+
+impl Eq for Ray {}
+
+impl Hash for Ray {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.material_key().hash(state);
+        self.single_live.hash(state);
+        self.intervals.hash(state);
+    }
+}
+
 impl Ray {
+    fn new(intervals: Archive, material: Option<Range>, single_live: bool) -> Self {
+        Self(Arc::new(RayState {
+            intervals,
+            material,
+            single_live,
+        }))
+    }
+
+    fn material_key(&self) -> Option<(u64, u64)> {
+        self.material
+            .map(|range| (range.low.to_bits(), range.high.to_bits()))
+    }
+
+    fn bytes(&self) -> usize {
+        self.intervals.bytes() + size_of::<RayState>() - size_of::<Archive>()
+    }
+
     fn from_intervals(intervals: Vec<Interval>) -> Self {
         let single_live = intervals.len() == 1 && intervals[0].source == UNCUT;
         let material = intervals
             .first()
             .zip(intervals.last())
             .map(|(a, b)| Range::new(a.range.low, b.range.high));
-        Self {
-            intervals: Arc::new(Archive::Plain(intervals)),
-            material,
-            single_live,
-        }
+        Self::new(Archive::Plain(intervals), material, single_live)
     }
 
     fn uncut(material: Option<Range>) -> Self {
-        Self {
-            intervals: Arc::new(Archive::Plain(
+        Self::new(
+            Archive::Plain(
                 material
                     .into_iter()
                     .map(|range| Interval {
@@ -561,10 +607,10 @@ impl Ray {
                         source: UNCUT,
                     })
                     .collect(),
-            )),
+            ),
             material,
-            single_live: material.is_some(),
-        }
+            material.is_some(),
+        )
     }
 
     fn at(&self, coordinate: f64) -> Option<u32> {
@@ -690,11 +736,11 @@ impl RaySweep {
             let compare = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0));
             compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
         });
-        Ray {
-            intervals: Arc::new(Archive::new(self.removed, compact)),
-            material: self.material,
+        Ray::new(
+            Archive::new(self.removed, compact),
+            self.material,
             single_live,
-        }
+        )
     }
 }
 
@@ -1082,9 +1128,9 @@ fn simulate_input(
         collisions,
         regions: Vec::new(),
         grid,
-        rays,
-        sweeps,
-        moves,
+        rays: rays.map(ReplayVec::from),
+        sweeps: sweeps.into(),
+        moves: moves.into(),
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
         final_deviation: Samples::default(),
@@ -1349,7 +1395,9 @@ fn sweep_grid(
     }
     let empty = Ray::default();
     let track_intervals = interval_budget.is_some();
-    let compact = track_intervals && grid.count() > DENSE_CLASS_LIMIT;
+    // Planning retains many snapshots and their interval history. Use the
+    // same lossless archive representation as dense independent replays.
+    let compact = !track_intervals || grid.count() > DENSE_CLASS_LIMIT;
     let sweep_tile = |[a0, b0]: [usize; 2], [a1, b1]: [usize; 2], sources: &[u32]| {
         check_canceled(canceled)?;
         let width = a1 - a0;
@@ -1494,11 +1542,22 @@ fn sweep_grid(
         }
         check_canceled(canceled)?;
         let mut bytes = 0;
+        let mut shared = (!track_intervals)
+            .then(|| HashSet::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3)));
         for (original, updated) in rays.iter_mut().zip(changed) {
             if let Some(updated) = updated {
-                let ray = updated.finish(compact);
+                let mut ray = updated.finish(compact);
                 if track_intervals {
                     bytes += ray.intervals.bytes();
+                }
+                // Intern identical geometry and first-removal provenance
+                // inside this tile, without contended global lookups.
+                if let Some(shared) = &mut shared {
+                    if let Some(existing) = shared.get(&ray) {
+                        ray = Ray::clone(existing);
+                    } else {
+                        shared.insert(ray.clone());
+                    }
                 }
                 *original = ray;
             }
@@ -1559,7 +1618,11 @@ fn sweep_grid(
                 if let InitialStock::Continued(previous) = initial
                     && tile_rays.len() == 0
                 {
-                    rays.extend_from_slice(&previous[offset + columns.start..offset + columns.end]);
+                    rays.extend(
+                        columns
+                            .clone()
+                            .map(|column| previous[offset + column].clone()),
+                    );
                 } else {
                     rays.extend(tile_rays.by_ref().take(columns.len()));
                 }
@@ -2359,7 +2422,7 @@ fn fingerprint(
     max: Point,
     indices: impl Iterator<Item = usize>,
     grid: Grid,
-    rays: &[Vec<Ray>; 3],
+    rays: &[ReplayVec<Ray>; 3],
     canceled: &AtomicBool,
 ) -> Result<String, String> {
     let mut hash = 0xcbf29ce484222325u64;
@@ -2410,6 +2473,7 @@ mod metrics;
 pub mod planning;
 mod pose;
 mod query;
+mod replay_vec;
 pub use metrics::{
     DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope, FlipCleanupScope,
 };

@@ -349,8 +349,9 @@ fn coarse_classes(sim: &Simulation, coarse: Grid) -> Vec<u8> {
         let stride = strides[axis];
         let mut rays = vec![0; sim.rays[axis].len() * stride];
         rays.par_chunks_mut(stride)
-            .zip(&sim.rays[axis])
-            .for_each(|(bits, ray)| {
+            .zip(0..sim.rays[axis].len())
+            .for_each(|(bits, index)| {
+                let ray = &sim.rays[axis][index];
                 for interval in ray.intervals.iter().filter(|i| i.source == UNCUT) {
                     let low = interval.range.low - reach[axis];
                     let high = interval.range.high + reach[axis];
@@ -533,7 +534,6 @@ mod tests {
     use crate::{part::PartMesh, tool::Component};
     use chipwise_kinematics::{Pose, cross, norm, sub};
     use std::collections::BTreeMap;
-    use std::sync::Arc;
 
     #[test]
     fn coarse_ray_masks_match_individual_sample_writes() {
@@ -571,11 +571,7 @@ mod tests {
         ];
         let centres: Vec<_> = (0..69).map(f64::from).collect();
         for compact in [false, true] {
-            let ray = Ray {
-                intervals: Arc::new(Archive::new(intervals.clone(), compact)),
-                material: None,
-                single_live: false,
-            };
+            let ray = Ray::new(Archive::new(intervals.clone(), compact), None, false);
             let mut words = vec![0; centres.len().div_ceil(VOTES_PER_WORD)];
             fill_votes(&ray, &centres, &mut words);
             for (index, &coordinate) in centres.iter().enumerate() {

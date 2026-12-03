@@ -84,21 +84,34 @@ fn production_sample_plan_timings() {
     time_samples(NextRegistry::production());
 }
 
+const DEFAULT_SAMPLES: [(&str, &[u8]); 3] = [
+    (
+        "bracket",
+        include_bytes!("../../../../../cam/samples/bracket.step"),
+    ),
+    (
+        "manifold",
+        include_bytes!("../../../../../cam/samples/manifold.step"),
+    ),
+    (
+        "mold",
+        include_bytes!("../../../../../cam/samples/mold.step"),
+    ),
+];
+
+#[test]
+#[ignore = "stock cache sizes for the default production jobs"]
+fn production_sample_commit_cache_storage() {
+    for (name, step) in DEFAULT_SAMPLES {
+        let part = analyse_step(step).unwrap();
+        let mut planner = Planner::default();
+        planner.plan_preview(&part, Job::default()).unwrap();
+        planner.operations.commits.report_storage(name);
+    }
+}
+
 fn time_samples(registry: &NextRegistry) {
-    for (name, step) in [
-        (
-            "bracket",
-            &include_bytes!("../../../../../cam/samples/bracket.step")[..],
-        ),
-        (
-            "manifold",
-            &include_bytes!("../../../../../cam/samples/manifold.step")[..],
-        ),
-        (
-            "mold",
-            &include_bytes!("../../../../../cam/samples/mold.step")[..],
-        ),
-    ] {
+    for (name, step) in DEFAULT_SAMPLES {
         let part = analyse_step(step).unwrap();
         let mut job = Job::default();
         if let Ok(machine) = std::env::var("CHIPWISE_SAMPLE_MACHINE") {

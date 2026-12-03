@@ -132,7 +132,7 @@ impl JobStock {
                 .map(|dexels| Committed { key, dexels })
         };
         let next = match key {
-            Some(key) => cache.get_or_commit(key, run),
+            Some(key) => cache.get_or_commit(key, &path.op.0, run),
             None => run(),
         };
         let next = next.map_err(|error| {
