@@ -1,5 +1,24 @@
 # S5 run 18w coupon audit
 
+## Round-pocket entry replay
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| c-round-pocket / wavefront base | STOP | — — P P — P F F F P | — | 0.000 / 0 | 0 / 0 | 1/1 | 0.0% | 744.539/907.453 | 0.00 | 0.077 | [Entry replay](c-round-pocket-entry-replay.png) |
+| c-round-pocket / wavefront rotate | Fail | — — P P — P F F F P | — | 0.000 / 0 | 0 / 0 | 1/1 | 0.0% | 744.750/907.541 | 0.00 | 0.072 | [Diagnosis](report.md#round-pocket-diagnosis) |
+| c-round-pocket / wavefront mirror | Fail | — — P P — P F F F P | — | 0.000 / 0 | 0 / 0 | 1/1 | 0.0% | 744.539/907.453 | 0.00 | 0.072 | [Diagnosis](report.md#round-pocket-diagnosis) |
+| c-round-pocket / harmonic-trial base | Fail | P P P F — F F F F P | 34.0/47.0 | 0.000 / 0 | 60 / 20 | 40/40 | 47.0% | 729.615/907.453 | 77.94 | 0.265 | [Harmonic](c-round-pocket-harmonic.png) |
+
+All three wavefront cases replay 432 entry chords, then record a gap. The final 7.55 mm floor lap of the source entry accounts for the tiny fed run. Each case measures zero same-family and between-family crossings. The harmonic replay measures 64 same-family and 34 between-family crossings.
+
+| Wavefront variant | Solves | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: |
+| c-round-pocket / base | 1 | 0.032 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| c-round-pocket / rotate | 1 | 0.028 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| c-round-pocket / mirror | 1 | 0.028 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+
+The entry-only candidate reproduced the earlier straight- and convex-band paths and annotations byte for byte. The straight-band replay took 1.763–1.942 s with three solves at 0.042–0.059 ms per solve. The convex-band replay took 2.150–2.392 s with 10–11 solves at 0.125–0.161 ms per solve.
+
 ## Convex-band orientation gate
 
 | Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |

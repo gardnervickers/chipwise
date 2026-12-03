@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::section::{PassFamily, Point, segments};
+use crate::section::{MoveKind, PassFamily, Point, segments};
 
 use passes::{Candidate, Ending};
 
@@ -18,6 +18,7 @@ use super::{
     Block, Notice, Planner,
     contour::Contour,
     geometry::{distance, lerp, segment_distance},
+    order::RegionPose,
 };
 
 pub(super) use chart::plan_in_chart;
@@ -60,6 +61,7 @@ impl Planner<'_> {
 
     pub(super) fn clear_wavefront(&mut self) -> Stats {
         let mut stats = Stats::default();
+        self.replay_wavefront_entries();
         let Some(mut grid) = poisson::Grid::new(self) else {
             self.stops.push(Block {
                 at: self.field.origin,
@@ -164,6 +166,32 @@ impl Planner<'_> {
             }
         }
         stats
+    }
+
+    fn replay_wavefront_entries(&mut self) {
+        let source = &self.level.before_path;
+        let mut entries = Vec::new();
+        let mut first = None;
+        for (index, chord) in source.windows(2).enumerate() {
+            if matches!(chord[1].kind, MoveKind::Ramp | MoveKind::Plunge) {
+                first.get_or_insert(index);
+            } else if let Some(start) = first.take() {
+                entries.push(&source[start..=index]);
+            }
+        }
+        if let Some(start) = first {
+            entries.push(&source[start..]);
+        }
+        let poses: Vec<_> = entries
+            .iter()
+            .map(|entry| RegionPose {
+                entry: entry[0],
+                exit: entry[entry.len() - 1].xy(),
+            })
+            .collect();
+        for index in self.region_order(&poses) {
+            self.replay_entry_only(entries[index]);
+        }
     }
 
     fn next_wavefront(

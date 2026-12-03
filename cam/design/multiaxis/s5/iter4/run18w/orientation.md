@@ -15,3 +15,5 @@
 | Posted anisotropic timing | Fixed for wavefront planning | Route ranking in the wavefront chart uses the shared planar timing model. Posted replay remains in the physical axes. |
 
 The audit records the wavefront path and its current dependencies. The coupon gate requires an unchanged independent planar replay on each native twin.
+
+The entry-only continuation uses the incoming and outgoing poses of the verified source descent. The existing region order receives these poses as it does for other entry groups. All six straight- and convex-band paths match their previous replays byte for byte. The round-pocket twins replay the helix and stop at the same first-lap gate. [Round-pocket diagnosis](report.md#round-pocket-diagnosis)

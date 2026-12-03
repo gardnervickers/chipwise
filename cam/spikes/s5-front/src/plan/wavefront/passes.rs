@@ -646,16 +646,18 @@ fn closed(
             }
             continue;
         }
-        if !wall
-            && let Some(blend) = blend_lap(planner, &lap.points)
-            && let Ok(mut trial) = certify_with_join(planner, blend, finishing, Join::Continue)
-            && (!finishing || planner.finish_budget(&trial))
-        {
-            trial.spiral = true;
-            return Ok(Candidate {
-                trial,
-                endings: None,
-            });
+        if !wall && let Some(blend) = blend_lap(planner, &lap.points) {
+            match certify_with_join(planner, blend, finishing, Join::Continue) {
+                Ok(mut trial) if !finishing || planner.finish_budget(&trial) => {
+                    trial.spiral = true;
+                    return Ok(Candidate {
+                        trial,
+                        endings: None,
+                    });
+                }
+                Err(block) => failure = block,
+                Ok(_) => {}
+            }
         }
         let routes = |heading, side| {
             if planner.pocket_link_clear(at, at) {
