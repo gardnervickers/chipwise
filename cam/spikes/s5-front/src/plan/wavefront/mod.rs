@@ -100,7 +100,7 @@ impl Planner<'_> {
                     at: component.seed,
                     reason: "active component has no cleared centre at its boundary",
                 })
-            } else if let Some(Ok(wall)) = self.wavefront_wall(&component, grid.frame, false) {
+            } else if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, false) {
                 Ok((wall, PassFamily::WallOffset))
             } else {
                 let time = Instant::now();
@@ -112,7 +112,7 @@ impl Planner<'_> {
                         if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
                             return Ok((candidate, family));
                         }
-                        if let Some(Ok(wall)) = self.wavefront_wall(&component, grid.frame, true) {
+                        if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, true) {
                             return Ok((wall, PassFamily::WallOffset));
                         }
                         // The closed-front certificate already joined this lap
@@ -134,8 +134,20 @@ impl Planner<'_> {
                     })
                 }
             };
+            let result = result.and_then(|(mut candidate, family)| {
+                passes::certify_travel(self, &mut candidate.trial);
+                if candidate.trial.material.residue_cells().count()
+                    >= self.material.residue_cells().count()
+                {
+                    return Err(Block {
+                        at: component.seed,
+                        reason: "certified wavefront removes no live stock cells",
+                    });
+                }
+                Ok((candidate, family))
+            });
             match result {
-                Ok((Candidate { mut trial, endings }, family)) => {
+                Ok((Candidate { trial, endings }, family)) => {
                     let sweep = trial.chain.clone();
                     if let Some([start, end]) = endings {
                         stats.open_starts.record(start);
@@ -149,7 +161,6 @@ impl Planner<'_> {
                             reason: "neither a certified tangent run-out nor a roll-off reached cleared space",
                         });
                     }
-                    passes::certify_travel(self, &mut trial);
                     self.commit_as(trial, family);
                     if lifted_end && let Some(end) = self.current() {
                         self.emit(end, self.safe_z, crate::section::MoveKind::Retract);
@@ -296,6 +307,9 @@ impl Planner<'_> {
             .iter()
             .flat_map(|contour| passes::clip(self, contour))
             .collect();
+        if grid.enclosed {
+            contours.retain(|contour| contour.closed);
+        }
         if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
             for contour in &contours {
                 eprintln!(
@@ -325,7 +339,7 @@ impl Planner<'_> {
     fn wavefront_wall(
         &mut self,
         component: &poisson::Component,
-        frame: frame::Frame,
+        grid: &poisson::Grid,
         finishing_tip: bool,
     ) -> Option<Result<Candidate, Block>> {
         let section = &self.level.section;
@@ -341,7 +355,7 @@ impl Planner<'_> {
             })
         });
         let current = self.wavefront_pose();
-        candidates.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
+        candidates.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
         if !finishing_tip
             && (!component
                 .points
@@ -404,7 +418,8 @@ impl Planner<'_> {
             if support(&contour) < 0.0 {
                 contour.points.reverse();
             }
-            match passes::prepare(self, &contour, finishing_tip, true, frame) {
+            let finishing = finishing_tip || grid.enclosed;
+            match passes::prepare(self, &contour, finishing, true, grid.frame) {
                 Ok(mut candidate)
                     if !candidate
                         .endings
@@ -418,7 +433,12 @@ impl Planner<'_> {
                     return Some(Ok(candidate));
                 }
                 Ok(_) => {}
-                Err(block) => failure = block,
+                Err(block) => {
+                    if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                        eprintln!("wavefront wall at {:?}: {}", block.at, block.reason);
+                    }
+                    failure = block;
+                }
             }
         }
         Some(Err(failure))

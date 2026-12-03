@@ -1,5 +1,21 @@
 # S5 run 18w wavefront proof
 
+## Closed laps through the round pocket
+
+The straight band, convex band and round pocket pass in base, rotate and mirror with the run 18 evaluator. The round pocket now has zero reachable residue against the 4.537 mm² gate, zero same-family crossings and zero reversals. It cuts continuously from the verified helix into 11 analytic coils, five Poisson laps and one exact wall lap. Peak measured engagement is 49.0°. The base took 0.549 s, including six solves averaging 0.267 ms each. [Coupon gates and pictures](coupons.md#verified-through-the-round-pocket)
+
+![Round pocket with the verified entry on the left and continuous nested wavefront laps through the exact wall contour on the right.](c-round-pocket-wall-laps-base.png)
+
+The merged evaluator reports zero reversals on the saved earlier path too. Its three same-family crossings are between a spiral join and the previous lap, between the full contours of two successive laps near their ends, and between tangent routes on two open fragments. The run 18 evaluator moves its stock lattice with the section. This addresses the axis-dependent crossing-load assignment in the earlier convex-band diagnosis. Its loaded and cross-family counts remain diagnostic. [Evaluator audit](../run17-mac/run18.md)
+
+The old step predictor used the smallest slope along any single cleared stencil arm. An arm nearly tangent to the live clearance boundary can have a small directional derivative even when the normal gradient is much steeper. The first post-entry lap peaked at 25.0°. At 1.5 mm pitch, a closing annulus also loses legal samples between the cleared bank and the wall. Some exterior samples inherited zero simply because they shared no stencil arm with the current active cells. That outside zero could open what should be a closed level set.
+
+In a domain disconnected from exterior centres, the solver now samples the stepover at three cells, bounded below by four stock-raster cells and by the existing grid work cap. The round-pocket pitch is 0.600 mm. The open-edge bands still use R/4. The enclosed trace keeps the illegal side of the wall on the high side of the isovalue. Its gradient estimate takes the magnitude of both interpolated derivatives, and the lap smooths cyclically so the seam receives the same stencil as other stations. The retained field laps peak at 45.0°, 44.5°, 45.5°, 45.0° and 45.0° on the planning certificate. The direction, blend and wall lap all pass the shared chord certificate. The wall uses the recorded finishing allowance only if the normal ceiling requires it. All three round-pocket variants use zero allowance.
+
+Finer pitch alone cleared the pocket but left four same-family intersections. Substituting own-face crossing positions into that trace increased crossings because the adjusted points still followed the topology of the original ghost interpolation. The retained cyclic reconstruction and gradient predictor produce nested laps without consulting prior crossings. A prospective pass that removes zero live raster cells records a gap rather than repeating an unchanged solve. The entry-only wrapper and shared evaluator, chord certificate, links and ordering code are unchanged in this continuation. [Orientation audit](orientation.md#closed-lap-recheck)
+
+Use the reproduction below with the current branch and run `compare` after each `plan`. The wavefront entry checks can also be replayed with `cargo test -j 8 --offline --release --manifest-path cam/spikes/s5-front/Cargo.toml plan::tests` inside the project shell. All five focused tests passed.
+
 ## Round-pocket stop after the analytic spiral
 
 The straight and convex bands passed again in base, rotate and mirror. The proof stopped at **c-round-pocket**. The certified spiral resolved the entry footprint and handed off to the coarse field. The base's reachable residue fell from 744.539 to 144.070 mm² against a 4.537 mm² gate. All three variants had 20 in-cut reversal events and three same-family crossings. [Coupon measurements](coupons.md)

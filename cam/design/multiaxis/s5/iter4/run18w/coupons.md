@@ -1,5 +1,40 @@
 # S5 run 18w coupon audit
 
+## Verified through the round pocket
+
+Run 18 grades the base and both twins. Gate X counts proper same-family intersections. Loaded crossings stay in the diagnostic column alongside reversals. Gate O requires a posted operation. The band paths and tags match the previous candidate byte for byte, so their earlier twin pictures still show the emitted geometry.
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 6.223 | [base](a-straight-band-wall-laps-base.png) |
+| a-straight-band / wavefront rotate | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 5.947 | [rotate](a-straight-band-spiral-recheck-rotate.png) |
+| a-straight-band / wavefront mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 5.418 | [mirror](a-straight-band-spiral-recheck-mirror.png) |
+| a-straight-band / harmonic-trial base | Fail | P P F P — P F F F P | 46.0/51.0 | 0.000 / 2 | 4 / 0 | 3/3 | 1.3% | 61.594/351.343 | 496.06 | 3.930 | [harmonic](a-straight-band-wall-laps-harmonic.png) |
+| b-convex-band / wavefront base | Pass | P P P P — P P P P P | 42.0/50.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1417.22 | 9.464 | [base](b-convex-band-wall-laps-base.png) |
+| b-convex-band / wavefront rotate | Match | P P P P — P P P P P | 42.0/50.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1417.22 | 9.789 | [rotate](b-convex-band-twin-gate-rotate.png) |
+| b-convex-band / wavefront mirror | Match | P P P P — P P P P P | 42.0/49.0 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1413.12 | 5.263 | [mirror](b-convex-band-twin-gate-mirror.png) |
+| b-convex-band / harmonic-trial base | Pass | P P P P — P P P P P | 40.0/47.0 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1255.39 | 0.468 | [harmonic](b-convex-band-wall-laps-harmonic.png) |
+| c-round-pocket / wavefront base | Pass | P P P P — P P P P P | 44.5/49.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/907.453 | 572.69 | 0.549 | [base](c-round-pocket-wall-laps-base.png) |
+| c-round-pocket / wavefront rotate | Match | P P P P — P P P P P | 44.5/49.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/907.453 | 572.69 | 0.668 | [rotate](c-round-pocket-wall-laps-rotate.png) |
+| c-round-pocket / wavefront mirror | Match | P P P P — P P P P P | 44.5/49.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/907.453 | 572.69 | 0.593 | [mirror](c-round-pocket-wall-laps-mirror.png) |
+| c-round-pocket / harmonic-trial base | Pass | P P P P — P P P P P | 43.0/49.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 2.531/907.453 | 705.26 | 0.420 | [harmonic](c-round-pocket-wall-laps-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| a-straight-band / base | 3 | 0.183 | 0.061 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / rotate | 3 | 0.177 | 0.059 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / mirror | 3 | 0.181 | 0.060 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| b-convex-band / base | 11 | 1.881 | 0.171 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / rotate | 11 | 1.892 | 0.172 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / mirror | 10 | 1.849 | 0.185 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| c-round-pocket / base | 6 | 1.603 | 0.267 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| c-round-pocket / rotate | 6 | 1.666 | 0.278 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| c-round-pocket / mirror | 6 | 1.616 | 0.269 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+
+The plan times are release wall-clock measurements on the shared host. A focused test build overlapped some band measurements. The solve timer covers conjugate gradient. Each round-pocket replay reuses all 432 entry chords and cuts 11 analytic coils, five connected field laps and one exact wall lap. All three use the normal engagement limit throughout. Their six solves include one search on a small active fragment subsequently swept by the exact wall lap. No reachable-stock gap persists in the final replay.
+
+The straight-band twins have equal family counts and match within 0.000001 mm after accounting for coupon symmetry. The convex-band twins keep six offset rings, two one-way offsets and one exact wall pass. Its mirror cut is 0.29% shorter and its per-family distance bound is 0.612 mm at a 1.5 mm field pitch. Their between-family crossing counts are 4, 4 and 5 in base, rotate and mirror order. The round-pocket twins have identical family and motion-kind sequences. The 1,570 poses match within 1.3 × 10⁻¹⁴ mm after inverse rotation and within 2.5 × 10⁻⁷ mm after inverse reflection and the coupon’s own centreline reflection. [Diagnosis and reproduction](report.md#closed-laps-through-the-round-pocket)
+
 ## Band rechecks after the entry spiral
 
 Gate order follows [run 16](../run16/coupons.md). Gate X uses the same-family count from [run 17](../run17/coupons.md). The Cross column keeps run 16's loaded crossing diagnostic. A dash in O indicates that posted replay was unavailable for the isolated coupon.
