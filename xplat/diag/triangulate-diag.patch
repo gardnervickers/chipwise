@@ -1,0 +1,39 @@
+--- a/cam/vendor/specify-core/src/triangulate.rs	2026-12-03 00:24:53.439001899 -0500
++++ b/cam/vendor/specify-core/src/triangulate.rs	2026-12-03 00:24:53.499143443 -0500
+@@ -326,6 +326,17 @@
+ 
+     let scale = parameter_scale(&sheet, &polygons, deflection, angular)?;
+     let refine = !matches!(surface, Surface::Plane { .. });
++    // xplat diagnostic (side branch only): the inputs that decide the triangulation.
++    let xplat = refine && std::env::var_os("CHIPWISE_XPLAT_DIAG").is_some();
++    if xplat {
++        eprintln!(
++            "xplat face {face} scale {:016x} {:016x} ({:e}, {:e})",
++            scale.0.to_bits(),
++            scale.1.to_bits(),
++            scale.0,
++            scale.1
++        );
++    }
+     if refine {
+         // A boundary side longer than the spacing the surface needs would leave the triangles on
+         // it long and thin across the curve (it is never split later): divide it evenly in
+@@ -346,6 +357,18 @@
+         }
+     }
+     let mut mesher = Mesher::new(sheet, scale, &polygons)?;
++    if xplat {
++        for uv in polygons.iter().flatten().take(5) {
++            let position = mesher.node(*uv).position;
++            eprintln!(
++                "xplat face {face} node uv {:016x} {:016x} position {:016x} {:016x}",
++                uv.0.to_bits(),
++                uv.1.to_bits(),
++                position.x.to_bits(),
++                position.y.to_bits()
++            );
++        }
++    }
+     let converged = if refine {
+         // The triangles themselves are held to the angular deflection as given (OpenCascade's
+         // between the normals at an edge's ends), not to the boundary's halved segments.

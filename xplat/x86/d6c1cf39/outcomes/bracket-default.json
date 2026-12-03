@@ -1,0 +1,312 @@
+{
+ "export": {
+  "blocking_reasons": [],
+  "eligible": true
+ },
+ "operation_outcomes": [
+  {
+   "id": "top-facing-94b94e787248beee",
+   "kind": "facing",
+   "name": "Face stock",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-roughing-94b94e787248beee",
+   "kind": "roughing",
+   "name": "Rough stock",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-flat_finish-d66e49bb11d36682",
+   "kind": "flat_finish",
+   "name": "Finish top face Z-1",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-spot-f0fad318c0566cea",
+   "kind": "spot",
+   "name": "Spot drill 3 holes",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-spot-c09dec7209e14905",
+   "kind": "spot",
+   "name": "Spot drill 2 holes",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-holes-f0fad318c0566cea",
+   "kind": "holes",
+   "name": "Machine 3 \u00d7 \u00d84.2 mm",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-holes-c09dec7209e14905",
+   "kind": "holes",
+   "name": "Machine 2 \u00d7 \u00d86 mm",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-thread-c0128579c13ab368",
+   "kind": "thread",
+   "name": "Thread mill M5\u00d70.8 \u00d7 3",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-flat_finish-7b510eb9549272b9",
+   "kind": "flat_finish",
+   "name": "Finish floor Z-11",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-slot-016296e3242698e0",
+   "kind": "slot",
+   "name": "Mill 12 mm slot",
+   "setup": "top",
+   "status": "planned",
+   "wall_leftovers": [
+    {
+     "name": "Slot corner 1",
+     "radiusMm": 5.0,
+     "remainingMm": 2.0710678118654755,
+     "text": "Slot corner 1 at setup X33.000, Y36.000, Z-11.000 mm leaves a 5.000 mm radius and 2.071 mm of material at the corner.",
+     "xyz": [
+      33.0,
+      36.0,
+      -11.0
+     ]
+    },
+    {
+     "name": "Slot corner 2",
+     "radiusMm": 5.0,
+     "remainingMm": 2.0710678118654755,
+     "text": "Slot corner 2 at setup X33.000, Y48.000, Z-11.000 mm leaves a 5.000 mm radius and 2.071 mm of material at the corner.",
+     "xyz": [
+      33.0,
+      48.0,
+      -11.0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "top-roughing-rest-e438222004d8e338",
+   "kind": "roughing",
+   "name": "Rough floor rest Z-18",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-flat_finish-c4c5dd7eb1aa8c2b",
+   "kind": "flat_finish",
+   "name": "Finish floor Z-18",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-wall_finish-7bb61e3b73327b70",
+   "kind": "wall_finish",
+   "name": "Finish stepped shoulder Z-11",
+   "setup": "top",
+   "status": "planned",
+   "wall_leftovers": [
+    {
+     "name": "Wall band 2 corner 1",
+     "radiusMm": 5.0,
+     "remainingMm": 2.0710678118654755,
+     "text": "Wall band 2 corner 1 at setup X33.000, Y48.000, Z-10.950 mm leaves a 5.000 mm radius and 2.071 mm of material at the corner.",
+     "xyz": [
+      33.0,
+      48.0,
+      -10.95
+     ]
+    },
+    {
+     "name": "Wall band 2 corner 2",
+     "radiusMm": 5.0,
+     "remainingMm": 2.0710678118654755,
+     "text": "Wall band 2 corner 2 at setup X33.000, Y36.000, Z-10.950 mm leaves a 5.000 mm radius and 2.071 mm of material at the corner.",
+     "xyz": [
+      33.0,
+      36.0,
+      -10.95
+     ]
+    }
+   ]
+  },
+  {
+   "id": "top-wall_finish-1d3ec655d9dc1d40",
+   "kind": "wall_finish",
+   "name": "Finish stepped shoulder Z-18",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-spot-33937eacb67c3637",
+   "kind": "spot",
+   "name": "Spot drill 2 holes",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-spot-25b144d8ea8f5041",
+   "kind": "spot",
+   "name": "Spot drill 1 hole",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-holes-33937eacb67c3637",
+   "kind": "holes",
+   "name": "Machine 2 \u00d7 \u00d89 mm",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-holes-25b144d8ea8f5041",
+   "kind": "holes",
+   "name": "Machine 1 \u00d7 \u00d820 mm",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-counterbore-8f954bb3fcbebfb7",
+   "kind": "counterbore",
+   "name": "Counterbore 2 \u00d7 \u00d815 mm",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-slot-78f234ceb06d9593",
+   "kind": "slot",
+   "name": "Mill 6 mm slot",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-outside_profile-a4505e7fe97c2e80",
+   "kind": "outside_profile",
+   "name": "Mill outside profile",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-edge_chamfer-64fab203ea8e4572",
+   "kind": "edge_chamfer",
+   "name": "Mill modeled chamfers Z-1",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-facing-94b94e787248beee",
+   "kind": "facing",
+   "name": "Face stock",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-outside_profile-56cabc99dddb2139",
+   "kind": "outside_profile",
+   "name": "Mill outside profile",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "chamfer_notes": [
+    {
+     "edge": "39",
+     "location": [
+      -52.249846336872864,
+      38.99553977959894,
+      25.0
+     ],
+     "message": "Prepare the wall and top at this edge before chamfering.",
+     "reason": "unprepared_stock"
+    },
+    {
+     "edge": "56",
+     "location": [
+      -58.99553977959894,
+      -32.249846336872864,
+      25.0
+     ],
+     "message": "Prepare the wall and top at this edge before chamfering.",
+     "reason": "unprepared_stock"
+    }
+   ],
+   "id": "bottom-edge_chamfer-55556167bdb9f9bf",
+   "kind": "edge_chamfer",
+   "name": "Mill modeled chamfers Z1",
+   "reason": "Prepare the wall and top at this edge before chamfering.",
+   "setup": "bottom",
+   "status": "disabled"
+  }
+ ],
+ "readiness": {
+  "blockers": [],
+  "leftoverCount": 4,
+  "message": null,
+  "notes": [
+   {
+    "kind": "workholding_adequacy_warning",
+    "severity": "warning",
+    "target": {
+     "op": "bottom-outside_profile-56cabc99dddb2139",
+     "setup": "bottom"
+    },
+    "text": "Setup bottom workholding. Support 1.86% (178.7/9600.0 mm^2, flip supports). CoG margin 12.37 mm. Cut overhang 50.16 mm, axial overhang 50.16 mm. Heaviest op bottom-outside_profile-56cabc99dddb2139 at 124 N tangential and 87 N axial. Seat moment 6.98 N m. Holding factor 1.89. Support contact is 6.14 percentage points below 8%. Cut overhang exceeds 25 mm by 25.16 mm. Axial cut overhang exceeds 15 mm by 35.16 mm. Holding factor is 0.11 below 2. Light clamping only / add support."
+   },
+   {
+    "kind": "left",
+    "severity": "note",
+    "target": {
+     "op": "top-slot-016296e3242698e0",
+     "setup": "top",
+     "wallLeftover": "Slot corner 1"
+    },
+    "text": "Slot corner 1 at setup X33.000, Y36.000, Z-11.000 mm leaves a 5.000 mm radius and 2.071 mm of material at the corner."
+   },
+   {
+    "kind": "left",
+    "severity": "note",
+    "target": {
+     "op": "top-slot-016296e3242698e0",
+     "setup": "top",
+     "wallLeftover": "Slot corner 2"
+    },
+    "text": "Slot corner 2 at setup X33.000, Y48.000, Z-11.000 mm leaves a 5.000 mm radius and 2.071 mm of material at the corner."
+   },
+   {
+    "kind": "left",
+    "severity": "note",
+    "target": {
+     "op": "top-wall_finish-7bb61e3b73327b70",
+     "setup": "top",
+     "wallLeftover": "Wall band 2 corner 1"
+    },
+    "text": "Wall band 2 corner 1 at setup X33.000, Y48.000, Z-10.950 mm leaves a 5.000 mm radius and 2.071 mm of material at the corner."
+   },
+   {
+    "kind": "left",
+    "severity": "note",
+    "target": {
+     "op": "top-wall_finish-7bb61e3b73327b70",
+     "setup": "top",
+     "wallLeftover": "Wall band 2 corner 2"
+    },
+    "text": "Wall band 2 corner 2 at setup X33.000, Y36.000, Z-10.950 mm leaves a 5.000 mm radius and 2.071 mm of material at the corner."
+   }
+  ],
+  "state": "ready"
+ },
+ "warnings": []
+}
