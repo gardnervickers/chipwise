@@ -1458,6 +1458,17 @@ impl CutContext<'_> {
                     wall_skin
                 };
             }
+            for (field, allowance) in [
+                ("radial_allowance_mm", &mut walls),
+                ("bottom_allowance_mm", &mut floors),
+            ] {
+                if let Some(picked) = target["preceding_roughing_allowance"][field]
+                    .as_f64()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                {
+                    *allowance = allowance.min(picked);
+                }
+            }
             settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
             if target.get("roughing_pocket").is_none()
                 && target["roughing_bores"]

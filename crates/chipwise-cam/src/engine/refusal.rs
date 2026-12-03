@@ -1,4 +1,6 @@
 use chipwise_camcore::pipeline::{FinishStockLimit, PlanErrorKind};
+use chipwise_contact::ObstacleKind;
+use chipwise_cutter::ComponentKind;
 use chipwise_ops_rotary::indexed::IndexError;
 use serde_json::{Value, json};
 
@@ -34,11 +36,28 @@ impl NextPlanError {
                     PlanErrorKind::CollisionUnresolved
                         if message == "The tool assembly cannot clear target." =>
                     {
-                        (
-                            "tool_clearance",
-                            "The tool assembly cannot clear the retained part at this point."
-                                .into(),
-                        )
+                        let detail = source.assembly_contact.as_deref().map_or_else(
+                            || "The tool assembly could not be certified clear of the retained part at this point.".into(),
+                            |hit| {
+                                let component = match hit.tool_component {
+                                    ComponentKind::Cutter => "cutter body",
+                                    ComponentKind::Neck => "tool neck",
+                                    ComponentKind::Shank => "tool shank",
+                                    ComponentKind::Holder => "tool holder",
+                                    ComponentKind::SpindleNose => "spindle nose",
+                                };
+                                if hit.distance <= 0.0 {
+                                    format!(
+                                        "The {component} contacts the retained part at this point."
+                                    )
+                                } else {
+                                    format!(
+                                        "The {component} falls short of the required clearance from the retained part."
+                                    )
+                                }
+                            },
+                        );
+                        ("tool_clearance", detail)
                     }
                     PlanErrorKind::ExcessFinishStock => ("finish_stock", display.clone()),
                     PlanErrorKind::HoldingTabPlacement => ("tab_placement", message.to_owned()),
@@ -136,6 +155,15 @@ impl NextPlanError {
             && let Ok(transform) = setup_transform(setup)
         {
             diagnostic["at"] = json!({"frame":"setup", "xyz":transform(point)});
+            if let Self::Pipeline { source, .. } = self
+                && let Some(hit) = source.assembly_contact.as_deref()
+                && hit.obstacle_kind == ObstacleKind::Part
+            {
+                diagnostic["contactAt"] =
+                    json!({"frame":"setup", "xyz":transform(hit.witness_part_point.to_array())});
+                diagnostic["component"] = json!(hit.tool_component);
+                diagnostic["penetrationMm"] = json!((-hit.distance).max(0.0));
+            }
         }
         diagnostic
     }

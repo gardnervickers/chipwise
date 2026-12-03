@@ -1,0 +1,309 @@
+{
+  "schema_version": 1,
+  "case_id": "coupon/barrel-plane/taper-barrel",
+  "tier": "full",
+  "level": "l3",
+  "spacing_mm": 0.02,
+  "metrics": {
+    "gouge_max_mm": 0.0,
+    "gouge_volume_mm3": 0.0,
+    "gouge_location": null,
+    "leftover_max_mm": 0.03,
+    "leftover_p95_mm": 0.04,
+    "leftover_volume_mm3": 0.14559,
+    "faces": {
+      "working-surface": {
+        "gouge_max_mm": 0.0,
+        "gouge_volume_mm3": 0.0,
+        "leftover_max_mm": 0.03,
+        "leftover_p95_mm": 0.04,
+        "leftover_volume_mm3": 0.14559,
+        "leftover_location": {
+          "op_id": null,
+          "span": null,
+          "item": null,
+          "point_mm": [
+            1.069929,
+            -0.99,
+            0.03
+          ]
+        }
+      }
+    },
+    "per_operation": {
+      "barrel-finish": {
+        "allowance_mm": 0.0,
+        "deviation": {
+          "gouge_max_mm": 0.0,
+          "gouge_volume_mm3": 0.0,
+          "leftover_max_mm": 0.03,
+          "leftover_p95_mm": 0.04,
+          "leftover_volume_mm3": 0.14559,
+          "leftover_location": {
+            "op_id": "barrel-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              1.069929,
+              -0.99,
+              0.03
+            ]
+          }
+        },
+        "faces": {
+          "working-surface": {
+            "gouge_max_mm": 0.0,
+            "gouge_volume_mm3": 0.0,
+            "leftover_max_mm": 0.03,
+            "leftover_p95_mm": 0.04,
+            "leftover_volume_mm3": 0.14559,
+            "leftover_location": {
+              "op_id": "barrel-finish",
+              "span": null,
+              "item": null,
+              "point_mm": [
+                1.069929,
+                -0.99,
+                0.03
+              ]
+            }
+          }
+        },
+        "collision_count": 0,
+        "motion_window_s": 12.701193
+      }
+    },
+    "cusp_height_mm": {},
+    "collisions": [],
+    "regions": [],
+    "region_summary": {
+      "count": 2,
+      "gouge_count": 0,
+      "max_mm": 0.03,
+      "volume_mm3": 0.14559
+    },
+    "engagement_max_deg": null,
+    "engagement_p95_deg": null,
+    "axial_engagement_max_mm": null,
+    "air_cut_fraction": null,
+    "removed_volume_mm3": 0.92288,
+    "cycle_time_s": 12.701193,
+    "rotary_rate_max": 0.0,
+    "joint_limit_margin": null,
+    "tolerance_used": {
+      "barrel-finish": {
+        "used": {
+          "tessellation": 0.0,
+          "contact": 0.0,
+          "orientation": 0.0,
+          "fitting": 0.0,
+          "post": 0.0
+        }
+      }
+    },
+    "point_count": null,
+    "sweep_move_count": 80,
+    "sim_spacing_mm": 0.02,
+    "validation": [],
+    "expectations": {
+      "barrel/gouge": {
+        "value": 0.0,
+        "location": null
+      },
+      "barrel/inter-pass-crest": {
+        "value": 0.04,
+        "location": {
+          "op_id": "barrel-finish",
+          "span": null,
+          "item": null,
+          "point_mm": [
+            -1.264911,
+            -0.5,
+            0.0
+          ]
+        }
+      }
+    }
+  },
+  "validation": [],
+  "gates": [
+    {
+      "name": "validation",
+      "metric": "validation_error_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "gouge",
+      "metric": "gouge_max_mm",
+      "value": 0.0,
+      "limit": 0.075,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "collisions",
+      "metric": "collision_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "rapid_through_stock",
+      "metric": "rapid_through_stock_count",
+      "value": 0.0,
+      "limit": 0.0,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "leftover/barrel-finish/working-surface",
+      "metric": "leftover_max_mm",
+      "value": 0.03,
+      "limit": 0.075,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "barrel/inter-pass-crest",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.02,
+      "pass": true,
+      "location": null
+    },
+    {
+      "name": "barrel/gouge",
+      "metric": "absolute_error",
+      "value": 0.0,
+      "limit": 0.013,
+      "pass": true,
+      "location": null
+    }
+  ],
+  "mutations": [
+    {
+      "name": "swap-pass-and-cross-directions",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/barrel-finish/working-surface",
+          "metric": "leftover_max_mm",
+          "value": 0.09,
+          "limit": 0.075,
+          "pass": false,
+          "location": {
+            "op_id": "barrel-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              0.729952,
+              -0.99,
+              0.09
+            ]
+          }
+        },
+        {
+          "name": "barrel/inter-pass-crest",
+          "metric": "absolute_error",
+          "value": 0.06,
+          "limit": 0.02,
+          "pass": false,
+          "location": {
+            "op_id": "barrel-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -1.686548,
+              -0.5,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "barrel/inter-pass-crest",
+            "window": {
+              "op_id": "barrel-finish",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    },
+    {
+      "name": "raise-middle-track",
+      "kind": "other",
+      "failed_gates": [
+        {
+          "name": "leftover/barrel-finish/working-surface",
+          "metric": "leftover_max_mm",
+          "value": 0.09,
+          "limit": 0.075,
+          "pass": false,
+          "location": {
+            "op_id": "barrel-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -0.649957,
+              -0.99,
+              0.09
+            ]
+          }
+        },
+        {
+          "name": "barrel/inter-pass-crest",
+          "metric": "absolute_error",
+          "value": 0.06,
+          "limit": 0.02,
+          "pass": false,
+          "location": {
+            "op_id": "barrel-finish",
+            "span": null,
+            "item": null,
+            "point_mm": [
+              -0.632456,
+              -0.5,
+              0.0
+            ]
+          }
+        }
+      ],
+      "checks": [
+        {
+          "expected": {
+            "gate": "barrel/inter-pass-crest",
+            "window": {
+              "op_id": "barrel-finish",
+              "spans": null,
+              "items": null,
+              "min_mm": null,
+              "max_mm": null
+            }
+          },
+          "gate_failed": true,
+          "location_matched": true
+        }
+      ],
+      "unexpected_passes": [],
+      "error": null,
+      "passed": true
+    }
+  ],
+  "transforms": [],
+  "passed": true
+}
