@@ -1,5 +1,5 @@
 use super::*;
-use crate::section::{Orientation, Section};
+use crate::section::{Edge, EdgeKind, Orientation, Section};
 
 fn rectangle(x: [f64; 2], y: [f64; 2]) -> Vec<Point> {
     vec![[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]
@@ -40,6 +40,49 @@ fn point(x: f64, z: f64, kind: MoveKind) -> PathPoint {
         z_chart_depth: z,
         kind,
     }
+}
+
+#[test]
+fn wall_skin_measures_contiguous_stock_and_excludes_unreachable_walls() {
+    let mut level = level(rectangle([-8.0, 8.0], [0.0, 2.0]));
+    level.section.protected_polylines = vec![rectangle([-8.0, 8.0], [-2.0, 0.0])];
+    level.section.centre_domain_polylines = vec![rectangle([-8.0, -1.0], [1.0, 3.0])];
+    level.section.edges = vec![
+        Edge {
+            kind: EdgeKind::Closed,
+            points: vec![[-6.0, 0.0], [-2.0, 0.0]],
+        },
+        Edge {
+            kind: EdgeKind::Closed,
+            points: vec![[6.0, 0.0], [2.0, 0.0]],
+        },
+        Edge {
+            kind: EdgeKind::Open,
+            points: vec![[8.0, 0.0], [8.0, 2.0]],
+        },
+    ];
+    let measure = |centre_y| {
+        let path = [-7.0, -1.0].map(|x| PathPoint {
+            y: centre_y,
+            ..point(x, 0.0, MoveKind::Cut)
+        });
+        let gates = ResidueGates {
+            stock_to_leave_mm: Some(0.3),
+        };
+        let evaluation = evaluate_with_residue_gates(&level, &path, Some(gates)).unwrap();
+        serde_json::to_value(evaluation.wall_skin.unwrap()).unwrap()
+    };
+    let raised = measure(1.4);
+    let tangent = measure(1.0);
+    assert!((raised["p50_mm"].as_f64().unwrap() - 0.7).abs() < 1.0 / 64.0);
+    assert!((raised["p95_mm"].as_f64().unwrap() - 0.7).abs() < 1.0 / 64.0);
+    assert!((raised["max_mm"].as_f64().unwrap() - 0.7).abs() < 1.0 / 64.0);
+    assert_eq!(raised["tolerance_mm"], 0.05);
+    assert_eq!(raised["over_tolerance_mm"], 4.0);
+    assert_eq!(raised["reachable_mm"], 4.0);
+    assert_eq!(raised["unreachable_mm"], 4.0);
+    assert_eq!(tangent["p50_mm"], 0.3);
+    assert_eq!(tangent["over_tolerance_mm"], 0.0);
 }
 
 #[test]

@@ -126,6 +126,7 @@ impl PostedMetrics {
 #[derive(Deserialize)]
 struct DumpSummary {
     sample: Option<String>,
+    radial_allowance_mm: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -164,6 +165,8 @@ struct TimedMetrics {
     orderliness: Option<eval::orderliness::Details>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sliver_gate: Option<eval::slivers::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wall_skin: Option<eval::wall_skin::Report>,
     plan_wall_ms: Option<f64>,
     plan_wall_ms_scope: PlanTimeScope,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -248,14 +251,23 @@ pub(super) fn run(
             return Err(format!("{}: no dump for requested level {level}", input.display()).into());
         }
     }
-    let summary = input.join("summary.json");
-    let sample = if summary.try_exists()? {
-        read_json::<DumpSummary>(&summary)?.sample
-    } else {
-        None
-    }
-    .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-    .unwrap_or_else(|| "bracket".into());
+    let summary_path = input.join("summary.json");
+    let summary = summary_path
+        .try_exists()?
+        .then(|| read_json::<DumpSummary>(&summary_path))
+        .transpose()?;
+    let gates = sliver_gate.then(|| eval::ResidueGates {
+        stock_to_leave_mm: summary
+            .as_ref()
+            .and_then(|summary| summary.radial_allowance_mm)
+            .filter(|allowance| allowance.is_finite() && *allowance >= 0.0),
+    });
+    let sample = summary
+        .and_then(|summary| summary.sample)
+        .filter(|name| {
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .unwrap_or_else(|| "bracket".into());
     let before_dir = out.join("before");
     let after_dir = out.join("after");
     fs::create_dir_all(&before_dir)?;
@@ -276,7 +288,7 @@ pub(super) fn run(
         let planned_file = after_file(out, index);
         let planned: AfterPath = read_json(&planned_file)?;
         let (mut before, before_gap) =
-            match eval::evaluate_with_sliver_gate(&level, &level.before_path, sliver_gate) {
+            match eval::evaluate_with_residue_gates(&level, &level.before_path, gates) {
                 Ok(evaluation) => (evaluation, None),
                 Err(reason) => (
                     Default::default(),
@@ -284,7 +296,7 @@ pub(super) fn run(
                 ),
             };
         let (mut after, verification, after_gap) =
-            match eval::evaluate_tagged_after_with_sliver_gate(
+            match eval::evaluate_tagged_after_with_residue_gates(
                 &level,
                 &planned.after_path,
                 &planned.finish_stretches,
@@ -292,7 +304,7 @@ pub(super) fn run(
                 &planned.pass_tags,
                 &planned.lead_tags,
                 &planned.path_exceptions,
-                sliver_gate,
+                gates,
             ) {
                 Ok((evaluation, verification)) => (evaluation, Some(verification), None),
                 Err(reason) => (
@@ -351,6 +363,7 @@ pub(super) fn run(
                     evaluation_gap: before_gap,
                     orderliness: Some(std::mem::take(&mut before.orderliness)),
                     sliver_gate: before.sliver_gate.take(),
+                    wall_skin: before.wall_skin.take(),
                     plan_wall_ms: kernel_ms,
                     plan_wall_ms_scope: if dump.kernel_level_ms.is_some() {
                         PlanTimeScope::Level
@@ -369,6 +382,7 @@ pub(super) fn run(
                     metrics: after.metrics,
                     orderliness: Some(std::mem::take(&mut after.orderliness)),
                     sliver_gate: after.sliver_gate.take(),
+                    wall_skin: after.wall_skin.take(),
                     plan_wall_ms: Some(planned.plan_wall_ms),
                     plan_wall_ms_scope: PlanTimeScope::Level,
                     plan_threads: planned.plan_threads,

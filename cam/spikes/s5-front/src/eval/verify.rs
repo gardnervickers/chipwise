@@ -267,7 +267,7 @@ fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<f64> {
     ((0.0..=1.0).contains(&t) && (-EPS..=1.0 + EPS).contains(&s)).then_some(t)
 }
 
-fn contains(edges: &[(Point, Point)], [x, y]: Point) -> bool {
+pub(super) fn contains(edges: &[(Point, Point)], [x, y]: Point) -> bool {
     let mut winding = 0;
     for &(a, b) in edges {
         if !(a[1].min(b[1]) - GEOMETRY_TOL..=a[1].max(b[1]) + GEOMETRY_TOL).contains(&y) {

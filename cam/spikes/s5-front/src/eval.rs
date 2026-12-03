@@ -14,6 +14,7 @@ pub(super) mod slivers;
 mod tests;
 mod travel_stock;
 mod verify;
+pub(super) mod wall_skin;
 
 use std::collections::VecDeque;
 
@@ -135,6 +136,7 @@ pub(crate) struct Evaluation {
     pub metrics: Metrics,
     pub orderliness: orderliness::Details,
     pub sliver_gate: Option<slivers::Report>,
+    pub wall_skin: Option<wall_skin::Report>,
     pub strokes: Vec<Stroke>,
     pub passes: Vec<PassStart>,
     pub reversals: Vec<Point>,
@@ -142,6 +144,11 @@ pub(crate) struct Evaluation {
     pub lead_crossings: Vec<Point>,
     pub reachable_residue_spans: Vec<[Point; 4]>,
     load: Load,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ResidueGates {
+    pub stock_to_leave_mm: Option<f64>,
 }
 
 pub(crate) struct Stroke {
@@ -671,17 +678,17 @@ fn unscored_stroke(result: &mut Evaluation, motion: &Motion, start: f64, end: f6
 }
 
 pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, String> {
-    evaluate_with_sliver_gate(level, path, false)
+    evaluate_with_residue_gates(level, path, None)
 }
 
-pub(crate) fn evaluate_with_sliver_gate(
+pub(crate) fn evaluate_with_residue_gates(
     level: &Level,
     path: &[PathPoint],
-    sliver_gate: bool,
+    gates: Option<ResidueGates>,
 ) -> Result<Evaluation, String> {
     let frame = Frame::new(level, path)?;
     let (level, path) = frame.inputs(level, path)?;
-    let mut evaluation = replay(&level, &path, None, &[], &[], &[], frame, sliver_gate)?;
+    let mut evaluation = replay(&level, &path, None, &[], &[], &[], frame, gates)?;
     evaluation.map_output(frame);
     Ok(evaluation)
 }
@@ -715,12 +722,12 @@ pub(crate) fn evaluate_tagged_after(
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
 ) -> Result<(Evaluation, Verification), String> {
-    evaluate_tagged_after_with_sliver_gate(
-        level, path, finish, finish_mm, tags, lead_tags, exceptions, false,
+    evaluate_tagged_after_with_residue_gates(
+        level, path, finish, finish_mm, tags, lead_tags, exceptions, None,
     )
 }
 
-pub(crate) fn evaluate_tagged_after_with_sliver_gate(
+pub(crate) fn evaluate_tagged_after_with_residue_gates(
     level: &Level,
     path: &[PathPoint],
     finish: &[FinishStretch],
@@ -728,7 +735,7 @@ pub(crate) fn evaluate_tagged_after_with_sliver_gate(
     tags: &[PassTag],
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
-    sliver_gate: bool,
+    gates: Option<ResidueGates>,
 ) -> Result<(Evaluation, Verification), String> {
     let frame = Frame::new(level, path)?;
     let cleaned_walls = crate::plan::cleaned_wall_offsets(level);
@@ -758,7 +765,7 @@ pub(crate) fn evaluate_tagged_after_with_sliver_gate(
         lead_tags,
         exceptions,
         frame,
-        sliver_gate,
+        gates,
     )?;
     let mut checks = verifier.finish(
         finish_mm / frame.mm_per_unit,
@@ -778,7 +785,7 @@ fn replay(
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
     frame: Frame,
-    sliver_gate: bool,
+    gates: Option<ResidueGates>,
 ) -> Result<Evaluation, String> {
     let spike = verifier.is_some();
     let radius = level.tool_radius;
@@ -796,6 +803,7 @@ fn replay(
     let mut material = Mask::region(lattice, &section.removable_polylines);
     material.intersect(&stock);
     material.subtract(&protected);
+    let initial_material = gates.map(|_| material.clone());
     let mut recent = RecentSweeps::new(&material, radius);
     let retained_buffer = Mask::dilated(
         lattice,
@@ -806,8 +814,7 @@ fn replay(
     let angles = engagement_angles();
     let motions = motion::timed_in_units(path, frame.mm_per_unit.recip());
     let (crossing_leads, lead_crossings) = leads::crossings(&motions, level.depth);
-    let reachable =
-        sliver_gate.then(|| Mask::dilated(lattice, &section.centre_domain_polylines, radius));
+    let reachable = gates.map(|_| Mask::dilated(lattice, &section.centre_domain_polylines, radius));
     let mut sliver_gate = if let Some(reachable) = &reachable {
         Some(slivers::Gate::new(
             &material,
@@ -831,6 +838,7 @@ fn replay(
         strokes: Vec::new(),
         orderliness: orderliness::Details::default(),
         sliver_gate: None,
+        wall_skin: None,
         passes: Vec::new(),
         reversals: Vec::new(),
         station_return_points: Vec::new(),
@@ -1190,6 +1198,18 @@ fn replay(
     result.sliver_gate = sliver_gate.map(|gate| gate.finish(&material));
     let reachable = reachable
         .unwrap_or_else(|| Mask::dilated(lattice, &section.centre_domain_polylines, radius));
+    result.wall_skin = gates
+        .zip(initial_material.as_ref())
+        .map(|(settings, initial)| {
+            wall_skin::measure(
+                level,
+                initial,
+                &material,
+                &reachable,
+                frame.mm_per_unit,
+                settings.stock_to_leave_mm,
+            )
+        });
     if section.local_refinement {
         material.intersect(&reachable);
     }
