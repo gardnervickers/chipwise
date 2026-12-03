@@ -1158,22 +1158,35 @@ impl Tracker {
         counts: &mut Counts,
         bite_counts: &mut stepper::Counts,
     ) -> Result<Vec<Point>, Refusal> {
-        let mut stations = Vec::new();
-        self.leftovers.retain(|stretch| {
-            let reach = planner.radius + planner.step;
-            if let Some(&point) = component
+        let from = planner.wavefront_pose().unwrap_or(component.seed);
+        let reach = planner.radius + planner.step;
+        let compare = |a: Point, b: Point| {
+            distance(from, a)
+                .total_cmp(&distance(from, b))
+                .then_with(|| grid.frame.key(a).cmp(&grid.frame.key(b)))
+        };
+        let mut nearest: Vec<_> = self.leftovers.iter().enumerate().collect();
+        nearest.sort_by(|(_, a), (_, b)| {
+            segment_distance(from, a.from, a.to)
+                .total_cmp(&segment_distance(from, b.from, b.to))
+                .then_with(|| grid.frame.key(a.from).cmp(&grid.frame.key(b.from)))
+        });
+        let next = nearest.into_iter().find_map(|(index, stretch)| {
+            component
                 .points
                 .iter()
-                .find(|&&point| segment_distance(point, stretch.from, stretch.to) <= reach)
-            {
-                stations.push(point);
-                false
-            } else {
-                true
-            }
+                .copied()
+                .filter(|&point| segment_distance(point, stretch.from, stretch.to) <= reach)
+                .min_by(|&a, &b| compare(a, b))
+                .map(|point| (index, point))
         });
-        counts.leftover_handoffs += stations.len();
-        search.pass_near(planner, grid, component, &stations, bite_counts)
+        let Some((index, station)) = next else {
+            return search.pass(planner, grid, component, bite_counts);
+        };
+        counts.leftover_handoffs += 1;
+        let sweep = search.pass_near(planner, grid, component, &[station], bite_counts)?;
+        self.leftovers.remove(index);
+        Ok(sweep)
     }
 
     pub(super) fn pass(
