@@ -154,7 +154,9 @@ fn bytes(plan: &Planned) -> Vec<u8> {
 #[test]
 fn unchanged_manifold_reuses_every_operation() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
-    assert_unchanged_plan("manifold", &part, &Job::default(), &mut Planner::default());
+    let mut planner = Planner::default();
+    planner.operations.commits.max_bytes = stock_cache_limit::CEILING_BYTES;
+    assert_unchanged_plan("manifold", &part, &Job::default(), &mut planner);
 }
 
 fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Planner) -> Planned {
@@ -436,6 +438,7 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
 fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
     let mut planner = Planner::default();
+    planner.operations.commits.max_bytes = stock_cache_limit::FLOOR_BYTES;
     let job = Job::default();
     let cold = assert_unchanged_plan("bracket", &part, &job, &mut planner);
 

@@ -21,15 +21,16 @@ use super::{
 };
 use crate::{Job, Operation, OperationPlanning, Part};
 
+mod stock_cache_limit;
+
 pub(crate) type Key = [u8; 32];
 
 // Keep paths from the original plan and intervening revisions of the same part.
 const MAX_PATH_ENTRIES: usize = 48;
 const MAX_COMMIT_ENTRIES: usize = 96;
-// Keep both complete setups of the default manifold resident. Accounting
-// charges paths at twice their encoded size and shared replay allocations once.
+// Keep both complete setups of the default manifold's paths resident.
+// Accounting charges paths at twice their encoded size.
 const MAX_PATH_BYTES: usize = 192 * 1024 * 1024;
-const MAX_COMMIT_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
 pub(super) fn digest(value: impl Serialize) -> Option<Key> {
     Some(Sha256::digest(serde_json::to_vec(&value).ok()?).into())
@@ -129,17 +130,32 @@ impl Default for OperationCache {
 
 type CommitEntry = (StockKey, Result<Committed, String>);
 
-#[derive(Default)]
 pub(crate) struct CommitCache {
     entries: VecDeque<CommitEntry>,
     // References from retained states and history blocks. A shared parent
     // contributes its own child references only once.
     allocations: HashMap<usize, usize>,
     bytes: usize,
+    max_bytes: u64,
     #[cfg(test)]
     hits: usize,
     #[cfg(test)]
     misses: Vec<String>,
+}
+
+impl Default for CommitCache {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            allocations: HashMap::new(),
+            bytes: 0,
+            max_bytes: stock_cache_limit::max_bytes(),
+            #[cfg(test)]
+            hits: 0,
+            #[cfg(test)]
+            misses: Vec::new(),
+        }
+    }
 }
 
 impl CommitCache {
@@ -170,7 +186,7 @@ impl CommitCache {
         self.retain(&cached);
         self.entries.push_back((key, cached));
         let before_eviction = self.bytes;
-        while self.entries.len() > MAX_COMMIT_ENTRIES || self.bytes > MAX_COMMIT_BYTES {
+        while self.entries.len() > MAX_COMMIT_ENTRIES || self.bytes as u64 > self.max_bytes {
             let (_, oldest) = self.entries.pop_front().expect("cache budget exceeded");
             self.release(&oldest);
         }
@@ -260,11 +276,8 @@ struct CachedOperation {
 }
 
 impl OperationCache {
-    pub(crate) fn with_path_store(store: Arc<dyn OperationPathStore>) -> Self {
-        Self {
-            path_store: Some(store),
-            ..Self::default()
-        }
+    pub(crate) fn set_path_store(&mut self, store: Arc<dyn OperationPathStore>) {
+        self.path_store = Some(store);
     }
 
     pub(crate) fn plan(

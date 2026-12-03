@@ -352,10 +352,9 @@ impl Planner {
 
     /// Use a persistent cache for the production registry's canonical paths.
     pub fn with_operation_paths(store: Arc<dyn engine::OperationPathStore>) -> Self {
-        Self {
-            operations: engine::operation_cache::OperationCache::with_path_store(store),
-            ..Self::default()
-        }
+        let mut planner = Self::default();
+        planner.operations.set_path_store(store);
+        planner
     }
 
     /// Reports each operation before it is planned. `None` stops the reports.
