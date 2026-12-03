@@ -1,5 +1,58 @@
 # S5 front-following spike
 
+## Run 12
+
+The solved field uses vector wall masks and finite-volume weights on an
+otherwise R/8 grid. It inserts axes through the closest narrow
+wall neck and limits the local cell diagonal to half the gap. The guide
+uses a Dirichlet wall at gaps below R/32. The recorded vector domain
+and live-stock certificate guard the emitted path.
+
+An exterior front can start with a tangent continuation from its actual
+predecessor. Enclosed blends match radial stations from the source entry
+and clamp them to the vector wall. The terminal wall contour drops
+nearly coincident vertices within 0.02 mm of the replacement chord,
+which is checked again with the rest of the pass. The exterior coverage
+check excludes enclosed pockets and a one-cell uncertainty band near
+the limit of cutter reach. Incomplete solved regions roll back before
+the fallback. Each path dump records the
+selected region method, the discarded solve's progress, and the
+link types. Comparison replay checks certified stay-down rapids at the
+0.05 mm stock margin.
+
+The [run 12 report](out/run12/report.md) compares all 37 levels with the
+kernel and run 11, including the posted camcheck and Manifold L5 bridge
+measurements.
+
+Run from the workspace root with the existing release section dumps.
+
+```sh
+export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
+export RAYON_NUM_THREADS=1 RUST_TEST_THREADS=1
+manifest=cam/spikes/s5-front/Cargo.toml
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" plan::
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" eval::
+nix develop --offline -c cargo build --release --offline -j 6 --manifest-path "$manifest"
+s5=cam/spikes/s5-front/target/release/s5
+out=cam/spikes/s5-front/out/run12
+for run in 1 2 3; do
+  destination="$out"
+  if [ "$run" != 1 ]; then destination="$out/timing/$run"; fi
+  for sample in bracket manifold mold; do
+    "$s5" plan "target/s5/$sample" "$destination/$sample"
+  done
+done
+for sample in bracket manifold mold; do
+  "$s5" compare "target/s5/$sample" "$out/$sample"
+  S5_SAMPLE="$sample" S5_AFTER_DIR="$out/$sample" nix develop --offline -c \
+    cargo test --release --offline -j 6 -p chipwise-cam --lib s5_after_camcheck -- --ignored
+done
+nix develop --offline -c python cam/spikes/s5-front/bridge_reach.py \
+  target/s5/manifold/level-5.json cam/spikes/s5-front/out/run11/manifold/level-5-after.json \
+  --candidate "$out/manifold/level-5-after.json" > "$out/bridge-evidence.json"
+nix develop --offline -c python cam/spikes/s5-front/report_run12.py "$out" > "$out/report.md"
+```
+
 ## Run 11
 
 The default planner places a coarse Dirichlet grid over each legal cutter-centre

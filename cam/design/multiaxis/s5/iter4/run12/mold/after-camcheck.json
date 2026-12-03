@@ -1,0 +1,256 @@
+{
+  "cycle_split": {
+    "cutting_s": 2550.2796027370227,
+    "fed_links_s": 163.77759552275535,
+    "rapid_s": 449.88903272093324,
+    "entry_s": 393.82816000045227,
+    "other_s": 0.0
+  },
+  "cutting_quality": {
+    "cut_distance_mm": 26355.949740377608,
+    "cut_time_s": 2550.2796027370227,
+    "air_cut_distance_mm": 249.20087540302274,
+    "air_cut_time_s": 23.262090557658308,
+    "engaged_cut_moves": 68026,
+    "wrong_direction_moves": 0,
+    "wrong_direction_mm": 0.0,
+    "balanced_engagement_mm": 186.45951132117094,
+    "substantially_balanced_engagement_mm": 13.118200000000002,
+    "engaged_link_moves": 1848,
+    "engaged_link_mm": 661.6339037336546,
+    "engaged_link_location": {
+      "op_id": "top-roughing-94b94e787248beee",
+      "span": 0,
+      "item": 731,
+      "point_mm": [
+        18.928850000000004,
+        10.462774999999999,
+        34.599999999999994
+      ]
+    },
+    "wrong_direction_location": null
+  },
+  "direction_gate": {
+    "name": "cut-direction",
+    "metric": "wrong_direction_mm",
+    "value": 0.0,
+    "limit": 0.05,
+    "pass": true,
+    "location": null
+  },
+  "link_gate": {
+    "name": "link-through-stock",
+    "metric": "engaged_link_mm",
+    "value": 661.6339037336546,
+    "limit": 0.05,
+    "pass": false,
+    "location": {
+      "op_id": "top-roughing-94b94e787248beee",
+      "span": 0,
+      "item": 731,
+      "point_mm": [
+        18.928850000000004,
+        10.462774999999999,
+        34.599999999999994
+      ]
+    }
+  },
+  "levels": [
+    {
+      "level": 0,
+      "entry_s": 8.929143566565212
+    },
+    {
+      "level": 1,
+      "entry_s": 10.394606971114953
+    },
+    {
+      "level": 2,
+      "entry_s": 12.355851944053093
+    },
+    {
+      "level": 3,
+      "entry_s": 33.40298463714191
+    },
+    {
+      "level": 4,
+      "entry_s": 14.268290230479352
+    },
+    {
+      "level": 5,
+      "entry_s": 14.236502123790956
+    },
+    {
+      "level": 6,
+      "entry_s": 0.6504312229199058
+    },
+    {
+      "level": 7,
+      "entry_s": 15.619197524987385
+    },
+    {
+      "level": 8,
+      "entry_s": 18.03720715022189
+    },
+    {
+      "level": 9,
+      "entry_s": 18.400777137884575
+    },
+    {
+      "level": 10,
+      "entry_s": 20.4398020500322
+    },
+    {
+      "level": 11,
+      "entry_s": 112.66018394925936
+    },
+    {
+      "level": 12,
+      "entry_s": 34.31852768054432
+    },
+    {
+      "level": 13,
+      "entry_s": 27.68109931944491
+    },
+    {
+      "level": 14,
+      "entry_s": 24.06140110360684
+    },
+    {
+      "level": 15,
+      "entry_s": 26.348868305454744
+    },
+    {
+      "level": 16,
+      "entry_s": 0.0
+    },
+    {
+      "level": 17,
+      "entry_s": 2.0232850829506788
+    }
+  ],
+  "first_wrong_direction_chart": null,
+  "first_engaged_link_chart": {
+    "level": 0,
+    "point_mm": [
+      75.92885000000001,
+      52.462775,
+      -2.4000000000000057
+    ]
+  },
+  "chart_to_part": {
+    "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "translation": [
+      -57.0,
+      -42.0,
+      37.0
+    ]
+  },
+  "inter_level_replay_rapids": {
+    "chords": 46,
+    "distance_mm": 798.9626910174005,
+    "source_clearance_chart_z": 10.100000000006979
+  },
+  "baseline_cycle_split": {
+    "cutting_s": 922.7097940211802,
+    "fed_links_s": 424.0365796614922,
+    "rapid_s": 118.61398075007453,
+    "entry_s": 255.08914270937527,
+    "other_s": 5.684341886080802e-14
+  },
+  "baseline_cutting_quality": {
+    "cut_distance_mm": 16624.24513213219,
+    "cut_time_s": 918.9212269341843,
+    "air_cut_distance_mm": 767.7227482659774,
+    "air_cut_time_s": 56.470371492900156,
+    "engaged_cut_moves": 16353,
+    "wrong_direction_moves": 0,
+    "wrong_direction_mm": 0.0,
+    "balanced_engagement_mm": 178.46747617777163,
+    "substantially_balanced_engagement_mm": 0.23273319001476434,
+    "engaged_link_moves": 0,
+    "engaged_link_mm": 0.0,
+    "engaged_link_location": null,
+    "wrong_direction_location": null
+  },
+  "baseline_levels": [
+    {
+      "level": 0,
+      "entry_s": 7.7910279926626025
+    },
+    {
+      "level": 1,
+      "entry_s": 8.59604552499195
+    },
+    {
+      "level": 2,
+      "entry_s": 10.228007718543601
+    },
+    {
+      "level": 3,
+      "entry_s": 22.72137489074595
+    },
+    {
+      "level": 4,
+      "entry_s": 11.862121880269683
+    },
+    {
+      "level": 5,
+      "entry_s": 11.864504258131376
+    },
+    {
+      "level": 6,
+      "entry_s": 0.0
+    },
+    {
+      "level": 7,
+      "entry_s": 13.020681196611463
+    },
+    {
+      "level": 8,
+      "entry_s": 14.588880229933238
+    },
+    {
+      "level": 9,
+      "entry_s": 14.496521766877095
+    },
+    {
+      "level": 10,
+      "entry_s": 15.49944247606436
+    },
+    {
+      "level": 11,
+      "entry_s": 50.18134321012394
+    },
+    {
+      "level": 12,
+      "entry_s": 0.0
+    },
+    {
+      "level": 13,
+      "entry_s": 24.020760785551374
+    },
+    {
+      "level": 14,
+      "entry_s": 23.965481788513443
+    },
+    {
+      "level": 15,
+      "entry_s": 26.252948990355208
+    },
+    {
+      "level": 16,
+      "entry_s": 0.0
+    },
+    {
+      "level": 17,
+      "entry_s": 0.0
+    }
+  ],
+  "sample": "mold"
+}

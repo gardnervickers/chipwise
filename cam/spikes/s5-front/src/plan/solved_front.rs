@@ -1,14 +1,16 @@
 //! Live-stock selection of contours from elliptic centre-domain fields.
 use crate::section::{PassFamily, PathPoint, Point};
+use serde::Serialize;
+use std::time::Instant;
 
 use super::{
     EPS, Equation, Join, MAX_VERTICES, Planner, Stage, Trial, Work,
     contour::Contour,
+    field::Polygon,
     fronts_pde::{Cell, Grid, area, boss_offsets, fit},
-    geometry::{add, distance, dot, left, lerp, scale, sub, unit},
+    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
     order::RegionPose,
-    pocket::{ArcLength, align_at_seam, contains},
-    ring::LAP_LOADED_LENGTH,
+    pocket::{ArcLength, align_at_seam, contains, ray_hit},
     wall_distance::{Core, RungCheckpoint, field::WallRegion},
 };
 
@@ -22,6 +24,27 @@ const PHASE_EPS: f64 = 1.0 / 4096.0;
 pub(super) struct Progress {
     pub(super) advanced: bool,
     pub(super) complete: bool,
+    phase: f64,
+    rungs: usize,
+    passes: usize,
+    wall_branches: usize,
+    grid: Option<[usize; 2]>,
+    solve_ms: f64,
+    neck: Option<(Point, f64)>,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct SolvedAttempt {
+    region: usize,
+    open: bool,
+    grid: Option<[usize; 2]>,
+    solve_ms: f64,
+    nearest_sub_pitch_neck: Option<(Point, f64)>,
+    phase: f64,
+    rungs: usize,
+    passes: usize,
+    wall_branches: usize,
+    complete: bool,
 }
 
 struct RegionGrid {
@@ -30,6 +53,7 @@ struct RegionGrid {
     scale: f64,
     critical: Vec<(f64, Point)>,
     wall_seeds: Vec<Point>,
+    neck: Option<(Point, f64)>,
 }
 
 impl RegionGrid {
@@ -40,29 +64,37 @@ impl RegionGrid {
         let equation = planner.front_mode.solved?;
         let poisson = matches!(equation, Equation::Poisson);
         let coarse = planner.radius / 8.0;
-        // A narrow legal neck can disappear when both banks round to
-        // adjacent wall nodes. Anchor a lattice station inside the
-        // narrowest vector neck when its width is below one coarse pitch.
-        let neck = narrowest_neck(&bosses).filter(|(_, width)| *width < coarse);
+        // Resolve the narrowest vector neck before tracing. Gaps narrower
+        // than R/32 remain Dirichlet wall in this guide to bound the mesh.
+        // The exact centre domain still owns every cutting certificate.
+        let neck = narrowest_neck(&bosses)
+            .filter(|(_, width)| *width < 2.0 * std::f64::consts::SQRT_2 * coarse);
+        let (closed_neck, refined_neck) = if neck.is_some_and(|(_, w)| w < planner.radius / 32.0) {
+            (neck, None)
+        } else {
+            (None, neck)
+        };
+        let envelope = Polygon::new(std::slice::from_ref(outer));
+        let walls = Polygon::new(
+            &bosses
+                .iter()
+                .map(|(wall, _)| wall.to_vec())
+                .collect::<Vec<_>>(),
+        );
         // Solve the complementary potential for Laplace to retain
         // precision in narrow necks near the u = 1 wall plateau.
         let clear_value = if poisson { 0.0 } else { 1.0 };
-        let mut grid = Grid::solve_aligned(
+        let mut grid = Grid::solve_refined(
             outer,
             coarse,
             if poisson { 1.0 } else { 0.0 },
-            neck.map(|(p, _)| p),
+            refined_neck,
             |p| {
-                if open && !contains(outer, p) {
-                    return Cell::Boundary(clear_value);
-                }
-                let protected = if open {
-                    planner.field.sample_clearance(p) < coarse
-                        && bosses.iter().any(|(wall, _)| contains(wall, p))
-                } else {
-                    !contains(outer, p) || bosses.iter().any(|(wall, _)| contains(wall, p))
-                };
-                if protected {
+                if !envelope.contains(p) {
+                    Cell::Boundary(if open { clear_value } else { 0.0 })
+                } else if walls.contains(p)
+                    || closed_neck.is_some_and(|(midpoint, _)| distance(midpoint, p) <= coarse)
+                {
                     Cell::Boundary(0.0)
                 } else if core.is_some_and(|entry| distance(entry.seed, p) <= entry.radius)
                     || planner.field.sample_distance(p) > planner.radius + coarse
@@ -78,12 +110,10 @@ impl RegionGrid {
                 *value = (1.0 - *value).clamp(0.0, 1.0);
             }
         }
-        if let Some((p, width)) = neck
+        if let Some((p, width)) = refined_neck
             && std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some()
         {
-            let origin = grid.point(0, 0);
-            let [x, y] =
-                [0, 1].map(|axis| ((p[axis] - origin[axis]) / grid.pitch).round() as usize);
+            let [x, y] = grid.nearest_station(p);
             let i = y * grid.width + x;
             let values = [i, i - 1, i + 1, i - grid.width, i + grid.width].map(|j| grid.values[j]);
             eprintln!(
@@ -106,6 +136,7 @@ impl RegionGrid {
             scale,
             critical,
             wall_seeds,
+            neck,
         })
     }
 
@@ -215,7 +246,8 @@ fn saddles(grid: &Grid, scale: f64) -> Vec<(f64, Point)> {
             let t = (a - c) / cross;
             let s = (a - b) / cross;
             if (0.0..1.0).contains(&t) && (0.0..1.0).contains(&s) {
-                let at = add(grid.point(x, y), [t * grid.pitch, s * grid.pitch]);
+                let (lo, hi) = (grid.point(x, y), grid.point(x + 1, y + 1));
+                let at = [lo[0] + t * (hi[0] - lo[0]), lo[1] + s * (hi[1] - lo[1])];
                 found.push((a + (b - a) * t, at));
             }
         }
@@ -238,8 +270,25 @@ fn loop_from_station(points: &[Point], station: Option<Point>) -> Vec<Point> {
     loop_points
 }
 
-fn prepare(contour: Contour, spacing: f64, wall: bool) -> Option<Contour> {
+fn prepare(mut contour: Contour, spacing: f64, wall: bool) -> Option<Contour> {
     if wall {
+        // Offset polygon intersections can leave nearly coincident
+        // vertices at a corner. A clear micron-scale chord can otherwise
+        // separate the loaded wrap from its tail at the seam.
+        let mut i = 0;
+        while i < contour.points.len() && contour.points.len() > 3 {
+            let n = contour.points.len();
+            let before = contour.points[(i + n - 1) % n];
+            let at = contour.points[i];
+            let after = contour.points[(i + 1) % n];
+            if distance(before, at).min(distance(at, after)) < 0.1 * spacing
+                && segment_distance(at, before, after) <= 0.02
+            {
+                contour.points.remove(i);
+            } else {
+                i += 1;
+            }
+        }
         return Some(contour);
     }
     let mut contour = contour.resample(spacing, MAX_VERTICES)?;
@@ -258,6 +307,66 @@ fn prepare(contour: Contour, spacing: f64, wall: bool) -> Option<Contour> {
 }
 
 impl Planner<'_> {
+    pub(super) fn directly_finish_open_wall(&mut self, i: usize) -> bool {
+        let section = &self.level.section;
+        let Some((stock_lo, stock_hi)) = crate::section::bounds(&section.stock_polylines) else {
+            return false;
+        };
+        let Some((wall_lo, wall_hi)) = crate::section::bounds(&section.wall_offset_polylines)
+        else {
+            return false;
+        };
+        let excess = (0..2)
+            .flat_map(|axis| {
+                [
+                    wall_lo[axis] - stock_lo[axis],
+                    stock_hi[axis] - wall_hi[axis],
+                ]
+            })
+            .fold(f64::NEG_INFINITY, f64::max)
+            + self.radius;
+        let max_width = self.radius * (1.0 - (1.1 * self.aim).to_radians().cos());
+        let region = WallRegion::new(self, i);
+        if !region.open || excess > max_width {
+            return false;
+        }
+        let checkpoint = RungCheckpoint::save(self);
+        let stops = self.stops.len();
+        let cuts = self.pass_tags.len();
+        let walls = region.parallel_boundary(WALL_MARGIN);
+        let spacing = 0.55 * self.spacing;
+        for contour in walls.into_iter().filter_map(|c| prepare(c, spacing, true)) {
+            self.cut_wall_family_front(contour, true, &[], true);
+        }
+        if self.stops.len() != stops
+            || self.pass_tags.len() != cuts + 1
+            || self.exterior_has_reachable_stock(i, 1)
+        {
+            checkpoint.restore(self);
+            return false;
+        }
+        self.solved_regions.push(i);
+        self.solved_complete.push(i);
+        self.solved_attempts.push(SolvedAttempt {
+            region: i,
+            open: true,
+            grid: None,
+            solve_ms: 0.0,
+            nearest_sub_pitch_neck: None,
+            phase: 1.0,
+            rungs: 1,
+            passes: 1,
+            wall_branches: 1,
+            complete: true,
+        });
+        self.field_notice(
+            "solved_field_wall",
+            self.current().unwrap(),
+            "the terminal Laplace contour needed no intermediate field rungs",
+        );
+        true
+    }
+
     pub(super) fn solve_remaining_regions(&mut self) {
         let rings = &self.level.section.centre_domain_polylines;
         let indices: Vec<_> = rings
@@ -304,9 +413,26 @@ impl Planner<'_> {
         let first_notice = self.fallbacks.len();
         let checkpoint = (!self.front_mode.inspect_incomplete).then(|| RungCheckpoint::save(self));
         let mut result = self.attempt_solved_region(index, core, open);
-        if !open && result.complete {
-            result.complete = self.pocket_residue_samples(index, 4) < 4;
+        if result.complete {
+            result.complete = if open {
+                let min_patch = (self.radius * self.step / self.material.pitch.powi(2)).ceil();
+                !self.exterior_has_reachable_stock(index, min_patch as usize)
+            } else {
+                self.pocket_residue_samples(index, 4) < 4
+            };
         }
+        self.solved_attempts.push(SolvedAttempt {
+            region: index,
+            open,
+            grid: result.grid,
+            solve_ms: result.solve_ms,
+            nearest_sub_pitch_neck: result.neck,
+            phase: result.phase,
+            rungs: result.rungs,
+            passes: result.passes,
+            wall_branches: result.wall_branches,
+            complete: result.complete,
+        });
         if let Some(checkpoint) = checkpoint
             && result.advanced
             && !result.complete
@@ -329,22 +455,47 @@ impl Planner<'_> {
         result
     }
 
+    fn exterior_has_reachable_stock(&self, index: usize, stop: usize) -> bool {
+        let rings = &self.level.section.centre_domain_polylines;
+        let mut exterior = vec![rings[index].clone()];
+        exterior.extend(
+            boss_offsets(rings, index)
+                .into_iter()
+                .map(|(ring, _)| ring.to_vec()),
+        );
+        let domain = Polygon::new(&exterior);
+        // Ignore one cell of raster uncertainty at the exact reach boundary.
+        // Nested pockets cannot contribute to the exterior sweep's coverage.
+        let radius = self.radius - self.material.pitch;
+        self.material
+            .residue_points()
+            .filter(|&p| domain.contains(p) || domain.near_boundary(p, radius))
+            .take(stop)
+            .count()
+            == stop
+    }
+
     fn attempt_solved_region(&mut self, index: usize, core: Option<Core>, open: bool) -> Progress {
         let region = WallRegion::new(self, index);
         let at = self
             .current()
             .unwrap_or(self.level.section.centre_domain_polylines[index][0]);
+        let started = Instant::now();
         let field = {
             let _timer = self.profile.measure(Stage::Fields);
             RegionGrid::new(self, index, core, open)
         };
+        let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
         let Some(field) = field else {
             self.field_notice(
                 "solved_field_unavailable",
                 at,
-                "no converged nonconstant field at the coarse pitch",
+                "no converged nonconstant field within the deterministic solve budget",
             );
-            return Progress::default();
+            return Progress {
+                solve_ms,
+                ..Progress::default()
+            };
         };
         for &(critical, point) in &field.critical {
             self.field_notice(
@@ -357,11 +508,39 @@ impl Planner<'_> {
             }
         }
         let seam = core.map(|entry| unit(sub(at, entry.seed)));
+        let radial_stations = core.map_or(0, |entry| {
+            let outer = &self.level.section.centre_domain_polylines[index];
+            let reach = outer
+                .iter()
+                .map(|&p| distance(p, entry.seed))
+                .fold(0.0, f64::max);
+            ((std::f64::consts::TAU * reach / self.spacing).ceil() as usize).clamp(64, MAX_VERTICES)
+        });
+        let radial_wall = core.zip(seam).and_then(|(entry, ray)| {
+            let wall = region
+                .parallel_boundary(WALL_MARGIN)
+                .into_iter()
+                .find(|contour| contains(&contour.points, entry.seed))?;
+            (1..=radial_stations)
+                .map(|i| {
+                    let angle = i as f64 / radial_stations as f64 * std::f64::consts::TAU;
+                    let spoke = add(scale(ray, angle.cos()), scale(left(ray), angle.sin()));
+                    let (_, point) = ray_hit(&wall.points, entry.seed, spoke)?;
+                    Some((spoke, dot(sub(point, entry.seed), spoke)))
+                })
+                .collect::<Option<Vec<_>>>()
+        });
         let mut previous: Option<Vec<Point>> = None;
         let mut full_predecessor = false;
         let mut phase = 0.0;
         let mut increment = 0.08;
-        let mut progress = Progress::default();
+        let mut progress = Progress {
+            grid: Some([field.grid.width, field.grid.height]),
+            neck: field.neck,
+            solve_ms,
+            ..Progress::default()
+        };
+        let first_pass = self.pass_tags.len();
         let mut partials = 0;
         for _ in 0..MAX_RUNGS {
             let cap = field.phase_cap(phase);
@@ -373,7 +552,8 @@ impl Planner<'_> {
             let mut accepted = None;
             let mut partial = None;
             let mut blocked_stations: Vec<Point> = Vec::new();
-            let lo = phase;
+            let mut lo = phase;
+            let mut upper: Option<f64> = None;
             let mut offset = false;
             let trace_work = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();
             // Retry near the clear side on overload. A non-cutting or
@@ -422,16 +602,26 @@ impl Planner<'_> {
                     high = trial_phase;
                     continue;
                 }
+                let single_contour = contours.len() == 1;
                 let checkpoint = RungCheckpoint::save(self);
                 let cuts = self.pass_tags.len();
                 let stops = self.stops.len();
                 let mut next_closed = None;
                 let mut next_loaded = false;
+                let mut blend_block = None;
                 let ordered = self.solved_contour_order(&contours);
                 for i in ordered {
                     let contour = &contours[i];
+                    if open
+                        && phase > 0.0
+                        && contour.closed
+                        && let Some(trial) = self.solved_tangent_arrival(contour, wall)
+                    {
+                        self.commit_as(trial, PassFamily::OffsetRing);
+                        continue;
+                    }
                     let aligned = if contour.closed && contours.len() == 1 {
-                        if let Some((entry, ray)) = core.zip(seam).filter(|_| previous.is_none()) {
+                        if let Some((entry, ray)) = core.zip(seam) {
                             align_at_seam(&contour.points, entry.seed, ray)
                         } else {
                             Some(loop_from_station(&contour.points, self.current()))
@@ -439,19 +629,24 @@ impl Planner<'_> {
                     } else {
                         None
                     };
-                    if let Some(ref target) = aligned {
-                        let from_entry = core.filter(|_| phase == 0.0 && previous.is_none());
-                        if let Some(trial) = self.solved_blend(
+                    if !open && let Some(ref target) = aligned {
+                        let from_entry = phase == 0.0 && previous.is_none();
+                        match self.solved_blend(
                             previous.as_deref(),
                             target,
+                            core.zip(seam),
+                            radial_wall.as_deref(),
                             from_entry,
                             wall,
                             full_predecessor,
                         ) {
-                            next_loaded = true;
-                            self.commit_as(trial, PassFamily::OffsetRing);
-                            next_closed = aligned;
-                            continue;
+                            Ok(trial) => {
+                                next_loaded = true;
+                                self.commit_as(trial, PassFamily::OffsetRing);
+                                next_closed = aligned;
+                                continue;
+                            }
+                            Err(block) => blend_block = Some(block),
                         }
                     }
                     if self.cut_wall_family_front(contour.clone(), wall, &[], true)
@@ -472,7 +667,7 @@ impl Planner<'_> {
                     );
                 }
                 if self.pass_tags.len() > cuts && self.stops.len() == stops {
-                    accepted = Some((trial_phase, next_closed, next_loaded));
+                    accepted = Some((trial_phase, next_closed, next_loaded, contours.len()));
                     // Stop at the first proven rung. Bisection narrows the
                     // failed upper bound before accepting, without replaying
                     // a successful rung against an already changed stock.
@@ -505,6 +700,25 @@ impl Planner<'_> {
                 if direct_wall {
                     continue;
                 }
+                if core.is_some()
+                    && single_contour
+                    && !wall
+                    && let Some(block) = blend_block
+                {
+                    if block == "insufficient loaded cutting" {
+                        lo = trial_phase;
+                        if let Some(bound) = upper {
+                            high = bound;
+                        } else {
+                            high = (trial_phase + (trial_phase - phase).max(0.016)).min(cap);
+                            offset = true;
+                        }
+                    } else {
+                        upper = Some(trial_phase);
+                        high = trial_phase;
+                    }
+                    continue;
+                }
                 if (no_cut || geometry_only) && attempt < 2 && (trial_phase + PHASE_EPS) < cap {
                     high = (trial_phase + (trial_phase - phase).max(0.016)).min(cap);
                     offset = true;
@@ -512,7 +726,7 @@ impl Planner<'_> {
                     high = trial_phase;
                 }
             }
-            let Some((next, closed, loaded)) = accepted else {
+            let Some((next, closed, loaded, branches)) = accepted else {
                 if let Some(contours) = partial
                     && self.try_solved_partial(contours, &blocked_stations)
                 {
@@ -539,7 +753,10 @@ impl Planner<'_> {
                 "fitted contour passed live-stock chord replay",
             );
             progress.advanced = true;
+            progress.phase = next;
+            progress.rungs += 1;
             if next == 1.0 {
+                progress.wall_branches = branches;
                 progress.complete = true;
                 break;
             }
@@ -548,6 +765,7 @@ impl Planner<'_> {
             previous = closed;
             full_predecessor = loaded;
         }
+        progress.passes = self.pass_tags.len() - first_pass;
         progress
     }
 
@@ -629,51 +847,128 @@ impl Planner<'_> {
         &self,
         previous: Option<&[Point]>,
         target: &[Point],
-        entry: Option<Core>,
+        core: Option<(Core, Point)>,
+        radial_wall: Option<&[(Point, f64)]>,
+        entry: bool,
         wall: bool,
         full_predecessor: bool,
-    ) -> Option<Trial> {
-        if wall || (!full_predecessor && entry.is_none()) {
-            return None;
+    ) -> Result<Trial, &'static str> {
+        if !full_predecessor && !entry {
+            return Err("no predecessor");
         }
-        let current = self.current()?;
-        let count = previous.map_or(64, |p| p.len()).max(target.len());
-        let target = ArcLength::new(target);
+        let current = self.current().ok_or("missing starting point")?;
+        let count = radial_wall.map_or_else(
+            || previous.map_or(80, |p| p.len().max(80)).max(target.len()),
+            <[_]>::len,
+        );
+        let to = ArcLength::new(target);
         let from = previous.map(ArcLength::new);
-        let entry_ray = entry.map(|e| unit(sub(current, e.seed)));
         let mut chain = vec![current];
         for i in 1..=count {
             let t = i as f64 / count as f64;
-            let k = (t / 0.38).min(1.0);
-            let from = if let Some(from) = &from {
-                from.at(t)
+            let k = (t / if entry { 0.23 } else { 0.38 }).min(1.0);
+            let (from, to) = if let Some((e, _)) = core {
+                let (spoke, limit) = radial_wall.ok_or("missing vector wall stations")?[i - 1];
+                let (_, next) = ray_hit(target, e.seed, spoke).ok_or("missing radial station")?;
+                let prior_radius = if let Some(previous) = previous {
+                    let (_, point) = ray_hit(previous, e.seed, spoke)
+                        .ok_or("missing preceding radial station")?;
+                    dot(sub(point, e.seed), spoke).max(e.radius).min(limit)
+                } else {
+                    e.radius
+                };
+                let next_radius = dot(sub(next, e.seed), spoke).max(prior_radius).min(limit);
+                (
+                    add(e.seed, scale(spoke, prior_radius)),
+                    add(e.seed, scale(spoke, next_radius)),
+                )
             } else {
-                let e = entry?;
-                let ray = entry_ray?;
-                let angle = t * std::f64::consts::TAU;
-                add(
-                    e.seed,
-                    scale(
-                        add(scale(ray, angle.cos()), scale(left(ray), angle.sin())),
-                        e.radius,
-                    ),
+                (
+                    from.as_ref().ok_or("missing previous contour")?.at(t),
+                    to.at(t),
                 )
             };
-            chain.push(lerp(from, target.at(t), k * k * (3.0 - 2.0 * k)));
+            chain.push(lerp(from, to, k * k * (3.0 - 2.0 * k)));
         }
-        let chain = fit(&chain);
+        let chain = if core.is_some() { chain } else { fit(&chain) };
         if self
             .heading()
             .is_some_and(|h| dot(h, unit(sub(chain[1], current))) <= 0.985)
         {
+            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                eprintln!("entry blend blocked at={current:?}: non-tangent entry");
+            }
+            return Err("non-tangent entry");
+        }
+        let mut trial = match self.wall_certificate(chain, Join::Continue, wall) {
+            Ok(trial) => trial,
+            Err(block) => {
+                if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                    eprintln!(
+                        "entry blend blocked at={:?}: {} guard={:?}",
+                        block.at,
+                        block.reason,
+                        self.profile
+                            .last_guard
+                            .get()
+                            .map(|g| (g.at, g.measured, g.limit))
+                    );
+                }
+                return Err(block.reason);
+            }
+        };
+        let required = if entry { 0.50 } else { 0.80 };
+        if trial.engaged < required * trial.length {
+            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                eprintln!(
+                    "entry blend loaded fraction={} peak={}",
+                    trial.engaged / trial.length,
+                    trial.peak
+                );
+            }
+            return Err("insufficient loaded cutting");
+        }
+        trial.spiral = true;
+        Ok(trial)
+    }
+
+    fn solved_tangent_arrival(&self, contour: &Contour, wall: bool) -> Option<Trial> {
+        let current = self.current()?;
+        let heading = self.heading()?;
+        let points = loop_from_station(&contour.points, Some(current));
+        let offset = sub(current, points[0]);
+        let tangent = unit(sub(points[1], points[0]));
+        if distance(current, points[0]) > self.step * 1.5
+            || dot(heading, tangent) < 0.96
+            || dot(offset, left(tangent)) < -self.material.pitch
+        {
             return None;
         }
-        let mut trial = self.wall_certificate(chain, Join::Continue, false).ok()?;
-        if trial.loaded < LAP_LOADED_LENGTH * trial.length {
-            return None;
+        for length in [self.radius, 2.0 * self.radius] {
+            let mut chain = vec![current];
+            let mut s = 0.0;
+            for i in 1..=points.len() {
+                let point = points[i % points.len()];
+                s += distance(points[i - 1], point);
+                let u = (s / length).min(1.0);
+                // Cubic Hermite displacement. It starts tangent to the
+                // actual cut and reaches the new level set with zero drift.
+                let position = (1.0 - u).powi(2) * (1.0 + 2.0 * u);
+                let slope = s * (1.0 - u).powi(2);
+                chain.push(add(
+                    point,
+                    add(scale(offset, position), scale(sub(heading, tangent), slope)),
+                ));
+            }
+            if let Ok(mut trial) = self.wall_certificate(chain, Join::Continue, wall) {
+                trial.spiral = true;
+                if wall {
+                    trial.wall_contour_start = Some(0);
+                }
+                return Some(trial);
+            }
         }
-        trial.spiral = full_predecessor;
-        Some(trial)
+        None
     }
 }
 

@@ -15,7 +15,10 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{eval::Metrics, section::Level};
+use crate::{
+    eval::Metrics,
+    section::{LeadTag, Level, MoveKind, PathPoint},
+};
 
 const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir> [--fronts run9|harmonic|poisson|harmonic-trial|poisson-trial|distance|field]\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>] [--gate]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
 
@@ -140,11 +143,82 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
         let dump = read_level(*index, file)?;
         let planned = plan::plan_with_fronts(&dump.level, mode)
             .map_err(|err| format!("{}: {err}", file.display()))?;
-        write_json(&after_file(out, *index), &planned)?;
+        let link_tags = classify_links(&planned.after_path, &planned.lead_tags, dump.level.depth);
+        write_json(
+            &after_file(out, *index),
+            &PlanArtifact { planned, link_tags },
+        )?;
         println!("Planned level {index}");
     }
     println!("Wrote {} level plans to {}", files.len(), out.display());
     Ok(())
+}
+
+#[derive(Serialize)]
+struct PlanArtifact {
+    #[serde(flatten)]
+    planned: plan::Planned,
+    link_tags: Vec<LinkTag>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LinkKind {
+    TangentLead,
+    StayDownFed,
+    StayDownRapid,
+    Lift,
+}
+
+#[derive(Serialize)]
+struct LinkTag {
+    first_chord: usize,
+    last_chord: usize,
+    kind: LinkKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certificate: Option<LinkCertificate>,
+}
+
+#[derive(Serialize)]
+struct LinkCertificate {
+    checker: &'static str,
+    stock_margin_mm: f64,
+}
+
+fn classify_links(path: &[PathPoint], leads: &[LeadTag], depth: f64) -> Vec<LinkTag> {
+    let mut lead_chords = vec![false; path.len()];
+    for lead in leads {
+        lead_chords[lead.first_chord..=lead.last_chord].fill(true);
+    }
+    let mut tags: Vec<LinkTag> = Vec::new();
+    for (index, pair) in path.windows(2).enumerate() {
+        let chord = index + 1;
+        let at_floor = pair.iter().all(|p| (p.z_chart_depth - depth).abs() <= 1e-8);
+        let kind = match pair[1].kind {
+            MoveKind::Rapid if at_floor => LinkKind::StayDownRapid,
+            MoveKind::Rapid | MoveKind::Retract => LinkKind::Lift,
+            _ if lead_chords[chord] => LinkKind::TangentLead,
+            MoveKind::Link | MoveKind::Lead if at_floor => LinkKind::StayDownFed,
+            _ => continue,
+        };
+        if let Some(tag) = tags
+            .last_mut()
+            .filter(|tag| tag.kind == kind && tag.last_chord + 1 == chord)
+        {
+            tag.last_chord = chord;
+        } else {
+            tags.push(LinkTag {
+                first_chord: chord,
+                last_chord: chord,
+                kind,
+                certificate: (kind == LinkKind::StayDownRapid).then_some(LinkCertificate {
+                    checker: "planner_centre_chord_and_live_stock_capsule",
+                    stock_margin_mm: plan::LINK_MARGIN,
+                }),
+            });
+        }
+    }
+    tags
 }
 
 fn after_file(out: &Path, index: usize) -> PathBuf {

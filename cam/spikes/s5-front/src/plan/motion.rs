@@ -383,6 +383,25 @@ impl Planner<'_> {
         let crossing = !front_link && self.cut_chords.crosses(a, b, self.step);
         let clear = front_link || (crossing && trial.shape != Shape::Front && cleared());
         if crossing && !clear {
+            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                for [c, d] in self.cut_chords.near(b, length, self.step) {
+                    if let Some((t, _)) = super::geometry::intersection(a, b, c, d) {
+                        let owner =
+                            self.path.windows(2).enumerate().find_map(|(i, w)| {
+                                (w[0].xy() == c && w[1].xy() == d).then_some(i + 1)
+                            });
+                        let pass = owner.and_then(|i| {
+                            self.pass_tags
+                                .iter()
+                                .find(|tag| tag.first_chord <= i && i <= tag.last_chord)
+                        });
+                        eprintln!(
+                            "crossing at={:?} candidate={a:?}->{b:?} committed={c:?}->{d:?} chord={owner:?} pass={pass:?}",
+                            lerp(a, b, t),
+                        );
+                    }
+                }
+            }
             self.profile.guard("committed_cut_crossings", b, 1.0, 0.0);
             return Err("candidate crosses a committed cut outside a swept-clear link");
         }

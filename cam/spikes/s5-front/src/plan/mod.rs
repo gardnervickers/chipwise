@@ -36,7 +36,7 @@ use geometry::{add, distance, segment_distance, sub, unit};
 use material::Material;
 use profile::{Profile, Stage, Work};
 
-const LINK_MARGIN: f64 = 0.05;
+pub(super) const LINK_MARGIN: f64 = 0.05;
 const MAX_PASSES: usize = 120;
 const MAX_VERTICES: usize = 3200;
 const MAX_STARTS: usize = 80;
@@ -44,9 +44,9 @@ const EPS: f64 = 1e-8;
 
 #[derive(Serialize)]
 pub(crate) struct Planned {
-    after_path: Path,
+    pub(super) after_path: Path,
     pass_tags: Vec<PassTag>,
-    lead_tags: Vec<LeadTag>,
+    pub(super) lead_tags: Vec<LeadTag>,
     path_exceptions: Vec<PathException>,
     fallbacks: Vec<Notice>,
     gaps: Vec<Gap>,
@@ -63,6 +63,15 @@ pub(crate) struct Planned {
     counters: profile::Counters,
     pocket_checks: Vec<TipCheck>,
     wall_regions: Vec<WallStats>,
+    region_methods: Vec<RegionMethod>,
+    solved_attempts: Vec<solved_front::SolvedAttempt>,
+}
+
+#[derive(Serialize)]
+struct RegionMethod {
+    region: usize,
+    method: &'static str,
+    first_vertex: Point,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -148,6 +157,7 @@ struct Planner<'a> {
     wall_regions: Vec<WallStats>,
     solved_regions: Vec<usize>,
     solved_complete: Vec<usize>,
+    solved_attempts: Vec<solved_front::SolvedAttempt>,
     front_mode: FrontMode,
 }
 
@@ -241,6 +251,7 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         wall_regions: Vec::new(),
         solved_regions: Vec::new(),
         solved_complete: Vec::new(),
+        solved_attempts: Vec::new(),
         front_mode,
     };
     drop(fields);
@@ -257,14 +268,16 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
             });
             planner.clear();
         } else {
-            if front_mode.solved.is_some() {
-                planner.solve_remaining_regions();
-            }
             let simple = planner.path.is_empty()
                 && level.section.centre_domain_polylines.len() == 2
                 && level.section.wall_offset_polylines.len() == 1;
+            let direct = simple
+                && matches!(front_mode.solved, Some(Equation::Laplace))
+                && !front_mode.inspect_incomplete
+                && planner.directly_finish_open_wall(0);
             let original = simple.then(|| planner.clone());
             let exact = simple
+                && !direct
                 && planner.clear_wall_offsets()
                 && !planner
                     .fallbacks
@@ -276,9 +289,12 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
                     location:planner.path[0].xy(),
                     reason:"vector parallel sets evaluate the single exterior wall-distance family",
                 });
-            } else {
+            } else if !direct {
                 if let Some(original) = &original {
                     planner = original.clone();
+                }
+                if front_mode.solved.is_some() {
+                    planner.solve_remaining_regions();
                 }
                 planner.clear_remaining_wall_regions();
                 let mut alternate_selected = false;
@@ -324,6 +340,34 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
     {
         planner.emit(last.xy(), planner.safe_z, MoveKind::Retract);
     }
+    let vector_wall = planner
+        .fallbacks
+        .iter()
+        .any(|n| n.kind == "wall_distance_exact_band");
+    let region_methods = level
+        .section
+        .centre_domain_polylines
+        .iter()
+        .enumerate()
+        .filter(|(_, ring)| fronts_pde::area(ring) > 0.0)
+        .map(|(region, ring)| RegionMethod {
+            region,
+            first_vertex: ring[0],
+            method: if planner.solved_complete.contains(&region) {
+                if matches!(front_mode.solved, Some(Equation::Poisson)) {
+                    "poisson"
+                } else {
+                    "laplace"
+                }
+            } else if vector_wall {
+                "vector_wall_offsets"
+            } else if planner.wall_regions.iter().any(|r| r.region == region) {
+                "wall_distance_with_entry_or_residue_fallback_if_recorded"
+            } else {
+                "entry_or_rest_stock_if_recorded"
+            },
+        })
+        .collect();
     Ok(Planned {
         after_path: planner.path,
         pass_tags: planner.pass_tags,
@@ -347,6 +391,8 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         counters: profile.counters(),
         pocket_checks: planner.pocket_checks,
         wall_regions: planner.wall_regions,
+        region_methods,
+        solved_attempts: planner.solved_attempts,
     })
 }
 

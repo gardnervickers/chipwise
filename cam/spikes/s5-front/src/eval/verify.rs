@@ -31,12 +31,22 @@ pub(crate) struct Verification {
     pub over_finishing_limit_mm: f64,
     pub unmatched_finish_stretches: usize,
     pub finish_budget_ok: bool,
+    #[serde(skip)]
+    pub(crate) rapid_checks: RapidChecks,
     first_illegal_centre_at: Option<Point>,
     first_protected_overlap_at: Option<Point>,
     first_uncleared_link_at: Option<Point>,
     first_non_climb_at: Option<Point>,
     first_over_normal_unrecorded_at: Option<Point>,
     first_over_finishing_limit_at: Option<Point>,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+pub(crate) struct RapidChecks {
+    pub checked_chords: usize,
+    pub failed_chords: usize,
+    pub first_failed_chord: Option<usize>,
+    pub stock_margin_mm: f64,
 }
 
 impl Verification {
@@ -58,16 +68,18 @@ pub(super) struct Verifier<'a> {
     finish: &'a [FinishStretch],
     matched: Vec<bool>,
     result: Verification,
+    depth: f64,
 }
 
 impl<'a> Verifier<'a> {
-    pub(super) fn new(section: &Section, finish: &'a [FinishStretch]) -> Self {
+    pub(super) fn new(section: &Section, finish: &'a [FinishStretch], depth: f64) -> Self {
         Self {
             domain: segments(&section.centre_domain_polylines).collect(),
             protected: segments(&section.protected_polylines).collect(),
             finish,
             matched: vec![false; finish.len()],
             result: Verification::default(),
+            depth,
         }
     }
 
@@ -81,20 +93,31 @@ impl<'a> Verifier<'a> {
     ) -> bool {
         let a = motion.point(start);
         let b = motion.point(end);
-        if let Some(at) = outside_chord(&self.domain, a, b) {
+        let outside = outside_chord(&self.domain, a, b);
+        if let Some(at) = outside {
             self.result.illegal_centre_chords += 1;
             self.result.first_illegal_centre_at.get_or_insert(at);
         }
-        if protected_chord(&self.protected, a, b, radius) {
+        let overlap = protected_chord(&self.protected, a, b, radius);
+        if overlap {
             self.result.protected_overlap_chords += 1;
             self.result.first_protected_overlap_at.get_or_insert(a);
         }
         let down_travel = motion.planar * (end - start) > EPS
             && !motion.kind.is_cut_pass()
             && motion.kind != MoveKind::Ramp;
-        if down_travel && material.intersects_capsule(a, b, radius + LINK_MARGIN) {
+        let uncleared = down_travel && material.intersects_capsule(a, b, radius + LINK_MARGIN);
+        if uncleared {
             self.result.uncleared_link_chords += 1;
             self.result.first_uncleared_link_at.get_or_insert(a);
+        }
+        if motion.kind == MoveKind::Rapid && motion.is_planar_at(self.depth) {
+            let checks = &mut self.result.rapid_checks;
+            checks.checked_chords += 1;
+            if outside.is_some() || overlap || uncleared {
+                checks.failed_chords += 1;
+                checks.first_failed_chord.get_or_insert(motion.chord_index);
+            }
         }
         if !motion.kind.is_cut_pass() || start > EPS || end < 1.0 - EPS {
             return false;
@@ -137,6 +160,7 @@ impl<'a> Verifier<'a> {
     }
 
     pub(super) fn finish(mut self, reported_mm: f64, cut_mm: f64) -> Verification {
+        self.result.rapid_checks.stock_margin_mm = LINK_MARGIN;
         let recorded: f64 = self.finish.iter().map(|stretch| stretch.length_mm).sum();
         self.result.unmatched_finish_stretches = self.matched.iter().filter(|&&m| !m).count();
         self.result.finish_budget_ok = (recorded - reported_mm).abs() <= GEOMETRY_TOL

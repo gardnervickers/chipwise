@@ -1,0 +1,168 @@
+{
+  "cycle_split": {
+    "cutting_s": 964.9013019255547,
+    "fed_links_s": 6.0942406835053475,
+    "rapid_s": 76.34331461979608,
+    "entry_s": 27.33535809698638,
+    "other_s": 0.0
+  },
+  "cutting_quality": {
+    "cut_distance_mm": 9431.382637078139,
+    "cut_time_s": 964.9013019255547,
+    "air_cut_distance_mm": 624.3090219218585,
+    "air_cut_time_s": 62.92386922016059,
+    "engaged_cut_moves": 23556,
+    "wrong_direction_moves": 0,
+    "wrong_direction_mm": 0.0,
+    "balanced_engagement_mm": 131.19690885490317,
+    "substantially_balanced_engagement_mm": 82.11180389775114,
+    "engaged_link_moves": 59,
+    "engaged_link_mm": 18.700265181566834,
+    "engaged_link_location": {
+      "op_id": "top-roughing-94b94e787248beee",
+      "span": 0,
+      "item": 5926,
+      "point_mm": [
+        -66.349925,
+        -4.610025,
+        21.799999999999997
+      ]
+    },
+    "wrong_direction_location": null
+  },
+  "direction_gate": {
+    "name": "cut-direction",
+    "metric": "wrong_direction_mm",
+    "value": 0.0,
+    "limit": 0.05,
+    "pass": true,
+    "location": null
+  },
+  "link_gate": {
+    "name": "link-through-stock",
+    "metric": "engaged_link_mm",
+    "value": 18.700265181566834,
+    "limit": 0.05,
+    "pass": false,
+    "location": {
+      "op_id": "top-roughing-94b94e787248beee",
+      "span": 0,
+      "item": 5926,
+      "point_mm": [
+        -66.349925,
+        -4.610025,
+        21.799999999999997
+      ]
+    }
+  },
+  "levels": [
+    {
+      "level": 0,
+      "entry_s": 4.8533793052621474
+    },
+    {
+      "level": 1,
+      "entry_s": 3.475501231278912
+    },
+    {
+      "level": 2,
+      "entry_s": 0.9253515054618902
+    },
+    {
+      "level": 3,
+      "entry_s": 5.382910128885783
+    },
+    {
+      "level": 4,
+      "entry_s": 7.147266199229989
+    },
+    {
+      "level": 5,
+      "entry_s": 3.0269403911534027
+    },
+    {
+      "level": 6,
+      "entry_s": 2.524009335714254
+    }
+  ],
+  "first_wrong_direction_chart": null,
+  "first_engaged_link_chart": {
+    "level": 0,
+    "point_mm": [
+      -4.349924999999999,
+      37.389975,
+      -4.200000000000003
+    ]
+  },
+  "chart_to_part": {
+    "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "translation": [
+      -62.0,
+      -42.0,
+      26.0
+    ]
+  },
+  "inter_level_replay_rapids": {
+    "chords": 16,
+    "distance_mm": 782.710811962379,
+    "source_clearance_chart_z": 10.100000000007547
+  },
+  "baseline_cycle_split": {
+    "cutting_s": 718.4691054527445,
+    "fed_links_s": 478.3220890405273,
+    "rapid_s": 144.29490318426332,
+    "entry_s": 1.2133448263155373,
+    "other_s": 2.55351295663786e-14
+  },
+  "baseline_cutting_quality": {
+    "cut_distance_mm": 13251.270903408542,
+    "cut_time_s": 716.805090126072,
+    "air_cut_distance_mm": 677.4718013253981,
+    "air_cut_time_s": 49.5988877748949,
+    "engaged_cut_moves": 12134,
+    "wrong_direction_moves": 0,
+    "wrong_direction_mm": 0.0,
+    "balanced_engagement_mm": 194.67174495854732,
+    "substantially_balanced_engagement_mm": 1.9476829595445362,
+    "engaged_link_moves": 0,
+    "engaged_link_mm": 0.0,
+    "engaged_link_location": null,
+    "wrong_direction_location": null
+  },
+  "baseline_levels": [
+    {
+      "level": 0,
+      "entry_s": 1.2133448263155373
+    },
+    {
+      "level": 1,
+      "entry_s": 0.0
+    },
+    {
+      "level": 2,
+      "entry_s": 0.0
+    },
+    {
+      "level": 3,
+      "entry_s": 0.0
+    },
+    {
+      "level": 4,
+      "entry_s": 0.0
+    },
+    {
+      "level": 5,
+      "entry_s": 0.0
+    },
+    {
+      "level": 6,
+      "entry_s": 0.0
+    }
+  ],
+  "sample": "bracket"
+}

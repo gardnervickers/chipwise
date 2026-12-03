@@ -18,7 +18,7 @@ use crate::section::{
 pub(crate) use grid::capsule_x_span;
 use grid::{Lattice, Mask};
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
-pub(crate) use verify::{FinishStretch, Verification};
+pub(crate) use verify::{FinishStretch, RapidChecks, Verification};
 
 const ANGLE_STEP: f64 = 0.5;
 const ANGLE_BINS: usize = 360;
@@ -540,7 +540,7 @@ pub(crate) fn evaluate_tagged_after(
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
 ) -> Result<(Evaluation, Verification), String> {
-    let mut verifier = verify::Verifier::new(&level.section, finish);
+    let mut verifier = verify::Verifier::new(&level.section, finish, level.depth);
     let evaluation = replay(
         level,
         path,

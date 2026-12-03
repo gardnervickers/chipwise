@@ -1,30 +1,32 @@
 //! S5 baseline snapshot of the production roughing kernel's inputs and path.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
+use chipwise_camcheck::{gate::Location, posted::PostedReplay, roughing::CuttingQuality};
 use chipwise_camcore::{
     pattern::Pass,
     pipeline::{PlanErrorKind, Stage},
 };
 use chipwise_geom::{
-    Chart, ChartPoint, Part as PartFrame, Point2, Point3, PointIn, Rigid,
+    Chart, ChartPoint, Curve3, Part as PartFrame, Point2, Point3, PointIn, Rigid, Unit3, UnitIn,
     plane2d::{ClassifiedEdge2, EdgeKind, Seg2},
 };
-use chipwise_toolpath::{MoveKind, Span};
-use serde::Serialize;
+use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, Span, ValidateOptions};
+use serde::{Deserialize, Serialize};
 
 use crate::engine::input_error;
 
 use super::super::*;
 use super::{
-    AdaptiveSection, CycleSplit, MaterialSide, NextRegistry, PatternCtx, PlanError, REPLAY_SPACING,
-    RoughingLevel, SpindleDirection, Toolpath, analyse_step, json, oracles, post_sample,
-    sample_job,
+    AdaptiveSection, CycleSplit, MaterialSide, NextRegistry, Operation, Part, PatternCtx,
+    PlanError, Planned, REPLAY_SPACING, RoughingLevel, SpindleDirection, Toolpath, analyse_step,
+    json, oracles, post_sample, sample_job,
 };
 
 const CHORD_ERROR_MM: f64 = 0.01;
@@ -771,6 +773,8 @@ fn section_json(record: &RecordedSection) -> Value {
 }
 
 struct ChartMove {
+    span: usize,
+    item: usize,
     points: Vec<Point3>,
     kind: MoveKind,
 }
@@ -779,12 +783,19 @@ fn chart_moves(path: &Toolpath, frame: Rigid<Chart, PartFrame>) -> Vec<ChartMove
     let from_part = frame.inverse();
     path.spans
         .iter()
-        .flat_map(|span| match span {
-            Span::ConstantAxis { moves, .. } => moves.as_slice(),
-            Span::Event(_) => &[],
-            _ => panic!("Expected fixed-axis curves in the sample roughing path, got {span:?}"),
+        .enumerate()
+        .flat_map(|(span_index, span)| {
+            let moves = match span {
+                Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                Span::Event(_) => &[],
+                _ => panic!("Expected fixed-axis curves in the sample roughing path, got {span:?}"),
+            };
+            moves
+                .iter()
+                .enumerate()
+                .map(move |(item, motion)| (span_index, item, motion))
         })
-        .map(|motion| {
+        .map(|(span, item, motion)| {
             let points: Vec<_> = motion
                 .curve
                 .flatten(CHORD_ERROR_MM)
@@ -793,6 +804,8 @@ fn chart_moves(path: &Toolpath, frame: Rigid<Chart, PartFrame>) -> Vec<ChartMove
                 .collect();
             assert!(points.len() >= 2, "Cannot flatten {:?}", motion.curve);
             ChartMove {
+                span,
+                item,
                 points,
                 kind: motion.kind,
             }
@@ -800,12 +813,12 @@ fn chart_moves(path: &Toolpath, frame: Rigid<Chart, PartFrame>) -> Vec<ChartMove
         .collect()
 }
 
-#[derive(Serialize)]
-struct PathPoint {
+#[derive(Deserialize, Serialize)]
+struct PathPoint<Kind = &'static str> {
     x: f64,
     y: f64,
     z_chart_depth: f64,
-    kind: &'static str,
+    kind: Kind,
 }
 
 impl PathPoint {
@@ -826,13 +839,18 @@ impl PathPoint {
             kind,
         }
     }
+}
 
+impl<Kind> PathPoint<Kind> {
     fn point(&self) -> Point3 {
         Point3::new(self.x, self.y, self.z_chart_depth)
     }
 }
 
-fn split_by_level(moves: &[ChartMove], sections: &[RecordedSection]) -> Vec<Vec<PathPoint>> {
+fn split_by_level(
+    moves: &[ChartMove],
+    sections: &[RecordedSection],
+) -> (Vec<Vec<PathPoint>>, Vec<usize>) {
     let mut cut_levels = Vec::new();
     let mut destinations = Vec::with_capacity(moves.len());
     for motion in moves {
@@ -947,9 +965,10 @@ fn split_by_level(moves: &[ChartMove], sections: &[RecordedSection]) -> Vec<Vec<
             *level = Some(destination);
         }
     }
+    let destinations: Vec<_> = destinations.into_iter().map(Option::unwrap).collect();
     let mut paths: Vec<Vec<PathPoint>> = (0..sections.len()).map(|_| Vec::new()).collect();
-    for (motion, destination) in moves.iter().zip(destinations) {
-        let path = &mut paths[destination.unwrap()];
+    for (motion, &destination) in moves.iter().zip(&destinations) {
+        let path = &mut paths[destination];
         let start = motion.points[0];
         if let Some(last) = path.last() {
             assert!(
@@ -968,23 +987,25 @@ fn split_by_level(moves: &[ChartMove], sections: &[RecordedSection]) -> Vec<Vec<
                 .map(|&point| PathPoint::new(point, motion.kind)),
         );
     }
-    paths
+    (paths, destinations)
+}
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn workspace_relative(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        workspace().join(path)
+    }
 }
 
 fn output_dir(sample: &str) -> PathBuf {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .map_or_else(
-            || workspace.join("target"),
-            |path| {
-                if path.is_absolute() {
-                    path
-                } else {
-                    workspace.join(path)
-                }
-            },
-        );
+        .map_or_else(|| workspace().join("target"), workspace_relative);
     target.join("s5").join(sample)
 }
 
@@ -997,6 +1018,18 @@ fn write_json(path: &Path, value: &Value) {
 #[test]
 #[ignore = "S5 spike dump"]
 fn s5_section_dump() {
+    run_sample(None);
+}
+
+#[test]
+#[ignore = "S5 spike after-path camcheck"]
+fn s5_after_camcheck() {
+    let directory = std::env::var_os("S5_AFTER_DIR")
+        .expect("Set S5_AFTER_DIR to the sample's after-path directory");
+    run_sample(Some(workspace_relative(PathBuf::from(directory))));
+}
+
+fn run_sample(after_dir: Option<PathBuf>) {
     let executable = std::env::current_exe().unwrap();
     let profile = executable
         .parent()
@@ -1012,10 +1045,10 @@ fn s5_section_dump() {
         .num_threads(1)
         .build()
         .unwrap()
-        .install(|| dump_sample(profile));
+        .install(|| dump_sample(profile, after_dir.as_deref()));
 }
 
-fn dump_sample(profile: &str) {
+fn dump_sample(profile: &str, after_dir: Option<&Path>) {
     let sample = std::env::var("S5_SAMPLE").unwrap_or_else(|_| "bracket".into());
     let step: &[u8] = match sample.as_str() {
         "bracket" => include_bytes!("../../../../../../cam/samples/bracket.step"),
@@ -1033,7 +1066,7 @@ fn dump_sample(profile: &str) {
         .unwrap();
     let path = registry.plan_operation(&planned, &id).unwrap();
     // The recording copy of the roughing planner must reproduce the stock planner exactly.
-    {
+    if after_dir.is_none() {
         let mut stock_registry = NextRegistry::default();
         stock_registry.register("roughing", super::super::Planner::default());
         let (job, id) = sample_job(&sample, &part);
@@ -1067,14 +1100,57 @@ fn dump_sample(profile: &str) {
             .then_with(|| b.level.top.total_cmp(&a.level.top))
     });
     let moves = chart_moves(path, frame);
-    let paths = split_by_level(&moves, &sections);
+    let (paths, destinations) = split_by_level(&moves, &sections);
     // Refinement also calls section() to probe a midpoint. Keep those
     // timestamps in the call log and omit rows without a generated path.
+    let mut level_of_section = vec![None; sections.len()];
     let sections: Vec<_> = sections
         .into_iter()
         .zip(paths)
-        .filter(|(record, path)| record.source != SectionSource::Additional || !path.is_empty())
+        .enumerate()
+        .filter(|(_, (record, path))| {
+            record.source != SectionSource::Additional || !path.is_empty()
+        })
+        .enumerate()
+        .map(|(level, (section, record))| {
+            level_of_section[section] = Some(level);
+            record
+        })
         .collect();
+    let before_sources: BTreeMap<_, _> = moves
+        .iter()
+        .zip(destinations)
+        .map(|(motion, section)| {
+            (
+                (motion.span, motion.item),
+                level_of_section[section].unwrap(),
+            )
+        })
+        .collect();
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    let (replay, cutting_quality) = measure_camcheck(&part, &planned, operation, path, &params);
+    let baseline = camcheck_json(&replay, &cutting_quality, &before_sources, sections.len());
+    if let Some(directory) = after_dir {
+        let after = replay_after(
+            &part, &planned, operation, path, frame, &params, &sections, directory,
+        );
+        let output = std::env::var_os("S5_AFTER_CAMCHECK")
+            .map(PathBuf::from)
+            .map_or_else(|| directory.join("after-camcheck.json"), workspace_relative);
+        let mut result = after;
+        result["baseline_cycle_split"] = baseline["cycle_split"].clone();
+        result["baseline_cutting_quality"] = baseline["cutting_quality"].clone();
+        result["baseline_levels"] = baseline["levels"].clone();
+        result["sample"] = json!(sample);
+        write_json(&output, &result);
+        eprintln!("S5 {sample} camcheck wrote {}", output.display());
+        return;
+    }
 
     let kernel_total_ms = (ended - started - readback_time).as_secs_f64() * 1_000.0;
     let kernel_threads = rayon::current_num_threads();
@@ -1176,6 +1252,7 @@ fn dump_sample(profile: &str) {
             "chord_error_mm": CHORD_ERROR_MM,
             "coordinates": "right-handed chart millimetres, signed Z",
             "path_kind": "incoming chord; first point is an anchor",
+            "chart_to_part": frame,
             "levels": levels,
         }),
     );
@@ -1185,13 +1262,17 @@ fn dump_sample(profile: &str) {
         output.display()
     );
 
-    let operation = planned
-        .job
-        .operations
-        .iter()
-        .find(|op| op.id == id)
-        .unwrap();
-    let (case, posted) = post_sample(&part, &planned, operation, path).unwrap();
+    write_json(&output.join("before-camcheck.json"), &baseline);
+}
+
+fn measure_camcheck(
+    part: &Part,
+    planned: &Planned,
+    operation: &Operation,
+    path: &Toolpath,
+    params: &RoughingParams,
+) -> (PostedReplay, CuttingQuality) {
+    let (case, posted) = post_sample(part, planned, operation, path).unwrap();
     let replay = posted.replay(&case, REPLAY_SPACING).unwrap();
     let tool = case.tools[0].simulator().unwrap();
     let engagement = oracles::engagement(
@@ -1206,11 +1287,201 @@ fn dump_sample(profile: &str) {
             SpindleDirection::Cw,
         ),
     );
-    write_json(
-        &output.join("before-camcheck.json"),
-        &json!({
-            "cycle_split": CycleSplit::measure(&replay),
-            "cutting_quality": engagement.cutting_quality,
-        }),
+    (replay, engagement.cutting_quality)
+}
+
+fn camcheck_json(
+    replay: &PostedReplay,
+    quality: &CuttingQuality,
+    sources: &BTreeMap<(usize, usize), usize>,
+    level_count: usize,
+) -> Value {
+    let mut entries = vec![0.0; level_count];
+    let motion = &replay.sweep.motion;
+    for ((origin, timed), &rapid) in motion
+        .origins
+        .iter()
+        .zip(&motion.moves)
+        .zip(&replay.commanded_rapid)
+    {
+        if !rapid && matches!(origin.kind, MoveKind::Ramp | MoveKind::Plunge) {
+            entries[sources[&(origin.span, origin.item)]] += timed.t1 - timed.t0;
+        }
+    }
+    let cycle = CycleSplit::measure(replay);
+    assert!((entries.iter().sum::<f64>() - cycle.entry_s).abs() < 1e-6);
+    let levels: Vec<_> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(level, entry_s)| json!({"level": level, "entry_s": entry_s}))
+        .collect();
+    json!({
+        "cycle_split": cycle,
+        "cutting_quality": quality,
+        "direction_gate": quality.direction_gate(),
+        "link_gate": quality.link_gate(),
+        "levels": levels,
+    })
+}
+
+#[derive(Deserialize)]
+struct AfterFile {
+    after_path: Vec<PathPoint<String>>,
+}
+
+fn replay_after(
+    part: &Part,
+    planned: &Planned,
+    operation: &Operation,
+    before: &Toolpath,
+    frame: Rigid<Chart, PartFrame>,
+    params: &RoughingParams,
+    sections: &[(RecordedSection, Vec<PathPoint>)],
+    directory: &Path,
+) -> Value {
+    assert!(matches!(params.cut_direction, CutDirection::Climb));
+    let paths: Vec<AfterFile> = (0..sections.len())
+        .map(|level| {
+            let file = directory.join(format!("level-{level}-after.json"));
+            let bytes =
+                fs::read(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|error| panic!("{}: {error}", file.display()))
+        })
+        .collect();
+    assert!(
+        !directory
+            .join(format!("level-{}-after.json", sections.len()))
+            .exists(),
+        "After path has more levels than the sample"
     );
+    // Consecutive level files represent independent jobs, with no inter-level
+    // paths. Use the highest recorded source clearance for their measurement
+    // transitions, leaving the original in-level trajectories untouched.
+    let safe_z = sections
+        .iter()
+        .flat_map(|(record, path)| {
+            std::iter::once(record.level.top).chain(path.iter().map(|point| point.z_chart_depth))
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    let feed = Feed::PerMinute(super::parameter(operation, "feed_mm_min").unwrap());
+    let entry = Feed::PerMinute(super::parameter(operation, "plunge_mm_min").unwrap());
+    let continuity = ValidateOptions::default().continuity;
+    let mut moves = Vec::new();
+    let mut sources = BTreeMap::new();
+    let mut previous: Option<Point3> = None;
+    let mut stitch_chords = 0;
+    let mut stitch_mm = 0.0;
+    let movement = |from: Point3, to: Point3, kind| {
+        let point = |p| frame.apply_point(PointIn::new(p)).into_inner();
+        Move {
+            curve: Curve3::line(point(from), point(to)).unwrap(),
+            kind,
+            feed: match kind {
+                MoveKind::Rapid | MoveKind::Retract => Feed::Rapid,
+                MoveKind::Plunge | MoveKind::Ramp => entry,
+                _ => feed,
+            },
+            tag: MoveTag::default(),
+        }
+    };
+    for (level, (file, (section, _))) in paths.iter().zip(sections).enumerate() {
+        let Some(anchor) = file.after_path.first().map(PathPoint::point) else {
+            continue;
+        };
+        if let Some(last) = previous {
+            let transit_z = safe_z.max(last.z).max(anchor.z);
+            let lifted_z = |z: f64| {
+                if transit_z - z <= continuity {
+                    z
+                } else {
+                    transit_z
+                }
+            };
+            let points = [
+                last,
+                Point3::new(last.x, last.y, lifted_z(last.z)),
+                Point3::new(anchor.x, anchor.y, lifted_z(anchor.z)),
+                anchor,
+            ];
+            for pair in points
+                .windows(2)
+                .filter(|pair| pair[0].distance(pair[1]) > continuity)
+            {
+                moves.push(movement(pair[0], pair[1], MoveKind::Rapid));
+                stitch_chords += 1;
+                stitch_mm += pair[0].distance(pair[1]);
+            }
+        }
+        for pair in file.after_path.windows(2) {
+            let (from, to) = (pair[0].point(), pair[1].point());
+            if from == to {
+                continue;
+            }
+            let kind = match pair[1].kind.as_str() {
+                "Rapid" => MoveKind::Rapid,
+                "Lead" => MoveKind::Lead,
+                "Plunge" => MoveKind::Plunge,
+                "Ramp" => MoveKind::Ramp,
+                "Cut" | "WallContour" => MoveKind::Cut,
+                "Link" => MoveKind::Link,
+                "Retract" => MoveKind::Retract,
+                kind => panic!("Unknown S5 move kind {kind:?}"),
+            };
+            if kind == MoveKind::Cut {
+                assert!(
+                    [from, to]
+                        .iter()
+                        .all(|point| (point.z - section.level.depth).abs() <= DEPTH_MATCH_MM),
+                    "L{level} cut is outside the recorded floor at {}: {from:?} to {to:?}",
+                    section.level.depth,
+                );
+            }
+            let item = moves.len();
+            sources.insert((0, item), level);
+            moves.push(movement(from, to, kind));
+        }
+        previous = file.after_path.last().map(PathPoint::point);
+    }
+    let after = Toolpath {
+        spans: vec![Span::ConstantAxis {
+            axis: frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner(),
+            moves,
+        }],
+        ..before.clone()
+    };
+    let (replay, quality) = measure_camcheck(part, planned, operation, &after, params);
+    let mut result = camcheck_json(&replay, &quality, &sources, sections.len());
+    let location_in_chart = |location: &Location| {
+        let level = location
+            .span
+            .zip(location.item)
+            .and_then(|key| sources.get(&key));
+        let point_mm = location.point_mm.map(|point| {
+            frame
+                .inverse()
+                .apply_point(PointIn::new(point))
+                .into_inner()
+        });
+        json!({ "level": level, "point_mm": point_mm })
+    };
+    result["first_wrong_direction_chart"] = json!(
+        quality
+            .wrong_direction_location
+            .as_ref()
+            .map(location_in_chart)
+    );
+    result["first_engaged_link_chart"] = json!(
+        quality
+            .engaged_link_location
+            .as_ref()
+            .map(location_in_chart)
+    );
+    result["chart_to_part"] = json!(frame);
+    result["inter_level_replay_rapids"] = json!({
+        "chords": stitch_chords,
+        "distance_mm": stitch_mm,
+        "source_clearance_chart_z": safe_z,
+    });
+    result
 }

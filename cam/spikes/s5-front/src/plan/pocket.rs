@@ -27,8 +27,14 @@ pub(super) fn contains(ring: &[Point], p: Point) -> bool {
 /// Put successive contours on a common seam ray before matching by
 /// arc length. A fixed seam keeps the blend from walking around the wall.
 pub(super) fn align_at_seam(points: &[Point], seed: Point, ray: Point) -> Option<Vec<Point>> {
+    let (i, at) = ray_hit(points, seed, ray)?;
+    let rest = (1..=points.len()).map(|j| points[(i + j) % points.len()]);
+    Some(std::iter::once(at).chain(rest).collect())
+}
+
+pub(super) fn ray_hit(points: &[Point], seed: Point, ray: Point) -> Option<(usize, Point)> {
     let axis = left(ray);
-    let (i, at) = (0..points.len())
+    (0..points.len())
         .filter_map(|i| {
             let a = points[i];
             let b = points[(i + 1) % points.len()];
@@ -38,9 +44,7 @@ pub(super) fn align_at_seam(points: &[Point], seed: Point, ray: Point) -> Option
                 .then(|| (i, lerp(a, b, da / (da - db))))
                 .filter(|&(_, at)| dot(sub(at, seed), ray) > 0.0)
         })
-        .min_by(|a, b| distance(a.1, seed).total_cmp(&distance(b.1, seed)))?;
-    let rest = (1..=points.len()).map(|j| points[(i + j) % points.len()]);
-    Some(std::iter::once(at).chain(rest).collect())
+        .min_by(|a, b| distance(a.1, seed).total_cmp(&distance(b.1, seed)))
 }
 
 pub(super) struct ArcLength<'a> {

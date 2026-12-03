@@ -23,8 +23,7 @@ pub(super) enum Cell {
 }
 
 pub(super) struct Grid {
-    origin: Point,
-    pub(super) pitch: f64,
+    axes: [Vec<f64>; 2],
     pub(super) width: usize,
     pub(super) height: usize,
     pub(super) values: Vec<f64>,
@@ -37,32 +36,52 @@ impl Grid {
         source: f64,
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
-        Self::solve_aligned(ring, pitch, source, None, mask)
+        Self::solve_refined(ring, pitch, source, None, mask)
     }
 
-    pub(super) fn solve_aligned(
+    pub(super) fn solve_refined(
         ring: &[Point],
         pitch: f64,
         source: f64,
-        anchor: Option<Point>,
+        neck: Option<(Point, f64)>,
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
         let (lo, hi) = bounds(&[ring.to_vec()])?;
-        let origin = [0, 1].map(|axis| {
-            let start = lo[axis] - 2.0 * pitch;
-            anchor.map_or(start, |p| {
-                p[axis] - ((p[axis] - start) / pitch).ceil() * pitch
-            })
+        let axes = [0, 1].map(|axis| {
+            let origin = lo[axis] - 2.0 * pitch;
+            let count = ((hi[axis] - origin) / pitch).ceil() as usize + 3;
+            let uniform: Vec<_> = (0..count).map(|i| origin + i as f64 * pitch).collect();
+            let Some((p, gap)) = neck else {
+                return uniform;
+            };
+            let fine = gap / (2.0 * std::f64::consts::SQRT_2);
+            let centre = p[axis];
+            let start = uniform.partition_point(|&x| x < centre - pitch);
+            let stop = uniform.partition_point(|&x| x <= centre + pitch);
+            if start == 0 || stop == uniform.len() {
+                return uniform;
+            }
+            let mut refined = uniform[..start].to_vec();
+            for boundary in [uniform[start - 1], uniform[stop]] {
+                let count = ((boundary - centre).abs() / fine).ceil() as usize;
+                let segment =
+                    (0..count).map(|i| centre + (boundary - centre) * i as f64 / count as f64);
+                if boundary < centre {
+                    refined.extend(segment.rev().take(count - 1));
+                } else {
+                    refined.extend(segment);
+                }
+            }
+            refined.extend_from_slice(&uniform[stop..]);
+            refined
         });
-        let dimensions = [0, 1].map(|i| ((hi[i] - origin[i]) / pitch).ceil() as usize + 3);
-        let [width, height] = dimensions;
+        let [width, height] = axes.each_ref().map(Vec::len);
         let size = width.checked_mul(height)?;
         if size > MAX_CELLS {
             return None;
         }
         let mut grid = Self {
-            origin,
-            pitch,
+            axes,
             width,
             height,
             values: vec![0.0; size],
@@ -87,16 +106,34 @@ impl Grid {
         let mut neighbors = Vec::with_capacity(active.len());
         let mut rhs = Vec::with_capacity(active.len());
         for &i in &active {
+            let x = i % width;
+            let y = i / width;
+            let distances = [
+                grid.axes[0][x] - grid.axes[0][x - 1],
+                grid.axes[1][y] - grid.axes[1][y - 1],
+                grid.axes[0][x + 1] - grid.axes[0][x],
+                grid.axes[1][y + 1] - grid.axes[1][y],
+            ];
+            let dx = 0.5 * (distances[0] + distances[2]);
+            let dy = 0.5 * (distances[1] + distances[3]);
+            // The two rows sharing a cell face use the same conductance.
+            let weights = [
+                dy / distances[0],
+                dx / distances[1],
+                dy / distances[2],
+                dx / distances[3],
+            ];
             let adjacent = [i - 1, i - width, i + 1, i + width];
             rhs.push(
-                source * pitch * pitch
+                source * dx * dy
                     + adjacent
                         .iter()
-                        .filter(|&&j| ids[j] == usize::MAX)
-                        .map(|&j| grid.values[j])
+                        .zip(weights)
+                        .filter(|&(&j, _)| ids[j] == usize::MAX)
+                        .map(|(&j, weight)| weight * grid.values[j])
                         .sum::<f64>(),
             );
-            neighbors.push(adjacent.map(|j| ids[j]));
+            neighbors.push(std::array::from_fn(|j| (ids[adjacent[j]], weights[j])));
         }
         for (i, value) in active.into_iter().zip(solve(&neighbors, &rhs)?) {
             grid.values[i] = value;
@@ -105,10 +142,18 @@ impl Grid {
     }
 
     pub(super) fn point(&self, x: usize, y: usize) -> Point {
-        [
-            self.origin[0] + x as f64 * self.pitch,
-            self.origin[1] + y as f64 * self.pitch,
-        ]
+        [self.axes[0][x], self.axes[1][y]]
+    }
+
+    pub(super) fn nearest_station(&self, p: Point) -> [usize; 2] {
+        std::array::from_fn(|axis| {
+            self.axes[axis]
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (*a - p[axis]).abs().total_cmp(&(*b - p[axis]).abs()))
+                .unwrap()
+                .0
+        })
     }
 
     pub(super) fn trace(&self, iso: f64) -> Vec<Contour> {
@@ -120,16 +165,19 @@ impl Grid {
 
 // Five-point Dirichlet stencil with an IC(0) preconditioner. Off-diagonal
 // stencil neighbors have no triangles, so their lower factors need no fill.
-fn solve(neighbors: &[[usize; 4]], rhs: &[f64]) -> Option<Vec<f64>> {
+fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<Vec<f64>> {
     let n = rhs.len();
+    let stencil_diagonal: Vec<_> = neighbors
+        .iter()
+        .map(|row| row.iter().map(|&(_, weight)| weight).sum::<f64>())
+        .collect();
     let mut diagonal = vec![0.0_f64; n];
     for (i, adjacent) in neighbors.iter().enumerate() {
         let sum = adjacent[..2]
             .iter()
-            .filter_map(|&j| diagonal.get(j))
-            .map(|d| d.recip().powi(2))
+            .filter_map(|&(j, weight)| diagonal.get(j).map(|d| (weight / d).powi(2)))
             .sum::<f64>();
-        diagonal[i] = (4.0 - sum).sqrt();
+        diagonal[i] = (stencil_diagonal[i] - sum).sqrt();
     }
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
     let tolerance2 = dot(rhs, rhs) * REL_RESIDUAL.powi(2);
@@ -138,12 +186,17 @@ fn solve(neighbors: &[[usize; 4]], rhs: &[f64]) -> Option<Vec<f64>> {
             z[i] = (r[i]
                 + a[..2]
                     .iter()
-                    .filter_map(|&j| z.get(j).map(|v| v / diagonal[j]))
+                    .filter_map(|&(j, weight)| z.get(j).map(|v| weight * v / diagonal[j]))
                     .sum::<f64>())
                 / diagonal[i];
         }
         for (i, a) in neighbors.iter().enumerate().rev() {
-            z[i] = (z[i] + a[2..].iter().filter_map(|&j| z.get(j)).sum::<f64>() / diagonal[i])
+            z[i] = (z[i]
+                + a[2..]
+                    .iter()
+                    .filter_map(|&(j, weight)| z.get(j).map(|v| weight * v))
+                    .sum::<f64>()
+                    / diagonal[i])
                 / diagonal[i];
         }
     };
@@ -159,7 +212,10 @@ fn solve(neighbors: &[[usize; 4]], rhs: &[f64]) -> Option<Vec<f64>> {
     let mut rz = dot(&r, &z);
     for _ in 0..MAX_ITERATIONS {
         for (i, a) in neighbors.iter().enumerate() {
-            stencil[i] = 4.0 * p[i] - a.iter().filter_map(|&j| p.get(j)).sum::<f64>();
+            stencil[i] = stencil_diagonal[i] * p[i]
+                - a.iter()
+                    .filter_map(|&(j, weight)| p.get(j).map(|v| weight * v))
+                    .sum::<f64>();
         }
         let alpha = rz / dot(&p, &stencil);
         for i in 0..n {
@@ -312,7 +368,7 @@ impl Planner<'_> {
                 .into();
             eprintln!(
                 "legacy Poisson seed={seed:?} orbit={orbit:.6} pitch={:.6} max={max:.6} topology={topology:?}",
-                grid.pitch
+                grid.axes[0][1] - grid.axes[0][0]
             );
         }
         let current = self.current().unwrap();
@@ -669,6 +725,25 @@ mod tests {
                 .sum::<f64>();
             assert!((4.0 * grid.values[i] - sum - source).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn refined_dirichlet_grid_preserves_a_linear_potential() {
+        let ring = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
+        let centre = [4.0, 4.0];
+        let gap = 0.30;
+        let grid = Grid::solve_refined(&ring, 0.75, 0.0, Some((centre, gap)), |[x, y]| {
+            if (0.0..8.0).contains(&x) && (0.0..8.0).contains(&y) {
+                Cell::Unknown
+            } else {
+                Cell::Boundary(x / 8.0)
+            }
+        })
+        .unwrap();
+        let [x, y] = grid.nearest_station(centre);
+        assert_eq!(grid.point(x, y), centre);
+        assert!(distance(grid.point(x + 1, y + 1), centre) <= gap / 2.0);
+        assert!((grid.values[y * grid.width + x] - 0.5).abs() < 1e-5);
     }
 
     #[test]

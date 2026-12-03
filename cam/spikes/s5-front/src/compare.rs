@@ -96,6 +96,8 @@ struct TimedMetrics {
     reused_entry_chords: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verification: Option<eval::Verification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rapid_certificate_replay: Option<eval::RapidChecks>,
 }
 
 #[derive(Serialize)]
@@ -226,6 +228,7 @@ pub(super) fn run(
                     ),
                     spiral_revolutions: planned.spiral_revolutions,
                     reused_entry_chords: planned.reused_entry_chords,
+                    rapid_certificate_replay: Some(verification.rapid_checks),
                     verification: Some(verification),
                     ..TimedMetrics::default()
                 },

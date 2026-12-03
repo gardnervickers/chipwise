@@ -661,7 +661,7 @@ fn transform(mask: &[bool], stride: usize, rect: Rect, site_value: bool) -> (Vec
 }
 
 #[derive(Clone)]
-struct Polygon {
+pub(super) struct Polygon {
     edges: Vec<(Point, Point)>,
     bounds: Option<(Point, Point)>,
     rows: Vec<Vec<(Point, Point)>>,
@@ -670,7 +670,13 @@ struct Polygon {
 }
 
 impl Polygon {
-    fn new(rings: &[Vec<Point>]) -> Self {
+    pub(super) fn near_boundary(&self, p: Point, radius: f64) -> bool {
+        self.any_edge_in(p[1] - radius, p[1] + radius, |a, b| {
+            boxes_overlap(p, p, a, b, radius) && point_segment_distance2(p, a, b) <= radius.powi(2)
+        })
+    }
+
+    pub(super) fn new(rings: &[Vec<Point>]) -> Self {
         let edges: Vec<_> = segments(rings).collect();
         let Some((lo, hi)) = bounds(rings) else {
             return Self {
@@ -732,7 +738,7 @@ impl Polygon {
             .any(|&(a, b)| test(a, b))
     }
 
-    fn contains(&self, p: Point) -> bool {
+    pub(super) fn contains(&self, p: Point) -> bool {
         let mut winding = 0;
         for &(a, b) in self.edges_in(p[1], p[1]) {
             if p[1] < a[1].min(b[1]) - EPS || p[1] > a[1].max(b[1]) + EPS {
