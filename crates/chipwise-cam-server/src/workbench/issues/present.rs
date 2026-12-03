@@ -119,6 +119,9 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
             out.push(issue);
         }
     }
+    // A summary that only repeats another row goes when that row is there.
+    let has_switched_off = out.iter().any(|issue| issue["kind"] == "switchedOff");
+    out.retain(|issue| !(issue["duplicate"] == true && has_switched_off));
     link_causes(job, &mut out);
     for issue in &mut out {
         issue["text"] = json!(match issue["detail"].as_str() {
@@ -152,6 +155,7 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
             for key in [
                 "mergeOp",
                 "generic",
+                "duplicate",
                 "gripFace",
                 "gripDepth",
                 "deletedOp",
@@ -628,6 +632,45 @@ fn explain(
             ),
         );
     }
+    if row["source"] == "coverage" {
+        let many = |one: &str, many: &str| {
+            text.strip_suffix(many)
+                .or_else(|| text.strip_suffix(one))
+                .map(str::trim)
+        };
+        if many(" operation switched off", " operations switched off").is_some() {
+            // The switched-off row lists each one with its reason and a
+            // switch-on button; this summary only repeats it.
+            issue["duplicate"] = json!(true);
+            return (text.to_owned(), String::new());
+        }
+        if many(
+            " feature without its own cut",
+            " features without their own cut",
+        )
+        .is_some()
+        {
+            return (
+                text.to_owned(),
+                "Roughing reaches them, but no finishing toolpath is aimed at each one, so their size and finish aren't checked. \
+                 Each is listed in this panel: select one to add a toolpath, or leave it if roughing is good enough."
+                    .into(),
+            );
+        }
+        if many(
+            " operation stopped above the vise",
+            " operations stopped above the vise",
+        )
+        .is_some()
+        {
+            return (
+                text.to_owned(),
+                "The vise jaws are in the way, so these toolpaths stop short of full depth. \
+                 Raise the part on parallels, or let the flip cut the rest from the other side."
+                    .into(),
+            );
+        }
+    }
     if let Some(count) = text.strip_suffix(" places with material left") {
         return (
             format!("{count} places with material left"),
@@ -705,12 +748,30 @@ fn explain(
         return switched_off(row, op, issue);
     }
     // A grouped plan note: say what the group is and list its members.
-    if row["count"].as_u64().is_some_and(|n| n > 1) {
+    if let Some(count) = row["count"].as_u64().filter(|n| *n > 1) {
         let detail = row["detail"]
             .as_str()
             .map(|d| plain(d, None, None))
             .unwrap_or_default();
-        return (text.to_owned(), explain_detail(&detail));
+        let things = row["kind"]
+            .as_str()
+            .map(|kind| format!("{}s", kind.replace('_', " ")))
+            .unwrap_or_else(|| "features".into());
+        if detail.contains("No verified operation explicitly targets") {
+            return (
+                format!("{count} {things} are only roughed"),
+                "Roughing reaches them, but no finishing toolpath is aimed at them, so their size and finish aren't checked. \
+                 Select one to add a finishing toolpath, or leave them if roughing is good enough."
+                    .into(),
+            );
+        }
+        if detail.is_empty() {
+            return (
+                format!("{count} {things} need a look"),
+                "Each one says why below. Click one to see it on the part.".into(),
+            );
+        }
+        return (format!("{count} {things}"), explain_detail(&detail));
     }
     match text.split_once(". ") {
         Some((title, detail)) if title.len() < 90 => (title.to_owned(), sentence(detail)),
@@ -1216,5 +1277,45 @@ mod tests {
             round_numbers("X33.000, Y36.000, Z-10.95"),
             "X33, Y36, Z-10.95"
         );
+    }
+
+    #[test]
+    fn coverage_summaries_say_what_to_do_and_do_not_repeat() {
+        let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[
+            {"id":"a1","n":1,"name":"Finish floor Z-11","enabled":false},
+            {"id":"a2","n":2,"name":"Finish floor Z-18","enabled":false},
+        ]}]});
+        let raw = vec![
+            json!({"id":"unfinished:0","severity":"warn","source":"coverage","text":"2 operations switched off"}),
+            json!({"id":"unfinished:1","severity":"warn","source":"coverage","text":"10 features without their own cut"}),
+            json!({"id":"note:2","severity":"warn","source":"plan","kind":"switchedOff","count":2,
+                "text":"2 operations switched off: Finish floor Z-11, Finish floor Z-18","target":{"op":"a1","name":"Finish floor Z-11"},
+                "targets":[{"op":"a1","name":"Finish floor Z-11","text":"No pass reaches material."},{"op":"a2","name":"Finish floor Z-18","text":"Prepare the wall."}]}),
+            json!({"id":"note:3","severity":"info","source":"plan","kind":"fillet","count":4,"text":"4 fillet notes",
+                "detail":"General roughing targets this area. No verified operation explicitly targets the feature.",
+                "targets":[{"feature":"fillets:1"}]}),
+            json!({"id":"note:4","severity":"info","source":"plan","kind":"step_level","count":3,"text":"3 step level notes",
+                "targets":[{"feature":"s:1","text":"Step 1: below the vise"},{"feature":"s:2","text":"Step 2: below the vise"}]}),
+        ];
+        let job = Job::new(&snapshot);
+        let issues = present(&job, raw);
+        let titles: Vec<_> = issues
+            .iter()
+            .map(|i| i["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "10 features without their own cut",
+                "2 suggested toolpaths were switched off",
+                "4 fillets are only roughed",
+                "3 step levels need a look",
+            ],
+            "{issues:#?}"
+        );
+        for issue in &issues {
+            assert!(!issue["detail"].as_str().unwrap().is_empty(), "{issue}");
+        }
+        assert_eq!(issues[3]["items"].as_array().unwrap().len(), 2);
     }
 }
