@@ -434,6 +434,49 @@ impl Grid {
         self.pitch
     }
 
+    pub(super) fn cleared_faces(&self, component: &Component) -> Vec<(Point, Point)> {
+        let mut faces = Vec::new();
+        for &i in component.indices() {
+            let active = self.points[i];
+            for (neighbor, fraction) in self.neighbors[i].into_iter().zip(self.clear_faces[i]) {
+                if let (Some(j), Some(fraction)) = (neighbor, fraction) {
+                    faces.push((lerp(active, self.points[j], fraction), active));
+                }
+            }
+        }
+        faces
+    }
+
+    pub(super) fn level_field(
+        &self,
+        component: &Component,
+    ) -> impl Fn(Point) -> Option<(f64, Point)> {
+        let values = self.trace_values(component);
+        let origin = self.points[0];
+        let x = unit(sub(self.points[1], origin));
+        let y = unit(sub(self.points[self.width], origin));
+        move |point| {
+            let relative = sub(point, origin);
+            let u = dot(relative, x) / self.pitch;
+            let v = dot(relative, y) / self.pitch;
+            if !(0.0..(self.width - 1) as f64).contains(&u)
+                || !(0.0..(self.height - 1) as f64).contains(&v)
+            {
+                return None;
+            }
+            let i = v.floor() as usize * self.width + u.floor() as usize;
+            let [u, v] = [u.fract(), v.fract()];
+            let [a, b, c, d] = [i, i + 1, i + self.width, i + self.width + 1].map(|j| values[j]);
+            let value = (a * (1.0 - u) + b * u) * (1.0 - v) + (c * (1.0 - u) + d * u) * v;
+            let du = (b - a) * (1.0 - v) + (d - c) * v;
+            let dv = (c - a) * (1.0 - u) + (d - b) * u;
+            Some((
+                value,
+                scale(add(scale(x, du), scale(y, dv)), self.pitch.recip()),
+            ))
+        }
+    }
+
     pub(super) fn streamline(&self, component: &Component) -> impl Fn(Point) -> Point {
         let [x, y] = [
             unit(sub(self.points[1], self.points[0])),
@@ -519,6 +562,17 @@ impl Grid {
     }
 
     pub(super) fn trace(&self, component: &Component, iso: f64) -> Vec<Contour> {
+        let values = self.trace_values(component);
+        // At a bilinear saddle, classify the stationary value with the
+        // high region. An isovalue just below the tie joins the high pair
+        // whichever diagonal it occupies in the lattice.
+        let trace_level = iso * (1.0 - 16.0 * f64::EPSILON);
+        marching_squares(self.width, self.height, &values, trace_level, |x, y| {
+            self.points[y * self.width + x]
+        })
+    }
+
+    fn trace_values(&self, component: &Component) -> Vec<f64> {
         let mut values = vec![0.0; self.values.len()];
         let mut count = vec![0_u8; values.len()];
         let mut wall_values = vec![0.0_f64; values.len()];
@@ -557,13 +611,7 @@ impl Grid {
                 }
             }
         }
-        // At a bilinear saddle, classify the stationary value with the
-        // high region. An isovalue just below the tie joins the high pair
-        // whichever diagonal it occupies in the lattice.
-        let trace_level = iso * (1.0 - 16.0 * f64::EPSILON);
-        marching_squares(self.width, self.height, &values, trace_level, |x, y| {
-            self.points[y * self.width + x]
-        })
+        values
     }
 }
 

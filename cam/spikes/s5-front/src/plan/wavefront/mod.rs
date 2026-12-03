@@ -11,6 +11,7 @@ pub(super) mod departure;
 mod entry_seed;
 mod frame;
 mod inventory;
+mod level_track;
 mod passes;
 mod poisson;
 mod retessellate;
@@ -62,6 +63,8 @@ pub(super) struct Stats {
     open_ends: EndingCounts,
     #[serde(skip_serializing_if = "Option::is_none")]
     stepper: Option<stepper::Counts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level_track: Option<level_track::Counts>,
 }
 
 #[derive(Default, Serialize)]
@@ -80,6 +83,10 @@ impl Stats {
         self.stepper
             .as_ref()
             .is_some_and(stepper::Counts::all_approaches_inaccessible)
+    }
+
+    pub(super) fn tracks_levels(&self) -> bool {
+        self.level_track.is_some()
     }
 }
 
@@ -143,6 +150,11 @@ impl Planner<'_> {
 
     pub(super) fn clear_wavefront(&mut self, mut stepper: Option<stepper::Search>) -> Stats {
         let mut stats = Stats::default();
+        let tracking = level_track::enabled();
+        let mut tracker = level_track::Tracker::default();
+        if tracking {
+            stats.level_track = Some(level_track::Counts::default());
+        }
         if stepper.is_some() {
             stats.stepper = Some(stepper::Counts::default());
         }
@@ -169,7 +181,7 @@ impl Planner<'_> {
         loop {
             let mut components = grid.components();
             if components.is_empty() {
-                if stepper.is_some() && !grid.enclosed {
+                if tracking || (stepper.is_some() && !grid.enclosed) {
                     break;
                 }
                 // A cutter can remove a strip that has no active field site.
@@ -220,7 +232,8 @@ impl Planner<'_> {
             }) else {
                 break;
             };
-            if let (Some(search), Some(counts)) = (&mut stepper, &mut stats.stepper)
+            if !tracking
+                && let (Some(search), Some(counts)) = (&mut stepper, &mut stats.stepper)
                 && component.points.iter().any(|&p| !self.field.enclosed_at(p))
             {
                 let time = Instant::now();
@@ -272,7 +285,10 @@ impl Planner<'_> {
                     component.points.len()
                 );
             }
-            if visits <= COMPONENT_ITERATION_LIMIT && wall_refused_at != Some(remaining) {
+            if visits <= COMPONENT_ITERATION_LIMIT
+                && wall_refused_at != Some(remaining)
+                && (!tracking || level_track::Tracker::wall_strip(self, &component, &grid))
+            {
                 match self.scheduled_wavefront_wall(
                     &walls,
                     grid.frame,
@@ -290,6 +306,36 @@ impl Planner<'_> {
                     }
                     Err(_) => wall_refused_at = Some(remaining),
                 }
+            }
+            if let (Some(search), Some(track_counts), Some(bite_counts)) =
+                (&mut stepper, &mut stats.level_track, &mut stats.stepper)
+            {
+                let time = Instant::now();
+                let solved = component.touches_clear && grid.solve(&component);
+                stats.solves += usize::from(component.touches_clear);
+                stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                let result = if solved {
+                    tracker
+                        .pass(self, search, &grid, &component, track_counts)
+                        .or_else(|_| search.pass(self, &grid, &component, bite_counts))
+                } else {
+                    Err(stepper::Refusal::Field)
+                };
+                match result {
+                    Ok(sweep) => {
+                        remaining = self.material.residue_cells().count();
+                        grid.update(self, &sweep);
+                    }
+                    Err(refusal) => {
+                        bite_counts.retire(refusal);
+                        grid.retire(&component);
+                        self.stops.extend(component.points.iter().map(|&at| Block {
+                            at,
+                            reason: refusal.description(),
+                        }));
+                    }
+                }
+                continue;
             }
             let closed = (visits <= COMPONENT_ITERATION_LIMIT)
                 .then(|| closed::next(self, &component, grid.frame, remaining, &mut stats))
@@ -455,8 +501,10 @@ impl Planner<'_> {
                 }
             }
         }
-        stats.exterior_rim = closed::finish_walls(self, grid.frame);
-        closed_entry::recover_thin_floor(self);
+        if !tracking {
+            stats.exterior_rim = closed::finish_walls(self, grid.frame);
+            closed_entry::recover_thin_floor(self);
+        }
         self.drop_terminal_wall_travel();
         stats
     }

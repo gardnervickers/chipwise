@@ -130,7 +130,7 @@ struct Step {
     half_target: bool,
 }
 
-enum Access {
+pub(super) enum Access {
     Current,
     Retrace(usize),
     Clear(Point),
@@ -227,7 +227,7 @@ impl Search {
         })
     }
 
-    fn sync(&mut self, planner: &Planner<'_>) {
+    pub(super) fn sync(&mut self, planner: &Planner<'_>) {
         for i in self.consumed..planner.path.len() {
             let [a, b] = [planner.path[i - 1], planner.path[i]];
             if b.kind.is_cut_pass() || b.kind.is_entry() {
@@ -262,7 +262,7 @@ impl Search {
             .z_chart_depth
     }
 
-    fn legal(planner: &Planner<'_>, a: Point, b: Point) -> bool {
+    pub(super) fn legal(planner: &Planner<'_>, a: Point, b: Point) -> bool {
         if planner.field.legal(a, b) && planner.field.clears_protected(a, b, planner.radius) {
             return true;
         }
@@ -274,7 +274,7 @@ impl Search {
 
     // Adapted from the bite probe: find the contact of the trial chord, then
     // spend its unused length along a legal tangent. Certify the connector too.
-    fn slide(
+    pub(super) fn slide(
         planner: &Planner<'_>,
         a: Point,
         b: Point,
@@ -322,7 +322,7 @@ impl Search {
             })
     }
 
-    fn check(
+    pub(super) fn check(
         &mut self,
         planner: &Planner<'_>,
         a: Point,
@@ -400,7 +400,7 @@ impl Search {
         Ok(peak > normal)
     }
 
-    fn aim_advance(planner: &Planner<'_>) -> f64 {
+    pub(super) fn aim_advance(planner: &Planner<'_>) -> f64 {
         planner.radius * (1.0 - planner.level.max_engagement_rad.cos())
     }
 
@@ -673,7 +673,7 @@ impl Search {
         })
     }
 
-    fn clear_move(&self, planner: &Planner<'_>, from: Point, to: Point) -> bool {
+    pub(super) fn clear_move(&self, planner: &Planner<'_>, from: Point, to: Point) -> bool {
         if !Self::legal(planner, from, to) {
             return false;
         }
@@ -691,7 +691,12 @@ impl Search {
             })
     }
 
-    fn access(&self, planner: &Planner<'_>, to: Point, outside: Option<Point>) -> Option<Access> {
+    pub(super) fn access(
+        &self,
+        planner: &Planner<'_>,
+        to: Point,
+        outside: Option<Point>,
+    ) -> Option<Access> {
         let current = planner
             .path
             .last()
@@ -728,7 +733,7 @@ impl Search {
         None
     }
 
-    fn emit_access(&self, planner: &mut Planner<'_>, access: Access, to: Point) {
+    pub(super) fn emit_access(&self, planner: &mut Planner<'_>, access: Access, to: Point) {
         let depth = planner.level.depth;
         match access {
             Access::Current => {}
@@ -745,6 +750,54 @@ impl Search {
                 }
             }
         }
+    }
+
+    pub(super) fn emit_cut(planner: &mut Planner<'_>, a: Point, b: Point, finishing: bool) {
+        let radius = planner.radius;
+        planner.material.stamp(a);
+        for point in samples(a, b, planner.material.pitch) {
+            planner.material.stamp(point);
+        }
+        planner.field.stamp(a, b, radius);
+        planner.cut_chords.insert(a, b, planner.step);
+        let length = distance(a, b);
+        planner.cut_mm += length;
+        if finishing {
+            planner.finish_mm += length;
+            planner.finish_stretches.push(Finish {
+                from: a,
+                to: b,
+                length_mm: length,
+            });
+        }
+        planner.emit(b, planner.level.depth, MoveKind::Cut);
+    }
+
+    pub(super) fn remember(&mut self, planner: &Planner<'_>, chain: &[Point]) {
+        self.consumed = planner.path.len();
+        self.previous.clear();
+        self.previous.extend_from_slice(chain);
+    }
+
+    pub(super) fn exact_retrace(&self, planner: &mut Planner<'_>, chain: &[Point]) -> bool {
+        let depth = self.depth(planner);
+        let mut reversed = chain.windows(2).rev();
+        for pair in &mut reversed {
+            if self.clear_move(planner, pair[1], pair[1]) {
+                return true;
+            }
+            if !self.clear_move(planner, pair[1], pair[0])
+                && self.committed.as_ref().is_some_and(|stock| {
+                    !stock.retraces_cut(self.chart.world(pair[1]), self.chart.world(pair[0]), depth)
+                })
+            {
+                return false;
+            }
+            planner.emit(pair[0], planner.level.depth, MoveKind::Link);
+        }
+        planner
+            .current()
+            .is_some_and(|at| self.clear_move(planner, at, at))
     }
 
     fn station(
@@ -923,23 +976,7 @@ impl Search {
         let stop = loop {
             let a = *chain.last().unwrap_or(&start);
             let b = step.cursor.point;
-            planner.material.stamp(a);
-            for point in samples(a, b, planner.material.pitch) {
-                planner.material.stamp(point);
-            }
-            planner.field.stamp(a, b, radius);
-            planner.cut_chords.insert(a, b, planner.step);
-            let length = distance(a, b);
-            planner.cut_mm += length;
-            if step.finishing {
-                planner.finish_mm += length;
-                planner.finish_stretches.push(Finish {
-                    from: a,
-                    to: b,
-                    length_mm: length,
-                });
-            }
-            planner.emit(b, planner.level.depth, MoveKind::Cut);
+            Self::emit_cut(planner, a, b, step.finishing);
             chain.push(b);
             counts.emitted_chords += 1;
             counts.slide_chords += usize::from(step.slide);
@@ -963,8 +1000,7 @@ impl Search {
                 counts.tangent_exits += 1;
             }
         }
-        self.consumed = planner.path.len();
-        self.previous.clone_from(&chain);
+        self.remember(planner, &chain);
         counts.passes += 1;
         counts.terminal_pass_ends += usize::from(step.terminal_target);
         counts.half_pass_ends += usize::from(step.half_target);
@@ -973,7 +1009,7 @@ impl Search {
     }
 }
 
-fn removes(material: &Material, a: Point, b: Point) -> bool {
+pub(super) fn removes(material: &Material, a: Point, b: Point) -> bool {
     let r = material.radius;
     let low = std::array::from_fn(|i| a[i].min(b[i]) - r);
     let high = std::array::from_fn(|i| a[i].max(b[i]) + r);

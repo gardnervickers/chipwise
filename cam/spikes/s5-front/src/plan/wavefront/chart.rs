@@ -28,6 +28,13 @@ pub(in super::super) fn plan_in_chart(
 ) -> Result<Planned, String> {
     level.validate(&level.before_path)?;
     let Some(chart) = Chart::new(level) else {
+        if super::level_track::enabled() {
+            return Ok(Planned::section_gap(
+                level,
+                "no resolved intrinsic chart for level tracking".into(),
+                std::time::Instant::now(),
+            ));
+        }
         // Without a resolved chart the regular planner records a lattice gap
         // if it cannot resolve the centre domain.
         let mut level = level.clone();
@@ -42,7 +49,7 @@ pub(in super::super) fn plan_in_chart(
         mode.schedule_arrivals,
     )?);
     let mut local = chart.map_level(level);
-    let stepper = super::stepper::enabled()
+    let stepper = (super::stepper::enabled() || super::level_track::enabled())
         .then(|| super::stepper::Search::new(&local, chart, stock))
         .transpose()?;
     super::wall::clean_dump(&mut local);

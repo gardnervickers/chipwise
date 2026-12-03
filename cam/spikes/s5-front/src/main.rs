@@ -212,6 +212,7 @@ fn plan_directory(
             .map(|stock| planned.certify_links(&dump.level, stock))
             .transpose()?;
         if mode.wavefront
+            && !planned.tracks_levels()
             && let Some(checks) = &link_checks
             && checks.omitted_cut_chords > 0
             && let Some(mut prior) = transfer_stock
@@ -237,7 +238,8 @@ fn plan_directory(
         }
         let mut open_floor_stock_admitted = false;
         let mut discarded_plan_ms = 0.0;
-        if planned.uses_schedule_arrivals()
+        if !planned.tracks_levels()
+            && planned.uses_schedule_arrivals()
             && link_checks.as_ref().is_some_and(|checks| {
                 checks.omitted_cut_chords > 0 || checks.omitted_entry_chords > 0
             })
@@ -263,7 +265,8 @@ fn plan_directory(
             stock = Some(prior);
         }
         let blocked_stepper = retry_stock.is_some() && planned.stepper_access_blocked();
-        if let Some(mut prior_stock) = retry_stock
+        if !planned.tracks_levels()
+            && let Some(mut prior_stock) = retry_stock
             && let Some(current) = &link_checks
             && (blocked_stepper
                 || (current.omitted_cut_mm > dump.level.tool_radius

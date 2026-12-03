@@ -919,7 +919,11 @@ fn points_toward_wall(planner: &Planner<'_>, at: Point, tangent: Point) -> bool 
         })
 }
 
-fn tangent_exit(planner: &Planner<'_>, start: Point, tangent: Point) -> Option<Vec<Point>> {
+pub(super) fn tangent_exit(
+    planner: &Planner<'_>,
+    start: Point,
+    tangent: Point,
+) -> Option<Vec<Point>> {
     tangent_exit_observed(planner, start, tangent, |_| {}, || {})
 }
 

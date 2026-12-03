@@ -20,7 +20,7 @@ struct Replacement {
     curves: Vec<Vec<Point>>,
 }
 
-fn toolpath_tolerance(planner: &Planner<'_>) -> f64 {
+pub(super) fn toolpath_tolerance(planner: &Planner<'_>) -> f64 {
     let mm = planner
         .level
         .toolpath_tolerance_mm
