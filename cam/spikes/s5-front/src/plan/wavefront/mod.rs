@@ -1,0 +1,358 @@
+//! One live-stock front at a time. The Poisson solve is a guide;
+//! the existing cutter certificate decides which motion can be committed.
+
+mod passes;
+mod poisson;
+
+use std::time::Instant;
+
+use serde::Serialize;
+
+use crate::section::{PassFamily, Point, segments};
+
+use super::{
+    Block, Notice, Planner, Trial,
+    contour::Contour,
+    geometry::{distance, lerp, segment_distance},
+};
+
+#[derive(Default, Serialize)]
+pub(super) struct Stats {
+    solves: usize,
+    solve_ms: f64,
+}
+
+impl Planner<'_> {
+    pub(super) fn clear_wavefront(&mut self) -> Stats {
+        let mut stats = Stats::default();
+        let Some(mut grid) = poisson::Grid::new(self) else {
+            self.stops.push(Block {
+                at: self.field.origin,
+                reason: "no resolved intrinsic wavefront lattice for the legal domain",
+            });
+            return stats;
+        };
+        let mut rejected = Vec::<Point>::new();
+        loop {
+            let mut components = grid.components();
+            components.retain(|component| !rejected.contains(&component.seed));
+            if components.is_empty() {
+                break;
+            }
+            let current = self.current();
+            let radius = self.radius;
+            let score = |c: &poisson::Component| {
+                let approach = current.map_or(0.0, |p| {
+                    c.points
+                        .iter()
+                        .map(|&q| distance(p, q) / radius)
+                        .fold(f64::INFINITY, f64::min)
+                });
+                (approach, -(c.points.len() as f64))
+            };
+            components.sort_by(|a, b| compare_score(score(a), score(b)));
+            let mut components = components.into_iter().peekable();
+            let Some(component) = components.next() else {
+                break;
+            };
+            if components
+                .peek()
+                .is_some_and(|next| tied_score(score(&component), score(next)))
+            {
+                let best = score(&component);
+                for tied in std::iter::once(component)
+                    .chain(components.take_while(|next| tied_score(score(next), best)))
+                {
+                    self.stops.push(Block {
+                        at: tied.seed,
+                        reason: "no geometric tie-break between active components",
+                    });
+                    rejected.push(tied.seed);
+                }
+                continue;
+            }
+            let result = if let Some(wall) = self.wavefront_wall(&component) {
+                wall.map(|trial| (trial, PassFamily::WallOffset, false))
+            } else {
+                let time = Instant::now();
+                let solved = grid.solve(&component);
+                stats.solves += 1;
+                stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                if solved {
+                    self.next_wavefront(&grid, &component)
+                } else {
+                    Err(Block {
+                        at: component.seed,
+                        reason: "Poisson component lacks cleared contact or CG did not converge",
+                    })
+                }
+            };
+            match result {
+                Ok((trial, family, lifted_end)) => {
+                    let sweep = trial.chain.clone();
+                    if lifted_end {
+                        self.fallbacks.push(Notice {
+                            kind: "wavefront_wall_lift",
+                            location: sweep.last().copied().unwrap_or(component.seed),
+                            reason: "neither a certified tangent run-out nor a roll-off reached cleared space",
+                        });
+                    }
+                    self.commit_as(trial, family);
+                    if lifted_end && let Some(end) = self.current() {
+                        self.emit(end, self.safe_z, crate::section::MoveKind::Retract);
+                    }
+                    grid.update(self, &sweep);
+                    if family == PassFamily::WallOffset {
+                        rejected.push(component.seed);
+                    }
+                }
+                Err(block) => {
+                    if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                        eprintln!("wavefront gap at {:?}: {}", block.at, block.reason);
+                    }
+                    rejected.push(component.seed);
+                    self.stops.push(block);
+                }
+            }
+        }
+        stats
+    }
+
+    fn next_wavefront(
+        &mut self,
+        grid: &poisson::Grid,
+        component: &poisson::Component,
+    ) -> Result<(Trial, PassFamily, bool), Block> {
+        let (mut level, peak) = grid.levels(component, self.step);
+        let minimum = level * 0.125;
+        let mut best = None;
+        let mut failure = Block {
+            at: component.seed,
+            reason: "no certified live level-set pass",
+        };
+        for attempt in 0..=2 {
+            if attempt == 2 && best.is_none() {
+                level = minimum;
+            }
+            let front = self.wavefront_at(grid, component, level, false);
+            match front {
+                Ok((candidate, family)) => {
+                    let measured = candidate.trial.peak;
+                    let error = (measured - self.aim).abs();
+                    if best.as_ref().is_none_or(|(prior, _, _, _)| error < *prior) {
+                        best = Some((error, candidate.trial, family, candidate.lifted_end));
+                    }
+                    if error <= self.aim * 0.04 {
+                        break;
+                    }
+                    let radial = |engagement: f64| 1.0 - engagement.to_radians().cos();
+                    let ratio = radial(self.aim) / radial(measured).max(radial(self.aim) * 0.25);
+                    level = (level * ratio.clamp(0.5, 2.0)).clamp(minimum, peak * 0.98);
+                }
+                Err(block) => {
+                    failure = block;
+                    level *= 0.6;
+                }
+            }
+        }
+        if let Some((_, trial, family, lifted_end)) = best {
+            return Ok((trial, family, lifted_end));
+        }
+        if failure.reason == "engagement above normal ceiling"
+            && let Ok((candidate, family)) = self.wavefront_at(grid, component, minimum, true)
+        {
+            return Ok((candidate.trial, family, candidate.lifted_end));
+        }
+        Err(failure)
+    }
+
+    fn wavefront_at(
+        &mut self,
+        grid: &poisson::Grid,
+        component: &poisson::Component,
+        level: f64,
+        finishing: bool,
+    ) -> Result<(passes::Candidate, PassFamily), Block> {
+        let mut failure = Block {
+            at: component.seed,
+            reason: "Poisson level had no legal contour",
+        };
+        let current = self.current();
+        let mut contours: Vec<_> = grid
+            .trace(component, level)
+            .iter()
+            .flat_map(|contour| passes::clip(self, contour))
+            .collect();
+        let score = |c: &Contour| {
+            let length = c
+                .points
+                .windows(2)
+                .map(|w| distance(w[0], w[1]) / self.radius)
+                .sum::<f64>();
+            let travel = current.map_or(0.0, |p| {
+                c.points
+                    .iter()
+                    .map(|&q| distance(p, q) / self.radius)
+                    .fold(f64::INFINITY, f64::min)
+            });
+            (travel, -length)
+        };
+        contours.sort_by(|a, b| compare_score(score(a), score(b)));
+        if contours.len() > 1 && tied_score(score(&contours[0]), score(&contours[1])) {
+            return Err(Block {
+                at: component.seed,
+                reason: "no geometric tie-break between level-set passes",
+            });
+        }
+        for mut contour in contours {
+            // Marching squares puts low values on the right. Cut with the
+            // high-value (stock) side on the right instead.
+            contour.points.reverse();
+            let family = if contour.closed {
+                PassFamily::OffsetRing
+            } else {
+                PassFamily::OneWayOffset
+            };
+            match passes::prepare(self, &contour, finishing, false) {
+                Ok(candidate) => return Ok((candidate, family)),
+                Err(block) => failure = block,
+            }
+        }
+        Err(failure)
+    }
+
+    fn wavefront_wall(&mut self, component: &poisson::Component) -> Option<Result<Trial, Block>> {
+        let section = &self.level.section;
+        let walls = &section.wall_offset_polylines;
+        let candidates = self.exact_wall_spans();
+        if !component
+            .points
+            .iter()
+            .all(|&p| segments(walls).any(|(a, b)| segment_distance(p, a, b) <= self.step))
+            || candidates.iter().any(|contour| {
+                contour.points.windows(2).any(|w| {
+                    let heading = super::geometry::unit(super::geometry::sub(w[1], w[0]));
+                    let normal = super::geometry::left(heading);
+                    let count = (distance(w[0], w[1]) / self.spacing).ceil().max(1.0) as usize;
+                    (0..=count).any(|i| {
+                        let wall = lerp(w[0], w[1], i as f64 / count as f64);
+                        if !component
+                            .points
+                            .iter()
+                            .any(|&p| distance(p, wall) <= self.step + self.radius / 4.0)
+                        {
+                            return false;
+                        }
+                        [1.0, -1.0].into_iter().any(|side| {
+                            let p = super::geometry::add(
+                                wall,
+                                super::geometry::scale(normal, side * self.step),
+                            );
+                            self.field.legal(wall, p)
+                                && !self.material.clear_capsule(p, p, self.radius)
+                        })
+                    })
+                })
+            })
+        {
+            return None;
+        }
+        let mut failure = Block {
+            at: component.seed,
+            reason: "thin wall strip had no certified exact offset pass",
+        };
+        for contour in candidates {
+            // Classify the side of remaining stock without depending on input
+            // ring winding. The exact replay still checks every cut chord.
+            let support = |c: &Contour| {
+                c.points
+                    .windows(2)
+                    .map(|w| {
+                        let p = lerp(w[0], w[1], 0.5);
+                        let right = super::contour::right_normal(w[0], w[1]);
+                        let [r, l] = [1.0, -1.0].map(|sign| {
+                            let target = super::geometry::add(
+                                p,
+                                super::geometry::scale(
+                                    right,
+                                    sign * (self.radius - self.material.pitch),
+                                ),
+                            );
+                            usize::from(self.material.occupied(target))
+                        });
+                        (r as f64 - l as f64) * distance(w[0], w[1])
+                    })
+                    .sum::<f64>()
+            };
+            let mut contour = contour;
+            if support(&contour) < 0.0 {
+                contour.points.reverse();
+            }
+            match passes::prepare(self, &contour, false, true) {
+                Ok(mut candidate) if !candidate.lifted_end => {
+                    candidate.trial.wall_contour_start = Some(0);
+                    return Some(Ok(candidate.trial));
+                }
+                Ok(_) => {}
+                Err(block) => failure = block,
+            }
+        }
+        Some(Err(failure))
+    }
+    fn exact_wall_spans(&self) -> Vec<Contour> {
+        let section = &self.level.section;
+        let walls = &section.wall_offset_polylines;
+        let precision = self.material.pitch / 128.0;
+        section
+            .centre_domain_polylines
+            .iter()
+            .flat_map(|ring| {
+                let mut spans = Vec::new();
+                let mut chain = Vec::new();
+                let mut broken = false;
+                for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                    let mid = lerp(a, b, 0.5);
+                    let on_wall = segments(walls).any(|(c, d)| {
+                        [a, mid, b]
+                            .into_iter()
+                            .all(|p| segment_distance(p, c, d) <= precision)
+                    });
+                    if on_wall {
+                        if chain.is_empty() {
+                            chain.push(a);
+                        }
+                        chain.push(b);
+                    } else {
+                        broken = true;
+                        if chain.len() > 1 {
+                            spans.push(Contour {
+                                points: std::mem::take(&mut chain),
+                                closed: false,
+                            });
+                        }
+                    }
+                }
+                if chain.len() > 1 {
+                    if !broken {
+                        chain.pop();
+                    } else if spans.first().and_then(|span| span.points.first()) == chain.last() {
+                        chain.extend(spans.remove(0).points.into_iter().skip(1));
+                    }
+                    spans.push(Contour {
+                        points: chain,
+                        closed: !broken,
+                    });
+                }
+                spans
+            })
+            .collect()
+    }
+}
+
+fn compare_score(a: (f64, f64), b: (f64, f64)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+}
+
+fn tied_score(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() <= 1e-8 && (a.1 - b.1).abs() <= 1e-8
+}
