@@ -493,3 +493,503 @@ async fn a_small_unclamped_part_seats_on_the_trunnion_platter() {
     let report = job.verify(rev(&snapshot)).await;
     assert_simulation_available(&report);
 }
+
+async fn setup_settings(job: &Job, setup: &str, body: Value, prior: u64) -> Value {
+    let command = json!({"commands":[{"action":"setupSettings","target":setup,"body":body}]});
+    let applied = job.edit("POST", "/commands", command, prior).await;
+    job.plan(rev(&applied)).await
+}
+
+async fn refused_setup_settings(job: &Job, setup: &str, body: Value, prior: u64) -> Value {
+    json_request(
+        "POST",
+        &job.path("/commands"),
+        json!({"commands":[{"action":"setupSettings","target":setup,"body":body}]}),
+        Some(prior),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await
+}
+
+/// A cube with a manual bottom setup, planned.
+async fn two_setup_cube() -> (Job, Value) {
+    let job = Job::cube().await;
+    job.plan(1).await;
+    let added = job
+        .edit("POST", "/setups", json!({"side":"bottom"}), 1)
+        .await;
+    let planned = job.plan(rev(&added)).await;
+    assert_eq!(
+        planned["setups"].as_array().unwrap().len(),
+        2,
+        "{}",
+        planned["setups"]
+    );
+    (job, planned)
+}
+
+#[tokio::test]
+async fn setup_settings_set_the_second_setup_across_history_and_file_restore() {
+    let (job, initial) = two_setup_cube().await;
+    let [top, bottom] = [&initial["setups"][0], &initial["setups"][1]];
+    let id = bottom["id"].as_str().unwrap();
+    let planned = setup_settings(
+        &job,
+        id,
+        json!({"origin":{"x":"center","y":"center","z":"stockTop"},"wcs":"G57",
+            "fixture":"plate","note":"Soft jaws"}),
+        rev(&initial),
+    )
+    .await;
+    let [new_top, new_bottom] = [&planned["setups"][0], &planned["setups"][1]];
+    assert_eq!(new_bottom["wcs"], "G57");
+    assert_eq!(new_bottom["fixture"], "plate");
+    assert_eq!(new_bottom["setupSettings"]["note"], "Soft jaws");
+    assert_ne!(
+        new_bottom["frame"]["originModel"],
+        bottom["frame"]["originModel"]
+    );
+    // The first setup keeps the job-level origin and offset.
+    assert_eq!(new_top["wcs"], top["wcs"]);
+    assert_eq!(new_top["frame"], top["frame"]);
+    assert_eq!(planned["history"]["undo"], "Apply changes");
+
+    let undone = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId":job.id,"rev":rev(&planned)}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let undone = job.plan(rev(&undone)).await;
+    assert_eq!(undone["setups"][1]["wcs"], bottom["wcs"]);
+    assert_eq!(undone["setups"][1]["frame"], bottom["frame"]);
+    assert!(undone["setups"][1]["setupSettings"].is_null());
+
+    let redone = json_request(
+        "POST",
+        "/api/redo",
+        json!({"jobId":job.id}),
+        Some(rev(&undone)),
+        StatusCode::OK,
+    )
+    .await;
+    let redone = job.plan(rev(&redone)).await;
+    assert_eq!(redone["setups"][1]["wcs"], "G57");
+    let saved = get(&job.path("/file")).await;
+    assert_eq!(saved["setup_settings"][id]["wcs"], "G57", "{saved}");
+
+    let reset = setup_settings(
+        &job,
+        id,
+        json!({"origin":null,"wcs":null,"fixture":null,"note":null}),
+        rev(&redone),
+    )
+    .await;
+    assert_eq!(reset["setups"][1]["wcs"], bottom["wcs"]);
+    assert_eq!(reset["setups"][1]["frame"], bottom["frame"]);
+    let restored = job.edit("PUT", "/file", saved, rev(&reset)).await;
+    let restored = job.plan(rev(&restored)).await;
+    assert_eq!(restored["setups"][1]["wcs"], "G57");
+    assert_eq!(restored["setups"][1]["frame"], new_bottom["frame"]);
+    assert_eq!(restored["setups"][0]["frame"], top["frame"]);
+}
+
+#[tokio::test]
+async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
+    let (job, initial) = two_setup_cube().await;
+    let [top, bottom] = [&initial["setups"][0], &initial["setups"][1]];
+    let id = bottom["id"].as_str().unwrap();
+    let top_id = top["id"].as_str().unwrap();
+    let prior = rev(&initial);
+    for (setup, body) in [
+        (id, json!({"wcs": top["wcs"]})),
+        (id, json!({"wcs":"G60"})),
+        (id, json!({"origin":{"z":"middle"}})),
+        (id, json!({"origin":{"ref":"table"}})),
+        (id, json!({"origin":{"ref":"model"}})),
+        (id, json!({"fixture":"magnet"})),
+        (id, json!({"color":"red"})),
+        ("missing", json!({"wcs":"G57"})),
+    ] {
+        refused_setup_settings(&job, setup, body, prior).await;
+    }
+    let duplicate = refused_setup_settings(&job, id, json!({"wcs": top["wcs"]}), prior).await;
+    assert!(
+        duplicate["error"]
+            .as_str()
+            .unwrap()
+            .contains("already used by setup"),
+        "{duplicate}"
+    );
+    assert_eq!(rev(&job.plan(prior).await), prior);
+
+    // The first setup's settings are the job settings; null restores their defaults.
+    let model = setup_settings(
+        &job,
+        top_id,
+        json!({"origin":{"x":"min","y":"min","z":"stockTop","ref":"part"},"wcs":"G56"}),
+        prior,
+    )
+    .await;
+    assert_eq!(model["settings"]["origin"]["ref"], "part");
+    assert_eq!(model["settings"]["wcs"], "G56");
+    assert_eq!(model["setups"][0]["wcs"], "G56");
+    let [stock_origin, model_origin] = [top, &model["setups"][0]]
+        .map(|setup| setup["frame"]["originModel"].as_array().unwrap().clone());
+    // The default cube stock extends 2 mm past the model on each side.
+    for axis in 0..2 {
+        let shift = model_origin[axis].as_f64().unwrap() - stock_origin[axis].as_f64().unwrap();
+        assert!(
+            (shift - 2.0).abs() < 1e-6,
+            "{stock_origin:?} {model_origin:?}"
+        );
+    }
+    assert_eq!(model_origin[2], stock_origin[2]);
+    let reset = setup_settings(&job, top_id, json!({"origin":null,"wcs":null}), rev(&model)).await;
+    assert_eq!(reset["settings"]["wcs"], "G54");
+    assert_eq!(reset["setups"][0]["frame"], top["frame"]);
+    assert_eq!(reset["setups"][1]["frame"], bottom["frame"]);
+}
+
+#[tokio::test]
+async fn fixture_items_scoped_to_one_setup_leave_the_others_alone() {
+    let (job, initial) = two_setup_cube().await;
+    let top = &initial["setups"][0];
+    let id = initial["setups"][1]["id"].as_str().unwrap();
+    let item = |setup: Value| {
+        json!({"items":[{"id":"stop","kind":"keepout","center":[-30.0,-30.0],"size":[5.0,5.0],
+            "height":10.0,"setup":setup}]})
+    };
+    json_request(
+        "PUT",
+        &job.path("/fixtures"),
+        item(json!("missing")),
+        Some(rev(&initial)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let scoped = job
+        .edit("PUT", "/fixtures", item(json!([id])), rev(&initial))
+        .await;
+    let planned = job.plan(rev(&scoped)).await;
+    let names = |setup: &Value| {
+        setup["fixtures"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| item["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        names(&planned["setups"][1]).contains(&json!("stop")),
+        "{}",
+        planned["setups"][1]
+    );
+    assert!(
+        !names(&planned["setups"][0]).contains(&json!("stop")),
+        "{}",
+        planned["setups"][0]
+    );
+    // The first setup plans exactly as it did without the item.
+    let toolpaths = |setup: &Value| {
+        setup["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|op| (op["id"].clone(), op["status"].clone(), op["zMin"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(toolpaths(&planned["setups"][0]), toolpaths(top));
+    assert_eq!(names(&planned["setups"][0]), names(top));
+}
+
+/// The workbench echoes a setup's snapshot origin back unchanged.
+#[tokio::test]
+async fn setup_settings_round_trip_the_snapshot_origin() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let mut prior = 1;
+    let mut expected = initial["setups"].clone();
+    for index in 0..2 {
+        let setup = &initial["setups"][index];
+        let body = json!({"origin": setup["origin"], "wcs": setup["wcs"]});
+        let planned = setup_settings(&job, setup["id"].as_str().unwrap(), body, prior).await;
+        prior = rev(&planned);
+        for field in ["origin", "frame", "wcs", "stockBounds", "partBounds"] {
+            assert_eq!(
+                planned["setups"][index][field], expected[index][field],
+                "setup {index} {field}"
+            );
+        }
+        expected = planned["setups"].clone();
+    }
+    assert_eq!(initial["setups"][1]["origin"]["reference"], "part");
+}
+
+fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
+    let blockers = plan["readiness"]["blockers"].as_array().unwrap();
+    let kinds = blockers
+        .iter()
+        .map(|blocker| blocker["kind"].clone())
+        .collect();
+    (plan["readiness"]["state"].clone(), blockers.len(), kinds)
+}
+
+/// The automatic flip takes its own origin and work offset; it stays held in
+/// the vise, so a fixture choice for it is refused.
+#[tokio::test]
+async fn automatic_flip_takes_its_own_origin_and_offset() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let flip = &initial["setups"][1];
+    assert_eq!(flip["id"], "bottom");
+    let origin = json!({"x":"center","y":"min","z":"bottom","ref":"part"});
+    let planned = setup_settings(&job, "bottom", json!({"origin": origin, "wcs":"G57"}), 1).await;
+    let moved = &planned["setups"][1];
+    assert_eq!(moved["wcs"], "G57");
+    assert_eq!(
+        moved["origin"],
+        json!({"reference":"part","x":"center","y":"min","z":"bottom"})
+    );
+    assert_ne!(moved["frame"]["originModel"], flip["frame"]["originModel"]);
+    assert_eq!(moved["frame"]["rotation"], flip["frame"]["rotation"]);
+    assert_eq!(moved["setupSettings"]["wcs"], "G57");
+    assert_eq!(readiness(&planned), readiness(&initial));
+    assert_eq!(planned["setups"][0]["frame"], initial["setups"][0]["frame"]);
+
+    // The snapshot states what each setup accepts, with the command's reason.
+    assert_eq!(
+        planned["setups"][0]["settable"],
+        json!(["origin", "wcs", "fixture", "note"])
+    );
+    assert!(planned["setups"][0]["settableReasons"].is_null());
+    assert_eq!(moved["settable"], json!(["origin", "wcs", "note"]));
+    let reason = &moved["settableReasons"]["fixture"];
+    assert!(
+        reason.as_str().unwrap().contains("always held in the vise"),
+        "{moved}"
+    );
+    let refused =
+        refused_setup_settings(&job, "bottom", json!({"fixture":"plate"}), rev(&planned)).await;
+    assert_eq!(&refused["error"], reason);
+}
+
+/// A centered first-setup origin keeps the automatic flip, and a fixture box
+/// placed in the new work frame inside the stock is a named blocker that
+/// leaves the flip in place.
+#[tokio::test]
+async fn centered_origin_keeps_the_flip_and_names_an_overlapping_fixture() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let centered = setup_settings(
+        &job,
+        "top",
+        json!({"origin":{"x":"center","y":"center","z":"stockTop","ref":"stock"},"wcs":"G56"}),
+        1,
+    )
+    .await;
+    assert_eq!(centered["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(readiness(&centered), readiness(&initial));
+
+    let clamp = |setup: Value| {
+        json!({"items":[{"id":"k1","kind":"box","center":[-15,42],"size":[20,30],
+            "zMin":-27,"zMax":10,"appliesTo":"all","setup":setup}]})
+    };
+    let scoped = job
+        .edit("PUT", "/fixtures", clamp(json!("top")), rev(&centered))
+        .await;
+    let scoped = job.plan(rev(&scoped)).await;
+    assert_eq!(
+        scoped["setups"].as_array().unwrap().len(),
+        2,
+        "{}",
+        scoped["readiness"]
+    );
+    let blockers = scoped["readiness"]["blockers"].as_array().unwrap();
+    assert!(
+        blockers
+            .iter()
+            .any(|blocker| blocker["text"] == "Fixture k1 overlaps the stock in setup top."),
+        "{blockers:?}"
+    );
+
+    // A clamp that also applies to the flip side keeps the flip from its vise
+    // model; the readiness warning names it.
+    let mut unscoped = clamp(Value::Null);
+    unscoped["items"][0]["kind"] = json!("clamp");
+    let everywhere = job.edit("PUT", "/fixtures", unscoped, rev(&scoped)).await;
+    let everywhere = job.plan(rev(&everywhere)).await;
+    assert_eq!(everywhere["setups"].as_array().unwrap().len(), 1);
+    let notes = everywhere["readiness"]["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note["kind"] == "flip_workholding_refused"
+                && note["text"].as_str().unwrap().contains("and k1 changes it")),
+        "{notes:?}"
+    );
+}
+
+/// A work-frame box converted to model coordinates with the snapshot frame
+/// (model = Rᵀ·work + originModel) resolves back to the same work box, and
+/// stays fixed to the part when the setup origin moves.
+#[tokio::test]
+async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let to_model = |setup: &Value, work: [f64; 3]| -> [f64; 3] {
+        let rotation = &setup["frame"]["rotation"];
+        let origin = &setup["frame"]["originModel"];
+        std::array::from_fn(|i| {
+            (0..3)
+                .map(|j| rotation[j][i].as_f64().unwrap() * work[j])
+                .sum::<f64>()
+                + origin[i].as_f64().unwrap()
+        })
+    };
+    let model_box = |setup: &Value, lo: [f64; 3], hi: [f64; 3]| {
+        let [a, b] = [to_model(setup, lo), to_model(setup, hi)];
+        let [min, max]: [[f64; 3]; 2] = [
+            std::array::from_fn(|i| a[i].min(b[i])),
+            std::array::from_fn(|i| a[i].max(b[i])),
+        ];
+        json!({"center":[(min[0]+max[0])/2.,(min[1]+max[1])/2.],"size":[max[0]-min[0],max[1]-min[1]],
+            "zMin":min[2],"zMax":max[2]})
+    };
+    let resolved = |plan: &Value, index: usize, id: &str| {
+        plan["setups"][index]["fixtures"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} in setup {index}"))
+    };
+    let close = |a: &Value, b: &Value| {
+        let numbers = |v: &Value| {
+            [
+                &v["center"][0],
+                &v["center"][1],
+                &v["size"][0],
+                &v["size"][1],
+                &v["zMin"],
+                &v["zMax"],
+            ]
+            .map(|n| n.as_f64().unwrap())
+        };
+        numbers(a)
+            .iter()
+            .zip(numbers(b))
+            .all(|(a, b)| (a - b).abs() < 1e-6)
+    };
+    // A small keep-out beside the stock in each setup's work frame.
+    let mut items = Vec::new();
+    let mut expected = Vec::new();
+    for (index, id) in [(0, "a"), (1, "b")] {
+        let setup = &initial["setups"][index];
+        let stock = &setup["stockBounds"];
+        let x = stock["max"][0].as_f64().unwrap() + 10.;
+        let y = stock["min"][1].as_f64().unwrap();
+        let (lo, hi) = ([x, y, -5.0], [x + 6.0, y + 4.0, 3.0]);
+        let mut item = model_box(setup, lo, hi);
+        item["id"] = json!(id);
+        item["kind"] = json!("keepout");
+        item["frame"] = json!("model");
+        item["setup"] = setup["id"].clone();
+        items.push(item);
+        expected.push(json!({"center":[x + 3.0, y + 2.0],"size":[6.0,4.0],"zMin":-5.0,"zMax":3.0}));
+    }
+    let edit = job
+        .edit("PUT", "/fixtures", json!({"items": items}), 1)
+        .await;
+    let planned = job.plan(rev(&edit)).await;
+    for (index, id) in [(0, "a"), (1, "b")] {
+        let actual = resolved(&planned, index, id);
+        assert!(
+            close(&actual, &expected[index]),
+            "{actual} vs {}",
+            expected[index]
+        );
+    }
+    let bad = json!({"items":[{"id":"c","kind":"keepout","frame":"model","center":[0,0],"size":[1,1],"height":3}]});
+    json_request(
+        "PUT",
+        &job.path("/fixtures"),
+        bad,
+        Some(rev(&planned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    // Moving the first setup's origin moves the work box, not the part box.
+    let moved = setup_settings(
+        &job,
+        "top",
+        json!({"origin":{"x":"center","y":"center","z":"stockTop"}}),
+        rev(&planned),
+    )
+    .await;
+    let (before, after) = (resolved(&planned, 0, "a"), resolved(&moved, 0, "a"));
+    let corner = |plan: &Value, item: &Value| {
+        let work = [
+            item["center"][0].as_f64().unwrap() - item["size"][0].as_f64().unwrap() / 2.,
+            item["center"][1].as_f64().unwrap() - item["size"][1].as_f64().unwrap() / 2.,
+            item["zMin"].as_f64().unwrap(),
+        ];
+        to_model(&plan["setups"][0], work)
+    };
+    let (a, b) = (corner(&planned, &before), corner(&moved, &after));
+    assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-6), "{a:?} vs {b:?}");
+    assert_ne!(before["center"], after["center"]);
+}
+
+/// A keep-out adds to the automatic vise and its parallels instead of
+/// replacing them. Clear of the cutters, it leaves the plan as it was.
+#[tokio::test]
+async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let ids = |setup: &Value| {
+        let mut ids = setup["fixtures"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        ids(&initial["setups"][0]),
+        ["auto-parallel-0", "auto-parallel-1"]
+    );
+    let item = |x: f64| {
+        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,0],
+            "size":[20,30],"zMin":-1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]})
+    };
+    // The reported box stands 10 mm above the stock top, 5 mm from its
+    // edge, where the face mill overhangs: it stays an obstacle, but the
+    // vise, its parallels and the flip remain.
+    let edit = job.edit("PUT", "/fixtures", item(-77.), 1).await;
+    let near = job.plan(rev(&edit)).await;
+    assert_eq!(
+        ids(&near["setups"][0]),
+        ["auto-parallel-0", "auto-parallel-1", "k1"]
+    );
+    assert_eq!(near["setups"].as_array().unwrap().len(), 2);
+
+    let edit = job.edit("PUT", "/fixtures", item(-120.), rev(&near)).await;
+    let clear = job.plan(rev(&edit)).await;
+    assert_eq!(
+        ids(&clear["setups"][0]),
+        ["auto-parallel-0", "auto-parallel-1", "k1"]
+    );
+    assert_eq!(
+        readiness(&clear),
+        readiness(&initial),
+        "{}",
+        clear["readiness"]
+    );
+}
