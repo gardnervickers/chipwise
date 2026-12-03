@@ -1,0 +1,264 @@
+{
+ "export": {
+  "blocking_reasons": [],
+  "eligible": true
+ },
+ "operation_outcomes": [
+  {
+   "id": "top-facing-94b94e787248beee",
+   "kind": "facing",
+   "name": "Face stock",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-roughing-94b94e787248beee",
+   "kind": "roughing",
+   "name": "Rough stock",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-flat_finish-1c463b762cb9d40d",
+   "kind": "flat_finish",
+   "name": "Finish top face Z-1",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-spot-07efe86e1bec07ec",
+   "kind": "spot",
+   "name": "Spot drill 1 hole",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-spot-d1a0092190b0e66c",
+   "kind": "spot",
+   "name": "Spot drill 4 holes",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-holes-07efe86e1bec07ec",
+   "kind": "holes",
+   "name": "Machine 1 \u00d7 \u00d86 mm",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-holes-d1a0092190b0e66c",
+   "kind": "holes",
+   "name": "Machine 4 \u00d7 \u00d86.8 mm",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-thread-cb6c76a1863773bc",
+   "kind": "thread",
+   "name": "Thread mill M8\u00d71.25 \u00d7 4",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-flat_finish-222c86641e4dcba4",
+   "kind": "flat_finish",
+   "name": "Finish floor Z-7",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-roughing-rest-4819f79619d9570a",
+   "kind": "roughing",
+   "name": "Rough floor rest Z-16",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-flat_finish-58b0a39e4c2da9ef",
+   "kind": "flat_finish",
+   "name": "Finish floor Z-16",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-roughing-rest-48e78a83a51f494d",
+   "kind": "roughing",
+   "name": "Rough floor rest Z-23",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-flat_finish-eb4d44c767ce479b",
+   "kind": "flat_finish",
+   "name": "Finish floor Z-23",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-wall_finish-ab76a849c9c21218",
+   "kind": "wall_finish",
+   "name": "Finish stepped shoulder Z-7",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-wall_finish-59404971f7badae8",
+   "kind": "wall_finish",
+   "name": "Finish pocket wall Z-16",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-wall_finish-861bbf7cefcff9e0",
+   "kind": "wall_finish",
+   "name": "Finish island wall Z-23",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-wall_finish-5abc8395c31e014f",
+   "kind": "wall_finish",
+   "name": "Finish pocket wall Z-23",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "top-outside_profile-c2fe3d919dd80eda",
+   "kind": "outside_profile",
+   "name": "Mill outside profile",
+   "setup": "top",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-facing-94b94e787248beee",
+   "kind": "facing",
+   "name": "Face stock",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-roughing-94b94e787248beee",
+   "kind": "roughing",
+   "name": "Rough stock",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-flat_finish-c52ce8de0bb5406e",
+   "kind": "flat_finish",
+   "name": "Finish top face Z-1",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-roughing-rest-f775da63e95b22d8",
+   "kind": "roughing",
+   "name": "Rough floor rest Z-9",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-flat_finish-4892ae3a4ac4f246",
+   "kind": "flat_finish",
+   "name": "Finish floor Z-9",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-wall_finish-c106ed86c270b0bb",
+   "kind": "wall_finish",
+   "name": "Finish pocket wall Z-9",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-spot-e1b3be00e2997f84",
+   "kind": "spot",
+   "name": "Spot drill 4 holes",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-holes-e1b3be00e2997f84",
+   "kind": "holes",
+   "name": "Machine 4 \u00d7 \u00d85 mm",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-outside_profile-4c07f128618fb415",
+   "kind": "outside_profile",
+   "name": "Rough outside wall stock",
+   "setup": "bottom",
+   "status": "planned"
+  },
+  {
+   "id": "bottom-wall_finish-94b94e787248beee",
+   "kind": "wall_finish",
+   "name": "Finish pocket wall Z-9",
+   "setup": "bottom",
+   "status": "planned"
+  }
+ ],
+ "readiness": {
+  "blockers": [],
+  "message": null,
+  "notes": [
+   "Boss (bosses:53): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Blend (blends:39): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Blend (blends:35): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Blend (blends:38): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Blend (blends:34): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Blend (blends:28): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Blend (blends:24): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Blend (blends:27): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Blend (blends:23): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Pocket (pockets:22.25.26.29): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Pocket (pockets:33.36.37.40): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Section recesse (section_recesses:22.23.24.25.26.27.28.29): General roughing targets this area. No verified operation explicitly targets the feature.",
+   "Section recesse (section_recesses:33.34.35.36.37.38.39.40): General roughing targets this area. No verified operation explicitly targets the feature.",
+   {
+    "diagnostic": {
+     "depthMm": 21.853125,
+     "depthToDiameter": 3.6421875,
+     "enabled": true,
+     "location": [
+      38.7791,
+      26.394,
+      -22.88
+     ],
+     "retracts": 12
+    },
+    "kind": "chip_evacuation",
+    "severity": "note",
+    "target": {
+     "location": [
+      38.7791,
+      26.394,
+      -22.88
+     ],
+     "op": "top-roughing-rest-48e78a83a51f494d",
+     "setup": "top"
+    },
+    "text": "Chip evacuation for the closed roughing cavity at X38.78 Y26.39 Z-22.88 mm. Depth is 3.64\u00d7 tool diameter. 12 full chip-clearance retracts with fed returns."
+   }
+  ],
+  "state": "ready"
+ },
+ "warnings": [
+  "Boss (bosses:53): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Blend (blends:39): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Blend (blends:35): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Blend (blends:38): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Blend (blends:34): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Blend (blends:28): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Blend (blends:24): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Blend (blends:27): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Blend (blends:23): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Pocket (pockets:22.25.26.29): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Pocket (pockets:33.36.37.40): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Section recesse (section_recesses:22.23.24.25.26.27.28.29): General roughing targets this area. No verified operation explicitly targets the feature.",
+  "Section recesse (section_recesses:33.34.35.36.37.38.39.40): General roughing targets this area. No verified operation explicitly targets the feature."
+ ]
+}
