@@ -47,7 +47,8 @@ export class Inspector {
     if (!control || this.target?.type !== 'toolpath') return;
     const state = stateOf(this.target.op.params?.[key]);
     const parts = {...partsOf(container), ...(op ? {__op:op} : {})};
-    const result = control.read(parts, state, {bounds:this.bounds});
+    const {op: target} = this.target;
+    const result = control.read(parts, state, {bounds:this.bounds, kind:this.ctx.manifest.kind(target.kind), readouts:target.readouts});
     const id = `${this.target.id}:${key}`;
     if (result.draft) {
       this.drafts.set(id, {parts:result.draft, error:result.error});
@@ -100,7 +101,7 @@ export class Inspector {
     for (const [name, control] of Object.entries(compound)) {
       widgets[name] = (f, s, o) => {
         const d = this.drafts.get(`${op.id}:${f.key}`);
-        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds}});
+        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, readouts:op.readouts, kind}});
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
@@ -124,9 +125,10 @@ export class Inspector {
     const t = kind?.schema?.targets;
     const needs = !cuts && t && (t.minCount > 0 || t.picksTargetFaces);
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
-    out += `<div class="sec cuts live"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
-      <p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away.`
-        : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p></div>`;
+    out += `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
+      ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
+        : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away.`
+        : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
     const lead = tiers(['panel']).filter((f) => widgetOf(f) === 'tool');
     if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
       <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;

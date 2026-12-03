@@ -11,13 +11,14 @@ import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { adderHtml } from './ui/adder.js';
-import { itemsAfter } from './ui/items.js';
+import { itemsAfter, toModel } from './ui/items.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
-import { widgetOf } from './ui/fields.js';
+import { stateOf, widgetOf } from './ui/fields.js';
+import { compound } from './ui/compound.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold']];
 const STORE = 'chipwise.workbench.job';
@@ -33,7 +34,8 @@ const S = {
   anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
   focus:null,   // the one setup being worked in, or null for the whole job
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
-  pending:new Map(), // op → targets clicked on the part, not yet planned
+  pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
+  live:null,    // {op, key}: the open toolpath's field that clicks on the part feed, when not Cuts
 };
 
 const viewport = new Viewport($('#gl'), $('#cube'));
@@ -240,9 +242,10 @@ function pathSeconds(id) {
 
 // How the clock times the setups still being planned.
 function genPreview() {
-  const gen = S.gen, plan = planning();
-  const pending = new Set();
-  if (plan) for (const [id, state] of plan.state) if (state !== 'built' && !gen.paths.has(id)) pending.add(id);
+  const gen = S.gen;
+  // A toolpath waits until its path is here, even once the planner says it
+  // is made, so the clock never loses a toolpath whose path is on its way.
+  const pending = new Set([...S.doc.ops.keys()].filter((id) => !gen.paths.has(id)));
   return {
     pending,
     seconds:(id) => pathSeconds(id) * (gen.scale.get(id) ?? 1),
@@ -380,17 +383,20 @@ function rebuildTimeline() {
     return;
   }
   // The playhead stays on the same toolpath, the same way through, however
-  // the clock was laid out again.
+  // the clock was laid out again; without time for that toolpath, it goes
+  // back to where it was left, not where a half-built clock pushed it.
   const a = S.anchor && timeline.span(S.anchor.op);
-  seek(a ? a.t0 + (a.t1-a.t0)*S.anchor.f : Math.min(S.t, timeline.total), true);
+  seek(a ? a.t0 + (a.t1-a.t0)*S.anchor.f : Math.min(S.anchor?.t ?? S.t, timeline.total), true, false);
 }
 
 // ---------- the clock ----------
 
-// Moves the playhead, never past toolpaths still being made. `keep` is for a
+// Moves the playhead, never past toolpaths still being made. An open
+// toolpath follows the playhead, except when the clock is only laid out
+// again (`follow` false), so a replan never swaps what is open. `keep` is for a
 // playhead that only follows a new clock: it may wait on a toolpath still
 // being made, so the view stays where it was, and the remembered place stays.
-function seek(t, keep = false) {
+function seek(t, keep = false, follow = true) {
   const tl = S.timeline;
   S.t = Math.max(0, Math.min(keep ? tl.total : tl.limit, t));
   const at = tl.at(S.t);
@@ -398,7 +404,7 @@ function seek(t, keep = false) {
   if (at) {
     S.current = at.span.op;
     viewport.setPlayhead(at.setup, at.local, at.span.op);
-    if (!keep) S.anchor = {op:at.span.op, f:Math.max(0, Math.min(1, (S.t-at.span.t0)/Math.max(1e-9, at.span.t1-at.span.t0)))};
+    if (!keep) S.anchor = {op:at.span.op, t:S.t, f:Math.max(0, Math.min(1, (S.t-at.span.t0)/Math.max(1e-9, at.span.t1-at.span.t0)))};
   }
   const op = S.doc?.ops.get(S.current);
   const waiting = at?.span.pending ? at.span : tl.fence != null && S.t >= tl.limit - 1e-3 ? tl.spans.find((s) => s.pending) : null;
@@ -406,9 +412,10 @@ function seek(t, keep = false) {
   scrubber.sync(S.t, {label:next ? `Making ${next.n} · ${next.name}…` : op ? `${op.n} · ${op.name}` : '', playing:S.playing});
   if (S.current !== previous) {
     const selectedIsOp = !S.selected || S.doc?.ops.has(S.selected);
-    if (selectedIsOp && S.selected) S.selected = S.current;
+    const moves = follow && selectedIsOp && S.selected && S.selected !== S.current;
+    if (moves) S.selected = S.current;
     renderTree();
-    if (selectedIsOp && S.selected) renderInspector();
+    if (moves) renderInspector();
   }
 }
 
@@ -466,6 +473,7 @@ function select(id) {
   S.adding = null;
   S.sel?.abort.abort();
   S.sel = null;
+  if (S.live?.op !== id) S.live = null;
   S.selected = id;
   const op = S.doc.ops.get(id);
   const home = op ? S.doc.opSetup.get(id) : /^(setup|fixture):/.test(id ?? '') ? id.split(':')[1] : null;
@@ -475,6 +483,8 @@ function select(id) {
     const span = S.timeline.span(id);
     if (span) seek(span.t0);
     else {
+      // No time on the clock yet: the playhead goes to it once it has some.
+      S.anchor = {op:id, t:S.t, f:0};
       const setup = S.doc.opSetup.get(id);
       if (setup !== viewport.active) viewport.activate(setup, true);
     }
@@ -627,14 +637,25 @@ $('#rbody').addEventListener('pointerover', (e) => {
   viewport.setHighlight(row ? featureById(row.dataset.addFeature)?.faces ?? [] : []);
 });
 
+// The op as the pane shows it: with clicks on the part that are not planned yet.
+function withPending(op) {
+  let out = op;
+  if (S.pending.has(op.id)) out = {...out, targets:targetsOf(op)};
+  for (const [key, entry] of S.pending) {
+    const [id, field] = key.split(':');
+    if (id === op.id && field) out = {...out, params:{...out.params, [field]:{...stateOf(out.params?.[field]), value:entry.value, source:'override'}}};
+  }
+  return out;
+}
+
 function renderInspector() {
   if (S.adding && S.doc) return renderAdder();
   if (S.sel && S.doc && !S.selected) return renderSelection();
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
-    focus:S.focus};
-  if (op) return inspector.showOp(ctx, S.pending.has(op.id) ? {...op, targets:targetsOf(op)} : op);
+    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null};
+  if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
   else inspector.close();
@@ -777,6 +798,7 @@ function action(target, name, data) {
   if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
   const op = target.op;
+  if (name === 'live-field') { S.live = data.key ? {op:op.id, key:data.key} : null; renderInspector(); return; }
   if (name === 'change-kind') {
     if (!data.kind || data.kind === op.kind) return;
     const setup = S.doc.opSetup.get(op.id);
@@ -900,6 +922,12 @@ function tagFor(feature, shift) {
   const {name, dims} = featureLabel(S.manifest, feature);
   const what = dims ? `${name} ${dims}` : name;
   const op = openOp();
+  const live = op && liveField(op);
+  if (live?.control.pick) return {text:`Click to set the ${live.field.label.toLowerCase()} here`, light:true};
+  if (live) {
+    const on = live.control.has(live.state, feature);
+    return {text:`${what} · ${on ? `Click to stop keeping ${op.name} away from it` : `Click to keep ${op.name} away from it`}`, light:true};
+  }
   if (op) {
     if (cutsFeature(targetsOf(op), feature)) return {text:`${what} · Click to take it out of ${op.name}`, light:true};
     if (!accepts(S.manifest, op.kind, feature)) return {text:`${what} · ${S.manifest.kindLabel(op.kind)} doesn't cut this`, light:false};
@@ -961,6 +989,9 @@ function click(detail) {
   const hit = viewport.pick(detail.x, detail.y);
   const feature = featureAt(hit);
   const op = openOp();
+  const live = op && liveField(op);
+  if (live?.control.pick && hit) { pickPoint(op, live, hit.point); return; }
+  if (live && feature) { toggleLive(op, live, feature); return; }
   if (op) {
     if (!feature) return;
     if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
@@ -993,6 +1024,48 @@ function togglePick(op, feature) {
     if (S.pending.get(op.id) === pending) S.pending.delete(op.id);
     const now = S.doc.ops.get(op.id);
     if (now) refreshPicks(now);
+  });
+}
+
+// The open toolpath's live compound field, when it is not Cuts: its control,
+// and its value including clicks not yet planned.
+function liveField(op) {
+  if (S.live?.op !== op.id) return null;
+  const field = S.manifest.fields(op.kind).find((f) => f.key === S.live.key);
+  const control = field && compound[widgetOf(field)];
+  if (!control?.toggle && !control?.pick) return null;
+  const pending = S.pending.get(`${op.id}:${field.key}`);
+  return {field, control, state:pending ? {value:pending.value} : stateOf(op.params?.[field.key])};
+}
+
+// A point picked for the heights set from the selection, in the model frame.
+function pickPoint(op, live, point) {
+  const setup = S.job.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  const model = toModel(setup?.frame, point.toArray()).map((v) => Math.round(v*1e4)/1e4);
+  const draft = `${op.id}:${live.field.key}`;
+  const ctx = {kind:S.manifest.kind(op.kind), readouts:op.readouts};
+  const parts = inspector.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
+  const result = live.control.pick(parts, live.state, ctx, model);
+  if (!result.value) { if (result.error) toast(result.error, true); return; }
+  inspector.drafts.delete(draft);
+  S.live = null;
+  enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
+}
+
+function toggleLive(op, live, feature) {
+  const value = live.control.toggle(live.state, feature, featureLabel(S.manifest, feature).name);
+  const key = `${op.id}:${live.field.key}`;
+  const entry = S.pending.get(key);
+  if (entry && !entry.sent) { entry.value = value; renderInspector(); return; }
+  const pending = {value, sent:false};
+  S.pending.set(key, pending);
+  renderInspector();
+  enqueue(`Change ${live.field.label}`, (id) => {
+    pending.sent = true;
+    return api.editOp(id, op.id, pending.value == null ? {reset:[live.field.key]} : {params:{[live.field.key]:pending.value}});
+  }).then(() => {
+    if (S.pending.get(key) === pending) S.pending.delete(key);
+    renderInspector();
   });
 }
 
@@ -1123,6 +1196,7 @@ window.addEventListener('keydown', (e) => {
   // selection, the open toolpath, then working in one setup.
   if (e.key === 'Escape') {
     if (leaveAdding()) return;
+    if (S.live) { S.live = null; renderInspector(); return; }
     if (!$('#menu').hidden) closeMenu();
     else if (S.sel) setSelection(null);
     else if (S.doc?.ops.has(S.selected)) { S.selected = null; viewport.undive(); renderTree(); renderInspector(); }
