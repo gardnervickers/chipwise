@@ -892,18 +892,7 @@ pub(crate) fn snapshot(
             "left" => material_left += count,
             "vise" => vise_stopped += count,
             _ => {
-                // The primary edge-strategy name marks chamfers left for hand work.
-                let hand_work = spec::spec_for_client(kind).is_some_and(|strategy| {
-                    strategy
-                        .client_kinds
-                        .first()
-                        .is_some_and(|client| client.id == kind)
-                        && strategy
-                            .ui_kinds
-                            .iter()
-                            .any(|ui| ui.group == spec::Group::Edges)
-                });
-                if !hand_work
+                if !spec::leaves_edges_for_hand_work(kind)
                     && rows(&note["targets"]).any(|target| {
                         let feature = &target["feature"];
                         feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
@@ -1007,8 +996,11 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             let first_text = first["text"].as_str().unwrap_or_default();
             let same_reason = entries.iter().all(|entry| entry["text"] == first_text);
             let text = match (kind.as_str(), count, same_reason) {
-                ("chamfer", count, true) if first_text.starts_with("chamfer: no operation") => {
-                    format!("{count} chamfer {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
+                (kind, count, true)
+                    if spec::leaves_edges_for_hand_work(kind)
+                        && first_text.starts_with(&format!("{kind}: no operation")) =>
+                {
+                    format!("{count} {kind} {} left sharp for hand deburring", if count == 1 { "target" } else { "targets" })
                 }
                 ("switchedOff", 1, _) => format!("1 operation switched off: {first_text}"),
                 ("switchedOff", count, _) => {

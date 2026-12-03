@@ -14,7 +14,7 @@
   "crates/chipwise-cam-server/src/output.rs": 3,
   "crates/chipwise-cam-server/src/output/verification.rs": 2,
   "crates/chipwise-cam-server/src/plan_cache/operation_paths.rs": 7,
-  "crates/chipwise-cam-server/src/presentation.rs": 76,
+  "crates/chipwise-cam-server/src/presentation.rs": 75,
   "crates/chipwise-cam-server/src/presentation/diagnostics.rs": 6,
   "crates/chipwise-cam-server/src/presentation/refusal.rs": 14,
   "crates/chipwise-cam-server/src/program.rs": 9,
