@@ -17,19 +17,21 @@ use std::{
 
 use serde::Serialize;
 
-use crate::section::{MoveKind, PassFamily, Point, segments};
+use crate::section::{MoveKind, PassFamily, Point};
 
 use passes::{Candidate, Ending};
 
 use super::{
     Block, Notice, Planner,
     contour::Contour,
-    geometry::{add, distance, left, lerp, scale, segment_distance, sub, unit},
+    field::Polygon,
+    geometry::{distance, segment_distance},
     material::Material,
     order::RegionPose,
 };
 
 pub(super) use chart::plan_in_chart;
+pub(super) use wall::dump_tolerance;
 
 #[derive(Default, Serialize)]
 pub(super) struct Stats {
@@ -48,6 +50,7 @@ struct EndingCounts {
     tangent: usize,
     roll_off: usize,
     lift: usize,
+    retrace: usize,
 }
 
 const SHORT_FRONT_DIAMETERS: f64 = 3.0;
@@ -92,6 +95,7 @@ impl EndingCounts {
             Ending::Tangent => self.tangent += 1,
             Ending::RollOff => self.roll_off += 1,
             Ending::Lift => self.lift += 1,
+            Ending::Retrace => self.retrace += 1,
         }
     }
 }
@@ -112,6 +116,10 @@ impl Planner<'_> {
             });
             return stats;
         };
+        let interior = wall::interior_boundary(self);
+        let walls = wall::contours(self);
+        let mut wall_only_iterations = 0;
+        let mut wall_refused_at = None;
         let mut attempted = HashMap::<_, TrialLevels>::new();
         let mut deferred_tips = HashSet::new();
         let mut finishing_tips = false;
@@ -119,7 +127,26 @@ impl Planner<'_> {
         loop {
             let mut components = grid.components();
             if components.is_empty() {
-                break;
+                // A cutter can remove a strip that has no active field site.
+                // Its exact wall is still eligible on the fine stock raster.
+                if wall_only_iterations == COMPONENT_ITERATION_LIMIT {
+                    self.stops.push(Block {
+                        at: self.field.origin,
+                        reason: "wavefront wall strips reached their iteration limit",
+                    });
+                    break;
+                }
+                if wall_refused_at == Some(remaining) {
+                    break;
+                }
+                let Ok((candidate, after)) = self.wavefront_wall(&walls, grid.frame, remaining)
+                else {
+                    break;
+                };
+                self.commit_wall(candidate, &mut stats);
+                wall_only_iterations += 1;
+                remaining = after;
+                continue;
             }
             if !finishing_tips {
                 components.retain(|component| !deferred_tips.contains(&component.membership()));
@@ -158,6 +185,20 @@ impl Planner<'_> {
                     component.points.len()
                 );
             }
+            if visits <= COMPONENT_ITERATION_LIMIT && wall_refused_at != Some(remaining) {
+                match self.wavefront_wall(&walls, grid.frame, remaining) {
+                    Ok((candidate, after)) => {
+                        let sweep = candidate.cut.trial.chain.clone();
+                        self.commit_wall(candidate, &mut stats);
+                        remaining = after;
+                        attempted.insert(key, levels);
+                        grid.update(self, &sweep);
+                        finishing_tips = false;
+                        continue;
+                    }
+                    Err(_) => wall_refused_at = Some(remaining),
+                }
+            }
             let result = if visits > COMPONENT_ITERATION_LIMIT {
                 Err(Block {
                     at: component.seed,
@@ -168,37 +209,41 @@ impl Planner<'_> {
                     at: component.seed,
                     reason: "active component has no cleared centre at its boundary",
                 })
-            } else if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, false, remaining)
-            {
-                Ok((wall, PassFamily::WallOffset))
             } else {
                 let time = Instant::now();
                 let solved = grid.solve(&component);
                 stats.solves += 1;
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 if solved {
-                    self.next_wavefront(&grid, &component, &mut levels, &mut stats, remaining)
-                        .and_then(|(candidate, family)| {
-                            if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
-                                return Ok((candidate, family));
-                            }
-                            // The closed-front certificate already joined this lap
-                            // tangentially to the preceding cut.
-                            if candidate.trial.spiral {
-                                return Ok((candidate, family));
-                            }
-                            if let Some(tip) = passes::merge_tip(self, &candidate)
-                                && remaining_after_pass(remaining, &tip.trial.material).is_some()
-                            {
-                                return Ok((tip, family));
-                            }
-                            if let Some(Ok(wall)) =
-                                self.wavefront_wall(&component, &grid, true, remaining)
-                            {
-                                return Ok((wall, PassFamily::WallOffset));
-                            }
-                            Ok((candidate, family))
-                        })
+                    self.next_wavefront(
+                        &grid,
+                        &component,
+                        &interior,
+                        &mut levels,
+                        &mut stats,
+                        remaining,
+                    )
+                    .and_then(|(candidate, family)| {
+                        if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
+                            return Ok((candidate, family));
+                        }
+                        // The closed-front certificate already joined this lap
+                        // tangentially to the preceding cut.
+                        if candidate.trial.spiral {
+                            return Ok((candidate, family));
+                        }
+                        if let Some(tip) = passes::merge_tip(self, &candidate)
+                            && remaining_after_pass(remaining, &tip.trial.material).is_some()
+                            && tip
+                                .trial
+                                .chain
+                                .windows(2)
+                                .all(|chord| wall::field_clear(self, chord[0], chord[1]))
+                        {
+                            return Ok((tip, family));
+                        }
+                        Ok((candidate, family))
+                    })
                 } else {
                     Err(Block {
                         at: component.seed,
@@ -219,8 +264,7 @@ impl Planner<'_> {
             match result {
                 Ok((Candidate { trial, endings }, family, after)) => {
                     let sweep = trial.chain.clone();
-                    if family != PassFamily::WallOffset
-                        && !trial.spiral
+                    if !trial.spiral
                         && !matches!(trial.join, super::Join::Continue)
                         && trial.length < SHORT_FRONT_DIAMETERS * 2.0 * self.radius
                     {
@@ -307,6 +351,7 @@ impl Planner<'_> {
         &mut self,
         grid: &poisson::Grid,
         component: &poisson::Component,
+        interior: &crate::section::Polylines,
         levels: &mut TrialLevels,
         stats: &mut Stats,
         remaining: usize,
@@ -325,7 +370,7 @@ impl Planner<'_> {
                 level = minimum;
             }
             let front = if levels.insert(level, false) {
-                self.wavefront_at(grid, component, level, false, remaining)
+                self.wavefront_at(grid, component, interior, level, false, remaining)
             } else {
                 stats.repeated_levels += 1;
                 Err(Block {
@@ -383,7 +428,7 @@ impl Planner<'_> {
         if failure.reason == "engagement above normal ceiling"
             && levels.insert(minimum, true)
             && let Ok((candidate, family)) =
-                self.wavefront_at(grid, component, minimum, true, remaining)
+                self.wavefront_at(grid, component, interior, minimum, true, remaining)
         {
             return Ok((candidate, family));
         }
@@ -394,6 +439,7 @@ impl Planner<'_> {
         &mut self,
         grid: &poisson::Grid,
         component: &poisson::Component,
+        interior: &crate::section::Polylines,
         level: f64,
         finishing: bool,
         remaining: usize,
@@ -403,10 +449,15 @@ impl Planner<'_> {
             reason: "Poisson level had no legal contour",
         };
         let current = self.wavefront_pose();
+        let inside = Polygon::new(interior);
         let mut contours: Vec<_> = grid
             .trace(component, level)
             .iter()
-            .flat_map(|contour| passes::clip(self, contour))
+            .flat_map(|contour| {
+                passes::clip(self, contour, interior, 0.0, |a, b| {
+                    inside.contains_chord(a, b)
+                })
+            })
             .collect();
         if grid.enclosed {
             contours.retain(|contour| contour.closed);
@@ -431,14 +482,19 @@ impl Planner<'_> {
             };
             match passes::prepare(self, &contour, finishing, false, grid.frame) {
                 Ok(candidate)
-                    if remaining_after_pass(remaining, &candidate.trial.material).is_some() =>
+                    if remaining_after_pass(remaining, &candidate.trial.material).is_some()
+                        && candidate
+                            .trial
+                            .chain
+                            .windows(2)
+                            .all(|chord| wall::field_clear(self, chord[0], chord[1])) =>
                 {
                     return Ok((candidate, family));
                 }
                 Ok(_) => {
                     failure = Block {
                         at: component.seed,
-                        reason: "wavefront removes less than the minimum live stock area",
+                        reason: "interior front lacks wall clearance or minimum live stock removal",
                     }
                 }
                 Err(block) => failure = block,
@@ -449,225 +505,94 @@ impl Planner<'_> {
 
     fn wavefront_wall(
         &mut self,
-        component: &poisson::Component,
-        grid: &poisson::Grid,
-        finishing_tip: bool,
+        walls: &[Contour],
+        frame: frame::Frame,
         remaining: usize,
-    ) -> Option<Result<Candidate, Block>> {
-        let section = &self.level.section;
-        let walls = &section.wall_offset_polylines;
-        let mut candidates = self.exact_wall_spans();
-        let adjacent = self.step + self.radius * FIELD_PITCH_RADIUS;
-        let supported = |a, b| {
-            component
-                .points
-                .iter()
-                .any(|&p| segment_distance(p, a, b) <= adjacent)
-        };
-        let nearby = |contour: &Contour| contour_edges(contour).any(|(a, b)| supported(a, b));
-        candidates.retain(nearby);
+    ) -> Result<(wall::Run, usize), Block> {
         let current = self.wavefront_pose();
-        candidates.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
-        // The active bank is sampled on the field lattice. Allow half a
-        // stencil interval when screening for a final wall strip. The exact
-        // chord replay still enforces the engagement ceiling.
-        let strip_width = self.step + 0.5 * grid.pitch();
-        let reaches_past_wall = |planner: &Planner<'_>, at, normal, width| {
-            [1.0, -1.0].into_iter().any(|side| {
-                let p = add(at, scale(normal, side * width));
-                planner.field.legal(at, p) && !planner.material.clear_capsule(p, p, planner.radius)
-            })
-        };
-        let full_strip =
-            finishing_tip
-                || (component.points.iter().all(|&p| {
-                    segments(walls).any(|(a, b)| segment_distance(p, a, b) <= strip_width)
-                }) && !candidates.iter().any(|contour| {
-                    contour.points.windows(2).any(|w| {
-                        let normal = left(unit(sub(w[1], w[0])));
-                        let count = (distance(w[0], w[1]) / self.spacing).ceil().max(1.0) as usize;
-                        (0..=count).any(|i| {
-                            let at = lerp(w[0], w[1], i as f64 / count as f64);
-                            component
-                                .points
-                                .iter()
-                                .any(|&p| distance(p, at) <= adjacent)
-                                && reaches_past_wall(self, at, normal, strip_width)
-                        })
-                    })
-                }));
-        if !full_strip && grid.enclosed {
-            return None;
-        }
-        let mut failure = Block {
-            at: component.seed,
-            reason: "thin wall strip had no certified exact offset pass",
-        };
-        for mut contour in candidates {
-            // Classify the side of remaining stock without depending on input
-            // ring winding. The exact replay still checks every cut chord.
-            let support = |c: &Contour| {
-                c.points
-                    .windows(2)
-                    .map(|w| {
-                        let p = lerp(w[0], w[1], 0.5);
-                        let right = super::contour::right_normal(w[0], w[1]);
-                        let [r, l] = [1.0, -1.0].map(|sign| {
-                            let target = super::geometry::add(
-                                p,
-                                super::geometry::scale(
-                                    right,
-                                    sign * (self.radius - self.material.pitch),
-                                ),
-                            );
-                            usize::from(self.material.occupied(target))
-                        });
-                        (r as f64 - l as f64) * distance(w[0], w[1])
-                    })
-                    .sum::<f64>()
-            };
-            if support(&contour) < 0.0 {
-                contour.points.reverse();
-            }
-            wall::subdivide(&mut contour, self.spacing);
-            let finishing = finishing_tip || grid.enclosed;
-            let local_thin = |a, b| {
-                let normal = left(unit(sub(b, a)));
-                supported(a, b)
-                    && [a, lerp(a, b, 0.5), b]
-                        .into_iter()
-                        .all(|at| !reaches_past_wall(self, at, normal, self.step))
-            };
-            let mut spans = if full_strip {
-                vec![contour.clone()]
-            } else {
-                let mut strips = wall::loaded_spans(self, contour.clone(), local_thin);
-                strips.retain(|strip| {
-                    contour_edges(strip)
-                        .map(|(a, b)| distance(a, b))
-                        .sum::<f64>()
-                        >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius
-                });
-                strips.sort_by(|a, b| compare_contours(b, a, current, self.radius, grid.frame));
-                strips
-            };
-            let mut tried_whole = false;
-            while let Some(span) = spans.pop() {
-                let closed = span.closed;
-                let Some(span) = wall::certified_offset(self, span) else {
-                    failure.reason = "dump wall offset exceeds the protected-stock chord limit";
-                    if full_strip && closed {
-                        spans = wall::loaded_spans(self, contour.clone(), supported);
-                        spans.retain(|part| !part.closed);
-                        spans.sort_by(|a, b| {
-                            compare_contours(b, a, current, self.radius, grid.frame)
-                        });
-                        tried_whole = true;
-                    }
-                    continue;
-                };
-                if tried_whole && finishing_tip && !wall::covers(self, &span, &component.points) {
-                    failure.reason = "loaded wall span does not cover the active tip";
-                    continue;
-                }
-                tried_whole = true;
-                match passes::prepare(self, &span, finishing, true, grid.frame) {
-                    Ok(mut candidate)
-                        if !candidate
-                            .endings
-                            .is_some_and(|[_, end]| end == Ending::Lift)
-                            && remaining_after_pass(remaining, &candidate.trial.material)
-                                .is_some()
-                            && (!finishing_tip
-                                || component.points.iter().all(|&p| {
-                                    candidate.trial.material.clear_capsule(p, p, self.radius)
-                                })) =>
-                    {
-                        candidate.trial.wall_contour_start.get_or_insert(0);
-                        wall::record_finishing_runs(&mut candidate.trial, self.spacing);
-                        if self.finish_budget(&candidate.trial) {
-                            wall::coalesce_trial(self, &mut candidate.trial, finishing, grid.frame);
-                            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
-                                eprintln!(
-                                    "wavefront wall accepted: strip={} length={:.3}",
-                                    !full_strip, candidate.trial.length
-                                );
-                            }
-                            return Some(Ok(candidate));
-                        }
-                        failure.reason = "exact wall finishing run exceeds the length allowance";
-                    }
-                    Ok(_) => {}
-                    Err(block) => {
-                        if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
-                            eprintln!("wavefront wall at {:?}: {}", block.at, block.reason);
-                        }
-                        if full_strip
-                            && span.closed
-                            && block.reason == "minimum three-point cutting radius"
-                        {
-                            // A rejected corner can separate otherwise
-                            // finishable wall stretches. Keep the full lap
-                            // when it certifies and consider local runs when
-                            // the continuous geometry cannot be cut.
-                            spans = wall::loaded_spans(self, contour.clone(), supported);
-                            spans.retain(|part| !part.closed);
-                            spans.sort_by(|a, b| {
-                                compare_contours(b, a, current, self.radius, grid.frame)
-                            });
-                        }
-                        failure = block;
-                    }
-                }
-            }
-        }
-        Some(Err(failure))
-    }
-    fn exact_wall_spans(&self) -> Vec<Contour> {
-        let section = &self.level.section;
-        let walls = &section.wall_offset_polylines;
-        let precision = 2.0 * wall::dump_tolerance(self.radius);
-        section
-            .centre_domain_polylines
+        let mut runs: Vec<_> = walls
             .iter()
-            .flat_map(|ring| {
-                let mut spans = Vec::new();
-                let mut chain = Vec::new();
-                let mut broken = false;
-                for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-                    let mid = lerp(a, b, 0.5);
-                    let on_wall = [a, mid, b].into_iter().all(|p| {
-                        segments(walls).any(|(c, d)| segment_distance(p, c, d) <= precision)
-                    });
-                    if on_wall {
-                        if chain.is_empty() {
-                            chain.push(a);
-                        }
-                        chain.push(b);
-                    } else {
-                        broken = true;
-                        if chain.len() > 1 {
-                            spans.push(Contour {
-                                points: std::mem::take(&mut chain),
-                                closed: false,
-                            });
-                        }
+            .flat_map(|wall| wall::loaded_spans(self, wall))
+            .collect();
+        runs.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
+        let mut failure = Block {
+            at: self.field.origin,
+            reason: "no loaded wall run with certified climb and engagement",
+        };
+        for run in runs {
+            // The live chord replay measures the strip's engagement. A run
+            // that exceeds the allowance yields to another interior front.
+            let mut result = if run.closed {
+                passes::prepare(self, &run, true, true, frame).map(|cut| wall::Run {
+                    cut,
+                    exit: Vec::new(),
+                })
+            } else {
+                wall::from_cleared_wall(self, &run, true)
+            };
+            if let Ok(candidate) = &mut result {
+                let trial = &mut candidate.cut.trial;
+                trial.wall_contour_start.get_or_insert(0);
+                wall::record_finishing_runs(trial, self.spacing);
+                if !self.finish_budget(trial) {
+                    continue;
+                }
+                // A dead-end retrace is certified against the outgoing
+                // sweep, including its exact chords and vertices.
+                if candidate.exit.is_empty() {
+                    wall::coalesce_trial(self, trial, true, frame);
+                }
+                passes::certify_travel(self, trial);
+            }
+            match result {
+                Ok(candidate) => {
+                    if let Some(after) =
+                        remaining_after_pass(remaining, &candidate.cut.trial.material)
+                    {
+                        return Ok((candidate, after));
                     }
                 }
-                if chain.len() > 1 {
-                    if !broken {
-                        chain.pop();
-                    } else if spans.first().and_then(|span| span.points.first()) == chain.last() {
-                        chain.extend(spans.remove(0).points.into_iter().skip(1));
+                Err(block) => {
+                    if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                        eprintln!("wavefront wall at {:?}: {}", block.at, block.reason);
                     }
-                    spans.push(Contour {
-                        points: chain,
-                        closed: !broken,
-                    });
+                    failure = block;
                 }
-                spans
-            })
-            .collect()
+            }
+        }
+        Err(failure)
+    }
+
+    fn commit_wall(&mut self, run: wall::Run, stats: &mut Stats) {
+        let Candidate { trial, endings } = run.cut;
+        if let Some([start, end]) = endings {
+            stats.open_starts.record(start);
+            stats.open_ends.record(end);
+        }
+        self.commit_as(trial, PassFamily::WallOffset);
+        if let Some(at) = self.current() {
+            let record = match endings {
+                Some([_, Ending::Retrace]) => Some((
+                    "wavefront_wall_retrace",
+                    "wall run dead end returns through its own swept capsule",
+                )),
+                Some([_, Ending::RollOff]) => Some((
+                    "wavefront_wall_roll_off",
+                    "wall run dead end rolls off into its cleared swath",
+                )),
+                _ => None,
+            };
+            if let Some((kind, reason)) = record {
+                self.fallbacks.push(Notice {
+                    kind,
+                    location: at,
+                    reason,
+                });
+            }
+        }
+        for point in run.exit {
+            self.emit(point, self.level.depth, MoveKind::Link);
+        }
     }
 }
 

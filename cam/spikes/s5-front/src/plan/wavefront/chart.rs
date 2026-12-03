@@ -51,6 +51,10 @@ pub(in super::super) fn plan_in_chart(level: &Level, mode: FrontMode) -> Result<
     Ok(plan)
 }
 
+pub(super) fn intrinsic_axis(level: &Level) -> Option<Point> {
+    Chart::new(level).map(|chart| chart.axis)
+}
+
 impl Chart {
     fn new(level: &Level) -> Option<Self> {
         let section = &level.section;
@@ -143,7 +147,7 @@ impl Chart {
             normalize_winding(&mut mapped);
             mapped
         };
-        let mut mapped = Level {
+        Level {
             level: level.level,
             top: level.top / self.units,
             depth: level.depth / self.units,
@@ -181,9 +185,7 @@ impl Chart {
                     p
                 })
                 .collect(),
-        };
-        super::wall::reconcile_domain(&mut mapped.section, mapped.tool_radius);
-        mapped
+        }
     }
 }
 

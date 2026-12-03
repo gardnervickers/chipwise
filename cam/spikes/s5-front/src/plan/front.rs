@@ -381,7 +381,13 @@ impl Planner<'_> {
     }
 
     pub(super) fn legal(&self, a: Point, b: Point) -> bool {
-        self.field.legal(a, b) && self.field.clears_protected(a, b, self.radius)
+        if self.front_mode.wavefront {
+            let tolerance = super::wavefront::dump_tolerance(self.radius);
+            self.field.legal_with_tolerance(a, b, tolerance)
+                && self.field.clears_protected(a, b, self.radius - tolerance)
+        } else {
+            self.field.legal(a, b) && self.field.clears_protected(a, b, self.radius)
+        }
     }
 
     pub(super) fn probe(

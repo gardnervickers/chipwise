@@ -275,6 +275,12 @@ impl Field {
             && self.domain.contains_chord(a, b)
     }
 
+    pub(super) fn legal_with_tolerance(&self, a: Point, b: Point, tolerance: f64) -> bool {
+        self.exact_fit_at(a).is_none()
+            && self.exact_fit_at(b).is_none()
+            && self.domain.contains_chord_with_tolerance(a, b, tolerance)
+    }
+
     pub(super) fn exact_fit_at(&self, point: Point) -> Option<usize> {
         self.exact_fit
             .iter()
@@ -824,11 +830,32 @@ impl Polygon {
                 .all(|(&a, &b)| self.contains_chord(a, b))
     }
 
-    fn contains_chord(&self, a: Point, b: Point) -> bool {
+    pub(super) fn contains_chord(&self, a: Point, b: Point) -> bool {
+        self.contains_chord_with_tolerance(a, b, 0.0)
+    }
+
+    fn contains_chord_with_tolerance(&self, a: Point, b: Point, tolerance: f64) -> bool {
+        let contains =
+            |p| self.contains(p) || (tolerance > 0.0 && self.near_boundary(p, tolerance));
+        let span_inside = |from: Point, to: Point| {
+            self.contains(lerp(from, to, 0.5))
+                || (tolerance > 0.0
+                    && self.any_edge_in(
+                        from[1].min(to[1]) - tolerance,
+                        from[1].max(to[1]) + tolerance,
+                        |c, d| {
+                            // A segment capsule is convex. Both endpoints
+                            // inside it prove the whole outside span fits.
+                            [from, to]
+                                .into_iter()
+                                .all(|p| point_segment_distance2(p, c, d) <= tolerance.powi(2))
+                        },
+                    ))
+        };
         if a == b {
-            return self.contains(a);
+            return contains(a);
         }
-        if !self.contains(a) || !self.contains(b) {
+        if !contains(a) || !contains(b) {
             return false;
         }
         let mut crossings = Vec::new();
@@ -845,13 +872,13 @@ impl Polygon {
         }
         if crossings.is_empty() {
             // Chords joining two boundary vertices may lie entirely outside.
-            return self.contains(lerp(a, b, 0.5));
+            return span_inside(a, b);
         }
         crossings.extend([0.0, 1.0]);
         crossings.sort_unstable_by(f64::total_cmp);
         crossings
             .windows(2)
-            .all(|ts| ts[1] - ts[0] <= EPS || self.contains(lerp(a, b, (ts[0] + ts[1]) * 0.5)))
+            .all(|ts| ts[1] - ts[0] <= EPS || span_inside(lerp(a, b, ts[0]), lerp(a, b, ts[1])))
     }
 }
 
@@ -889,7 +916,7 @@ fn boxes_overlap(a: Point, b: Point, c: Point, d: Point, pad: f64) -> bool {
 
 /// Intersection parameters on the first chord, including both ends of any
 /// collinear overlap. Degenerate first chords are treated as point queries.
-fn intersection_parameters(a: Point, b: Point, c: Point, d: Point) -> Option<[f64; 2]> {
+pub(super) fn intersection_parameters(a: Point, b: Point, c: Point, d: Point) -> Option<[f64; 2]> {
     let u = difference(b, a);
     let v = difference(d, c);
     let w = difference(c, a);
@@ -999,6 +1026,23 @@ mod tests {
             }
         }
         assert!(field.clear_link([-1.5, 0.5], [-0.5, 0.5], 0.2));
+    }
+
+    #[test]
+    fn wall_tolerance_accepts_a_dump_chord_but_cannot_cross_a_hole() {
+        let radius = 6.0;
+        let tolerance = radius * 2e-4;
+        let outer = rectangle([-4.0, 4.0], [-4.0, 4.0]);
+        let mut hole = rectangle([-1.0, 1.0], [-1.0, 1.0]);
+        hole.reverse();
+        let domain = Polygon::new(&[outer, hole]);
+        let near = 4.0 + tolerance * 0.8;
+        let far = 4.0 + tolerance * 1.2;
+
+        assert!(!domain.contains_chord([-3.0, near], [3.0, near]));
+        assert!(domain.contains_chord_with_tolerance([-3.0, near], [3.0, near], tolerance));
+        assert!(!domain.contains_chord_with_tolerance([-3.0, far], [3.0, far], tolerance));
+        assert!(!domain.contains_chord_with_tolerance([-3.0, 0.0], [3.0, 0.0], tolerance));
     }
 
     #[test]
