@@ -14,7 +14,9 @@ runs everything else, `slow` runs only the slow tier and `all` runs both.
 
 Parallelism: CHIPWISE_TEST_JOBS tests at once (default RUST_TEST_THREADS, else
 8; 4 for the slow tier), each with a rayon pool of RAYON_NUM_THREADS threads
-(default 2; 4 for the slow tier). Tests that
+(default 2; 4 for the slow tier). CHIPWISE_TEST_PARTITION (a nextest
+--partition value such as count:1/2) runs one share of the selected tests, so
+a tier can be split across hosts. Tests that
 build their own pools, and the wall-clock budget gates in scripts/timing.sh,
 are unaffected.
 """
@@ -78,6 +80,9 @@ def commands(selection, tier, nextest, tests):
     profile = "slow" if tier == "slow" else "ci"
     run = ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", profile,
            "--test-threads", jobs, *selection]
+    if os.environ.get("CHIPWISE_TEST_PARTITION"):
+        # Split one tier across hosts, e.g. count:1/2 here and count:2/2 on another.
+        run += ["--partition", os.environ["CHIPWISE_TEST_PARTITION"]]
     if tier == "gate":
         run += ["-E", f"not ({slow_filter(tests)})"]
     elif tier == "slow":
