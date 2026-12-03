@@ -459,6 +459,15 @@ struct Start {
     lead: Vec<Point>,
 }
 
+fn start_extreme(grid: &Grid, start: &Start, pitch: f64) -> (i64, i64) {
+    // Use the undirected principal axis. Preserving climb after reflection
+    // reverses the traversal, so the sign of an axis is not a start priority.
+    let axis = grid.frame.primary();
+    let offset = sub(start.lane, grid.frame.centre);
+    let bucket = |length: f64| (length.abs() / pitch).round() as i64;
+    (bucket(dot(offset, axis)), bucket(dot(offset, left(axis))))
+}
+
 fn open_air(
     planner: &Planner<'_>,
     stock: &Polygon,
@@ -964,11 +973,14 @@ fn start<F: Fn(Point) -> Sample>(
         let reference = incoming.unwrap_or(grid.frame.centre);
         let distance_key =
             |start: &Start| (distance(reference, start.point) / pitch).round() as i64;
+        let lead_key = |start: &Start| (distance(start.point, start.lane) / pitch).round() as i64;
         over(a)
             .total_cmp(&over(b))
             .then_with(|| a.blend.cmp(&b.blend))
             .then_with(|| incidence_key(b).cmp(&incidence_key(a)))
             .then_with(|| distance_key(a).cmp(&distance_key(b)))
+            .then_with(|| start_extreme(grid, b, pitch).cmp(&start_extreme(grid, a, pitch)))
+            .then_with(|| lead_key(a).cmp(&lead_key(b)))
             .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
     });
     if !search.has_scheduled_stock() {
@@ -1032,8 +1044,13 @@ fn wall_arc_start<F: Fn(Point) -> Sample>(
             })
         })
         .min_by(|a, b| {
-            distance(reference, a.point)
-                .total_cmp(&distance(reference, b.point))
+            let pitch = planner.material.pitch;
+            let tolerance = 4.0 * field.tolerance;
+            let travel_bin =
+                |start: &Start| (distance(reference, start.point) / tolerance).round() as i64;
+            travel_bin(a)
+                .cmp(&travel_bin(b))
+                .then_with(|| start_extreme(grid, b, pitch).cmp(&start_extreme(grid, a, pitch)))
                 .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
         })
 }
