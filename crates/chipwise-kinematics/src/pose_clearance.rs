@@ -1,0 +1,277 @@
+//! Machine travel and body clearance at part-frame tool poses, for planning.
+//!
+//! Lowering remains the authority for emitted motion. It sweeps the actual
+//! joint interpolation and selects the final inverse branch. This oracle
+//! predicts that decision early enough for a planner to tilt, lift, trim or
+//! reroute. A missed hit here is still refused by lowering. A hit that
+//! lowering would not report costs availability only.
+//!
+//! With frozen rotary angles every relative body pose is a translation by the
+//! tip position, so one padded query certifies a whole box of tips. Certified
+//! boxes are aligned to a fixed grid and each verdict depends only on its
+//! cell, so results do not depend on query or thread order.
+
+use std::{collections::HashMap, sync::RwLock};
+
+use chipwise_contact::{
+    ContactBackend,
+    clearance::{BodyAssembly, ClearanceScene, DistanceSource, SceneObstacle},
+};
+use chipwise_cutter::Assembly;
+use chipwise_geom::{Point3, Unit3, Vec3};
+
+use crate::{
+    Error, JointName, Joints, Kinematics, MachineBodyChecker, MachineCollision, MachineModel, Pose,
+    Setup, machine_clearance::stock_obstacle, profile::zero_spindle,
+};
+
+// Cell sizes in mm, coarsest first. Each level is tried before an exact query.
+const CELLS: [f64; 4] = [64.0, 16.0, 4.0, 1.0];
+// Operations with a varying axis would otherwise add a cell per sample.
+const MAX_CELLS: usize = 1 << 16;
+// Interior stations for travel on a chord with rotary motion.
+const TRAVEL_STATIONS: u32 = 8;
+
+/// Why a pose or chord is unavailable on the machine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MachineHit {
+    /// A machine body, the tool assembly, a fixture, the part or stock
+    /// touch or cannot be certified clear.
+    Collision(MachineCollision),
+    /// A linear joint would leave its travel.
+    Travel {
+        /// The joint that leaves travel.
+        joint: JointName,
+        /// Its machine coordinate in mm.
+        position: f64,
+        /// Programmed part-frame tip.
+        tip: Point3,
+    },
+}
+
+impl MachineHit {
+    /// Programmed part-frame tip at the finding.
+    pub fn tip(&self) -> Point3 {
+        match self {
+            Self::Collision(collision) => collision.tip,
+            Self::Travel { tip, .. } => *tip,
+        }
+    }
+}
+
+impl std::fmt::Display for MachineHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Collision(collision) => collision.fmt(f),
+            Self::Travel {
+                joint, position, ..
+            } => write!(
+                f,
+                "{} would reach {position:.3} mm, outside its travel",
+                joint.as_str()
+            ),
+        }
+    }
+}
+
+type CellKey = ([u64; 3], u8, [i64; 3]);
+
+/// Travel and machine-body clearance for one tool in one setup.
+pub struct MachinePoseClearance<'a> {
+    checker: MachineBodyChecker<'a>,
+    kin: Box<dyn Kinematics>,
+    model: &'a MachineModel,
+    assembly: BodyAssembly,
+    obstacles: Vec<SceneObstacle<'a>>,
+    gauge: f64,
+    // Machine minus work coordinates including the gauge length, when known.
+    carriage_offset: Option<Vec3>,
+    near: Joints,
+    cells: RwLock<HashMap<CellKey, bool>>,
+}
+
+impl<'a> MachinePoseClearance<'a> {
+    /// Prepare the profile's bodies against the planner's part-frame scene.
+    ///
+    /// `near` selects the inverse branch, as lowering does from the preceding
+    /// machine position. Returns `None` when the profile and setup leave
+    /// nothing to check: no bodies and no known linear travel.
+    pub fn new(
+        model: &'a MachineModel,
+        setup: &Setup,
+        tool: &str,
+        assembly: &Assembly,
+        scene: &'a ClearanceScene<'a>,
+        stock: Option<&'a dyn DistanceSource>,
+        near: Joints,
+    ) -> Result<Option<Self>, Error> {
+        let gauge = setup.gauge_lengths.get(tool).copied();
+        let limited = model
+            .linear()
+            .iter()
+            .any(|joint| joint.min.is_some() || joint.max.is_some());
+        let carriage_offset = setup
+            .work_offset
+            .zip(gauge)
+            .filter(|_| limited)
+            .map(|(offset, gauge)| Vec3::from_array(offset) + zero_spindle().get() * gauge);
+        if model.bodies().is_empty() && carriage_offset.is_none() {
+            return Ok(None);
+        }
+        let backend: ContactBackend = scene.backend();
+        Ok(Some(Self {
+            checker: MachineBodyChecker::with_backend(model, setup, backend)?,
+            kin: model.kinematics(setup)?,
+            model,
+            assembly: BodyAssembly::with_backend(assembly, backend)
+                .map_err(|_| Error::InvalidPose)?,
+            obstacles: scene.obstacles().chain(stock.map(stock_obstacle)).collect(),
+            gauge: gauge.unwrap_or(0.0),
+            carriage_offset,
+            near,
+            cells: RwLock::default(),
+        }))
+    }
+
+    /// The first finding at a pose, or `None` when travel and every body
+    /// pair are certified. An orientation the machine cannot reach has no
+    /// finding here. Admissible-axis projection owns that decision.
+    pub fn pose_hit(&self, tip: Point3, axis: Unit3) -> Option<MachineHit> {
+        let joints = self.joints(tip, axis, self.near)?;
+        self.travel_hit(tip, joints)
+            .or_else(|| self.body_hit(tip, joints))
+    }
+
+    /// The first finding on the chord between two poses. The tip moves on
+    /// the line and physical angles interpolate linearly.
+    pub fn motion_hit(&self, from: (Point3, Unit3), to: (Point3, Unit3)) -> Option<MachineHit> {
+        let start = self.joints(from.0, from.1, self.near)?;
+        let end = self.joints(to.0, to.1, start)?;
+        let turning = start[3..] != end[3..];
+        let at = |fraction: f64| -> (Point3, Joints) {
+            let joints = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * fraction);
+            (from.0.lerp(to.0, fraction), joints)
+        };
+        // The carriage is affine in the tip at fixed angles, so the ends
+        // bound a translation. Sample a turning chord.
+        let stations = if turning { TRAVEL_STATIONS } else { 1 };
+        for station in 0..=stations {
+            let (tip, joints) = at(f64::from(station) / f64::from(stations));
+            if let Some(hit) = self.travel_hit(tip, joints) {
+                return Some(hit);
+            }
+        }
+        if !turning
+            && CELLS.iter().enumerate().any(|(level, &size)| {
+                let cell = cell_of(from.0, size);
+                cell == cell_of(to.0, size) && self.cell_clear(start, level, cell) == Some(true)
+            })
+        {
+            return None;
+        }
+        self.checker
+            .check_motion(
+                Some(&self.assembly),
+                &self.obstacles,
+                self.gauge,
+                start,
+                end,
+                |fraction| at(fraction).0,
+                from.0.distance(to.0),
+                true,
+            )
+            .map(MachineHit::Collision)
+    }
+
+    fn joints(&self, tip: Point3, axis: Unit3, near: Joints) -> Option<Joints> {
+        let pose = Pose {
+            tip: tip.to_array(),
+            axis: axis.get().to_array(),
+        };
+        let solved = self.kin.inverse_with_gauge(pose, near, self.gauge).ok()?;
+        let mut joints = solved.best;
+        // Only the physical angles are used. The tip is supplied separately.
+        joints[..3].fill(0.0);
+        Some(joints)
+    }
+
+    fn travel_hit(&self, tip: Point3, joints: Joints) -> Option<MachineHit> {
+        let offset = self.carriage_offset?;
+        let solved = self.kin.joints_for_tip(tip.to_array(), joints, self.gauge);
+        let carriage = Vec3::new(solved[0], solved[1], solved[2]) + offset;
+        self.model.linear().iter().find_map(|joint| {
+            let position = carriage[joint.name.index()];
+            (!joint.contains(position)).then_some(MachineHit::Travel {
+                joint: joint.name,
+                position,
+                tip,
+            })
+        })
+    }
+
+    fn body_hit(&self, tip: Point3, joints: Joints) -> Option<MachineHit> {
+        if self.model.bodies().is_empty() {
+            return None;
+        }
+        for (level, &size) in CELLS.iter().enumerate() {
+            let cell = cell_of(tip, size);
+            let clear = self.cell_clear(joints, level, cell).unwrap_or_else(|| {
+                let half = Vec3::splat(0.5 * size);
+                let center =
+                    Vec3::new(cell[0] as f64, cell[1] as f64, cell[2] as f64) * size + half;
+                let clear = self
+                    .checker
+                    .check_box(
+                        Some(&self.assembly),
+                        &self.obstacles,
+                        self.gauge,
+                        joints,
+                        center,
+                        half,
+                    )
+                    .is_none();
+                let mut cells = self.cells.write().unwrap_or_else(|e| e.into_inner());
+                if cells.len() < MAX_CELLS {
+                    cells.insert(key(joints, level, cell), clear);
+                }
+                clear
+            });
+            if clear {
+                return None;
+            }
+        }
+        self.checker
+            .check_motion(
+                Some(&self.assembly),
+                &self.obstacles,
+                self.gauge,
+                joints,
+                joints,
+                |_| tip,
+                0.0,
+                true,
+            )
+            .map(MachineHit::Collision)
+    }
+
+    fn cell_clear(&self, joints: Joints, level: usize, cell: [i64; 3]) -> Option<bool> {
+        self.cells
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key(joints, level, cell))
+            .copied()
+    }
+}
+
+fn key(joints: Joints, level: usize, cell: [i64; 3]) -> CellKey {
+    (
+        // Negative zero and zero are the same physical angle.
+        [joints[3], joints[4], joints[5]].map(|angle| (angle + 0.0).to_bits()),
+        level as u8,
+        cell,
+    )
+}
+
+fn cell_of(tip: Point3, size: f64) -> [i64; 3] {
+    (tip / size).floor().to_array().map(|index| index as i64)
+}
