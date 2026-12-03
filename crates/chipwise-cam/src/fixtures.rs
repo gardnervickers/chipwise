@@ -121,6 +121,11 @@ impl Fixtures {
             {
                 return Err(format!("fixture {} needs nonempty operation IDs", item.id));
             }
+            if item.setup.as_ref().is_some_and(|scope| {
+                scope.ids().is_empty() || scope.ids().iter().any(|id| id.trim().is_empty())
+            }) {
+                return Err(format!("fixture {} needs nonempty setup IDs", item.id));
+            }
         }
         for fixture in boxes {
             Bounds {
@@ -233,6 +238,22 @@ impl Default for AppliesTo {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum SetupScope {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl SetupScope {
+    pub fn ids(&self) -> &[String] {
+        match self {
+            Self::One(id) => std::slice::from_ref(id),
+            Self::Many(ids) => ids,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub enum Corner {
     #[serde(rename = "-X-Y")]
@@ -269,6 +290,9 @@ pub struct FixtureItem {
     pub kind: FixtureKind,
     #[serde(default)]
     pub applies_to: AppliesTo,
+    /// The setups this item belongs to. Absent means every setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -290,12 +314,20 @@ pub struct FixtureItem {
 }
 
 impl FixtureItem {
+    /// Whether the item belongs to the setup with this ID.
+    pub fn in_setup(&self, setup: &str) -> bool {
+        self.setup
+            .as_ref()
+            .is_none_or(|scope| scope.ids().iter().any(|id| id == setup))
+    }
+
     pub fn at_part_corner(id: String, corner: Corner, size: [f64; 2], depth: Depth) -> Self {
         Self {
             id,
             name: None,
             kind: FixtureKind::Keepout,
             applies_to: AppliesTo::default(),
+            setup: None,
             size: Some(size),
             corner: Some(corner),
             depth: Some(depth),
@@ -456,7 +488,11 @@ pub(crate) fn resolve(
             &all,
         ));
     }
+    let setup_id = setup["id"].as_str().unwrap_or_default().to_owned();
     for (index, item) in items.iter().enumerate() {
+        if !item.in_setup(&setup_id) {
+            continue;
+        }
         let mut resolved = resolved_box(
             &format!("item-{index}"),
             item.name.as_deref().unwrap_or(&item.id),

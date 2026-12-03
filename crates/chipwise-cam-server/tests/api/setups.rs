@@ -434,3 +434,237 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     assert_eq!(op_by_id(&restored, roughing)["status"], "generated");
     assert_eq!(restored["fixtures"]["items"], json!([]));
 }
+
+async fn setup_settings(job: &Job, setup: &str, body: Value, prior: u64) -> Value {
+    let command = json!({"commands":[{"action":"setupSettings","target":setup,"body":body}]});
+    let applied = job.edit("POST", "/commands", command, prior).await;
+    job.plan(rev(&applied)).await
+}
+
+async fn refused_setup_settings(job: &Job, setup: &str, body: Value, prior: u64) -> Value {
+    json_request(
+        "POST",
+        &job.path("/commands"),
+        json!({"commands":[{"action":"setupSettings","target":setup,"body":body}]}),
+        Some(prior),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await
+}
+
+/// A cube with a manual bottom setup, planned.
+async fn two_setup_cube() -> (Job, Value) {
+    let job = Job::cube().await;
+    job.plan(1).await;
+    let added = job
+        .edit("POST", "/setups", json!({"side":"bottom"}), 1)
+        .await;
+    let planned = job.plan(rev(&added)).await;
+    assert_eq!(
+        planned["setups"].as_array().unwrap().len(),
+        2,
+        "{}",
+        planned["setups"]
+    );
+    (job, planned)
+}
+
+#[tokio::test]
+async fn setup_settings_set_the_second_setup_across_history_and_file_restore() {
+    let (job, initial) = two_setup_cube().await;
+    let [top, bottom] = [&initial["setups"][0], &initial["setups"][1]];
+    let id = bottom["id"].as_str().unwrap();
+    let planned = setup_settings(
+        &job,
+        id,
+        json!({"origin":{"x":"center","y":"center","z":"stockTop"},"wcs":"G57",
+            "fixture":"plate","note":"Soft jaws"}),
+        rev(&initial),
+    )
+    .await;
+    let [new_top, new_bottom] = [&planned["setups"][0], &planned["setups"][1]];
+    assert_eq!(new_bottom["wcs"], "G57");
+    assert_eq!(new_bottom["fixture"], "plate");
+    assert_eq!(new_bottom["setupSettings"]["note"], "Soft jaws");
+    assert_ne!(
+        new_bottom["frame"]["originModel"],
+        bottom["frame"]["originModel"]
+    );
+    // The first setup keeps the job-level origin and offset.
+    assert_eq!(new_top["wcs"], top["wcs"]);
+    assert_eq!(new_top["frame"], top["frame"]);
+    assert_eq!(planned["history"]["undo"], "Apply changes");
+
+    let undone = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId":job.id,"rev":rev(&planned)}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let undone = job.plan(rev(&undone)).await;
+    assert_eq!(undone["setups"][1]["wcs"], bottom["wcs"]);
+    assert_eq!(undone["setups"][1]["frame"], bottom["frame"]);
+    assert!(undone["setups"][1]["setupSettings"].is_null());
+
+    let redone = json_request(
+        "POST",
+        "/api/redo",
+        json!({"jobId":job.id}),
+        Some(rev(&undone)),
+        StatusCode::OK,
+    )
+    .await;
+    let redone = job.plan(rev(&redone)).await;
+    assert_eq!(redone["setups"][1]["wcs"], "G57");
+    let saved = get(&job.path("/file")).await;
+    assert_eq!(saved["setup_settings"][id]["wcs"], "G57", "{saved}");
+
+    let reset = setup_settings(
+        &job,
+        id,
+        json!({"origin":null,"wcs":null,"fixture":null,"note":null}),
+        rev(&redone),
+    )
+    .await;
+    assert_eq!(reset["setups"][1]["wcs"], bottom["wcs"]);
+    assert_eq!(reset["setups"][1]["frame"], bottom["frame"]);
+    let restored = job.edit("PUT", "/file", saved, rev(&reset)).await;
+    let restored = job.plan(rev(&restored)).await;
+    assert_eq!(restored["setups"][1]["wcs"], "G57");
+    assert_eq!(restored["setups"][1]["frame"], new_bottom["frame"]);
+    assert_eq!(restored["setups"][0]["frame"], top["frame"]);
+}
+
+#[tokio::test]
+async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
+    let (job, initial) = two_setup_cube().await;
+    let [top, bottom] = [&initial["setups"][0], &initial["setups"][1]];
+    let id = bottom["id"].as_str().unwrap();
+    let top_id = top["id"].as_str().unwrap();
+    let prior = rev(&initial);
+    for (setup, body) in [
+        (id, json!({"wcs": top["wcs"]})),
+        (id, json!({"wcs":"G60"})),
+        (id, json!({"origin":{"z":"middle"}})),
+        (id, json!({"origin":{"ref":"table"}})),
+        (id, json!({"origin":{"ref":"model"}})),
+        (id, json!({"fixture":"magnet"})),
+        (id, json!({"color":"red"})),
+        ("missing", json!({"wcs":"G57"})),
+    ] {
+        refused_setup_settings(&job, setup, body, prior).await;
+    }
+    let duplicate = refused_setup_settings(&job, id, json!({"wcs": top["wcs"]}), prior).await;
+    assert!(
+        duplicate["error"]
+            .as_str()
+            .unwrap()
+            .contains("already used by setup"),
+        "{duplicate}"
+    );
+    assert_eq!(rev(&job.plan(prior).await), prior);
+
+    // The first setup's settings are the job settings; null restores their defaults.
+    let model = setup_settings(
+        &job,
+        top_id,
+        json!({"origin":{"x":"min","y":"min","z":"stockTop","ref":"part"},"wcs":"G56"}),
+        prior,
+    )
+    .await;
+    assert_eq!(model["settings"]["origin"]["ref"], "part");
+    assert_eq!(model["settings"]["wcs"], "G56");
+    assert_eq!(model["setups"][0]["wcs"], "G56");
+    let [stock_origin, model_origin] = [top, &model["setups"][0]]
+        .map(|setup| setup["frame"]["originModel"].as_array().unwrap().clone());
+    // The default cube stock extends 2 mm past the model on each side.
+    for axis in 0..2 {
+        let shift = model_origin[axis].as_f64().unwrap() - stock_origin[axis].as_f64().unwrap();
+        assert!(
+            (shift - 2.0).abs() < 1e-6,
+            "{stock_origin:?} {model_origin:?}"
+        );
+    }
+    assert_eq!(model_origin[2], stock_origin[2]);
+    let reset = setup_settings(&job, top_id, json!({"origin":null,"wcs":null}), rev(&model)).await;
+    assert_eq!(reset["settings"]["wcs"], "G54");
+    assert_eq!(reset["setups"][0]["frame"], top["frame"]);
+    assert_eq!(reset["setups"][1]["frame"], bottom["frame"]);
+}
+
+#[tokio::test]
+async fn fixture_items_scoped_to_one_setup_leave_the_others_alone() {
+    let (job, initial) = two_setup_cube().await;
+    let top = &initial["setups"][0];
+    let id = initial["setups"][1]["id"].as_str().unwrap();
+    let item = |setup: Value| {
+        json!({"items":[{"id":"stop","kind":"keepout","center":[-30.0,-30.0],"size":[5.0,5.0],
+            "height":10.0,"setup":setup}]})
+    };
+    json_request(
+        "PUT",
+        &job.path("/fixtures"),
+        item(json!("missing")),
+        Some(rev(&initial)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let scoped = job
+        .edit("PUT", "/fixtures", item(json!([id])), rev(&initial))
+        .await;
+    let planned = job.plan(rev(&scoped)).await;
+    let names = |setup: &Value| {
+        setup["fixtures"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| item["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        names(&planned["setups"][1]).contains(&json!("stop")),
+        "{}",
+        planned["setups"][1]
+    );
+    assert!(
+        !names(&planned["setups"][0]).contains(&json!("stop")),
+        "{}",
+        planned["setups"][0]
+    );
+    // The first setup plans exactly as it did without the item.
+    let toolpaths = |setup: &Value| {
+        setup["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|op| (op["id"].clone(), op["status"].clone(), op["zMin"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(toolpaths(&planned["setups"][0]), toolpaths(top));
+    assert_eq!(names(&planned["setups"][0]), names(top));
+}
+
+/// The workbench echoes a setup's snapshot origin back unchanged.
+#[tokio::test]
+async fn setup_settings_round_trip_the_snapshot_origin() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let mut prior = 1;
+    let mut expected = initial["setups"].clone();
+    for index in 0..2 {
+        let setup = &initial["setups"][index];
+        let body = json!({"origin": setup["origin"], "wcs": setup["wcs"]});
+        let planned = setup_settings(&job, setup["id"].as_str().unwrap(), body, prior).await;
+        prior = rev(&planned);
+        for field in ["origin", "frame", "wcs", "stockBounds", "partBounds"] {
+            assert_eq!(
+                planned["setups"][index][field], expected[index][field],
+                "setup {index} {field}"
+            );
+        }
+        expected = planned["setups"].clone();
+    }
+    assert_eq!(initial["setups"][1]["origin"]["reference"], "part");
+}

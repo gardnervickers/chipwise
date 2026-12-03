@@ -30,6 +30,10 @@ pub struct Draft {
     pub ops: BTreeMap<String, OpEdit>,
     #[serde(default)]
     pub setup_fixtures: BTreeMap<String, String>,
+    /// Authored origin, work offset and note of each setup after the first,
+    /// in client keys. The first setup's origin and offset are the job settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setup_settings: BTreeMap<String, Value>,
     #[serde(default)]
     deleted: BTreeSet<String>,
     #[serde(default)]
@@ -84,6 +88,7 @@ impl Draft {
             fixtures: json!({"items":[]}),
             ops: BTreeMap::new(),
             setup_fixtures: BTreeMap::new(),
+            setup_settings: BTreeMap::new(),
             deleted: BTreeSet::new(),
             accepted: BTreeSet::new(),
             stock_reviews: BTreeMap::new(),
@@ -155,11 +160,34 @@ impl Draft {
                 ..Setup::default()
             });
         }
+        // Authored values replace the fallbacks on the other setups.
+        let mut authored = BTreeSet::from([wcs.to_owned()]);
+        for setup in job.setups.iter_mut().skip(1) {
+            let Some(values) = self.setup_settings.get(&setup.id) else {
+                continue;
+            };
+            if let Some(origin) = values.get("origin") {
+                setup.origin = compat::configure_origin(native_origin(origin)?, origin)?;
+            }
+            if let Some(offset) = values["wcs"].as_str() {
+                setup.work_offset = offset.into();
+                authored.insert(offset.to_owned());
+            }
+        }
         // Older workbench files used one offset for every setup. Keep distinct
-        // saved assignments and have the engine allocate any duplicates.
+        // saved assignments and have the engine allocate any duplicates, and
+        // reallocate an assigned offset that a setup's authored offset now uses.
         let mut used_offsets = BTreeSet::new();
         for (index, setup) in job.setups.iter_mut().enumerate() {
-            if !setup.work_offset.is_empty() && !used_offsets.insert(setup.work_offset.clone()) {
+            let own = index == 0
+                || self
+                    .setup_settings
+                    .get(&setup.id)
+                    .is_some_and(|values| values["wcs"].is_string());
+            if !setup.work_offset.is_empty()
+                && (!own && authored.contains(&setup.work_offset)
+                    || !used_offsets.insert(setup.work_offset.clone()))
+            {
                 setup.work_offset.clear();
             }
             if index == 0 && legacy_job_mode {
@@ -176,6 +204,24 @@ impl Draft {
         let primary = job.setups.first().cloned().unwrap_or_default();
         let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &primary)?;
         job.fixtures = native_fixtures(&self.fixtures)?;
+        if !job.setups.is_empty() {
+            let ids = job
+                .setups
+                .iter()
+                .map(|setup| setup.id.as_str())
+                .collect::<BTreeSet<_>>();
+            for item in self.fixtures["items"].as_array().into_iter().flatten() {
+                if let Some(unknown) = fixture_setups(item)?
+                    .into_iter()
+                    .find(|id| !ids.contains(id))
+                {
+                    return Err(format!(
+                        "fixture {} names unknown setup {unknown}",
+                        item["id"]
+                    ));
+                }
+            }
+        }
         job.fixtures.validate_for_setup(
             part.bbox,
             &frame,
@@ -273,6 +319,24 @@ impl Draft {
                 op
             })
             .collect();
+        for setup in engine.setups.iter_mut().skip(1) {
+            let (Some(values), Some(before)) = (
+                self.setup_settings.get(&setup.id),
+                self.engine
+                    .setups
+                    .iter()
+                    .find(|before| before.id == setup.id),
+            ) else {
+                continue;
+            };
+            // Keep the fallbacks under authored values, so clearing one restores them.
+            if values.get("origin").is_some() {
+                setup.origin = before.origin;
+            }
+            if values.get("wcs").is_some() {
+                setup.work_offset.clone_from(&before.work_offset);
+            }
+        }
         self.settings["machine"]["profileId"] = json!(engine.machine);
         self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
         self.engine = engine;
@@ -556,6 +620,22 @@ impl Draft {
                     id
                 };
                 json!({"setupId":setup_id})
+            }
+            "setupSettings" => {
+                let id = op_id.ok_or("missing setup ID")?;
+                let previous = (
+                    self.settings.clone(),
+                    self.setup_settings.clone(),
+                    self.setup_fixtures.clone(),
+                );
+                if let Err(reason) = self
+                    .setup_settings(id, body)
+                    .and_then(|()| self.prepare(part).map(drop))
+                {
+                    (self.settings, self.setup_settings, self.setup_fixtures) = previous;
+                    return Err(reason);
+                }
+                json!({"setupId":id})
             }
             _ => return Err(format!("unknown edit action {action}")),
         };
@@ -1104,7 +1184,99 @@ fn is_default_origin(origin: &Value) -> bool {
     origin["x"] == "min"
         && origin["y"] == "min"
         && origin["z"] == "stockTop"
+        && origin["ref"]
+            .as_str()
+            .is_none_or(|reference| reference == "stock")
         && origin["custom"].is_null()
+}
+
+impl Draft {
+    /// Applies one setup's authored settings. A null value restores the
+    /// fallback: the job default for the first setup, the planner's otherwise.
+    fn setup_settings(&mut self, id: &str, body: &Value) -> Result<(), String> {
+        let index = self
+            .engine
+            .setups
+            .iter()
+            .position(|setup| setup.id == id)
+            .ok_or_else(|| format!("unknown setup {id}"))?;
+        let mut values = self.setup_settings.remove(id).unwrap_or_else(|| json!({}));
+        for (key, value) in object(body, "setup settings")? {
+            match key.as_str() {
+                "origin" if !value.is_null() => {
+                    object(value, "origin")?;
+                    compat::configure_origin(native_origin(value)?, value)?;
+                }
+                "wcs" if !value.is_null() => {
+                    if !WorkOffset::CODES.contains(&string(value, "wcs")?) {
+                        return Err("work offset must be G54 through G59.3".into());
+                    }
+                }
+                "fixture" if !value.is_null() => {
+                    setup_fixture(string(value, "fixture")?)?;
+                }
+                "note" if !value.is_null() => {
+                    string(value, "note")?;
+                }
+                "origin" | "wcs" | "fixture" | "note" => {}
+                _ => return Err(format!("unknown setup setting {key}")),
+            }
+            match (key.as_str(), index) {
+                ("fixture", _) => match value.as_str() {
+                    Some(fixture) => {
+                        self.setup_fixtures.insert(id.into(), fixture.into());
+                    }
+                    None => {
+                        self.setup_fixtures.remove(id);
+                    }
+                },
+                ("origin", 0) if value.is_null() => {
+                    self.settings["origin"] = json!({"x":"min","y":"min","z":"stockTop"});
+                }
+                ("wcs", 0) if value.is_null() => self.settings["wcs"] = json!("G54"),
+                ("origin" | "wcs", 0) => self.settings[key] = value.clone(),
+                _ if value.is_null() => {
+                    values.as_object_mut().expect("setup settings").remove(key);
+                }
+                _ => values[key] = value.clone(),
+            }
+        }
+        if values.as_object().is_some_and(|values| !values.is_empty()) {
+            self.setup_settings.insert(id.into(), values);
+        }
+        let primary = self.engine.setups[0].id.as_str();
+        let mut offsets =
+            BTreeMap::from([(self.settings["wcs"].as_str().unwrap_or("G54"), primary)]);
+        for (setup, values) in &self.setup_settings {
+            if let Some(offset) = values["wcs"].as_str()
+                && let Some(other) = offsets.insert(offset, setup)
+            {
+                return Err(format!(
+                    "work offset {offset} is already used by setup {other}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The setup IDs a fixture item names; empty when it applies to every setup.
+fn fixture_setups(item: &Value) -> Result<Vec<&str>, String> {
+    let invalid = || {
+        format!(
+            "fixture {} setup must be a setup ID or a list of them",
+            item["id"]
+        )
+    };
+    match &item["setup"] {
+        Value::Null => Ok(vec![]),
+        Value::String(id) => Ok(vec![id.as_str()]),
+        Value::Array(ids) => ids
+            .iter()
+            .map(|id| id.as_str().ok_or_else(invalid))
+            .collect(),
+        _ => Err(invalid()),
+    }
 }
 
 fn native_origin(origin: &Value) -> Result<Origin, String> {
@@ -1124,11 +1296,33 @@ fn native_origin(origin: &Value) -> Result<Origin, String> {
         ("max", "max") => OriginXY::MaxMax,
         _ => OriginXY::MinMin,
     };
-    let (reference, z) = match optional_text(origin, "z")?.unwrap_or("stockTop") {
-        "stockTop" => (Reference::Stock, OriginZ::Top),
-        "partTop" => (Reference::Part, OriginZ::Top),
-        "bottom" => (Reference::Stock, OriginZ::Bottom),
-        _ => return Err("origin Z must be stockTop, partTop or bottom".into()),
+    let z = optional_text(origin, "z")?.unwrap_or("stockTop");
+    if !["stockTop", "partTop", "bottom", "top"].contains(&z) {
+        return Err("origin Z must be stockTop, partTop, top or bottom".into());
+    }
+    // X and Y measure from the stock box unless `ref` (or the snapshot's
+    // `reference`) names the part. Z top and bottom follow the referenced box.
+    let named = match optional_text(origin, "ref")? {
+        Some(reference) => Some(reference),
+        None => optional_text(origin, "reference")?,
+    };
+    let (reference, z) = match (named, z) {
+        (None, "partTop") => (Reference::Part, OriginZ::Top),
+        (None, "bottom") => (Reference::Stock, OriginZ::Bottom),
+        (None, _) => (Reference::Stock, OriginZ::Top),
+        (Some(reference), z) => (
+            match reference {
+                "stock" => Reference::Stock,
+                "part" => Reference::Part,
+                _ => return Err("origin ref must be stock or part".into()),
+            },
+            match z {
+                "stockTop" => OriginZ::StockTop,
+                "partTop" => OriginZ::PartTop,
+                "bottom" => OriginZ::Bottom,
+                _ => OriginZ::Top,
+            },
+        ),
     };
     Ok(Origin {
         reference,
@@ -1212,11 +1406,10 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
             return Err("fixture kind must be clamp, keepout or box".into());
         }
         // Clearing an optional control sends null. Treat it like an absent field.
-        if record["appliesTo"].is_null() {
-            record
-                .as_object_mut()
-                .expect("fixture object")
-                .remove("appliesTo");
+        for key in ["appliesTo", "setup"] {
+            if record[key].is_null() {
+                record.as_object_mut().expect("fixture object").remove(key);
+            }
         }
     }
     if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
