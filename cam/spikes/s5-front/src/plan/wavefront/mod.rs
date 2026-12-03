@@ -2,6 +2,8 @@
 //! the existing cutter certificate decides which motion can be committed.
 
 mod chart;
+mod closed;
+mod closed_corner;
 mod entry_seed;
 mod frame;
 mod passes;
@@ -205,10 +207,12 @@ impl Planner<'_> {
                     reason: "wavefront component reached its iteration limit",
                 })
             } else if !component.touches_clear {
-                Err(Block {
+                closed::next(self, &component, grid.frame, remaining).unwrap_or(Err(Block {
                     at: component.seed,
                     reason: "active component has no cleared centre at its boundary",
-                })
+                }))
+            } else if let Some(next) = closed::next(self, &component, grid.frame, remaining) {
+                next
             } else {
                 let time = Instant::now();
                 let solved = grid.solve(&component);
@@ -252,7 +256,7 @@ impl Planner<'_> {
                 }
             };
             let result = result.and_then(|(mut candidate, family)| {
-                passes::certify_travel(self, &mut candidate.trial);
+                closed::certify_travel(self, &mut candidate.trial, closed::owns(self, &component));
                 let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
                     return Err(Block {
                         at: component.seed,
@@ -265,6 +269,7 @@ impl Planner<'_> {
                 Ok((Candidate { trial, endings }, family, after)) => {
                     let sweep = trial.chain.clone();
                     if !trial.spiral
+                        && !closed::owns(self, &component)
                         && !matches!(trial.join, super::Join::Continue)
                         && trial.length < SHORT_FRONT_DIAMETERS * 2.0 * self.radius
                     {
@@ -313,6 +318,7 @@ impl Planner<'_> {
                 }
             }
         }
+        closed::finish_walls(self, grid.frame);
         stats
     }
 
