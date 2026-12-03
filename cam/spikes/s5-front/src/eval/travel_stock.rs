@@ -61,6 +61,11 @@ impl SectionTravelStock {
             .intersects_capsule(self.frame.local(from), self.frame.local(to), radius)
     }
 
+    pub(crate) fn remaining_area_mm2(&self) -> f64 {
+        let pitch = self.radius * self.frame.mm_per_unit / CELLS_PER_RADIUS;
+        self.material.count() as f64 * pitch * pitch
+    }
+
     pub(crate) fn stamp(&mut self, from: PathPoint, to: PathPoint) {
         if !to.kind.is_cut_pass() && !to.kind.is_entry() {
             return;

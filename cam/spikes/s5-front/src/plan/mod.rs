@@ -56,6 +56,8 @@ pub(crate) struct Planned {
     pass_tags: Vec<PassTag>,
     pub(super) lead_tags: Vec<LeadTag>,
     path_exceptions: Vec<PathException>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inline_transfers: Vec<wavefront::inline_departure::Receipt>,
     fallbacks: Vec<Notice>,
     gaps: Vec<Gap>,
     finish_stretches: Vec<Finish>,
@@ -149,6 +151,7 @@ struct Planner<'a> {
     pass_tags: Vec<PassTag>,
     lead_tags: Vec<LeadTag>,
     path_exceptions: Vec<PathException>,
+    inline_transfers: Vec<wavefront::inline_departure::Receipt>,
     pass_family: Option<PassFamily>,
     angles: EngagementAngles,
     aim: f64,
@@ -382,6 +385,7 @@ fn plan_in_chart(
         pass_tags: Vec::new(),
         lead_tags: Vec::new(),
         path_exceptions: Vec::new(),
+        inline_transfers: Vec::new(),
         pass_family: None,
         angles: engagement_angles(),
         aim: level.max_engagement_rad.to_degrees(),
@@ -539,6 +543,7 @@ fn plan_in_chart(
         pass_tags: planner.pass_tags,
         lead_tags: planner.lead_tags,
         path_exceptions: planner.path_exceptions,
+        inline_transfers: planner.inline_transfers,
         fallbacks: planner.fallbacks,
         gaps,
         finish_stretches: planner.finish_stretches,
@@ -1153,9 +1158,12 @@ impl Planner<'_> {
     }
 
     fn commit_as(&mut self, mut trial: Trial, family: PassFamily) {
-        let first = self.path.len();
         let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
         self.prefer_stay_down(&mut trial, start);
+        if self.front_mode.wavefront {
+            wavefront::inline_departure::commit(self, &mut trial);
+        }
+        let first = self.path.len();
         let depth = self.level.depth;
         // A legacy wall rail can run across faces whose previous levels
         // already cleared the whole band.

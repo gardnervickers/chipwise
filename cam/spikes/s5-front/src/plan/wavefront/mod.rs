@@ -10,6 +10,7 @@ mod crossings;
 pub(super) mod departure;
 mod entry_seed;
 mod frame;
+pub(super) mod inline_departure;
 mod inventory;
 mod passes;
 mod poisson;
@@ -342,8 +343,21 @@ impl Planner<'_> {
                             reason: "neither a certified tangent run-out nor a roll-off reached cleared space",
                         });
                     }
+                    let inline_before = self.inline_transfers.len();
                     self.commit_as(trial, family);
-                    remaining = after;
+                    remaining = if self.inline_transfers.len() == inline_before {
+                        after
+                    } else {
+                        if let Some(inline) = self.inline_transfers.last() {
+                            let transfer: Vec<_> = self.path
+                                [inline.source_chord..=inline.landing_chord]
+                                .iter()
+                                .map(|p| p.xy())
+                                .collect();
+                            grid.update(self, &transfer);
+                        }
+                        self.material.residue_cells().count()
+                    };
                     if lifted_end && let Some(end) = self.current() {
                         self.emit(end, self.safe_z, crate::section::MoveKind::Retract);
                     }

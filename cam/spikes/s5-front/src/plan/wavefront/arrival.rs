@@ -115,6 +115,30 @@ impl Replay {
         })
     }
 
+    pub(super) fn inline_state(
+        &mut self,
+        path: &[PathPoint],
+    ) -> Option<(
+        &ClearedColumns,
+        &CutReplay,
+        &SectionTravelStock,
+        &TravelDomain,
+        f64,
+        Chart,
+    )> {
+        self.stock.as_ref()?;
+        self.sync(path);
+        let routes = self.routes.as_ref()?;
+        Some((
+            self.stock.as_ref()?,
+            self.section.as_ref()?,
+            &self.travel,
+            &routes.domain,
+            routes.radius,
+            self.chart,
+        ))
+    }
+
     fn sync(&mut self, path: &[PathPoint]) {
         for i in self.consumed..path.len() {
             let [a, b] = [path[i - 1], path[i]].map(|p| self.chart.world_pose(p));

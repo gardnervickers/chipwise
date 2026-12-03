@@ -1606,6 +1606,12 @@ impl super::Planned {
                 && matches!(b.kind, MoveKind::Link | MoveKind::Rapid | MoveKind::Lead)
                 && a.xy() != b.xy()
         };
+        let inline_retrace = self
+            .inline_transfers
+            .iter()
+            .flat_map(|span| span.retrace.iter())
+            .map(|[a, b]| (a.map(f64::to_bits), b.map(f64::to_bits)))
+            .collect::<std::collections::BTreeSet<_>>();
         let mut kept = vec![false; original.len()];
         let open_front = |index| {
             self.wavefront.is_some()
@@ -1615,6 +1621,13 @@ impl super::Planned {
                             && (tag.first_chord..=tag.last_chord).contains(&chord)
                     })
                 })
+        };
+        let inline_cut = |i| {
+            to_source(i).is_some_and(|source| {
+                self.inline_transfers
+                    .iter()
+                    .any(|span| source > span.source_chord && source <= span.landing_chord)
+            })
         };
         let mut changed_cut_history = false;
         let mut attempted_staged = false;
@@ -1785,6 +1798,9 @@ impl super::Planned {
                     // failed retry leaves both cutter stock models untouched.
                     let mut deferred_lead_trials = 0;
                     stats.omitted_chords.retain_mut(|omission| {
+                        if inline_cut(omission.source_chord) {
+                            return true;
+                        }
                         let (from, to) = (omission.from, omission.to);
                         let finishing = recheck(from, to);
                         if !domain.legal(from.xy(), to.xy()) {
@@ -1910,9 +1926,24 @@ impl super::Planned {
                             .clear_capsule(from, to, level.tool_radius + LINK_MARGIN)
                 };
                 stats.checked_routes += 1;
+                let keeps_inline_retrace =
+                    |a: PathPoint, b: PathPoint, sections: &Connections<'_>| {
+                        inline_retrace
+                            .contains(&(a.xy().map(f64::to_bits), b.xy().map(f64::to_bits)))
+                            && domain.legal(a.xy(), b.xy())
+                            && stock.retraces_cut(a.xy(), b.xy(), level.depth)
+                            && stock.clear_arrival(a.xy(), level.depth)
+                            && stock.clear_arrival(b.xy(), level.depth)
+                            && sections.travel_stock.as_ref().is_some_and(|section| {
+                                section.fed_travel_clear_at_true_radius(a.xy(), b.xy())
+                            })
+                    };
                 let keep_source = adjacent
                     && !connections.return_lanes[i - 1]
-                    && route.windows(2).all(|p| clear(p[0].xy(), p[1].xy()));
+                    && route.windows(2).all(|p| {
+                        clear(p[0].xy(), p[1].xy())
+                            || keeps_inline_retrace(p[0], p[1], &connections)
+                    });
                 if keep_source {
                     // Price the original clear run too. It may use
                     // fewer G61 stops than the raster proposal.
@@ -1939,6 +1970,11 @@ impl super::Planned {
                             && !stock.outside_blank(original[j - 1].xy(), point.xy())
                         {
                             point.kind = MoveKind::Link;
+                        }
+                        if point.kind == MoveKind::Link
+                            && keeps_inline_retrace(original[j - 1], point, &connections)
+                        {
+                            connections.boundary_fed_chords.push(output.len());
                         }
                         output.push(point);
                         kept[j] = true;
@@ -2078,23 +2114,33 @@ impl super::Planned {
                 if adjacent || reconnect || recovered {
                     let started = std::time::Instant::now();
                     let finishing = recheck(a, b);
+                    let inline = inline_cut(i);
                     let mut accepted = true;
                     if let Err(section) =
-                        replay.sweep(a.xy(), b.xy(), changed_cut_history, finishing)
+                        replay.sweep(a.xy(), b.xy(), changed_cut_history || inline, finishing)
                     {
-                        match replay.committed_climb(stock, a.xy(), b.xy(), level.depth, finishing)
-                        {
-                            Ok(_) => {
-                                let _ = replay.sweep(a.xy(), b.xy(), false, finishing);
-                                stats.restored_on_committed_stock += 1;
-                            }
-                            Err(committed) => {
-                                accepted = false;
-                                stats.cut_rejections.push(RejectedChord {
-                                    source_chord: to_source(i).unwrap(),
-                                    section,
-                                    committed,
-                                });
+                        if inline {
+                            accepted = false;
+                        } else {
+                            match replay.committed_climb(
+                                stock,
+                                a.xy(),
+                                b.xy(),
+                                level.depth,
+                                finishing,
+                            ) {
+                                Ok(_) => {
+                                    let _ = replay.sweep(a.xy(), b.xy(), false, finishing);
+                                    stats.restored_on_committed_stock += 1;
+                                }
+                                Err(committed) => {
+                                    accepted = false;
+                                    stats.cut_rejections.push(RejectedChord {
+                                        source_chord: to_source(i).unwrap(),
+                                        section,
+                                        committed,
+                                    });
+                                }
                             }
                         }
                     }
