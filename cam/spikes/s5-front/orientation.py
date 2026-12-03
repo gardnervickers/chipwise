@@ -122,6 +122,10 @@ def summarize(out, level, variant, trace_enabled=True):
         mapped_verification = verification(out / "mapped")
     return {
         "regions": len(plan["region_methods"]),
+        "pockets": [
+            {"region": a["region"], "recovery": a["pocket_recovery"], "complete": a["complete"]}
+            for a in plan["solved_attempts"] if "pocket_recovery" in a
+        ],
         "stock_components": stock,
         "passes": passes,
         "families": dict(Counter(p["family"] for p in passes)),
