@@ -114,9 +114,27 @@ fn certify_with_join(
     Ok(trial)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ending {
+    Cleared,
+    Tangent,
+    RollOff,
+    Lift,
+}
+
+impl Ending {
+    fn rank(self) -> usize {
+        match self {
+            Self::Cleared | Self::Tangent => 0,
+            Self::RollOff => 1,
+            Self::Lift => 2,
+        }
+    }
+}
+
 pub(super) struct Candidate {
     pub(super) trial: Trial,
-    pub(super) lifted_end: bool,
+    pub(super) endings: Option<[Ending; 2]>,
 }
 
 pub(super) fn prepare(
@@ -152,7 +170,9 @@ pub(super) fn prepare(
     for rank in 0..=4 {
         for start in &starts {
             for end in &ends {
-                if start.rank + end.rank != rank || start.trim + end.trim + 1 >= points.len() {
+                if start.kind.rank() + end.kind.rank() != rank
+                    || start.trim + end.trim + 1 >= points.len()
+                {
                     continue;
                 }
                 let mut chain = start.route.clone();
@@ -163,7 +183,7 @@ pub(super) fn prepare(
                         if planner.pocket_link_clear(trial.chain[0], trial.chain[0]) {
                             return Ok(Candidate {
                                 trial,
-                                lifted_end: end.rank == 2,
+                                endings: Some([start.kind, end.kind]),
                             });
                         }
                     }
@@ -179,7 +199,7 @@ pub(super) fn prepare(
 struct Departure {
     trim: usize,
     route: Vec<Point>,
-    rank: usize,
+    kind: Ending,
 }
 
 fn departures(
@@ -196,7 +216,7 @@ fn departures(
         return vec![Departure {
             trim: 0,
             route: vec![endpoint],
-            rank: 0,
+            kind: Ending::Cleared,
         }];
     }
     let wall_heading = segments(&planner.level.section.centre_domain_polylines)
@@ -216,7 +236,7 @@ fn departures(
             candidates.push(Departure {
                 trim,
                 route,
-                rank: 0,
+                kind: Ending::Tangent,
             });
         }
     }
@@ -228,7 +248,7 @@ fn departures(
                 candidates.push(Departure {
                     trim,
                     route,
-                    rank: 1,
+                    kind: Ending::RollOff,
                 });
             }
         }
@@ -236,7 +256,7 @@ fn departures(
     candidates.push(Departure {
         trim: 0,
         route: vec![endpoint],
-        rank: 2,
+        kind: Ending::Lift,
     });
     candidates
 }
@@ -365,7 +385,7 @@ fn closed(
             trial.spiral = true;
             return Ok(Candidate {
                 trial,
-                lifted_end: false,
+                endings: None,
             });
         }
         let routes = |heading, side| {
@@ -385,7 +405,7 @@ fn closed(
                 Ok(trial) if !finishing || planner.finish_budget(&trial) => {
                     return Ok(Candidate {
                         trial,
-                        lifted_end: false,
+                        endings: None,
                     });
                 }
                 Ok(_) => {}

@@ -7,13 +7,15 @@ use crate::section::{Point, segments};
 use super::super::{
     Planner,
     contour::{Contour, marching_squares},
-    geometry::{add, distance, dot, lerp, scale, sub},
+    geometry::{add, distance, dot, intersection, lerp, scale, sub},
 };
 use super::frame::Frame;
 
 const CELL_LIMIT: usize = 65_536;
 const ITERATION_LIMIT: usize = 384;
 const RESIDUAL_RATIO: f64 = 1e-8;
+const SOURCE_STRENGTH: f64 = 0.05;
+const WALL_VALUE: f64 = 1.0;
 
 pub(super) struct Grid {
     pub(super) frame: Frame,
@@ -25,6 +27,7 @@ pub(super) struct Grid {
     cells: Vec<Cell>,
     values: Vec<f64>,
     clear_faces: Vec<[Option<f64>; 4]>,
+    wall_faces: Vec<[Option<f64>; 4]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,7 +117,7 @@ impl Grid {
                 ]
             })
             .collect();
-        let cells = points
+        let cells: Vec<_> = points
             .iter()
             .map(|&point| {
                 if !planner.field.legal(point, point) {
@@ -126,11 +129,22 @@ impl Grid {
                 }
             })
             .collect();
+        let mut wall_faces = vec![[None; 4]; size];
+        let fraction_floor = planner.material.pitch / pitch;
         for (i, row) in neighbors.iter_mut().enumerate() {
-            for neighbor in row {
-                if let Some(j) = *neighbor
-                    && !planner.field.legal(points[i], points[j])
-                {
+            if cells[i] == Cell::Wall {
+                continue;
+            }
+            for (neighbor, wall_face) in row.iter_mut().zip(&mut wall_faces[i]) {
+                let Some(j) = *neighbor else { continue };
+                if !planner.field.legal(points[i], points[j]) {
+                    let fraction = edges
+                        .clone()
+                        .filter_map(|(a, b)| intersection(points[i], points[j], a, b))
+                        .map(|(t, _)| t)
+                        .min_by(f64::total_cmp)
+                        .unwrap_or(0.0);
+                    *wall_face = Some(fraction.max(fraction_floor));
                     *neighbor = None;
                 }
             }
@@ -145,6 +159,7 @@ impl Grid {
             cells,
             values: vec![0.0; size],
             clear_faces: vec![[None; 4]; size],
+            wall_faces,
         };
         grid.update_faces(planner, &[]);
         Some(grid)
@@ -250,19 +265,22 @@ impl Grid {
         for (row, &i) in ids.iter().enumerate() {
             local[i] = Some(row);
         }
-        // Omit exterior faces for zero flux. A cleared neighbor contributes
-        // to the diagonal and has its prescribed zero on the right-hand side.
+        // Shorten the stencil arms to the actual Dirichlet faces. Interior
+        // edges keep unit conductance in both directions for CG symmetry.
         let rows: Vec<_> = ids
             .iter()
             .map(|&i| {
-                let diagonal: f64 = self.neighbors[i]
+                let interior = self.neighbors[i].map(|j| j.and_then(|k| local[k]));
+                let wall_weight: f64 = self.wall_faces[i].iter().flatten().map(|d| d.recip()).sum();
+                let clear_weight: f64 = self.clear_faces[i]
                     .iter()
-                    .zip(self.clear_faces[i])
-                    .filter_map(|(neighbor, face)| neighbor.map(|_| face.map_or(1.0, f64::recip)))
+                    .flatten()
+                    .map(|d| d.recip())
                     .sum();
                 (
-                    diagonal,
-                    self.neighbors[i].map(|j| j.and_then(|k| local[k])),
+                    interior.iter().flatten().count() as f64 + wall_weight + clear_weight,
+                    interior,
+                    WALL_VALUE * wall_weight,
                 )
             })
             .collect();
@@ -275,8 +293,19 @@ impl Grid {
         let mut values: Vec<_> = ids.iter().map(|&i| self.values[i]).collect();
         let mut product = vec![0.0; ids.len()];
         apply(&values, &mut product);
-        let source = self.pitch.powi(2);
-        let mut residual: Vec<_> = product.iter().map(|ax| source - ax).collect();
+        // The source is in inverse length squared. Normalize by the square
+        // of the component radius so scale twins get the same field values.
+        let extent = component
+            .points
+            .iter()
+            .map(|&p| distance(p, component.seed))
+            .fold(self.pitch, f64::max);
+        let source = SOURCE_STRENGTH * (self.pitch / extent).powi(2);
+        let mut residual: Vec<_> = rows
+            .iter()
+            .zip(&product)
+            .map(|(row, ax)| source + row.2 - ax)
+            .collect();
         let mut direction = residual.clone();
         let mut squared = inner(&residual, &residual);
         let tolerance = ids.len() as f64 * (source * RESIDUAL_RATIO).powi(2);
@@ -337,27 +366,9 @@ impl Grid {
                 *value /= f64::from(count);
             }
         }
-        // A one-cell constant-normal extension lets the marching contour
-        // reach the vector wall. It never feeds back into the Poisson solve.
-        for (i, &cell) in self.cells.iter().enumerate() {
-            if cell != Cell::Wall {
-                continue;
-            }
-            let x = i % self.width;
-            let y = i / self.width;
-            let mut sum = 0.0;
-            let mut count = 0;
-            for j in (y.saturating_sub(1)..(y + 2).min(self.height)).flat_map(|row| {
-                (x.saturating_sub(1)..(x + 2).min(self.width))
-                    .map(move |col| row * self.width + col)
-            }) {
-                if self.cells[j] != Cell::Wall {
-                    sum += values[j];
-                    count += 1;
-                }
-            }
-            if count > 0 {
-                values[i] = sum / f64::from(count);
+        for (value, &cell) in values.iter_mut().zip(&self.cells) {
+            if cell == Cell::Wall {
+                *value = WALL_VALUE;
             }
         }
         marching_squares(self.width, self.height, &values, iso, |x, y| {

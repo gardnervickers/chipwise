@@ -11,8 +11,10 @@ use serde::Serialize;
 
 use crate::section::{PassFamily, Point, segments};
 
+use passes::{Candidate, Ending};
+
 use super::{
-    Block, Notice, Planner, Trial,
+    Block, Notice, Planner,
     contour::Contour,
     geometry::{distance, lerp, segment_distance},
 };
@@ -21,6 +23,27 @@ use super::{
 pub(super) struct Stats {
     solves: usize,
     solve_ms: f64,
+    open_starts: EndingCounts,
+    open_ends: EndingCounts,
+}
+
+#[derive(Default, Serialize)]
+struct EndingCounts {
+    cleared: usize,
+    tangent: usize,
+    roll_off: usize,
+    lift: usize,
+}
+
+impl EndingCounts {
+    fn record(&mut self, ending: Ending) {
+        match ending {
+            Ending::Cleared => self.cleared += 1,
+            Ending::Tangent => self.tangent += 1,
+            Ending::RollOff => self.roll_off += 1,
+            Ending::Lift => self.lift += 1,
+        }
+    }
 }
 
 impl Planner<'_> {
@@ -59,7 +82,7 @@ impl Planner<'_> {
                 break;
             };
             let result = if let Some(wall) = self.wavefront_wall(&component, grid.frame) {
-                wall.map(|trial| (trial, PassFamily::WallOffset, false))
+                wall.map(|candidate| (candidate, PassFamily::WallOffset))
             } else {
                 let time = Instant::now();
                 let solved = grid.solve(&component);
@@ -75,8 +98,13 @@ impl Planner<'_> {
                 }
             };
             match result {
-                Ok((trial, family, lifted_end)) => {
+                Ok((Candidate { trial, endings }, family)) => {
                     let sweep = trial.chain.clone();
+                    if let Some([start, end]) = endings {
+                        stats.open_starts.record(start);
+                        stats.open_ends.record(end);
+                    }
+                    let lifted_end = endings.is_some_and(|[_, end]| end == Ending::Lift);
                     if lifted_end {
                         self.fallbacks.push(Notice {
                             kind: "wavefront_wall_lift",
@@ -112,7 +140,7 @@ impl Planner<'_> {
         &mut self,
         grid: &poisson::Grid,
         component: &poisson::Component,
-    ) -> Result<(Trial, PassFamily, bool), Block> {
+    ) -> Result<(Candidate, PassFamily), Block> {
         let (mut level, peak) = grid.levels(component, self.step);
         let minimum = level * 0.125;
         let mut lower = 0.0;
@@ -143,8 +171,8 @@ impl Planner<'_> {
                 Ok((candidate, family)) => {
                     let measured = candidate.trial.peak;
                     let error = (measured - self.aim).abs();
-                    if best.as_ref().is_none_or(|(prior, _, _, _)| error < *prior) {
-                        best = Some((error, candidate.trial, family, candidate.lifted_end));
+                    if best.as_ref().is_none_or(|(prior, _, _)| error < *prior) {
+                        best = Some((error, candidate, family));
                     }
                     if error <= self.aim * 0.04 {
                         break;
@@ -171,13 +199,13 @@ impl Planner<'_> {
                 }
             }
         }
-        if let Some((_, trial, family, lifted_end)) = best {
-            return Ok((trial, family, lifted_end));
+        if let Some((_, candidate, family)) = best {
+            return Ok((candidate, family));
         }
         if failure.reason == "engagement above normal ceiling"
             && let Ok((candidate, family)) = self.wavefront_at(grid, component, minimum, true)
         {
-            return Ok((candidate.trial, family, candidate.lifted_end));
+            return Ok((candidate, family));
         }
         Err(failure)
     }
@@ -249,7 +277,7 @@ impl Planner<'_> {
         &mut self,
         component: &poisson::Component,
         frame: frame::Frame,
-    ) -> Option<Result<Trial, Block>> {
+    ) -> Option<Result<Candidate, Block>> {
         let section = &self.level.section;
         let walls = &section.wall_offset_polylines;
         let candidates = self.exact_wall_spans();
@@ -317,9 +345,13 @@ impl Planner<'_> {
                 contour.points.reverse();
             }
             match passes::prepare(self, &contour, false, true, frame) {
-                Ok(mut candidate) if !candidate.lifted_end => {
+                Ok(mut candidate)
+                    if !candidate
+                        .endings
+                        .is_some_and(|[_, end]| end == Ending::Lift) =>
+                {
                     candidate.trial.wall_contour_start = Some(0);
-                    return Some(Ok(candidate.trial));
+                    return Some(Ok(candidate));
                 }
                 Ok(_) => {}
                 Err(block) => failure = block,
