@@ -160,6 +160,8 @@ workbench_assets!(
     "ui/fields.js",
     "ui/compound.js",
     "ui/adder.js",
+    "ui/items.js",
+    "contracts/setup.js",
     "ui/card.js",
     "ui/scrubber.js",
     "ui/menus.js",
@@ -214,6 +216,11 @@ fn settings(path: &str) -> Value {
 
 fn fixtures(path: &str) -> Value {
     json!({"route":"fixtures","path":path})
+}
+
+/// A setup's own value, written with the `setupSettings` command on that setup.
+fn setup_setting(path: &str) -> Value {
+    json!({"route":"command","action":"setupSettings","path":path})
 }
 
 fn choices(pairs: &[(&str, &str)]) -> Value {
@@ -275,10 +282,27 @@ fn entity_kinds() -> Value {
         },
         "setup": {
             "label": "Setup",
+            // Each setup keeps its own origin, offset, workholding and keep-out
+            // items; `group` names the section of the settings pane.
             "fields": [
-                with(field("wcs","Work offset","text","wcs",Value::Null), json!({"tier":"essential"})),
-                with(field("touchOff","Touch off","text","touchOff",Value::Null), json!({"tier":"essential","wide":true})),
-                with(field("operatorNote","Operator note","text","operatorNote",Value::Null), json!({"tier":"standard","wide":true})),
+                with(field("originX","X zero","choice","origin.x",setup_setting("origin.x")), json!({"group":"Work origin",
+                    "choices":choices(&[("min","Left edge"),("center","Centre"),("max","Right edge")])})),
+                with(field("originY","Y zero","choice","origin.y",setup_setting("origin.y")), json!({"group":"Work origin",
+                    "choices":choices(&[("min","Front edge"),("center","Centre"),("max","Back edge")])})),
+                with(field("originZ","Z zero","choice","origin.z",setup_setting("origin.z")), json!({"group":"Work origin",
+                    "choices":choices(&[("stockTop","Top of stock"),("partTop","Top of part"),("bottom","Bottom")])})),
+                with(field("originRef","Measured from","choice","origin.reference",setup_setting("origin.ref")), json!({"group":"Work origin",
+                    "choices":choices(&[("stock","Stock"),("part","Part")])})),
+                with(field("wcs","Work offset","choice","wcs",setup_setting("wcs")), json!({"group":"Work origin",
+                    "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59"),
+                        ("G59.1","G59.1"),("G59.2","G59.2"),("G59.3","G59.3")])})),
+                with(field("touchOff","Touch off","text","touchOff",Value::Null), json!({"group":"Work origin","wide":true})),
+                with(field("fixture","Holds the part","choice","workholding.value",setup_setting("fixture")), json!({"group":"Workholding",
+                    "source":"workholding.source",
+                    "choices":choices(&[("vise","Vise"),("clamps","Clamps"),("plate","Fixture plate"),("none","None")])})),
+                with(field("keepOut","Keep clear of","items","fixtures.items",fixtures("items")), json!({"group":"Things to avoid",
+                    "widget":"items","wide":true})),
+                with(field("operatorNote","Operator note","text","operatorNote",setup_setting("note")), json!({"group":"Notes","wide":true})),
             ],
             // A new setup is named by the side of the part facing the spindle.
             "create": {"route":"setup","field":"side","label":"Add a setup","choices":choices(&[

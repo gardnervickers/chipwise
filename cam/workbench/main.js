@@ -11,6 +11,8 @@ import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { adderHtml } from './ui/adder.js';
+import { itemsAfter } from './ui/items.js';
+import { setupSettingsBody } from './contracts/setup.js';
 import { Scrubber } from './ui/scrubber.js';
 import { Card, OPTION_ICON, optionButton } from './ui/card.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
@@ -191,7 +193,7 @@ function apply(job) {
 
 // Part, fixtures and features only change when setups do.
 async function loadGeometry(job) {
-  const key = JSON.stringify(job.setups.map((s) => [s.id, s.frame, s.stockBounds, s.fixtures]));
+  const key = JSON.stringify(job.setups.map((s) => [s.id, s.frame, s.stockBounds, s.fixtures, s.wcs]));
   if (key === S.sceneKey) return;
   S.sceneKey = key;
   viewport.clearSetups(job.setups.map((s) => s.id));
@@ -439,6 +441,26 @@ function addToSetup(setup, kind, feature) {
   });
 }
 
+// A setup's keep-out items: each change rewrites the job's fixture items.
+function changeItems(el, change) {
+  const target = inspector.target;
+  if (target?.type !== 'setup') return;
+  const setup = target.entity.record;
+  const {items, error} = itemsAfter(S.job.fixtures?.items, setup, change);
+  if (error) { toast(error, true); el?.focus(); return; }
+  const body = {...structuredClone(S.job.fixtures ?? {}), items};
+  enqueue(change.op === 'add' ? 'Add a keep-out block' : change.op === 'remove' ? 'Remove a keep-out block' : 'Change a keep-out block',
+    (id) => api.fixtures(id, body));
+}
+$('#rbody').addEventListener('change', (e) => {
+  const part = e.target.dataset.itemPart;
+  if (part) changeItems(e.target, {id:e.target.closest('[data-item]').dataset.item, part, value:e.target.value});
+});
+$('#rbody').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-item-op]');
+  if (b) changeItems(null, {op:b.dataset.itemOp, id:b.closest('[data-item]')?.dataset.item});
+});
+
 $('#addbtn').addEventListener('click', () => {
   if (S.job) openAdder(viewport.active ?? S.job.setups[0]?.id);
 });
@@ -596,6 +618,12 @@ function edit(target, field, value, reset) {
   const write = field.write;
   if (!write) return;
   const clear = reset || value?.source === 'calc';
+  if (write.route === 'command' && target.type === 'setup') {
+    const setup = target.entity.record;
+    enqueue(`Change ${field.label}`, (id) => api.commands(id, [{action:write.action, target:setup.id,
+      body:setupSettingsBody(setup, write.path, clear ? null : value)}]));
+    return;
+  }
   if (write.route === 'settings') {
     enqueue(`Change ${field.label}`, (id) => api.settings(id, set({}, write.path, clear ? null : value)));
   } else if (write.route === 'fixtures') {
@@ -641,6 +669,7 @@ function action(target, name, data) {
 }
 
 function setupAction(setup, name, data) {
+  if (name === 'open-adder') { openAdder(setup.id); return; }
   if (name === 'add-kind') {
     enqueue(`Add ${S.manifest.kindLabel(data.kind)}`, async (id) => {
       const result = await api.commands(id, [{action:'add', body:{kind:data.kind, setup:setup.id}}]);

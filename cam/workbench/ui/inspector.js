@@ -4,6 +4,7 @@
 import { $, clock, get, h, num, sentence, template } from '../format.js';
 import { readField, renderFields, stateOf, widgetOf } from './fields.js';
 import { compound, partsOf } from './compound.js';
+import { itemsHtml } from './items.js';
 
 const words = (key) => sentence(key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase());
 
@@ -159,7 +160,12 @@ export class Inspector {
     const {manifest} = ctx;
     this.target = {type:entity.type, id:entity.id, entity};
     this.title(entity.label + (entity.type === 'setup' ? ` · ${entity.record.name}` : ''));
-    const fields = manifest.entity(entity.type).fields;
+    // A setup may accept only some of its own settings (the server lists them).
+    const {settable, settableReasons} = entity.record;
+    const fields = manifest.entity(entity.type).fields.map((f) => {
+      const head = f.write?.route === 'command' ? f.write.path.split('.')[0] : null;
+      return Array.isArray(settable) && head && !settable.includes(head) ? {...f, editable:false, hint:settableReasons?.[head]} : f;
+    });
     this.fields = new Map(fields.map((f) => [f.key, f]));
     const values = Object.fromEntries(fields.map((f) => {
       const raw = get(entity.record, f.read);
@@ -168,10 +174,19 @@ export class Inspector {
       const unsupported = f.unsupported ? get(entity.record, f.unsupported) : undefined;
       return [f.key, {...state, source:source === 'auto' ? 'calc' : source, unsupported}];
     }));
-    const fctx = {scope:entity.id, manifest, setupScoped:entity.type === 'fixture' || entity.type === 'setup'};
-    const essential = fields.filter((f) => f.tier !== 'standard' && (f.editable || values[f.key].value != null));
-    const more = fields.filter((f) => f.tier === 'standard' && (f.editable || values[f.key].value != null));
-    let out = `<div class="sec"><div class="fields">${renderFields(essential, values, fctx)}</div></div>`;
+    const fctx = {scope:entity.id, manifest, setupScoped:entity.type === 'fixture' || entity.type === 'setup',
+      widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.job.fixtures?.items, editable)}};
+    const shown = fields.filter((f) => f.editable || values[f.key].value != null || widgetOf(f));
+    let out = entity.type === 'setup' ? setupLead(entity) : '';
+    // Fields that name a group get a section each, in the order they appear.
+    const groups = [...new Set(shown.map((f) => f.group).filter(Boolean))];
+    for (const group of groups) {
+      out += `<div class="sec"><span class="label">${h(group)}</span><div class="fields">${renderFields(shown.filter((f) => f.group === group), values, fctx)}</div></div>`;
+    }
+    const loose = shown.filter((f) => !f.group);
+    const essential = loose.filter((f) => f.tier !== 'standard');
+    const more = loose.filter((f) => f.tier === 'standard');
+    if (essential.length) out += `<div class="sec"><div class="fields">${renderFields(essential, values, fctx)}</div></div>`;
     if (more.length) out += `<div class="sec"><details data-id="more"><summary>More settings</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
     if (entity.type === 'setup') out += setupActions(ctx, entity);
     if (ctx.proposals?.length) {
@@ -183,15 +198,19 @@ export class Inspector {
   }
 }
 
+// The top of a setup's pane: what goes into the machine and how to add work.
+function setupLead(entity) {
+  const s = entity.record;
+  const size = s.stockSize?.length === 3 ? `${s.stockSize.map((v) => num(v, 1)).join(' × ')} mm` : '';
+  const count = s.ops?.length ?? 0;
+  return `<div class="sec lead"><p class="note">${size ? `Stock going in: <b>${h(size)}</b> · ` : ''}${count} toolpath${count === 1 ? '' : 's'}</p>
+    <div class="acts"><button class="btn primary" data-action="open-adder">+ Add a toolpath to this setup</button></div></div>`;
+}
+
 // A setup holds toolpaths: add any kind to it, bring back the suggested
 // ones, or add another setup from the sides the manifest offers.
 function setupActions({manifest, job}, entity) {
-  const kinds = [...manifest.kinds.values()].sort((a, b) => a.name.localeCompare(b.name));
-  let out = `<div class="sec"><details data-id="add"><summary>Add a toolpath</summary><div class="stack">${kinds.map((k) => {
-    const {available, why} = manifest.availability(k.id);
-    return `<button class="opt" data-action="add-kind" data-kind="${h(k.id)}" ${available ? '' : `disabled title="${h(why)}"`}>${icon()}<span><b>${h(k.name)}</b><small>${h(available ? 'Plans on this setup' : why)}</small></span></button>`;
-  }).join('')}</div></details></div>`;
-  out += `<div class="sec"><div class="acts"><button class="btn" data-action="restore" title="Bring back toolpaths you deleted or switched off from the suggested plan">Restore suggested toolpaths</button></div></div>`;
+  let out = `<div class="sec"><div class="acts"><button class="btn" data-action="restore" title="Bring back toolpaths you deleted or switched off from the suggested plan">Restore suggested toolpaths</button></div></div>`;
   const create = manifest.entity('setup').create;
   const taken = new Set(job.setups.map((s) => s.side));
   const free = (create?.choices ?? []).filter((c) => !taken.has(c.value));

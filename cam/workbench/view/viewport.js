@@ -229,7 +229,7 @@ export class Viewport extends EventTarget {
   }
 
   // Bounds come from the snapshot: stock and part bounds in the setup frame.
-  placeSetup(id, {stockBounds, partBounds, frame}) {
+  placeSetup(id, {stockBounds, partBounds, frame, wcs}) {
     const s = this.setup(id);
     const b = stockBounds || partBounds;
     if (b) {
@@ -240,8 +240,49 @@ export class Viewport extends EventTarget {
       s.size = max.clone().sub(min);
     }
     s.frame = frame;
+    this.placeOrigin(s, wcs);
     if (!this.active) this.activate(id,false);
     this.layoutMachine();
+  }
+
+  // The work origin: X, Y and Z arrows at the setup's zero, named by its offset.
+  placeOrigin(s, wcs) {
+    if (s.origin) { s.group.remove(s.origin); dispose(s.origin); }
+    const size = Math.max(10, Math.min(30, s.radius*.22));
+    const origin = new THREE.Group();
+    const r = size*.045;
+    [[1,0,0,0xff6b6b],[0,1,0,0x7ee081],[0,0,1,0x8fd6ff]].forEach(([x,y,z,color]) => {
+      const material = new THREE.MeshBasicMaterial({color,depthTest:false,transparent:true});
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(r,r,size*.78,10),material);
+      shaft.position.y = size*.39;
+      const head = new THREE.Mesh(new THREE.ConeGeometry(r*2.6,size*.24,14),material);
+      head.position.y = size*.88;
+      const arrow = new THREE.Group();
+      arrow.add(shaft,head);
+      // Cylinders stand along +Y; turn each onto its axis.
+      arrow.quaternion.setFromUnitVectors(new V3(0,1,0),new V3(x,y,z));
+      arrow.traverse((m) => { m.renderOrder = 6; });
+      origin.add(arrow);
+    });
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(r*1.8,14,10),new THREE.MeshBasicMaterial({color:0xffffff,depthTest:false,transparent:true}));
+    dot.renderOrder = 6;
+    origin.add(dot);
+    if (wcs) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128; canvas.height = 48;
+      const g = canvas.getContext('2d');
+      g.fillStyle = 'rgba(11,29,56,.85)'; g.beginPath(); g.roundRect(4,6,120,36,10); g.fill();
+      g.fillStyle = '#e8f1ff'; g.font = '600 24px JetBrains Mono, monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(wcs,64,25);
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(canvas),depthTest:false,transparent:true}));
+      sprite.scale.set(size*.9,size*.34,1);
+      sprite.position.set(-size*.35,-size*.35,size*.25);
+      sprite.renderOrder = 7;
+      origin.add(sprite);
+    }
+    s.origin = origin;
+    s.group.add(origin);
+    this.dirty();
   }
 
   // World placement of a setup's work frame: stock centred over the table origin, resting on it.

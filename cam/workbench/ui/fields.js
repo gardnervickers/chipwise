@@ -64,6 +64,9 @@ export function renderField(field, state, ctx) {
     const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
     control = `<div class="box${unit ? ' unit' : ''}"><input type="text" inputmode="decimal" id="${id}" data-field="${h(field.key)}"
       value="${h(shown)}" placeholder="${h(placeholder)}" ${editable ? '' : 'disabled'}>${unit ? `<span class="u">${h(unit)}</span>` : ''}</div>`;
+  } else if (!editable && field.type === 'text') {
+    // Read-only words read as words, not as a greyed-out box.
+    control = `<p class="ro" id="${id}">${h(value ?? '')}</p>`;
   } else {
     const text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
     control = `<input type="text" id="${id}" data-field="${h(field.key)}" data-kind="${field.type === 'compound' ? 'json' : 'text'}"
@@ -73,7 +76,7 @@ export function renderField(field, state, ctx) {
 }
 
 function extras(field, state, unit) {
-  let out = '';
+  let out = field.hint ? `<p class="note">${h(field.hint)}</p>` : '';
   const off = state.unsupported?.[state.value];
   if (off) out += `<div class="msg">${h(off)}. Choose a supported option.</div>`;
   if (state.valid === false) {
