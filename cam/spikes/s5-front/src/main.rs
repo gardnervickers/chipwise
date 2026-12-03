@@ -54,6 +54,8 @@ struct LevelMetrics<'a> {
     #[serde(flatten)]
     metrics: &'a Metrics,
     orderliness: &'a eval::orderliness::Details,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evaluation_gap: Option<eval::EvaluationGap>,
 }
 
 fn main() -> ExitCode {
@@ -428,10 +430,17 @@ fn evaluate_directory(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
     let mut evaluations = Vec::with_capacity(files.len());
     for (index, file) in files {
         let level = read_level(index, &file)?.level;
-        let evaluation = eval::evaluate(&level, &level.before_path)
-            .map_err(|err| format!("{}: {err}", file.display()))?;
-        render::render_level(&level, &evaluation, out)?;
-        headers.push((level.level, level.top, level.depth));
+        let (evaluation, gap) = match eval::evaluate(&level, &level.before_path) {
+            Ok(evaluation) => {
+                render::render_level(&level, &evaluation, out)?;
+                (evaluation, None)
+            }
+            Err(reason) => (
+                Default::default(),
+                Some(eval::EvaluationGap::new(&level, reason)),
+            ),
+        };
+        headers.push((level.level, level.top, level.depth, gap));
         evaluations.push(evaluation);
     }
     let report = MetricsReport {
@@ -439,12 +448,13 @@ fn evaluate_directory(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
         levels: headers
             .into_iter()
             .zip(&evaluations)
-            .map(|((level, top, depth), evaluation)| LevelMetrics {
+            .map(|((level, top, depth, gap), evaluation)| LevelMetrics {
                 level,
                 top,
                 depth,
                 metrics: &evaluation.metrics,
                 orderliness: &evaluation.orderliness,
+                evaluation_gap: gap,
             })
             .collect(),
         totals: eval::totals(&evaluations),

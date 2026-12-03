@@ -2,6 +2,7 @@
 use serde::Serialize;
 
 use super::{
+    Frame,
     grid::{Lattice, Mask},
     motion::timed,
 };
@@ -18,12 +19,15 @@ pub(crate) struct Reach {
 }
 
 pub(crate) fn measure(level: &Level, path: &[PathPoint]) -> Result<Reach, String> {
+    let frame = Frame::new(level, path)?;
+    let (level, path) = frame.inputs(level, path)?;
     let section = &level.section;
     let (low, high) = bounds(&section.stock_polylines).ok_or("reach oracle needs stock")?;
     let radius = level.tool_radius;
     let lattice = Lattice::new(low, high, radius)?;
     let pitch = radius / 64.0;
-    let cell_area = pitch * pitch;
+    let pitch_mm = pitch * frame.mm_per_unit;
+    let cell_area = pitch_mm * pitch_mm;
     let mut stock = Mask::region(lattice, &section.stock_polylines);
     stock.intersect(&Mask::region(lattice, &section.removable_polylines));
     stock.subtract(&Mask::region(lattice, &section.protected_polylines));
@@ -34,7 +38,7 @@ pub(crate) fn measure(level: &Level, path: &[PathPoint]) -> Result<Reach, String
     let ideal_reachable = ideal.count();
 
     let mut sweeps = Vec::new();
-    for motion in timed(path) {
+    for motion in timed(&path) {
         if !(motion.kind.is_cut_pass() || motion.kind.is_entry()) {
             continue;
         }
@@ -54,7 +58,7 @@ pub(crate) fn measure(level: &Level, path: &[PathPoint]) -> Result<Reach, String
     let total_remaining = stock.count();
     stock.intersect(&reachable);
     Ok(Reach {
-        pitch_mm: pitch,
+        pitch_mm,
         removable_mm2: removable as f64 * cell_area,
         ideal_reachable_mm2: ideal_reachable as f64 * cell_area,
         ideal_unreachable_mm2: (removable - ideal_reachable) as f64 * cell_area,

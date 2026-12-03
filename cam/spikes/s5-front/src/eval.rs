@@ -1,6 +1,7 @@
 //! Independent replay of a planar roughing level, shared by both planners.
 
 pub(crate) mod coupon_reach;
+mod frame;
 mod grid;
 mod leads;
 mod motion;
@@ -18,6 +19,7 @@ use serde::Serialize;
 use crate::section::{
     LeadTag, Level, MoveKind, PassTag, PathException, PathPoint, Point, bounds, segments,
 };
+use frame::Frame;
 pub(crate) use grid::capsule_x_span;
 use grid::{Lattice, Mask};
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
@@ -29,7 +31,10 @@ pub(crate) use verify::{FinishStretch, RapidChecks, TravelDomain, Verification};
 const ANGLE_STEP: f64 = 0.5;
 const ANGLE_BINS: usize = 360;
 pub(crate) type EngagementAngles = [Point; ANGLE_BINS];
-const PROTECTED_RESIDUE_TOL: f64 = 0.05;
+// A fractional inset for the evaluator's two forward arcs. The planner
+// supplies its own inset to the shared angular gauge.
+const ARC_INSET_FRACTION: f64 = 1.0 / 64.0;
+const PROTECTED_RESIDUE_FRACTION: f64 = 1.0 / 120.0;
 const REVERSAL_DOT: f64 = -0.848_048_096_156_426; // cos(148 degrees)
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -83,6 +88,44 @@ pub(crate) struct Metrics {
     pub air_cut_fraction: f64,
 }
 
+#[derive(Serialize)]
+pub(super) struct EvaluationGap {
+    level: usize,
+    region: &'static str,
+    reason: String,
+    area_mm2: Option<f64>,
+}
+
+impl EvaluationGap {
+    pub(super) fn new(level: &Level, reason: String) -> Self {
+        let area = level
+            .section
+            .removable_polylines
+            .iter()
+            .map(|ring| {
+                let Some(&origin) = ring.first() else {
+                    return 0.0;
+                };
+                ring.windows(2)
+                    .map(|edge| {
+                        let a = [edge[0][0] - origin[0], edge[0][1] - origin[1]];
+                        let b = [edge[1][0] - origin[0], edge[1][1] - origin[1]];
+                        (a[0] * b[1] - a[1] * b[0]) * 0.5
+                    })
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            .abs();
+        Self {
+            level: level.level,
+            region: "whole section",
+            reason,
+            area_mm2: area.is_finite().then_some(area),
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Evaluation {
     pub metrics: Metrics,
     pub orderliness: orderliness::Details,
@@ -91,7 +134,7 @@ pub(crate) struct Evaluation {
     pub reversals: Vec<Point>,
     pub station_return_points: Vec<Point>,
     pub lead_crossings: Vec<Point>,
-    pub reachable_residue_spans: Vec<[Point; 2]>,
+    pub reachable_residue_spans: Vec<[Point; 4]>,
     load: Load,
 }
 
@@ -274,7 +317,7 @@ struct Reversals {
     cutting_s: f64,
     intervening_link: f64,
     sample_history: VecDeque<(f64, Point, ChordTurns)>,
-    last_heading: Option<Point>,
+    last_heading: Option<(Point, f64)>,
     turns: ChordTurns,
 }
 
@@ -305,13 +348,16 @@ impl Reversals {
         }
     }
 
-    fn start_chord(&mut self, heading: Point) {
+    fn start_chord(&mut self, heading: Point, length: f64) {
         self.intervening_link = 0.0;
-        if let Some(previous) = self.last_heading.replace(heading) {
+        if let Some((previous, previous_length)) = self.last_heading.replace((heading, length)) {
             let cross = previous[0] * heading[1] - previous[1] * heading[0];
             let turn = cross.atan2(dot(previous, heading)).to_degrees();
-            self.turns.left += usize::from(cross > EPS);
-            self.turns.right += usize::from(cross < -EPS);
+            // Rounding the two endpoints of either chord can rotate its
+            // unit vector. A sign within that error cannot establish a turn.
+            let uncertainty = 4.0 * frame::QUANTUM * (length.recip() + previous_length.recip());
+            self.turns.left += usize::from(cross > uncertainty);
+            self.turns.right += usize::from(cross < -uncertainty);
             self.turns.jump += usize::from(turn.abs() > orderliness::HEADING_BREAK_DEG);
         }
     }
@@ -621,7 +667,11 @@ fn unscored_stroke(result: &mut Evaluation, motion: &Motion, start: f64, end: f6
 }
 
 pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, String> {
-    replay(level, path, None, &[], &[], &[])
+    let frame = Frame::new(level, path)?;
+    let (level, path) = frame.inputs(level, path)?;
+    let mut evaluation = replay(&level, &path, None, &[], &[], &[], frame)?;
+    evaluation.map_output(frame);
+    Ok(evaluation)
 }
 
 pub(crate) fn path_seconds(path: &[PathPoint]) -> f64 {
@@ -653,16 +703,33 @@ pub(crate) fn evaluate_tagged_after(
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
 ) -> Result<(Evaluation, Verification), String> {
-    let mut verifier = verify::Verifier::new(&level.section, finish, level.depth);
-    let evaluation = replay(
-        level,
-        path,
+    let frame = Frame::new(level, path)?;
+    let (level, path) = frame.inputs(level, path)?;
+    let finish: Vec<_> = finish
+        .iter()
+        .map(|stretch| FinishStretch {
+            from: frame.local(stretch.from),
+            to: frame.local(stretch.to),
+            length_mm: stretch.length_mm / frame.mm_per_unit,
+        })
+        .collect();
+    let mut verifier = verify::Verifier::new(&level.section, &finish, level.depth);
+    let mut evaluation = replay(
+        &level,
+        &path,
         Some(&mut verifier),
         tags,
         lead_tags,
         exceptions,
+        frame,
     )?;
-    let checks = verifier.finish(finish_mm, evaluation.metrics.lateral_cut_mm);
+    let mut checks = verifier.finish(
+        finish_mm / frame.mm_per_unit,
+        evaluation.metrics.lateral_cut_mm,
+        level.tool_radius,
+    );
+    evaluation.map_output(frame);
+    checks.map_output(frame);
     Ok((evaluation, checks))
 }
 
@@ -673,12 +740,13 @@ fn replay(
     tags: &[PassTag],
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
+    frame: Frame,
 ) -> Result<Evaluation, String> {
-    level.validate(path)?;
     let spike = verifier.is_some();
     let radius = level.tool_radius;
     let aim = level.max_engagement_rad.to_degrees();
     let pitch = radius / 64.0;
+    let inset = radius * ARC_INSET_FRACTION;
     let cell_area = pitch * pitch;
     let section = &level.section;
     let (low, high) = bounds(&section.stock_polylines)
@@ -691,11 +759,14 @@ fn replay(
     material.intersect(&stock);
     material.subtract(&protected);
     let mut recent = RecentSweeps::new(&material, radius);
-    let retained_buffer =
-        Mask::dilated(lattice, &section.protected_polylines, PROTECTED_RESIDUE_TOL);
+    let retained_buffer = Mask::dilated(
+        lattice,
+        &section.protected_polylines,
+        radius * PROTECTED_RESIDUE_FRACTION,
+    );
     let protected_edges: Vec<_> = segments(&section.protected_polylines).collect();
     let angles = engagement_angles();
-    let motions = timed(path);
+    let motions = motion::timed_in_units(path, frame.mm_per_unit.recip());
     let (crossing_leads, lead_crossings) = leads::crossings(&motions, level.depth);
 
     let mut result = Evaluation {
@@ -743,22 +814,14 @@ fn replay(
             motion.kind,
             MoveKind::Lead | MoveKind::Link | MoveKind::Rapid
         ) && motion.is_planar_at(level.depth);
-        let (finishing, clear_travel) = if let Some(verifier) = verifier.as_deref_mut()
+        let finishing = if let Some(verifier) = verifier.as_deref_mut()
             && let Some((start, end)) = interval
         {
             verifier.chord(motion, start, end, &material, radius)
         } else {
-            (
-                false,
-                planar_transit
-                    && !material.intersects_capsule(
-                        motion.from,
-                        motion.to,
-                        radius + verify::LINK_MARGIN,
-                    ),
-            )
+            false
         };
-        if planar_transit && clear_travel {
+        if planar_transit && !leads::transit_has_stock(&material, motion, radius)? {
             clear_transits.push(motion);
         }
         let is_lift = motion.lifts(level.depth)
@@ -859,7 +922,7 @@ fn replay(
             };
             unscored_stroke(&mut result, motion, 0.0, start, gap_kind);
             let first_stroke = result.strokes.len();
-            let samples = (lateral / pitch).ceil() as usize;
+            let samples = sample_count(lateral, pitch)?;
             let weight = lateral / samples as f64;
             let mut previous_t = start;
             let mut previous = a;
@@ -869,7 +932,7 @@ fn replay(
             run.removed += material.stamp(a, radius);
             recent.stamp(a);
             if !entry {
-                reversal.start_chord(heading);
+                reversal.start_chord(heading, lateral);
                 curvature.sample_chord(
                     a,
                     b,
@@ -882,21 +945,26 @@ fn replay(
             for i in 1..=samples {
                 let t = start + (end - start) * (i as f64 / samples as f64);
                 let point = motion.point(t);
-                let [right, left] = forward_engagement(
+                let mut sides = forward_engagement(
                     |p| recent.occupied(p),
                     point,
                     heading,
                     &angles,
                     radius,
-                    pitch,
+                    inset,
                 );
+                let loaded = leads::has_loaded_arc(sides);
+                if frame.reflected {
+                    sides.swap(0, 1);
+                }
+                let [right, left] = sides;
                 let angle = if entry {
                     let angle = engagement_degrees([right, left]);
                     result.metrics.entry_max_deg = result.metrics.entry_max_deg.max(angle);
                     angle
                 } else {
                     let angle = result.load.observe(right, left, weight, aim);
-                    loaded_chord |= angle > leads::CROSSING_LOAD_DEG;
+                    loaded_chord |= loaded;
                     radial_width += radius * (1.0 - angle.to_radians().cos());
                     if let Some(verifier) = verifier.as_deref_mut() {
                         let measured = if near_engagement_limit(angle, 1.10 * aim)
@@ -907,7 +975,7 @@ fn replay(
                                 point,
                                 heading,
                                 radius,
-                                pitch,
+                                inset,
                             )
                         } else {
                             angle
@@ -980,7 +1048,7 @@ fn replay(
                 if !material.intersects_capsule(a, b, radius) {
                     low_mm = length;
                 } else {
-                    let samples = (lateral / pitch).ceil() as usize;
+                    let samples = sample_count(lateral, pitch)?;
                     for i in 1..=samples {
                         let t = start + (end - start) * i as f64 / samples as f64;
                         let sides = forward_engagement(
@@ -989,7 +1057,7 @@ fn replay(
                             motion.heading(),
                             &angles,
                             radius,
-                            pitch,
+                            inset,
                         );
                         if engagement_degrees(sides) < 5.0 {
                             low_mm += length / samples as f64;
@@ -1009,7 +1077,7 @@ fn replay(
                     recent.stamp(point);
                 }
                 let length = motion.length() * (end - start);
-                let samples = ((length / pitch).ceil() as usize).max(1);
+                let samples = sample_count(length, pitch)?;
                 for i in 1..=samples {
                     let t = start + (end - start) * (i as f64 / samples as f64);
                     if overlaps_protected(&protected_edges, motion.point(t), radius) {
@@ -1065,7 +1133,13 @@ fn replay(
     material.subtract(&retained_buffer);
     material.intersect(&reachable);
     result.metrics.reachable_residue_mm2 = material.count() as f64 * cell_area;
-    result.reachable_residue_spans = material.horizontal_spans();
+    result.reachable_residue_spans = material
+        .horizontal_spans()
+        .into_iter()
+        .map(|[[left, bottom], [right, top]]| {
+            [[left, top], [right, top], [right, bottom], [left, bottom]]
+        })
+        .collect();
     let holes: Vec<_> = section
         .protected_polylines
         .iter()
@@ -1085,6 +1159,71 @@ fn replay(
     }
     result.load.finish(&mut result.metrics);
     Ok(result)
+}
+
+fn sample_count(length: f64, pitch: f64) -> Result<usize, String> {
+    let samples = (length / pitch).ceil();
+    if !(samples <= 1_000_000.0) {
+        return Err("unsupported evaluator chord sampling budget".into());
+    }
+    Ok((samples as usize).max(1))
+}
+
+impl Evaluation {
+    fn map_output(&mut self, frame: Frame) {
+        let scale = frame.mm_per_unit;
+        let m = &mut self.metrics;
+        for length in [
+            &mut m.cut_mm,
+            &mut m.lateral_cut_mm,
+            &mut m.entry_mm,
+            &mut m.low_load_cut_mm,
+            &mut m.wall_contour_mm,
+            &mut m.link_mm,
+            &mut m.rapid_mm,
+            &mut m.engaged_cut_mm,
+            &mut m.straddled_mm,
+            &mut m.tight_radius_mm,
+            &mut m.gouge_mm,
+        ] {
+            *length *= scale;
+        }
+        for area in [
+            &mut m.reachable_residue_mm2,
+            &mut m.enclosed_reachable_residue_mm2,
+            &mut m.total_residue_mm2,
+        ] {
+            *area *= scale * scale;
+        }
+        // Aggregates weight measurements by physical length.
+        self.load
+            .bins
+            .iter_mut()
+            .for_each(|length| *length *= scale);
+        self.load.abs_error *= scale;
+        self.load.left_mm *= scale;
+        self.load.over_110_mm *= scale;
+        self.load.over_125_mm *= scale;
+        self.load.under_half_mm *= scale;
+        for stroke in &mut self.strokes {
+            stroke.from = frame.world(stroke.from);
+            stroke.to = frame.world(stroke.to);
+        }
+        for pass in &mut self.passes {
+            pass.at = frame.world(pass.at);
+            pass.heading = frame.vector(pass.heading);
+        }
+        for point in self
+            .reversals
+            .iter_mut()
+            .chain(&mut self.station_return_points)
+            .chain(&mut self.lead_crossings)
+            .chain(self.reachable_residue_spans.iter_mut().flatten())
+        {
+            *point = frame.world(*point);
+        }
+        self.orderliness.map_output(frame);
+    }
 }
 
 pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {

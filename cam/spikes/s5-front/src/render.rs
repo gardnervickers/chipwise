@@ -301,11 +301,11 @@ fn render_chart(
         None,
     );
     let mut residue = DrawingPath::default();
-    for &[[left, bottom], [right, top]] in &evaluation.reachable_residue_spans {
-        residue.move_to(chart.screen([left, top]));
-        residue.line_to(chart.screen([right, top]));
-        residue.line_to(chart.screen([right, bottom]));
-        residue.line_to(chart.screen([left, bottom]));
+    for &[first, a, b, c] in &evaluation.reachable_residue_spans {
+        residue.move_to(chart.screen(first));
+        for p in [a, b, c] {
+            residue.line_to(chart.screen(p));
+        }
         residue.close();
     }
     canvas.path(residue, Some(RESIDUE), None);

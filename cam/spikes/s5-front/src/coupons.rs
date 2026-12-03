@@ -523,7 +523,9 @@ impl Twin {
         for point in points.iter_mut() {
             *point = self.point(*point);
         }
-        if matches!(self, Self::Mirror) && let Some(rest) = points.get_mut(1..) {
+        if matches!(self, Self::Mirror)
+            && let Some(rest) = points.get_mut(1..)
+        {
             // Restore winding while retaining the corresponding ring seam.
             rest.reverse();
         }
@@ -600,8 +602,16 @@ pub(super) fn run(args: &[PathBuf]) -> Result<(), Box<dyn Error>> {
             for (index, file) in level_files(input)? {
                 let dump = read_level(index, &file)?.level;
                 let after: After = read_json(&crate::after_file(output, index))?;
-                let result = coupon_reach::measure(&dump, &after.after_path)?;
-                write_json(&output.join(format!("reach-{index}.json")), &result)?;
+                let receipt = output.join(format!("reach-{index}.json"));
+                match coupon_reach::measure(&dump, &after.after_path) {
+                    Ok(result) => write_json(&receipt, &result)?,
+                    Err(reason) => write_json(
+                        &receipt,
+                        &serde_json::json!({
+                            "evaluation_gap": crate::eval::EvaluationGap::new(&dump, reason),
+                        }),
+                    )?,
+                }
             }
         }
         _ => {

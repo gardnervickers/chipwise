@@ -85,10 +85,17 @@ def audit(task, probes=None):
             spike(replay, log=log)
         except RuntimeError:
             diagnostics = log.read_text().strip().splitlines()[-1]
+        else:
+            receipt = next(row for row in read(out / "metrics.json")["levels"] if row["level"] == level)
+            gap = receipt["after"].get("evaluation_gap") or receipt["before"].get("evaluation_gap")
+            diagnostics = gap["reason"] if gap else None
+        if diagnostics:
             state["tagged_replay"] = "fail"
             state["diagnostics"] = diagnostics
             if "lead tag must cover only in-plane" not in diagnostics:
-                raise
+                (out / "state.json").write_text(json.dumps(state, indent=2) + "\n")
+                print(f"{name} {variant}: {state['plan']}/{state['tagged_replay']}", flush=True)
+                return
             # Keep the original path and failed metadata. Measure the emitted
             # geometry on a copy with lead tags removed, labelled separately.
             fallback = out / "without-lead-tags"
@@ -141,6 +148,17 @@ def audit_corpus(include_twins):
             tasks.extend((name, level, variant, dest / variant) for variant in TWINS)
     with ThreadPoolExecutor(max_workers=4) as workers:
         list(workers.map(audit, tasks))
+
+
+def coupon_twins():
+    """Run all five variants of each synthetic coupon with one process at a time."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name, level, source in setups(False):
+        dest = OUT / "inputs" / name
+        spike(["coupons", "twins", source, dest], log=OUT / "twins-input.log")
+        audit((name, level, "base", source))
+        for variant in TWINS:
+            audit((name, level, variant, dest / variant))
 
 
 def read(path):
@@ -210,9 +228,21 @@ def determinism(scheduled):
 
 
 def main():
+    global OUT, BIN, REPORT
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("baseline", "twins", "determinism", "scheduled-determinism"))
-    phase = parser.parse_args().phase
+    parser.add_argument("phase", choices=("baseline", "twins", "coupon-twins", "determinism", "scheduled-determinism"))
+    parser.add_argument("--out", type=Path, help="receipt directory for coupon-twins")
+    parser.add_argument("--bin", type=Path, default=BIN)
+    args = parser.parse_args()
+    phase = args.phase
+    BIN = args.bin.resolve()
+    if args.out and phase != "coupon-twins":
+        parser.error("--out requires coupon-twins")
+    if phase == "coupon-twins":
+        OUT = (args.out or SPIKE / "out/run18-coupons").resolve()
+        REPORT = OUT / "pictures"
+        coupon_twins()
+        return
     if phase == "baseline":
         audit_corpus(False)
     elif phase == "twins":

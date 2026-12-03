@@ -5,14 +5,14 @@ use serde::{Deserialize, Serialize};
 use crate::section::{MoveKind, Point, Section, segments};
 
 use super::{
-    dot,
+    Frame, dot,
     grid::Mask,
     motion::{EPS, Motion, lerp},
     overlaps_protected,
 };
 
 const GEOMETRY_TOL: f64 = 1e-6;
-pub(super) const LINK_MARGIN: f64 = 0.05;
+pub(super) const LINK_MARGIN_FRACTION: f64 = 1.0 / 120.0;
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct FinishStretch {
@@ -50,6 +50,27 @@ pub(crate) struct RapidChecks {
 }
 
 impl Verification {
+    pub(super) fn map_output(&mut self, frame: Frame) {
+        let scale = frame.mm_per_unit;
+        self.non_climb_mm *= scale;
+        self.over_normal_unrecorded_mm *= scale;
+        self.over_finishing_limit_mm *= scale;
+        self.rapid_checks.stock_margin_mm *= scale;
+        for point in [
+            &mut self.first_illegal_centre_at,
+            &mut self.first_protected_overlap_at,
+            &mut self.first_uncleared_link_at,
+            &mut self.first_non_climb_at,
+            &mut self.first_over_normal_unrecorded_at,
+            &mut self.first_over_finishing_limit_at,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *point = frame.world(*point);
+        }
+    }
+
     pub(crate) fn passed(&self) -> bool {
         self.illegal_centre_chords == 0
             && self.protected_overlap_chords == 0
@@ -83,8 +104,7 @@ impl<'a> Verifier<'a> {
         }
     }
 
-    /// Return whether the chord has a finishing record and whether its
-    /// travel capsule is free of remaining section stock.
+    /// Check the swept chord and return whether it has a finishing record.
     pub(super) fn chord(
         &mut self,
         motion: &Motion,
@@ -92,7 +112,7 @@ impl<'a> Verifier<'a> {
         end: f64,
         material: &Mask,
         radius: f64,
-    ) -> (bool, bool) {
+    ) -> bool {
         let a = motion.point(start);
         let b = motion.point(end);
         let outside = outside_chord(&self.domain, a, b);
@@ -108,7 +128,8 @@ impl<'a> Verifier<'a> {
         let down_travel = motion.planar * (end - start) > EPS
             && !motion.kind.is_cut_pass()
             && motion.kind != MoveKind::Ramp;
-        let uncleared = down_travel && material.intersects_capsule(a, b, radius + LINK_MARGIN);
+        let uncleared =
+            down_travel && material.intersects_capsule(a, b, radius * (1.0 + LINK_MARGIN_FRACTION));
         if uncleared {
             self.result.uncleared_link_chords += 1;
             self.result.first_uncleared_link_at.get_or_insert(a);
@@ -122,7 +143,7 @@ impl<'a> Verifier<'a> {
             }
         }
         if !motion.kind.is_cut_pass() || start > EPS || end < 1.0 - EPS {
-            return (false, down_travel && !uncleared);
+            return false;
         }
         let matched = self.finish.iter().enumerate().position(|(index, stretch)| {
             !self.matched[index]
@@ -133,7 +154,7 @@ impl<'a> Verifier<'a> {
         if let Some(index) = matched {
             self.matched[index] = true;
         }
-        (matched.is_some(), false)
+        matched.is_some()
     }
 
     pub(super) fn load(
@@ -161,8 +182,8 @@ impl<'a> Verifier<'a> {
         }
     }
 
-    pub(super) fn finish(mut self, reported_mm: f64, cut_mm: f64) -> Verification {
-        self.result.rapid_checks.stock_margin_mm = LINK_MARGIN;
+    pub(super) fn finish(mut self, reported_mm: f64, cut_mm: f64, radius: f64) -> Verification {
+        self.result.rapid_checks.stock_margin_mm = radius * LINK_MARGIN_FRACTION;
         let recorded: f64 = self.finish.iter().map(|stretch| stretch.length_mm).sum();
         self.result.unmatched_finish_stretches = self.matched.iter().filter(|&&m| !m).count();
         self.result.finish_budget_ok = (recorded - reported_mm).abs() <= GEOMETRY_TOL

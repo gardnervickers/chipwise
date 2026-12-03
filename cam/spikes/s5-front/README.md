@@ -1,5 +1,17 @@
 # S5 front-following spike
 
+## Run 18 evaluator
+
+Gate X is the number of proper crossings between different passes with
+the same classified family. It requires zero pairs. Loaded-cut,
+clear-transit and between-family crossings are diagnostics. The planar
+evaluator moves its lattice with the stock and measures in cutter-relative
+units. Posted replay uses the physical machine axes and spindle sense.
+
+Use `python3 cam/spikes/s5-front/run16.py coupon-twins --out <receipt-dir>`
+to plan and evaluate all five variants of the 13 coupons in series.
+[Run 18 audit and replay](../../design/multiaxis/s5/iter4/run17-mac/run18.md)
+
 ## Run 12
 
 The solved field uses vector wall masks and finite-volume weights on an
