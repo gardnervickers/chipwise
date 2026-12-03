@@ -9,8 +9,9 @@ usage:
 A wall-clock budget fails on a shared host when other work slows the plan.
 Waiting for a quiet host can take forever, so scripts/timing.sh instead runs
 each failed budget test alternately from main's saved binary (the base) and
-from the candidate, TIMING_PAIRED_ROUNDS times each (default 3), under the
-same load. The candidate passes when its median wall time is within
+from the candidate under the same load, up to TIMING_PAIRED_ROUNDS times each
+(default 3). It stops after a round once the ratio of medians is within half
+the tolerance or beyond twice it, so only close calls take every round. The candidate passes when its median wall time is within
 TIMING_TOLERANCE (default 0.15) of the base's: it did not make planning
 slower, the host did. Both runs must succeed with budgets off, so a real test
 failure still fails.
@@ -149,6 +150,13 @@ def compare(failed_file):
         for _ in range(rounds):
             base_times.append(run_once(base_binary, manifest[binary_id]["cwd"], test))
             candidate_times.append(run_once(candidate["path"], candidate["cwd"], test))
+            if None in base_times or None in candidate_times:
+                break
+            # Stop early once the pairs so far are clearly inside or clearly
+            # outside the tolerance; only close calls take every round.
+            ratio = statistics.median(candidate_times) / statistics.median(base_times)
+            if ratio <= 1 + tolerance / 2 or ratio > 1 + 2 * tolerance:
+                break
         if None in candidate_times:
             print(f"timing: {binary_id} {test}: FAILED with budgets off")
             status = 1
@@ -162,7 +170,8 @@ def compare(failed_file):
         ratio = candidate_median / base_median
         verdict = "ok" if ratio <= 1 + tolerance else "SLOWER"
         print(f"timing: {binary_id} {test}: candidate {candidate_median:.1f} s, "
-              f"main {base_median:.1f} s, ratio {ratio:.2f} {verdict}")
+              f"main {base_median:.1f} s, ratio {ratio:.2f} {verdict} "
+              f"after {len(candidate_times)} rounds")
         if verdict != "ok":
             status = 1
     return status
