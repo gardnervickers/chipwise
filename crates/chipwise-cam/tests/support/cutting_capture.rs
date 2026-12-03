@@ -22,6 +22,19 @@ const MACHINES: [&str; 2] = ["generic-mill", "tormach_770"];
 #[path = "stable_json.rs"]
 mod stable_json;
 
+/// Cases whose summary sums differ on aarch64 because their target is the
+/// mold top flat finish, which follows platform-dependent curved-face
+/// triangulation (see the cross-platform triangulation and flat-finish
+/// investigation). Only their summary `sum` and `absSum` are skipped.
+const KNOWN_CROSS_PLATFORM: &[&str] = &[
+    "mold/top/acetal/generic-mill/default/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/top/acetal/tormach_770/default/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/top/aluminum/generic-mill/default/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/top/aluminum/tormach_770/default/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/top/steel_1018/generic-mill/default/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/top/steel_1018/tormach_770/default/top-flat_finish-c4c5dd7eb1aa8c2b",
+];
+
 // Results are recorded as values (small) or summaries (large) and compared
 // within a tolerance, so the golden holds on every platform.
 fn outcome(result: Result<Value, String>) -> Value {
@@ -63,7 +76,7 @@ impl Capture {
     fn check(self) {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cutting_capture.json");
-        stable_json::check_golden(&path, "cutting", &self.0);
+        stable_json::check_golden(&path, "cutting", &self.0, KNOWN_CROSS_PLATFORM);
     }
 }
 

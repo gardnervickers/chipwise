@@ -20,6 +20,17 @@ const SAMPLES: [(&str, &[u8]); 3] = [
 #[path = "stable_json.rs"]
 mod stable_json;
 
+/// Cases whose mesh-derived summary sums differ on aarch64 (the mold top
+/// flat finish follows platform-dependent curved-face triangulation; see the
+/// cross-platform triangulation and flat-finish investigation). Only their
+/// summary `sum` and `absSum` are skipped.
+const KNOWN_CROSS_PLATFORM: &[&str] = &[
+    "mold/top/default/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/top/flat_finish/empty",
+    "mold/top/flat_finish/planar-up-faces",
+    "mold/top/flat_finish/retarget/top-flat_finish-c4c5dd7eb1aa8c2b",
+];
+
 #[derive(Default)]
 struct Capture {
     cases: Vec<Value>,
@@ -43,7 +54,12 @@ impl Capture {
     fn check(self) {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/target_resolution.json");
-        stable_json::check_golden(&path, "target resolution", &self.cases);
+        stable_json::check_golden(
+            &path,
+            "target resolution",
+            &self.cases,
+            KNOWN_CROSS_PLATFORM,
+        );
     }
 }
 
