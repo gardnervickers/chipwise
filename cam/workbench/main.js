@@ -6,7 +6,7 @@ import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { changeKind, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
@@ -30,15 +30,19 @@ const S = {
   selected:null, current:null, hover:null, card:null,
   sceneKey:null, planKey:null, controller:null,
   phase:null, offline:null, post:{}, firstPlan:true,
+  gen:null,     // the revision being planned: {rev, paths:Map(op → path), guess, scale}
+  anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
+  focus:null,   // the one setup being worked in, or null for the whole job
 };
 
 const viewport = new Viewport($('#gl'), $('#cube'));
 const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
   enqueue('Reorder toolpaths', (id) => api.reorder(id, {setup, order})),
   onSetup:showSetup,
-  onAdd:openAdder});
+  onAdd:openAdder,
+  onFocus:(id) => setFocus(S.focus === id ? null : id)});
 const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => openFeature(featureById(id))});
-const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; closeCard(); viewport.undive(); seek(t); }, onPlay:togglePlay});
+const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; closeCard(); viewport.undive(); seek(t); }, onPlay:togglePlay});
 const card = new Card($('#card'), viewport, {onPick:cardPick});
 setSheetUrl((job, params) => api.sheetUrl(job.jobId, 'html', params));
 
@@ -98,7 +102,8 @@ async function create(input) {
 async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
-  Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{}});
+  Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
+    gen:null, anchor:null, focus:null, progress:null});
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
@@ -127,6 +132,7 @@ async function refresh() {
 
 function onEvent(event) {
   if (event.type === 'phase') { S.phase = event; track(event); renderStatus(); }
+  if (event.type === 'built') void built(event);
   if (event.type === 'verify' && event.pct >= 100) S.issues = null;
   if (event.type === 'rev' || event.type === 'verify' && event.pct >= 100) refreshSoon();
   if (event.type === 'verify') renderStatus();
@@ -140,6 +146,7 @@ function track(event) {
   if (event.phase !== 'planning' || typeof event.op !== 'string') return;
   let p = S.progress;
   if (!p || p.rev !== event.rev || p.pass !== event.pass) p = S.progress = {rev:event.rev, pass:event.pass, done:new Set()};
+  beginGen(event.rev);
   if (p.current && p.current !== event.op) p.done.add(p.current);
   Object.assign(p, {current:event.op, index:event.done, total:event.total});
   renderTree();
@@ -160,6 +167,88 @@ function planning() {
   return {state, current:p?.current ?? null, index:p?.index ?? 0, total:p?.total ?? order.length};
 }
 
+// ---------- toolpaths as they are made ----------
+
+// A new plan has started: playback stops, the old paths go, and each
+// toolpath joins the sim as soon as the planner has it. The rest of the job
+// waits behind a fence on the scrubber until it is made.
+function beginGen(rev) {
+  if (!S.doc || S.gen?.rev >= rev) return;
+  // Old times keep the clock steady: a toolpath not made yet keeps its old
+  // length, and a made one is timed like its old self was.
+  const guess = new Map(), scale = new Map();
+  for (const span of S.timeline.spans) {
+    const d = span.t1 - span.t0;
+    guess.set(span.op, d);
+    const est = pathSeconds(span.op);
+    if (!span.pending && est > 0) scale.set(span.op, d/est);
+    else if (S.gen?.scale.has(span.op)) scale.set(span.op, S.gen.scale.get(span.op));
+  }
+  S.gen = {rev, paths:new Map(), placed:new Set(), guess, scale};
+  S.playing = false;
+  S.planKey = null;
+  S.controller?.abort();
+  for (const id of viewport.setups.keys()) { viewport.setPaths(id, []); viewport.setStale(id); }
+  rebuildTimeline();
+  void builtSoFar(rev);
+}
+
+// Toolpaths made before this page heard about the plan.
+async function builtSoFar(rev) {
+  try {
+    const ops = await api.built(S.jobId, rev);
+    for (const op of ops) addBuilt(rev, op);
+    rebuildTimeline();
+  } catch { /* the plan moved on */ }
+}
+
+async function built(event) {
+  if (!S.doc) return;
+  if (!(S.gen?.rev >= event.rev)) beginGen(event.rev);
+  if (S.gen?.rev !== event.rev) return;
+  try {
+    const [op] = await api.built(S.jobId, event.rev, event.op);
+    if (op && addBuilt(event.rev, op)) rebuildTimeline();
+  } catch { /* the plan moved on or was published */ }
+}
+
+function addBuilt(rev, op) {
+  if (S.gen?.rev !== rev) return false;
+  S.gen.paths.set(op.id, op);
+  S.gen.placed.delete(op.id);
+  return placeBuilt();
+}
+
+// Puts made toolpaths on their setups. A toolpath the snapshot does not know
+// yet (just added) waits for the next snapshot.
+function placeBuilt() {
+  let any = false;
+  for (const [id, op] of S.gen?.paths ?? []) {
+    const setup = S.doc?.opSetup.get(id);
+    if (S.gen.placed.has(id) || !setup) continue;
+    viewport.putPath(setup, op);
+    S.gen.placed.add(id);
+    any = true;
+  }
+  return any;
+}
+
+function pathSeconds(id) {
+  return viewport.setups.get(S.doc?.opSetup.get(id))?.paths.seconds(id) ?? 0;
+}
+
+// How the clock times the setups still being planned.
+function genPreview() {
+  const gen = S.gen, plan = planning();
+  const pending = new Set();
+  if (plan) for (const [id, state] of plan.state) if (state !== 'built' && !gen.paths.has(id)) pending.add(id);
+  return {
+    pending,
+    seconds:(id) => pathSeconds(id) * (gen.scale.get(id) ?? 1),
+    guess:(op) => gen.guess.get(op.id) ?? op.playbackTime ?? 20,
+  };
+}
+
 function showWorking() {
   const op = S.doc?.ops.get(planning()?.current);
   viewport.setWorking(op && S.doc.opSetup.get(op.id) === viewport.active ? targetFaces(op) : []);
@@ -173,6 +262,8 @@ function apply(job) {
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
+  if (S.focus && !job.setups.some((s) => s.id === S.focus)) { S.focus = null; $('#scope').hidden = true; }
+  if (S.gen && placeBuilt()) rebuildTimeline();
   $('#file').textContent = job.file?.name ?? 'Chipwise';
   document.title = `${job.file?.name ?? 'Chipwise'} · Chipwise`;
   $('#undo').disabled = !job.history?.undo;
@@ -188,6 +279,7 @@ function apply(job) {
   loadGeometry(job);
   const planned = job.planRevision === job.rev && !job.planning;
   if (planned) loadPlan(job);
+  else if (job.planning) beginGen(job.rev);
   showWorking();
 }
 
@@ -218,6 +310,7 @@ async function loadGeometry(job) {
 }
 
 async function loadPlan(job) {
+  if (S.gen?.rev > job.rev) return;
   const key = `${job.jobId}:${job.rev}`;
   if (key === S.planKey) return;
   S.planKey = key;
@@ -248,14 +341,21 @@ async function loadPlan(job) {
       S.volumes = volumes;
       rebuildTimeline();
     }, signal);
+  if (!signal.aborted && S.gen?.rev <= job.rev) {
+    S.gen = null;
+    // A setup with nothing to simulate has no new timeline to end its wait.
+    for (const id of setups) if (!S.sims.has(id) || S.sims.get(id).rev !== job.rev) viewport.setTimeline(id, null);
+    rebuildTimeline();
+  }
 }
 
 function rebuildTimeline() {
   const doc = S.doc;
   if (!doc) return;
-  const sims = new Map([...S.sims].filter(([, v]) => v.rev === S.job.rev));
-  const timeline = Timeline.fromDocument(doc, sims);
-  if (S.volumes.size) timeline.measure(S.volumes);
+  const sims = new Map([...S.sims].filter(([, v]) => v.rev === S.job.rev && !(v.rev < S.gen?.rev)));
+  const preview = S.gen ? genPreview() : null;
+  const timeline = Timeline.fromDocument(doc, sims, {preview, only:S.focus});
+  if (S.volumes.size && !S.gen) timeline.measure(S.volumes);
   S.timeline = timeline;
   for (const setup of timeline.setups) {
     const layer = viewport.setups.get(setup.id)?.paths;
@@ -273,27 +373,36 @@ function rebuildTimeline() {
   }
   // A toolpath just added plays from its start once it has time on the clock.
   const fresh = S.fresh && timeline.span(S.fresh);
-  if (fresh && sims.size) {
+  if (fresh && !fresh.pending && (sims.size || S.gen)) {
     S.fresh = null;
     seek(fresh.t0 + (fresh.t1-fresh.t0)*.5);
     return;
   }
-  seek(Math.min(S.t, timeline.total));
+  // The playhead stays on the same toolpath, the same way through, however
+  // the clock was laid out again.
+  const a = S.anchor && timeline.span(S.anchor.op);
+  seek(a ? a.t0 + (a.t1-a.t0)*S.anchor.f : Math.min(S.t, timeline.total), true);
 }
 
 // ---------- the clock ----------
 
-function seek(t) {
+// Moves the playhead, never past toolpaths still being made. `keep` is for a
+// playhead that only follows a new clock: it may wait on a toolpath still
+// being made, so the view stays where it was, and the remembered place stays.
+function seek(t, keep = false) {
   const tl = S.timeline;
-  S.t = Math.max(0, Math.min(tl.total, t));
+  S.t = Math.max(0, Math.min(keep ? tl.total : tl.limit, t));
   const at = tl.at(S.t);
   const previous = S.current;
   if (at) {
     S.current = at.span.op;
     viewport.setPlayhead(at.setup, at.local, at.span.op);
+    if (!keep) S.anchor = {op:at.span.op, f:Math.max(0, Math.min(1, (S.t-at.span.t0)/Math.max(1e-9, at.span.t1-at.span.t0)))};
   }
   const op = S.doc?.ops.get(S.current);
-  scrubber.sync(S.t, {label:op ? `${op.n} · ${op.name}` : '', playing:S.playing});
+  const waiting = at?.span.pending ? at.span : tl.fence != null && S.t >= tl.limit - 1e-3 ? tl.spans.find((s) => s.pending) : null;
+  const next = waiting && S.doc?.ops.get(waiting.op);
+  scrubber.sync(S.t, {label:next ? `Making ${next.n} · ${next.name}…` : op ? `${op.n} · ${op.name}` : '', playing:S.playing});
   if (S.current !== previous) {
     const selectedIsOp = !S.selected || S.doc?.ops.has(S.selected);
     if (selectedIsOp && S.selected) S.selected = S.current;
@@ -326,11 +435,12 @@ try { setSpeed(Number(localStorage.getItem(SPEED_KEY)) || 1); } catch { setSpeed
 function togglePlay() {
   const tl = S.timeline;
   if (!tl.total) return;
+  S.firstPlan = false;
   if (!S.playing && S.t >= tl.total-1e-6) seek(0);
   S.playing = !S.playing;
   closeCard();
   viewport.undive();
-  seek(S.t);
+  seek(S.t, S.t > tl.limit);
 }
 
 viewport.addEventListener('tick', ({detail:{dt}}) => {
@@ -339,10 +449,14 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
   if (viewport.transition) return;
   const at = S.timeline.at(S.t);
   if (!at) { S.playing = false; return; }
+  // Waiting on a toolpath still being made: hold until it is.
+  if (S.t > S.timeline.limit) return;
   const span = at.span;
   let t = S.t + dt*S.speed;
   if (t >= span.t1 && at.index < S.timeline.spans.length-1) t = Math.max(t, S.timeline.spans[at.index+1].t0);
-  if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
+  // At the fence playback waits for the next toolpath, then carries on.
+  if (S.timeline.fence != null) t = Math.min(t, S.timeline.limit);
+  else if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
   seek(t);
 });
 
@@ -354,6 +468,8 @@ function select(id) {
   if (S.picking !== id) S.picking = null;
   S.selected = id;
   const op = S.doc.ops.get(id);
+  const home = op ? S.doc.opSetup.get(id) : /^(setup|fixture):/.test(id ?? '') ? id.split(':')[1] : null;
+  if (S.focus && home && home !== S.focus) setFocus(home);
   if (op) {
     S.playing = false;
     const span = S.timeline.span(id);
@@ -387,7 +503,7 @@ function renderTree() {
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
-    planning:planning()});
+    planning:planning(), focus:S.focus});
 }
 
 // ---------- adding a toolpath ----------
@@ -400,12 +516,15 @@ function leaveAdding() {
   viewport.setHighlight([]);
   renderTree();
   renderInspector();
+  // The filter it was typed in is closed away; keys go back to the view.
+  if (document.activeElement?.closest('#right')) viewport.canvas.focus({preventScroll:true});
   return true;
 }
 
 // "Add a toolpath" takes over the settings pane for one setup.
 function openAdder(setupId) {
   closeCard();
+  if (S.focus && setupId !== S.focus) setFocus(setupId);
   S.picking = null;
   S.adding = setupId;
   S.addFilter = '';
@@ -462,8 +581,32 @@ $('#rbody').addEventListener('click', (e) => {
 });
 
 $('#addbtn').addEventListener('click', () => {
-  if (S.job) openAdder(viewport.active ?? S.job.setups[0]?.id);
+  if (S.job) openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id);
 });
+
+// ---------- working in one setup ----------
+
+// Locks the workbench onto one setup: only it plays, the add button and the
+// part add toolpaths to it, and the tree sets the other setups back.
+function setFocus(id) {
+  S.focus = id && S.job?.setups.some((s) => s.id === id) ? id : null;
+  const setup = S.job?.setups.find((s) => s.id === S.focus);
+  $('#scope').hidden = !setup;
+  if (setup) $('#scope span').textContent = `Setup ${S.job.setups.indexOf(setup)+1} only`;
+  if (S.focus) {
+    S.playing = false;
+    if (S.adding && S.adding !== S.focus) S.adding = S.focus;
+    if (S.anchor && S.doc?.opSetup.get(S.anchor.op) !== S.focus) S.anchor = null;
+  }
+  rebuildTimeline();
+  if (S.focus && !S.anchor) {
+    const span = S.timeline.spans[0];
+    if (span) seek(span.t0); else viewport.activate(S.focus, true);
+  }
+  renderTree();
+  renderInspector();
+}
+$('#unscope').addEventListener('click', () => setFocus(null));
 
 $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-add-kind]');
@@ -497,7 +640,7 @@ function renderInspector() {
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
-    picking:S.picking === S.selected};
+    picking:S.picking === S.selected, focus:S.focus};
   if (op) return inspector.showOp(ctx, op);
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -642,6 +785,20 @@ function action(target, name, data) {
   if (target.type !== 'toolpath') return;
   const op = target.op;
   if (name === 'pick-done') { S.picking = null; renderInspector(); return; }
+  if (name === 'change-kind') {
+    if (!data.kind || data.kind === op.kind) return;
+    const setup = S.doc.opSetup.get(op.id);
+    const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, data.kind, S.features.get(setup));
+    const to = S.manifest.kindLabel(data.kind);
+    enqueue(`Change to ${to}`, async (id) => {
+      const result = await api.commands(id, commands);
+      const added = result?.op?.id;
+      if (added) { S.selected = added; S.fresh = added; }
+      toast(`Now ${to}.${kept.length ? ` Kept ${list(kept)}.` : ''}${dropped.length ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 8000);
+      return result;
+    });
+    return;
+  }
   if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') enqueue('Duplicate', async (id) => {
     const result = await api.duplicateOp(id, op.id);
@@ -668,8 +825,11 @@ function action(target, name, data) {
   }
 }
 
+const list = (items) => items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0];
+
 function setupAction(setup, name, data) {
   if (name === 'open-adder') { openAdder(setup.id); return; }
+  if (name === 'focus') { setFocus(S.focus === setup.id ? null : setup.id); return; }
   if (name === 'add-kind') {
     enqueue(`Add ${S.manifest.kindLabel(data.kind)}`, async (id) => {
       const result = await api.commands(id, [{action:'add', body:{kind:data.kind, setup:setup.id}}]);
@@ -912,8 +1072,13 @@ window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
   if (e.key === ']') { stepSpeed(1); return; }
   if (e.key === '[') { stepSpeed(-1); return; }
-  if (e.key === 'Escape') { if (!closeCard() && !leaveAdding()) closeMenu(); return; }
-  if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { openAdder(viewport.active ?? S.job.setups[0]?.id); return; }
+  if (e.key === 'Escape') {
+    if (closeCard() || leaveAdding()) return;
+    if (!$('#menu').hidden) closeMenu();
+    else if (S.focus) setFocus(null);
+    return;
+  }
+  if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (e.target.closest('button')) return;
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'f') viewport.fit();

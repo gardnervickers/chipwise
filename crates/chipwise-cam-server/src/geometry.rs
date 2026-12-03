@@ -27,7 +27,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn from_setup(setup: &Value) -> Result<Self, String> {
+    pub(crate) fn from_setup(setup: &Value) -> Result<Self, String> {
         Ok(Self {
             origin: read(&setup["origin_model"], "setup origin")?,
             rows: read(&setup["rotation"], "setup rotation")?,
@@ -609,6 +609,22 @@ pub(crate) fn write_toolpaths(
             write_display_operation(&mut writer, path, display)?;
             separator = b",";
         }
+    }
+    writer.write_all(b"]}")
+}
+
+/// Toolpaths planned so far for a revision still being planned, each in its
+/// own setup's work frame, in the same shape as [write_toolpaths].
+pub(crate) fn write_built_toolpaths<'a>(
+    mut writer: impl Write,
+    paths: impl IntoIterator<Item = (Frame, &'a Toolpath)>,
+) -> io::Result<()> {
+    writer.write_all(br#"{"ops":["#)?;
+    for (k, (frame, path)) in paths.into_iter().enumerate() {
+        if k > 0 {
+            writer.write_all(b",")?;
+        }
+        write_display_operation(&mut writer, path, frame)?;
     }
     writer.write_all(b"]}")
 }

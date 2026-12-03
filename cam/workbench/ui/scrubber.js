@@ -24,7 +24,7 @@ export class Scrubber {
     // Slider keys: arrows step, Page keys jump a tenth, Home and End go to the ends.
     this.track.addEventListener('keydown', (e) => {
       if (!this.timeline) return;
-      const total = this.timeline.total, step = Math.max(1, total/200), page = Math.max(step, total/10);
+      const total = this.timeline.limit, step = Math.max(1, total/200), page = Math.max(step, total/10);
       const to = {ArrowRight:this.t+step, ArrowUp:this.t+step, ArrowLeft:this.t-step, ArrowDown:this.t-step,
         PageUp:this.t+page, PageDown:this.t-page, Home:0, End:total}[e.key];
       if (to === undefined) return;
@@ -41,6 +41,7 @@ export class Scrubber {
     $('#burn', this.bar).setAttribute('d', '');
     $('#ticks', this.bar).innerHTML = '';
     this.track.querySelector('.empty')?.remove();
+    this.track.classList.remove('fenced');
     if (empty) {
       this.layout = [];
       this.track.insertAdjacentHTML('beforeend', '<div class="empty">No toolpath time yet</div>');
@@ -52,8 +53,10 @@ export class Scrubber {
     let x = 0;
     this.layout = spans.map((s, k) => { x += gaps[k]; const x0 = x; x += weights[k]/sum*room; return [x0, x]; });
     const L = this.layout;
-    $('#segs', this.bar).innerHTML = spans.map((s, k) => `<rect x="${L[k][0].toFixed(1)}" y="0" width="${(L[k][1]-L[k][0]).toFixed(1)}" height="36" rx="2" fill="rgba(190,220,255,.08)"/>
+    // Toolpaths still being made are hatched, and the playhead stops before them.
+    $('#segs', this.bar).innerHTML = spans.map((s, k) => `<rect class="${s.pending ? 'pend' : 'seg'}" x="${L[k][0].toFixed(1)}" y="0" width="${(L[k][1]-L[k][0]).toFixed(1)}" height="36" rx="2"/>
       <rect class="pf" x="${L[k][0].toFixed(1)}" y="34" width="0" height="2" fill="#dff0ff"/>`).join('');
+    this.track.classList.toggle('fenced', timeline.fence != null);
     if (timeline.measured && timeline.toRemove > 0) {
       const total = timeline.toRemove;
       let rem = total;

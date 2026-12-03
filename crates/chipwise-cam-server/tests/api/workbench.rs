@@ -217,3 +217,22 @@ async fn saved_machines_carry_their_overrides_into_a_job() {
             .all(|m| m["id"] != "test-saved-mill")
     );
 }
+
+/// Toolpaths made so far are served only for the revision being planned:
+/// once the plan is published they come from /toolpaths, and another
+/// revision is a conflict.
+#[tokio::test]
+async fn built_toolpaths_follow_the_revision_being_planned() {
+    let job = Job::cube().await;
+    job.plan(1).await;
+    let built = get(&job.path("/built?rev=1")).await;
+    assert_eq!(built["ops"], json!([]));
+    json_request(
+        "GET",
+        &job.path("/built?rev=7"),
+        Value::Null,
+        None,
+        StatusCode::CONFLICT,
+    )
+    .await;
+}

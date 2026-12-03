@@ -3,7 +3,7 @@
 import { $, clock, h } from '../format.js';
 
 export class Tree {
-  constructor(pane, {onSelect, onSetup, onReorder, onAdd}) {
+  constructor(pane, {onSelect, onSetup, onReorder, onAdd, onFocus}) {
     this.pane = pane;
     this.list = $('#tree', pane);
     this.shut = new Set();
@@ -38,6 +38,9 @@ export class Tree {
       // "Add toolpath" opens the add pane for that setup.
       const add = e.target.closest('[data-addop]');
       if (add) { onAdd?.(add.dataset.addop); return; }
+      // The lock works in one setup only, or back in the whole job.
+      const lock = e.target.closest('[data-focus]');
+      if (lock) { onFocus?.(lock.dataset.focus); return; }
       // The chevron folds a setup; the rest of its row opens the setup itself.
       const setup = e.target.closest('.setup');
       if (setup) {
@@ -62,30 +65,36 @@ export class Tree {
   }
 
   render(doc, opts) {
-    const {selected, current, done, total, planning = null} = opts;
+    const {selected, current, done, total, planning = null, focus = null} = opts;
     const ent = (e, amber) => `<button class="ent${selected === e.id ? ' on' : ''}" data-select="${h(e.id)}" data-type="${h(e.type)}">
       <i${amber ? ' class="amber"' : ''}></i><span class="fade"><b>${h(e.label)}</b><small>${h(e.summary || '')}</small></span></button>`;
     let out = ent(doc.stock, true) + ent(doc.machine);
     this.orders = new Map(doc.setups.map((s) => [s.id, s.ops.map((op) => op.id)]));
     for (const setup of doc.setups) {
       const shut = this.shut.has(setup.id);
-      out += `<button class="setup${selected === setup.entity.id ? ' on' : ''}" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
+      const mode = focus === setup.id ? ' focus' : focus ? ' away' : '';
+      const lock = focus === setup.id ? `Work in the whole job again` : `Work in Setup ${setup.index+1} only`;
+      out += `<button class="setup${selected === setup.entity.id ? ' on' : ''}${mode}" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
         <span class="sq">S${setup.index+1}</span><span class="label t fade">Setup ${setup.index+1} · ${h(setup.name)}</span>
         <span class="num fade">${clock(setup.time)}</span>
+        <span class="lock fade" role="button" data-focus="${h(setup.id)}" title="${lock}" aria-label="${lock}" aria-pressed="${focus === setup.id}">${LOCK}</span>
         <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
         <div class="kids${shut ? ' shut' : ''}"><div>${ent(setup.fixture)}${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
     }
     this.list.innerHTML = out;
     $('#total').textContent = total ? clock(total) : '';
     // Follow the playhead only when the current row changes, so a re-render
-    // never pulls the job rows out of view under the reader.
-    const on = planning?.current ?? current ?? selected;
+    // never pulls the job rows out of view under the reader. Planning does
+    // not move the list: its progress shows in place on each row.
+    const on = current ?? selected;
     if (on !== this.followed) {
       this.followed = on;
-      this.list.querySelector(planning?.current ? '.op.plan-calc' : '.op.on')?.scrollIntoView({block:'nearest'});
+      this.list.querySelector('.op.on')?.scrollIntoView({block:'nearest'});
     }
   }
 }
+
+const LOCK = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="3.6"/><path d="M6 .8v2M6 9.2v2M.8 6h2M9.2 6h2"/></svg>';
 
 function opRow(op, {selected, current, done, plan}) {
   const off = op.enabled === false;

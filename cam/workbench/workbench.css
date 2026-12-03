@@ -42,12 +42,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 #top{left:max(16px,env(safe-area-inset-left,0px));top:16px;display:flex;align-items:center;gap:12px;padding:8px 10px 8px 10px;border-radius:12px;max-width:calc(100% - 180px)}
 #mark{width:26px;height:26px;flex:none}
 #file{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
-#status{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--glass-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;min-width:0}
+/* A fixed width, so the toolbar holds still while the text changes. */
+#status{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--glass-2);white-space:nowrap;font-size:13px;flex:none;width:min(300px,34vw);min-width:0}
+#status span{overflow:hidden;text-overflow:ellipsis;min-width:0;text-align:left}
 #status i{width:8px;height:8px;border-radius:50%;background:var(--cyan);flex:none}
 #status.warn i{background:var(--amber)} #status.warn{color:var(--amber-ink)}
 #status.bad i{background:var(--bad)} #status.bad{color:var(--bad)}
 #status.busy i{background:none;border:1.5px solid var(--cyan);border-top-color:transparent;animation:spin .8s linear infinite}
-#recheck{font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:6px;white-space:nowrap}
+#recheck{position:absolute;left:calc(100% + 10px);top:50%;transform:translateY(-50%);font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:6px;white-space:nowrap;pointer-events:none}
 #recheck i{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--cyan);border-top-color:transparent;animation:spin .8s linear infinite}
 #topacts{display:flex;gap:2px;margin-left:4px}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -103,7 +105,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 .setup:hover{background:var(--glass-2)}
 .setup.on{background:rgba(143,214,255,.12)}
 .setup svg{width:12px;height:12px;fill:none;stroke:var(--ink-2);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s var(--ease);flex:none}
-.setup[aria-expanded=true] svg{transform:rotate(90deg)}
+.setup[aria-expanded=true] .chev svg{transform:rotate(90deg)}
+.setup .lock{width:24px;height:24px;margin:-4px -2px -4px 0;border-radius:6px;display:grid;place-items:center;flex:none;opacity:0}
+.setup .lock svg{transition:none}
+.setup:hover .lock,.setup .lock:focus-visible,.setup.focus .lock{opacity:1}
+.setup .lock:hover{background:var(--glass-2)}
+.setup.focus{box-shadow:inset 2px 0 var(--cyan)}
+.setup.focus .lock svg{stroke:var(--cyan)}
+.setup.away,.setup.away + .kids{opacity:.5}
 .setup .chev{width:24px;height:24px;margin:-4px -6px -4px 0;border-radius:6px;display:grid;place-items:center;flex:none}
 .setup .chev:hover{background:var(--glass-2)}
 .setup .sq{width:30px;height:20px;flex:none;display:grid;place-items:center;font:600 11px var(--f-label);letter-spacing:.08em;color:var(--ink-2)}
@@ -269,6 +278,12 @@ details>.fields,details>.stack{margin-top:10px}
 #ticks{position:absolute;left:0;right:0;bottom:-2px;height:12px;pointer-events:none}
 #ticks span{position:absolute;transform:translateX(-50%);font:500 10px var(--f-num);color:var(--ink-2)}
 #ticks span.on{color:var(--ink)}
+#segs .seg{fill:rgba(190,220,255,.08)}
+#segs .pend{fill:url(#hatch)}
+#scope{display:flex;align-items:center;gap:6px;padding:1px 4px 1px 9px;border-radius:99px;background:rgba(143,214,255,.14);color:var(--ink);font-size:12px;white-space:nowrap;flex:none}
+#scope[hidden]{display:none}
+#scope button{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;color:var(--ink-2)}
+#scope button:hover{background:var(--glass-2);color:var(--ink)}
 #track .empty{position:absolute;inset:0 0 14px;display:grid;place-items:center;color:var(--ink-2);font-size:12.5px}
 
 #layers{position:absolute;right:max(16px,env(safe-area-inset-right,0px));bottom:16px;display:flex;flex-direction:column;gap:2px;padding:6px;border-radius:12px}

@@ -19,6 +19,7 @@ export class Inspector {
     this.drafts = new Map();
     this.body.addEventListener('change', (e) => {
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
+      if (e.target.id === 'opkind') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
       this.onEdit(this.target, this.fields.get(key), readField(this.fields.get(key), e.target));
@@ -116,6 +117,7 @@ export class Inspector {
     } else if (op.reason && op.enabled !== false && op.status !== 'generated') {
       out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
     }
+    out += kindPicker(manifest, op);
     const cuts = cutChips(manifest, features, op);
     if (ctx.picking) {
       out += `<div class="sec picking"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
@@ -177,7 +179,7 @@ export class Inspector {
     const fctx = {scope:entity.id, manifest, setupScoped:entity.type === 'fixture' || entity.type === 'setup',
       widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.job.fixtures?.items, editable)}};
     const shown = fields.filter((f) => f.editable || values[f.key].value != null || widgetOf(f));
-    let out = entity.type === 'setup' ? setupLead(entity) : '';
+    let out = entity.type === 'setup' ? setupLead(entity, ctx.focus === entity.record.id) : '';
     // Fields that name a group get a section each, in the order they appear.
     const groups = [...new Set(shown.map((f) => f.group).filter(Boolean))];
     for (const group of groups) {
@@ -199,12 +201,14 @@ export class Inspector {
 }
 
 // The top of a setup's pane: what goes into the machine and how to add work.
-function setupLead(entity) {
+// Working in one setup only keeps playback and new toolpaths in it.
+function setupLead(entity, focused) {
   const s = entity.record;
   const size = s.stockSize?.length === 3 ? `${s.stockSize.map((v) => num(v, 1)).join(' × ')} mm` : '';
   const count = s.ops?.length ?? 0;
   return `<div class="sec lead"><p class="note">${size ? `Stock going in: <b>${h(size)}</b> · ` : ''}${count} toolpath${count === 1 ? '' : 's'}</p>
-    <div class="acts"><button class="btn primary" data-action="open-adder">+ Add a toolpath to this setup</button></div></div>`;
+    <div class="acts"><button class="btn primary" data-action="open-adder">+ Add a toolpath to this setup</button>
+    <button class="btn" data-action="focus" aria-pressed="${focused}">${focused ? 'Work in the whole job' : 'Work in this setup only'}</button></div></div>`;
 }
 
 // A setup holds toolpaths: add any kind to it, bring back the suggested
@@ -222,6 +226,23 @@ function setupActions({manifest, job}, entity) {
 }
 
 const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="11" width="18" height="13" rx="1.5" stroke-dasharray="3 3"/></svg>';
+
+// The kind of toolpath, changeable in place: by family where the manifest
+// gives one, with the kinds that can't be planned here shown but disabled.
+function kindPicker(manifest, op) {
+  const groups = new Map();
+  for (const k of manifest.kinds.values()) {
+    const family = k.family ?? k.schema?.family ?? '';
+    if (!groups.has(family)) groups.set(family, []);
+    groups.get(family).push(k);
+  }
+  const option = (k) => {
+    const {available, why} = manifest.availability(k.id);
+    return `<option value="${h(k.id)}"${k.id === op.kind ? ' selected' : ''}${available || k.id === op.kind ? '' : ` disabled title="${h(why)}"`}>${h(k.name)}</option>`;
+  };
+  const list = [...groups].map(([family, kinds]) => family ? `<optgroup label="${h(family)}">${kinds.map(option).join('')}</optgroup>` : kinds.map(option).join('')).join('');
+  return `<div class="sec"><div class="fields"><div class="fld wide"><label for="opkind">Toolpath</label><div class="box"><select id="opkind" title="Change the kind of toolpath. What it cuts, its tool and matching settings carry over.">${list}</select></div></div></div></div>`;
+}
 
 function toolSelect(job, state, {id, editable}) {
   const tools = job.toolLibrary ?? [];

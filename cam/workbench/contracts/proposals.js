@@ -82,3 +82,38 @@ export function withoutTarget(manifest, targets, feature) {
   }
   return out;
 }
+
+// Changing a toolpath's kind: a toolpath of the new kind takes its place in
+// the order, cutting the same things it can (features its spec leaves out are
+// dropped and named), with the tool you chose and every setting the new kind
+// also has. The rest go back to the new kind's defaults. One batch, so it is
+// one undo step.
+export function changeKind(manifest, setupId, op, kind, features = []) {
+  const takes = new Set(manifest.fields(kind).filter((f) => f.editable).map((f) => f.key));
+  const label = (key) => manifest.fields(op.kind).find((f) => f.key === key)?.label ?? key;
+  const body = {kind, setup:setupId, after:op.id};
+  const kept = [], reset = [], params = {}, left = new Map();
+  let targets = structuredClone(op.targets ?? {});
+  const spec = manifest.kind(kind);
+  for (const feature of features) {
+    if (!spec || !machinedBy({setups:[{ops:[{targets}]}]}, feature).length || declares(manifest, spec, feature) !== false) continue;
+    targets = withoutTarget(manifest, targets, feature);
+    const name = manifest.feature(feature.kind)?.label ?? feature.kind;
+    left.set(name, (left.get(name) ?? 0) + 1);
+  }
+  if (Object.values(targets).some((v) => Array.isArray(v) ? v.length : v)) {
+    body.targets = targets;
+    kept.push(left.size ? 'what it can cut' : 'what it cuts');
+  }
+  if (op.toolSource === 'override' && op.toolId) {
+    body.toolId = op.toolId;
+    kept.push('its tool');
+  }
+  for (const [key, raw] of Object.entries(op.params ?? {})) {
+    if (raw?.source !== 'override') continue;
+    if (takes.has(key)) { params[key] = raw.value; kept.push(label(key)); } else reset.push(label(key));
+  }
+  if (Object.keys(params).length) body.params = params;
+  const dropped = [...left].map(([name, n]) => n > 1 ? `${name} ×${n}` : name);
+  return {commands:[{action:'add', body}, {action:'delete', target:op.id}], kept, reset, dropped};
+}
