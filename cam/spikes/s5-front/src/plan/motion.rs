@@ -1124,6 +1124,7 @@ fn append(output: &mut Vec<PathPoint>, points: impl IntoIterator<Item = PathPoin
 struct Connections<'a> {
     domain: &'a crate::eval::TravelDomain,
     require_clear_capsule: bool,
+    planar_transfer: Option<super::wavefront::PlanarTransfer>,
     radius: f64,
     depth: f64,
     router: Router,
@@ -1287,8 +1288,15 @@ impl Connections<'_> {
         let (reason, failing_point) = if (from.z_chart_depth - self.depth).abs() <= EPS
             && (target.z_chart_depth - self.depth).abs() <= EPS
         {
+            if let Some(planar) = &mut self.planar_transfer {
+                planar.sync(output);
+            }
             let clear_fed = |a, b| {
                 !self.require_clear_capsule
+                    && self
+                        .planar_transfer
+                        .as_ref()
+                        .is_none_or(|planar| planar.allows(stock, a, b))
                     && (stock.retraces_cut(a, b, self.depth)
                         || stock.clear_fed_strip(a, b, self.depth)
                         || stock.exterior_leg(a, b, self.depth))
@@ -1525,7 +1533,15 @@ impl super::Planned {
         let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
         let mut connections = Connections {
             domain: &domain,
-            require_clear_capsule: self.wavefront.as_ref().is_some_and(|stats| stats.closed_regions),
+            require_clear_capsule: self
+                .wavefront
+                .as_ref()
+                .is_some_and(|stats| stats.closed_regions),
+            planar_transfer: self
+                .wavefront
+                .as_ref()
+                .map(|_| super::wavefront::PlanarTransfer::new(level))
+                .transpose()?,
             radius: level.tool_radius,
             depth: level.depth,
             router: Router::default(),

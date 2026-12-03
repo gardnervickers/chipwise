@@ -2,16 +2,17 @@
 
 use std::collections::HashMap;
 
-use crate::section::{MoveKind, PathPoint, Point, Polylines, segments};
+use crate::section::{MoveKind, PassFamily, PathPoint, Point, Polylines, segments};
 
 use super::super::{
-    Block, EPS, Notice, Planner,
+    Block, EPS, Join, Notice, Planner, Trial,
     field::Polygon,
-    geometry::{add, distance, segment_distance, sub},
+    geometry::{add, distance, left, lerp, scale, segment_distance, sub, unit},
 };
 use super::{
     arrival, closed, entry_seed, passes,
     poisson::{Component, Grid},
+    remaining_after_pass,
 };
 
 #[derive(Default)]
@@ -120,6 +121,160 @@ impl Search {
 
 fn on_floor(planner: &Planner<'_>, p: PathPoint) -> bool {
     (p.z_chart_depth - planner.level.depth).abs() <= EPS
+}
+
+/// A shallow shelf can have legal centres and stock between field sites.
+/// Advance from tangent cuts on the floor sweep of the verified entry.
+pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
+    if planner.closed_arrivals.is_none()
+        || planner.reused_entry_chords == 0
+        || planner.path.iter().any(|p| p.kind.is_cut_pass())
+    {
+        return;
+    }
+    let entries: Vec<_> = planner
+        .path
+        .windows(2)
+        .filter(|pair| {
+            pair[1].kind.is_entry()
+                && pair
+                    .iter()
+                    .all(|&p| on_floor(planner, p) && planner.field.enclosed_at(p.xy()))
+                && distance(pair[0].xy(), pair[1].xy()) > EPS
+        })
+        .map(|pair| [pair[0].xy(), pair[1].xy()])
+        .collect();
+    let orbit: Vec<_> = planner
+        .path
+        .iter()
+        .rev()
+        .take_while(|&&p| p.kind.is_entry() && on_floor(planner, p))
+        .copied()
+        .collect();
+    if let Some(centre) = entry_seed::orbit_centre(&orbit, planner.material.pitch)
+        && recover_floor_coil(planner, centre)
+    {
+        return;
+    }
+    let mut bank = entries;
+    let mut remaining = planner.material.residue_cells().count();
+    for _ in 0..closed::START_LIMIT {
+        let mut best = None;
+        let prior = closed::prior_bodies(planner, PassFamily::CornerPeel);
+        let stride = bank.len().div_ceil(closed::START_LIMIT).max(1);
+        for &[a, b] in bank.iter().rev().step_by(stride) {
+            let tangent = unit(sub(b, a));
+            for offset in [0.0, 0.25, 0.5, 1.0, 2.0] {
+                let shift = scale(left(tangent), -offset * planner.material.pitch);
+                let end = add(b, scale(tangent, planner.radius * 0.5));
+                let count = (distance(a, end) / planner.material.pitch).ceil() as usize;
+                for tapered in [true, false] {
+                    let chain = (0..=count)
+                        .map(|i| {
+                            let t = i as f64 / count as f64;
+                            add(
+                                lerp(a, end, t),
+                                scale(shift, if tapered { t * t } else { 1.0 }),
+                            )
+                        })
+                        .collect();
+                    rank_thin_floor(planner, &prior, chain, remaining, &mut best);
+                }
+            }
+        }
+        let Some((after, trial)) = best else {
+            break;
+        };
+        bank = trial
+            .chain
+            .windows(2)
+            .map(|pair| [pair[0], pair[1]])
+            .collect();
+        let run = trial.chain.clone();
+        planner.commit_as(trial, PassFamily::CornerPeel);
+        super::wedge::withdraw(planner, &run);
+        remaining = after;
+    }
+}
+
+fn recover_floor_coil(planner: &mut Planner<'_>, centre: Point) -> bool {
+    let edge = segments(&planner.level.section.centre_domain_polylines)
+        .map(|(a, b)| segment_distance(centre, a, b))
+        .fold(f64::INFINITY, f64::min);
+    let mut remaining = planner.material.residue_cells().count();
+    let mut committed = false;
+    for _ in 0..closed::START_LIMIT {
+        let Some(start) = planner.current() else {
+            break;
+        };
+        let outward = unit(sub(start, centre));
+        let radius = distance(centre, start);
+        let room = edge - radius;
+        if room < planner.material.pitch * 0.25 || radius <= EPS {
+            break;
+        }
+        let prior = closed::prior_bodies(planner, PassFamily::CornerPeel);
+        let mut best = None;
+        for scale in [1.0, 0.5, 0.25, 0.125] {
+            let advance = scale * room.min(planner.step);
+            let chain = entry_seed::coil(
+                centre,
+                start,
+                outward,
+                left(outward),
+                radius,
+                advance,
+                planner.spacing,
+            );
+            rank_thin_floor(planner, &prior, chain, remaining, &mut best);
+        }
+        let Some((count, trial)) = best else { break };
+        planner.commit_as(trial, PassFamily::CornerPeel);
+        remaining = count;
+        committed = true;
+    }
+    committed
+}
+
+fn rank_thin_floor(
+    planner: &mut Planner<'_>,
+    prior: &super::super::geometry::CutChords,
+    chain: Vec<Point>,
+    remaining: usize,
+    best: &mut Option<(usize, Trial)>,
+) {
+    let join = if planner.current() == chain.first().copied() {
+        Join::Continue
+    } else {
+        Join::Lift(None)
+    };
+    let mut trial = match passes::certify_prefix(planner, chain, false, join) {
+        Ok(trial) => trial,
+        Err(block) => {
+            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                eprintln!("thin floor at {:?}: {}", block.at, block.reason);
+            }
+            return;
+        }
+    };
+    let Some(after) = remaining_after_pass(remaining, &trial.material) else {
+        return;
+    };
+    if best.as_ref().is_some_and(|(count, _)| *count <= after)
+        || trial
+            .chain
+            .windows(2)
+            .any(|pair| super::crossings::crosses_prior(planner, prior, pair))
+    {
+        return;
+    }
+    closed::certify_travel(planner, &mut trial, true);
+    if arrival::check(planner, &trial).is_ok()
+        && let Some(after) = remaining_after_pass(remaining, &trial.material)
+        && best.as_ref().is_none_or(|(count, _)| after < *count)
+    {
+        *best = Some((after, trial));
+    }
 }
 
 fn feed_across(

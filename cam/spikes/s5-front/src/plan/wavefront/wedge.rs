@@ -1,14 +1,86 @@
 //! Certify the usable prefix of a directed wall run into a dead end.
 
-use crate::section::Point;
+use crate::section::{PassFamily, Point};
 
 use super::super::{
     Block, EPS, Join, Planner, Shape, Trial,
     contour::Contour,
+    field::Polygon,
     geometry::{CutChords, add, distance, left, lerp, scale, segment_distance, sub, unit},
     material::Material,
 };
 use super::{arrival, closed, passes, remaining_after_pass, wall};
+
+/// Recover a narrow stock rim from the cleared exterior bank after the
+/// regular front stops. Start near the wall on the next unloaded side.
+pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame::Frame) {
+    let section = &planner.level.section;
+    let stock = Polygon::new(&section.stock_polylines);
+    if planner.closed_arrivals.is_none()
+        || section
+            .wall_offset_polylines
+            .iter()
+            .flatten()
+            .any(|&p| stock.contains(p))
+    {
+        return;
+    }
+    let mut remaining = planner.material.residue_cells().count();
+    let mut walls = wall::contours(planner);
+    let current = planner.current();
+    walls.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
+    for wall in walls {
+        // Work from short overlapping spans so a blocked approach does not
+        // hide the already cleared start of the next wall piece.
+        let mut i = 0;
+        while i + 1 < wall.points.len() {
+            let mut end = i + 1;
+            let mut length = distance(wall.points[i], wall.points[end]);
+            while end + 1 < wall.points.len() && length < 2.0 * planner.radius {
+                length += distance(wall.points[end], wall.points[end + 1]);
+                end += 1;
+            }
+            let span = &wall.points[i..=end];
+            if let Some((after, trial)) = rim_span(planner, span, remaining) {
+                let run = trial.chain.clone();
+                planner.commit_as(trial, PassFamily::WallOffset);
+                withdraw(planner, &run);
+                remaining = after;
+            }
+            i = end;
+        }
+    }
+}
+
+fn rim_span(planner: &mut Planner<'_>, span: &[Point], remaining: usize) -> Option<(usize, Trial)> {
+    if span.windows(2).all(|chord| {
+        planner
+            .material
+            .clear_capsule(chord[0], chord[1], planner.radius)
+    }) {
+        return None;
+    }
+    let mut best = None;
+    let prior = closed::prior_bodies(planner, PassFamily::WallOffset);
+    for run in inset_runs(planner, span) {
+        let outcome = certify_run(planner, &run, false, true);
+        if let Some(trial) = outcome.trial
+            && let Some(after) = remaining_after_pass(remaining, &trial.material)
+            && best.as_ref().is_none_or(|(old, _)| after < *old)
+            && trial
+                .chain
+                .windows(2)
+                .zip(&trial.clear_chords)
+                .all(|(chord, &clear)| {
+                    clear || !super::crossings::crosses_prior(planner, &prior, chord)
+                })
+            && arrival::check_wall(planner, &trial).is_ok()
+        {
+            best = Some((after, trial));
+        }
+    }
+    best
+}
 
 /// Preserve a complete wall recovery. A refused strip can instead advance
 /// from the swept side on an inset of the same directed wall.
@@ -25,10 +97,13 @@ pub(super) fn recover_wall(
     });
     let failure = match ordinary {
         Ok(candidate) => {
-            if enclosed {
+            if enclosed && !arrival::wall_retry(planner) {
                 arrival::check(planner, &candidate.cut.trial)?;
             }
-            return Ok(candidate);
+            match scheduled_wall(planner, candidate, remaining) {
+                Ok(candidate) => return Ok(candidate),
+                Err(failure) => failure,
+            }
         }
         Err(failure) => failure,
     };
@@ -111,6 +186,61 @@ pub(super) fn recover_wall(
         };
         planner.stops.push(stop);
         return Err(stop);
+    }
+    Err(failure)
+}
+
+pub(super) fn scheduled_wall(
+    planner: &mut Planner<'_>,
+    candidate: wall::Run,
+    remaining: usize,
+) -> Result<wall::Run, Block> {
+    if !arrival::wall_retry(planner) {
+        return Ok(candidate);
+    }
+    let trial = &candidate.cut.trial;
+    let failure = match arrival::check_wall(planner, trial) {
+        Ok(()) => return Ok(candidate),
+        Err(failure) => failure,
+    };
+    planner.stops.push(failure);
+    let start_of_wall = trial.wall_contour_start.unwrap_or(0);
+    let stopped = trial
+        .chain
+        .iter()
+        .position(|&p| p == failure.at)
+        .unwrap_or(0);
+    let mut segments = Vec::new();
+    if stopped > start_of_wall + 1 {
+        segments.push(&trial.chain[..stopped]);
+    }
+    let tail = &trial.chain[stopped.saturating_sub(1).max(start_of_wall)..];
+    if tail.len() >= 2 {
+        segments.push(tail);
+    }
+    for run in segments {
+        let contour = Contour {
+            points: run.to_vec(),
+            closed: false,
+        };
+        if let Ok(retry) = wall::recover_span(planner, &contour, remaining)
+            && arrival::check_wall(planner, &retry.cut.trial).is_ok()
+        {
+            return Ok(retry);
+        }
+        let outcome = certify_run(planner, run, true, true);
+        if let Some(retry) = outcome.trial
+            && remaining_after_pass(remaining, &retry.material).is_some()
+        {
+            let (ending, exit) = exit(planner, &retry);
+            return Ok(wall::Run {
+                cut: passes::Candidate {
+                    trial: retry,
+                    endings: Some([passes::Ending::Cleared, ending]),
+                },
+                exit,
+            });
+        }
     }
     Err(failure)
 }
@@ -355,6 +485,60 @@ fn certify_run(
     }
 }
 
+/// Find clear stations bordering the fine stock bank even when the field
+/// contour and wall tangents stop short of the tip.
+pub(super) fn shaving_runs(planner: &Planner<'_>, tip: Point, inward: Point) -> Vec<Vec<Point>> {
+    let pitch = planner.radius / 8.0;
+    let cross = left(inward);
+    let clearance = passes::travel_radius(planner);
+    let mut bank = Vec::new();
+    for along in 0..=16 {
+        for across in -8..=8 {
+            let at = add(
+                tip,
+                add(
+                    scale(inward, along as f64 * pitch),
+                    scale(cross, across as f64 * pitch),
+                ),
+            );
+            if !planner.legal(at, at) || !planner.material.clear_capsule(at, at, clearance) {
+                continue;
+            }
+            if let Some(stock) = planner
+                .material
+                .residue_near(at, planner.radius + pitch)
+                .min_by(|&a, &b| distance(at, a).total_cmp(&distance(at, b)))
+            {
+                bank.push((distance(at, tip), at, unit(sub(stock, at))));
+            }
+        }
+    }
+    bank.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let count = (planner.radius / (2.0 * planner.material.pitch)).ceil() as usize;
+    bank.into_iter()
+        .take(closed::START_LIMIT)
+        .flat_map(|(_, start, outward)| {
+            let tangent = left(outward);
+            [0.125, 0.25, 0.5, 0.75, 1.0]
+                .into_iter()
+                .map(move |advance| {
+                    (0..=count)
+                        .map(|i| {
+                            let t = i as f64 / count as f64;
+                            add(
+                                start,
+                                add(
+                                    scale(tangent, t * planner.radius),
+                                    scale(outward, t * advance * planner.step),
+                                ),
+                            )
+                        })
+                        .collect()
+                })
+        })
+        .collect()
+}
+
 fn certify_chain(
     planner: &mut Planner<'_>,
     chain: Vec<Point>,
@@ -409,6 +593,9 @@ fn certify_chain(
     trial.wall_front_lead = (lead > 0).then_some(lead);
     closed::certify_travel(planner, &mut trial, true);
     arrival::check(planner, &trial)?;
+    if arrival::wall_retry(planner) {
+        arrival::check_wall(planner, &trial)?;
+    }
     Ok(trial)
 }
 
