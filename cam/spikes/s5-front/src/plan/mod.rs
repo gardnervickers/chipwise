@@ -295,6 +295,12 @@ impl Planned {
                 .any(|p| p.kind.is_cut_pass() || p.kind.is_entry())
     }
 
+    pub(crate) fn tracker_needs_open_floor(&self) -> bool {
+        self.wavefront
+            .as_ref()
+            .is_some_and(wavefront::Stats::tracker_needs_open_floor)
+    }
+
     pub(crate) fn tracks_levels(&self) -> bool {
         self.wavefront
             .as_ref()

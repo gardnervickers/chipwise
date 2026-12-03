@@ -85,6 +85,12 @@ impl Stats {
             .is_some_and(stepper::Counts::all_approaches_inaccessible)
     }
 
+    pub(super) fn tracker_needs_open_floor(&self) -> bool {
+        self.level_track
+            .as_ref()
+            .is_some_and(level_track::Counts::needs_open_floor)
+    }
+
     pub(super) fn tracks_levels(&self) -> bool {
         self.level_track.is_some()
     }

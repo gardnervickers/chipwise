@@ -36,6 +36,7 @@ pub(super) struct Counts {
     certificates: usize,
     emitted_chords: usize,
     tangent_starts: usize,
+    extended_starts: usize,
     blended_starts: usize,
     tangent_exits: usize,
     retraces: usize,
@@ -45,6 +46,12 @@ pub(super) struct Counts {
     leftover_stretches: usize,
     leftover_handoffs: usize,
     pass_log: Vec<PassLog>,
+}
+
+impl Counts {
+    pub(super) fn needs_open_floor(&self) -> bool {
+        self.passes == 0 && self.bite_handoffs > 0
+    }
 }
 
 #[derive(Serialize)]
@@ -218,6 +225,8 @@ struct Start {
     continuation: bool,
     incidence: f64,
     run_in_peak: f64,
+    lane: Point,
+    lead: Vec<Point>,
 }
 
 fn open_air(
@@ -363,6 +372,8 @@ fn start<F: Fn(Point) -> Sample>(
             continuation: true,
             incidence: 0.0,
             run_in_peak: 0.0,
+            lane,
+            lead: Vec::new(),
         });
     }
 
@@ -406,6 +417,8 @@ fn start<F: Fn(Point) -> Sample>(
                     } else {
                         0.0
                     },
+                    lane,
+                    lead: Vec::new(),
                 });
                 break;
             }
@@ -427,10 +440,12 @@ fn start<F: Fn(Point) -> Sample>(
                 continuation: false,
                 incidence: 0.0,
                 run_in_peak: planner.aim,
+                lane,
+                lead: Vec::new(),
             });
         }
     }
-    offers.into_iter().min_by(|a, b| {
+    offers.sort_by(|a, b| {
         let over = |start: &Start| (start.run_in_peak - 1.10 * planner.aim).max(0.0);
         over(a)
             .total_cmp(&over(b))
@@ -441,7 +456,85 @@ fn start<F: Fn(Point) -> Sample>(
                 distance(reference, a.point).total_cmp(&distance(reference, b.point))
             })
             .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
-    })
+    });
+    if !search.has_scheduled_stock() {
+        return offers.into_iter().next();
+    }
+    for offer in offers.iter_mut().take(12) {
+        if offer.blend {
+            continue;
+        }
+        if let Some(lead) = exterior_lead(planner, search, &stock, &open_edges, offer) {
+            return Some(lead);
+        }
+    }
+    offers.into_iter().next()
+}
+
+// A straight extension only adds air. Move the earlier tangent into the
+// cleared side too, so the longer run-in changes engagement at first contact.
+fn exterior_lead(
+    planner: &Planner<'_>,
+    search: &Search,
+    stock: &Polygon,
+    open_edges: &[(Point, Point)],
+    start: &Start,
+) -> Option<Start> {
+    let chord = planner.radius / 8.0;
+    let span = distance(start.point, start.lane);
+    let limit = 1.10 * planner.aim;
+    let normal = left(start.tangent);
+    for (length, offset) in [
+        (span, 0.0),
+        (span + planner.radius, planner.step),
+        (span + 2.0 * planner.radius, planner.step),
+        (span + 3.0 * planner.radius, 2.0 * planner.step),
+    ] {
+        let n = (length / chord).ceil().max(1.0) as usize;
+        let at = |t: f64| {
+            let ease = (1.0 - t).powi(2) * (1.0 + 2.0 * t);
+            add(
+                sub(start.lane, scale(start.tangent, (1.0 - t) * length)),
+                scale(normal, ease * offset),
+            )
+        };
+        let point = at(0.0);
+        if !open_air(planner, stock, open_edges, point) || !search.clear_move(planner, point, point)
+        {
+            continue;
+        }
+        let Some(access) = search.access(planner, point, Some(point)) else {
+            continue;
+        };
+        let mut previous = point;
+        let mut lead = Vec::with_capacity(n);
+        for i in 1..=n {
+            let next = at(i as f64 / n as f64);
+            if !Search::legal(planner, previous, next)
+                || search
+                    .scheduled_peak(planner, previous, next, limit)
+                    .is_err()
+            {
+                break;
+            }
+            lead.push(next);
+            previous = next;
+        }
+        if lead.len() == n {
+            return Some(Start {
+                point,
+                tangent: start.tangent,
+                access,
+                blend: false,
+                continuation: false,
+                incidence: start.incidence,
+                run_in_peak: start.run_in_peak,
+                lane: start.lane,
+                lead: if offset > 0.0 { lead } else { Vec::new() },
+            });
+        }
+    }
+    None
 }
 
 impl Tracker {
@@ -540,6 +633,38 @@ impl Tracker {
         let mut first_chord = planner.path.len();
         let mut tangent_only = !start.blend;
         let mut on_level = false;
+        let extended = !start.lead.is_empty();
+        counts.extended_starts += usize::from(extended);
+        let mut incomplete_lead = false;
+        for next in start.lead {
+            let length = distance(at, next);
+            let heading = unit(sub(next, at));
+            let result = certify_chord(
+                planner, search, &field, at, next, heading, length, target, false, counts,
+            );
+            let Ok(chord) = result else {
+                incomplete_lead = true;
+                break;
+            };
+            if let Some(route) = access.take() {
+                search.emit_access(planner, route, start.point);
+                first_chord = planner.path.len();
+            }
+            if chord.clear {
+                planner.emit(chord.end, planner.level.depth, MoveKind::Link);
+            } else {
+                Search::emit_cut(planner, at, chord.end, chord.finishing);
+                counts.emitted_chords += 1;
+            }
+            removed |= chord.removing;
+            travel += distance(at, chord.end);
+            at = chord.end;
+            chain.push(at);
+        }
+        if extended && !incomplete_lead {
+            tangent_only = false;
+            on_level = true;
+        }
         let mut leftover = None;
         let stock = Polygon::new(&planner.level.section.stock_polylines);
         let open_edges = open_stock_edges(planner);

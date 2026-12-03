@@ -342,6 +342,50 @@ impl Search {
         } else {
             normal
         };
+        let mut peak = self.scheduled_peak(planner, a, b, limit)?;
+        let [world_a, world_b] = [a, b].map(|p| self.chart.world(p));
+        self.section
+            .try_sweep(a, samples(a, b, pitch), |material, point| {
+                let sides = forward_engagement(
+                    |q| material.occupied(q),
+                    point,
+                    heading,
+                    &self.angles,
+                    r,
+                    pitch,
+                );
+                if sides[1] > 0 {
+                    return Err(Refusal::Direction);
+                }
+                peak = peak.max(engagement_degrees(sides));
+                if peak > limit {
+                    return Err(Refusal::Load);
+                }
+                Ok(())
+            })?;
+        if let Some(stock) = &mut self.committed {
+            stock.stamp(
+                pose(world_a, depth, MoveKind::Cut),
+                pose(world_b, depth, MoveKind::Cut),
+            );
+        }
+        Ok(peak > normal)
+    }
+
+    pub(super) fn has_scheduled_stock(&self) -> bool {
+        self.committed.is_some()
+    }
+
+    pub(super) fn scheduled_peak(
+        &self,
+        planner: &Planner<'_>,
+        a: Point,
+        b: Point,
+        limit: f64,
+    ) -> Result<f64, Refusal> {
+        let depth = self.depth(planner);
+        let r = self.section.radius;
+        let pitch = self.section.pitch;
         let mut peak: f64 = 0.0;
         let [world_a, world_b] = [a, b].map(|p| self.chart.world(p));
         if let Some(stock) = &self.committed {
@@ -372,32 +416,7 @@ impl Search {
                 prior = point;
             }
         }
-        self.section
-            .try_sweep(a, samples(a, b, pitch), |material, point| {
-                let sides = forward_engagement(
-                    |q| material.occupied(q),
-                    point,
-                    heading,
-                    &self.angles,
-                    r,
-                    pitch,
-                );
-                if sides[1] > 0 {
-                    return Err(Refusal::Direction);
-                }
-                peak = peak.max(engagement_degrees(sides));
-                if peak > limit {
-                    return Err(Refusal::Load);
-                }
-                Ok(())
-            })?;
-        if let Some(stock) = &mut self.committed {
-            stock.stamp(
-                pose(world_a, depth, MoveKind::Cut),
-                pose(world_b, depth, MoveKind::Cut),
-            );
-        }
-        Ok(peak > normal)
+        Ok(peak)
     }
 
     pub(super) fn aim_advance(planner: &Planner<'_>) -> f64 {

@@ -265,10 +265,11 @@ fn plan_directory(
             stock = Some(prior);
         }
         let blocked_stepper = retry_stock.is_some() && planned.stepper_access_blocked();
-        if !planned.tracks_levels()
-            && let Some(mut prior_stock) = retry_stock
+        let blocked_tracker = retry_stock.is_some() && planned.tracker_needs_open_floor();
+        if let Some(mut prior_stock) = retry_stock
             && let Some(current) = &link_checks
             && (blocked_stepper
+                || blocked_tracker
                 || (current.omitted_cut_mm > dump.level.tool_radius
                     && current.omitted_cut_chords * 9
                         > planned
@@ -291,7 +292,9 @@ fn plan_directory(
             )?;
             let alternate_checks = alternate.certify_links(&dump.level, &mut prior_stock)?;
             let retry_ms = retry.elapsed().as_secs_f64() * 1000.0;
-            let improves_access = if blocked_stepper {
+            let improves_access = if blocked_tracker {
+                !alternate.tracker_needs_open_floor() && alternate_checks.omitted_cut_chords == 0
+            } else if blocked_stepper {
                 alternate_checks.omitted_cut_chords == 0
             } else {
                 alternate_checks.omitted_cut_mm < current.omitted_cut_mm
