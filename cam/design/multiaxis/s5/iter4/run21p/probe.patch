@@ -1,0 +1,373 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -146,6 +146,8 @@
+         _ => Err(USAGE.into()),
+     }
+ }
++
++mod run21_probe;
+ 
+ fn plan_directory(
+     input: &Path,
+@@ -216,6 +218,7 @@
+                 .clone()
+                 .or_else(|| clearance::ClearedColumns::new(&dump.level, model?))
+         {
++            let _retry = crate::run21_probe::span("whole_level_retry");
+             let mut retry = plan(
+                 &dump.level,
+                 plan::FrontMode {
+@@ -246,6 +249,7 @@
+             // The deferred starts are provisional until the schedule can
+             // certify them all. Replay the locally checked fallback from the
+             // same incoming stock, before advancing the schedule.
++            let _retry = crate::run21_probe::span("whole_level_retry");
+             let mut fallback = plan(
+                 &dump.level,
+                 plan::FrontMode {
+@@ -272,6 +276,7 @@
+         {
+             // Keep the frozen front input unless stock prevents access to a
+             // substantial part of its output and the kernel has an open entry.
++            let _retry = crate::run21_probe::span("whole_level_retry");
+             let retry = std::time::Instant::now();
+             clearance::admit_open_floor_stock(&mut dump.level, prior_stock.model);
+             let mut alternate = plan(
+@@ -348,6 +353,7 @@
+                 discarded_plan_ms,
+             },
+         )?;
++        crate::run21_probe::finish(*index);
+         println!("Planned level {index}");
+     }
+     println!("Wrote {} level plans to {}", files.len(), out.display());
+--- a/src/plan/material.rs
++++ b/src/plan/material.rs
+@@ -141,6 +141,7 @@
+     }
+ 
+     pub(super) fn clear_capsule(&self, a: Point, b: Point, radius: f64) -> bool {
++        let _run21 = crate::run21_probe::span("travel_capsule");
+         let [dx, dy] = sub(b, a);
+         let (bottom, top) = self.range(1, a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, true);
+         let extent = (radius * radius).sqrt();
+@@ -248,6 +249,7 @@
+     }
+ 
+     fn stamp_disc(&mut self, p: Point, changes: &mut Option<&mut Vec<(usize, u64)>>) {
++        let _run21 = crate::run21_probe::span("stock_stamp");
+         let r = self.radius;
+         let (lo, hi) = self.range(1, p[1] - r, p[1] + r, true);
+         for y in lo..hi {
+@@ -262,7 +264,12 @@
+                     if let Some(journal) = changes.as_mut() {
+                         journal.push((index, old));
+                     }
+-                    Rc::make_mut(&mut self.bits)[index] = cleared;
++                    if Rc::strong_count(&self.bits) > 1 {
++                        let _copy = crate::run21_probe::span("stock_clone_cow");
++                        Rc::make_mut(&mut self.bits)[index] = cleared;
++                    } else {
++                        Rc::make_mut(&mut self.bits)[index] = cleared;
++                    }
+                 }
+             }
+         }
+--- a/src/plan/motion.rs
++++ b/src/plan/motion.rs
+@@ -295,6 +295,7 @@
+         shape: Shape,
+     ) -> Result<Trial, Block> {
+         let _timer = self.profile.measure(Stage::Checks);
++        let _run21 = crate::run21_probe::span("trial_setup");
+         self.profile.count(Work::CandidateTrials);
+         let mut trial = Trial {
+             chain: vec![chain[0]],
+@@ -303,7 +304,7 @@
+             chord_bounds: Vec::new(),
+             clear_chords: Vec::new(),
+             join,
+-            material: self.material.clone(),
++            material: crate::run21_probe::measure("stock_clone", || self.material.clone()),
+             engaged: 0.0,
+             loaded: 0.0,
+             work: 0.0,
+@@ -366,8 +367,10 @@
+         prior: Option<Point>,
+         finishing: bool,
+     ) -> Result<(), &'static str> {
++        let _run21 = crate::run21_probe::span("trial_certification");
+         self.profile.count(Work::ChordChecks);
+         let a = *trial.chain.last().unwrap();
++        crate::run21_probe::chord(a, b);
+         let length = distance(a, b);
+         if length < EPS {
+             return Ok(());
+@@ -460,6 +463,7 @@
+             self.profile.count(Work::ClearChords);
+         }
+         if !clear {
++            let _run21 = crate::run21_probe::span("trial_engagement");
+             let _timer = self.profile.measure(Stage::EngagementReplay);
+             trial.material.try_sweep(a, points, |material, p| {
+                 if !probe {
+@@ -1235,6 +1239,7 @@
+     ) -> bool {
+         let started = std::time::Instant::now();
+         self.record_travel_stock(output);
++        let _run21 = crate::run21_probe::span("link_routing");
+         let connected = self.choose_connection(output, target, stock, source_chord);
+         self.routing_ms += started.elapsed().as_secs_f64() * 1000.0;
+         connected
+@@ -1637,6 +1642,7 @@
+             }
+             if self.wavefront.is_some() && current.kind.is_cut_pass() && !b.kind.is_cut_pass() {
+                 let started = std::time::Instant::now();
++                let _run21 = crate::run21_probe::span("departure_trials");
+                 let transfer = super::wavefront::departure::connect(
+                     &original,
+                     i,
+--- a/src/plan/wavefront/mod.rs
++++ b/src/plan/wavefront/mod.rs
+@@ -205,7 +205,7 @@
+             };
+             let key = component.membership();
+             stats.closed_regions |= closed::owns(self, &component);
+-            match region_entries.activate(self, &component, &grid, &interior) {
++            match crate::run21_probe::measure("closed_region", || region_entries.activate(self, &component, &grid, &interior)) {
+                 Ok(Some(sweep)) => {
+                     remaining = self.material.residue_cells().count();
+                     grid.update(self, &sweep);
+@@ -246,7 +246,7 @@
+                 }
+             }
+             let closed = (visits <= COMPONENT_ITERATION_LIMIT)
+-                .then(|| closed::next(self, &component, grid.frame, remaining, &mut stats))
++                .then(|| crate::run21_probe::measure("closed_region", || closed::next(self, &component, grid.frame, remaining, &mut stats)))
+                 .flatten();
+             let result = if visits > COMPONENT_ITERATION_LIMIT {
+                 Err(Block {
+@@ -273,7 +273,7 @@
+                 })
+             } else {
+                 let time = Instant::now();
+-                let solved = grid.solve(&component);
++                let solved = crate::run21_probe::measure("field_solve", || grid.solve(&component));
+                 stats.solves += 1;
+                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                 if solved {
+@@ -392,7 +392,7 @@
+                     finishing_tips = false;
+                 }
+                 Err(block) => {
+-                    if let Some(sweep) = region_entries.recover(self, &component, &grid) {
++                    if let Some(sweep) = crate::run21_probe::measure("closed_region", || region_entries.recover(self, &component, &grid)) {
+                         remaining = self.material.residue_cells().count();
+                         grid.update(self, &sweep);
+                         finishing_tips = false;
+@@ -409,8 +409,10 @@
+                 }
+             }
+         }
+-        stats.exterior_rim = closed::finish_walls(self, grid.frame);
+-        closed_entry::recover_thin_floor(self);
++        crate::run21_probe::measure("closed_region", || {
++            stats.exterior_rim = closed::finish_walls(self, grid.frame);
++            closed_entry::recover_thin_floor(self);
++        });
+         self.drop_terminal_wall_travel();
+         stats
+     }
+@@ -576,6 +578,7 @@
+         };
+         let current = self.wavefront_pose();
+         let inside = Polygon::new(interior);
++        let trace = crate::run21_probe::span("contour_extraction");
+         let mut contours: Vec<_> = grid
+             .trace(component, level)
+             .iter()
+@@ -585,6 +588,7 @@
+                 })
+             })
+             .collect();
++        drop(trace);
+         if grid.enclosed {
+             contours.retain(|contour| contour.closed);
+         }
+@@ -685,7 +689,7 @@
+                     wall::coalesce_trial(self, trial, true, frame);
+                 }
+                 passes::certify_travel(self, trial);
+-                arrival::certify_wall_travel(self, trial);
++                crate::run21_probe::measure("arrival_proof", || arrival::certify_wall_travel(self, trial));
+             }
+             match result {
+                 Ok(candidate) => {
+@@ -717,7 +721,7 @@
+         // Once the field has no active sites, allow short wall finishes too.
+         split.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
+         for span in split {
+-            match wedge::recover_wall(self, &span, remaining, minimum_wall_body) {
++            match crate::run21_probe::measure("closed_region", || wedge::recover_wall(self, &span, remaining, minimum_wall_body)) {
+                 Ok(candidate) => {
+                     if let Some(after) =
+                         remaining_after_pass(remaining, &candidate.cut.trial.material)
+@@ -746,7 +750,7 @@
+     ) -> Result<(wall::Run, usize), Block> {
+         let (candidate, _) = self.wavefront_wall(walls, frame, remaining, minimum_wall_body)?;
+         let mut checked = if arrival::wall_retry(self) {
+-            wedge::scheduled_wall(self, candidate, remaining, minimum_wall_body)?
++            crate::run21_probe::measure("closed_region", || wedge::scheduled_wall(self, candidate, remaining, minimum_wall_body))?
+         } else {
+             candidate
+         };
+--- a/src/plan/wavefront/passes.rs
++++ b/src/plan/wavefront/passes.rs
+@@ -170,6 +170,7 @@
+     trial: &mut Trial,
+     mut section: Option<super::arrival::SectionTravel>,
+ ) -> Option<usize> {
++    let _run21 = crate::run21_probe::span("pass_travel");
+     // A chord labelled as air must remain clear when sampled in the
+     // section chart. Allow for a stock sample moving between two cells
+     // as the planning and replay lattices rotate relative to one another.
+@@ -188,7 +189,7 @@
+         trial.return_link.clear();
+     }
+ 
+-    let mut material = planner.material.clone();
++    let mut material = crate::run21_probe::measure("stock_clone", || planner.material.clone());
+     let mut after_lead = None;
+     for (i, (chord, clear)) in trial
+         .chain
+@@ -808,6 +809,7 @@
+     observations: Option<&ApproachObservations>,
+     trace: bool,
+ ) -> Vec<Departure> {
++    let _run21 = crate::run21_probe::span("departure_trials");
+     let mut candidates = Vec::new();
+     let Some(&endpoint) = points.last() else {
+         return candidates;
+--- a/src/plan/wavefront/poisson.rs
++++ b/src/plan/wavefront/poisson.rs
+@@ -403,7 +403,10 @@
+         let mut direction = residual.clone();
+         let mut squared = inner(&residual, &residual);
+         let tolerance = ids.len() as f64 * (source * RESIDUAL_RATIO).powi(2);
+-        for _ in 0..=ITERATION_LIMIT {
++        for iteration in 0..=ITERATION_LIMIT {
++            if squared <= tolerance {
++                eprintln!("run21-solve {} {} {iteration}", self.cells.len(), ids.len());
++            }
+             if squared <= tolerance {
+                 for (&index, value) in ids.iter().zip(values) {
+                     self.values[index] = value.max(0.0);
+@@ -427,6 +430,7 @@
+             }
+             squared = next;
+         }
++        eprintln!("run21-solve-failed {} {}", self.cells.len(), ids.len());
+         false
+     }
+ 
+--- a/src/plan/wavefront/retessellate.rs
++++ b/src/plan/wavefront/retessellate.rs
+@@ -79,7 +79,7 @@
+         // Equal planning masks can differ after independent chart
+         // quantization and resampling.
+         let remaining = |trial: &Trial| {
+-            let mut stock = replay.clone();
++            let mut stock = crate::run21_probe::measure("stock_clone", || replay.clone());
+             let pose = |[x, y]: Point| {
+                 chart.world_pose(PathPoint {
+                     x,
+@@ -123,7 +123,7 @@
+             "pass constraints"
+         } else if !stock.preserves_stock(planner, original, &trial) {
+             "section stock"
+-        } else if enclosed && let Err(block) = arrival::check(planner, &mut trial) {
++        } else if enclosed && let Err(block) = crate::run21_probe::measure("arrival_proof", || arrival::check(planner, &mut trial)) {
+             block.reason
+         } else {
+             trace(planner, family, original, trial.chain.len() - 1, "accepted");
+@@ -134,7 +134,7 @@
+         trace(planner, family, original, trial.chain.len() - 1, outcome);
+     }
+     if enclosed {
+-        arrival::check(planner, original)?;
++        crate::run21_probe::measure("arrival_proof", || arrival::check(planner, original))?;
+     }
+     Ok(())
+ }
+--- /dev/null
++++ b/src/run21_probe.rs
+@@ -0,0 +1,69 @@
++
++use std::{cell::RefCell, time::Instant};
++
++thread_local! {
++    static PROFILE: RefCell<Profile> = RefCell::new(Profile::default());
++}
++
++#[derive(Default)]
++struct Profile {
++    active: Option<&'static str>,
++    stages: std::collections::BTreeMap<&'static str, (u64, u128)>,
++    chords: Vec<[u64; 4]>,
++}
++
++pub(crate) struct Span {
++    previous: Option<&'static str>,
++    stage: &'static str,
++    start: Instant,
++    earlier_children: u128,
++}
++
++pub(crate) fn span(stage: &'static str) -> Span {
++    PROFILE.with_borrow_mut(|profile| Span {
++        previous: profile.active.replace(stage),
++        stage,
++        start: Instant::now(),
++        earlier_children: CHILDREN.with(|children| children.replace(0)),
++    })
++}
++
++thread_local! {
++    static CHILDREN: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
++}
++impl Drop for Span {
++    fn drop(&mut self) {
++        let elapsed = self.start.elapsed().as_nanos();
++        let children = CHILDREN.with(|children| children.replace(self.earlier_children + elapsed));
++        PROFILE.with_borrow_mut(|profile| {
++            profile.active = self.previous;
++            let total = profile.stages.entry(self.stage).or_default();
++            total.0 += 1;
++            total.1 += elapsed.saturating_sub(children);
++        });
++    }
++}
++
++pub(crate) fn measure<T>(stage: &'static str, f: impl FnOnce() -> T) -> T {
++    let _span = span(stage);
++    f()
++}
++
++pub(crate) fn chord(a: [f64; 2], b: [f64; 2]) {
++    PROFILE.with_borrow_mut(|profile| profile.chords.push([a[0], a[1], b[0], b[1]].map(|x| {
++        if x == 0.0 { 0 } else { x.to_bits() }
++    })));
++}
++
++pub(crate) fn finish(level: usize) {
++    PROFILE.with_borrow_mut(|profile| {
++        let total = profile.chords.len();
++        profile.chords.sort_unstable();
++        profile.chords.dedup();
++        let unique = profile.chords.len();
++        eprintln!("run21-level {level} {total} {unique} {}",
++            serde_json::to_string(&profile.stages).unwrap());
++        *profile = Profile::default();
++        CHILDREN.with(|children| children.set(0));
++    });
++}
