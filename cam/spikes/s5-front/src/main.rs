@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{eval::Metrics, section::Level};
 
-const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir> [--fronts distance|poisson|harmonic|field]\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>] [--gate]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
+const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir> [--fronts run9|harmonic|poisson|harmonic-trial|poisson-trial|distance|field]\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>] [--gate]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
 
 #[derive(Deserialize)]
 struct LevelDump {
@@ -74,18 +74,27 @@ fn run() -> Result<(), Box<dyn Error>> {
             if command == Path::new("plan") && flag == Path::new("--fronts") =>
         {
             let name = mode.to_str().ok_or(USAGE)?;
-            if !matches!(name, "distance" | "poisson" | "harmonic" | "field") {
-                return Err(USAGE.into());
+            let mut mode = plan::FrontMode::run9();
+            match name {
+                "run9" => {}
+                "harmonic" | "laplace" => mode.solved = Some(plan::Equation::Laplace),
+                "poisson" => mode.solved = Some(plan::Equation::Poisson),
+                "harmonic-trial" | "poisson-trial" => {
+                    mode.solved = Some(if name == "harmonic-trial" {
+                        plan::Equation::Laplace
+                    } else {
+                        plan::Equation::Poisson
+                    });
+                    mode.inspect_incomplete = true;
+                }
+                "distance" | "field" | "run8-poisson" | "run8-harmonic" => {
+                    mode.legacy = true;
+                    mode.poisson = matches!(name, "field" | "run8-poisson");
+                    mode.harmonic = matches!(name, "field" | "run8-harmonic");
+                }
+                _ => return Err(USAGE.into()),
             }
-            plan_directory(
-                input,
-                out,
-                plan::FrontMode {
-                    legacy: true,
-                    poisson: matches!(name, "poisson" | "field"),
-                    harmonic: matches!(name, "harmonic" | "field"),
-                },
-            )
+            plan_directory(input, out, mode)
         }
         [command, input, out, options @ ..] if command == Path::new("compare") => {
             let mut options = options.iter();

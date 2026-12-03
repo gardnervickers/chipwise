@@ -14,6 +14,7 @@ mod pocket;
 mod profile;
 mod ring;
 mod round_refinement;
+mod solved_front;
 #[cfg(test)]
 mod tests;
 mod wall_distance;
@@ -145,19 +146,50 @@ struct Planner<'a> {
     cut_chords: geometry::CutChords,
     pocket_checks: Vec<TipCheck>,
     wall_regions: Vec<WallStats>,
+    solved_regions: Vec<usize>,
+    solved_complete: Vec<usize>,
     front_mode: FrontMode,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
+pub(crate) enum Equation {
+    Laplace,
+    Poisson,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct FrontMode {
     pub(crate) poisson: bool,
     pub(crate) harmonic: bool,
     pub(crate) legacy: bool,
+    pub(crate) solved: Option<Equation>,
+    pub(crate) inspect_incomplete: bool,
+}
+
+impl FrontMode {
+    pub(crate) fn run9() -> Self {
+        Self {
+            poisson: false,
+            harmonic: false,
+            legacy: false,
+            solved: None,
+            inspect_incomplete: false,
+        }
+    }
+}
+
+impl Default for FrontMode {
+    fn default() -> Self {
+        Self {
+            solved: Some(Equation::Laplace),
+            ..Self::run9()
+        }
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
-    plan_with_fronts(level, FrontMode::default())
+    plan_with_fronts(level, FrontMode::run9())
 }
 
 pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
@@ -207,6 +239,8 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         cut_chords: geometry::CutChords::default(),
         pocket_checks: Vec::new(),
         wall_regions: Vec::new(),
+        solved_regions: Vec::new(),
+        solved_complete: Vec::new(),
         front_mode,
     };
     drop(fields);
@@ -223,6 +257,9 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
             });
             planner.clear();
         } else {
+            if front_mode.solved.is_some() {
+                planner.solve_remaining_regions();
+            }
             let simple = planner.path.is_empty()
                 && level.section.centre_domain_polylines.len() == 2
                 && level.section.wall_offset_polylines.len() == 1;

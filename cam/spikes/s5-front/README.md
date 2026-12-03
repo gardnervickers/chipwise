@@ -1,5 +1,78 @@
 # S5 front-following spike
 
+## Run 11
+
+The default planner places a coarse Dirichlet grid over each legal cutter-centre
+region. Stock-edge and entry clearance supply the zero boundary and protected
+walls supply the unit boundary. An IC(0)-preconditioned conjugate-gradient solve
+uses a fixed row order, a relative residual of 10⁻⁶, and caps of 192 iterations
+and 65,536 nodes. A narrow gap between wall components can anchor the origin of
+the same R/8 lattice. Marching squares traces the solved potential with its
+bilinear saddle decider. The planner checks for changes in the discrete gradient
+around vertices and within bilinear cells. Critical levels limit the next
+search bracket so the following contours can follow the separated branches.
+
+Each cutting rung uses bounded bisection against the existing live-stock chord
+certificate. A failed rung rolls its stock changes back. A single-wall exterior
+can test the terminal wall directly before inserting intermediate passes. The
+planner can trim the original contour around rejected stations and certify the
+remaining loaded pieces. These cuts retain the same pass family. Closed blends
+match normalized arc-length stations and enforce the existing 90% load
+threshold. The same certificate guards a 0.02 mm final fit, the cutting arcs,
+and clear links. The exact wall geometry uses the existing 0.025 mm centre
+margin. An incomplete solved region rolls back before the existing fallback
+starts from the pre-trial stock. The channel probe uses live-stock bisection
+to space circular end arcs in the already slotted ridge.
+
+`plan --fronts harmonic` is the explicit default. `poisson` tests the same
+region mask with a positive source and zero Dirichlet values on both boundary
+classes. `harmonic-trial` and `poisson-trial` preserve incomplete-region
+geometry for the controlled probe comparisons. `run9` replays the previous
+distance planner. `distance`, `field`, `run8-poisson` and `run8-harmonic`
+select the archived run 8 paths.
+`S5_TRACE_LEGACY_FIELD=1` records their guard samples and raw loop counts.
+`S5_TRACE_SOLVED_FIELD=1` records the run 11 scalar brackets and rejected
+contours. Neither trace selects a path.
+
+The [run 11 report](out/run11/report.md) compares all 37 levels to the kernel
+and run 9. Bracket retains the vector-offset fallback because the solved fronts
+lost gates in the full-level comparison.
+
+```sh
+export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
+export RAYON_NUM_THREADS=1 RUST_TEST_THREADS=1
+manifest=cam/spikes/s5-front/Cargo.toml
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" plan::
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" eval::
+nix develop --offline -c cargo build --release --offline -j 6 --manifest-path "$manifest"
+s5=cam/spikes/s5-front/target/release/s5
+out=cam/spikes/s5-front/out/run11
+"$s5" plan target/s5/bracket "$out/bracket" --fronts run9
+"$s5" plan target/s5/manifold "$out/manifold"
+"$s5" plan target/s5/mold "$out/mold"
+"$s5" compare target/s5/bracket "$out/bracket"
+"$s5" compare target/s5/manifold "$out/manifold" --levels 5
+"$s5" compare target/s5/mold "$out/mold" --levels 11
+"$s5" plan target/s5/bracket "$out/probes/bracket-full-harmonic" --fronts harmonic-trial
+"$s5" compare target/s5/bracket "$out/probes/bracket-full-harmonic"
+probe_inputs=$(mktemp -d)
+for sample in bracket manifold mold; do
+  case "$sample" in bracket) level=4 ;; manifold) level=5 ;; mold) level=11 ;; esac
+  input="$probe_inputs/$sample"
+  mkdir -p "$input"
+  ln -s "$PWD/target/s5/$sample/level-$level.json" "$PWD/target/s5/$sample/summary.json" "$input/"
+  for field in harmonic poisson; do
+    trial="$out/probes/$sample-l$level-$field"
+    "$s5" plan "$input" "$trial" --fronts "$field-trial"
+    "$s5" compare "$input" "$trial" --levels "$level"
+  done
+done
+nix develop --offline -c python "$out/report.py" "$out" bracket manifold mold --probes \
+  --notes "$out/diagnosis.md" --notes "$out/channels.md" --notes "$out/bracket-review.md" \
+  --notes "$out/manifold-review.md" --notes "$out/mold-review.md" \
+  --notes "$out/mold-discarded.md" > "$out/report.md"
+```
+
 ## Run 9
 
 The default traces successive distances from the protected-side cutter-centre

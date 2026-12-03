@@ -17,35 +17,51 @@ const BISECTIONS: usize = 7;
 const FIT_TOLERANCE_MM: f64 = 0.02;
 
 #[derive(Clone, Copy)]
-enum Cell {
+pub(super) enum Cell {
     Unknown,
     Boundary(f64),
 }
 
-struct Grid {
+pub(super) struct Grid {
     origin: Point,
-    pitch: f64,
-    width: usize,
-    height: usize,
-    values: Vec<f64>,
+    pub(super) pitch: f64,
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) values: Vec<f64>,
 }
 
 impl Grid {
-    fn solve(
+    pub(super) fn solve(
         ring: &[Point],
         pitch: f64,
         source: f64,
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
+        Self::solve_aligned(ring, pitch, source, None, mask)
+    }
+
+    pub(super) fn solve_aligned(
+        ring: &[Point],
+        pitch: f64,
+        source: f64,
+        anchor: Option<Point>,
+        mask: impl Fn(Point) -> Cell,
+    ) -> Option<Self> {
         let (lo, hi) = bounds(&[ring.to_vec()])?;
-        let dimensions = [0, 1].map(|i| ((hi[i] - lo[i]) / pitch).ceil() as usize + 5);
+        let origin = [0, 1].map(|axis| {
+            let start = lo[axis] - 2.0 * pitch;
+            anchor.map_or(start, |p| {
+                p[axis] - ((p[axis] - start) / pitch).ceil() * pitch
+            })
+        });
+        let dimensions = [0, 1].map(|i| ((hi[i] - origin[i]) / pitch).ceil() as usize + 3);
         let [width, height] = dimensions;
         let size = width.checked_mul(height)?;
         if size > MAX_CELLS {
             return None;
         }
         let mut grid = Self {
-            origin: lo.map(|x| x - 2.0 * pitch),
+            origin,
             pitch,
             width,
             height,
@@ -88,14 +104,14 @@ impl Grid {
         Some(grid)
     }
 
-    fn point(&self, x: usize, y: usize) -> Point {
+    pub(super) fn point(&self, x: usize, y: usize) -> Point {
         [
             self.origin[0] + x as f64 * self.pitch,
             self.origin[1] + y as f64 * self.pitch,
         ]
     }
 
-    fn trace(&self, iso: f64) -> Vec<Contour> {
+    pub(super) fn trace(&self, iso: f64) -> Vec<Contour> {
         marching_squares(self.width, self.height, &self.values, iso, |x, y| {
             self.point(x, y)
         })
@@ -164,7 +180,7 @@ fn solve(neighbors: &[[usize; 4]], rhs: &[f64]) -> Option<Vec<f64>> {
     None
 }
 
-fn area(ring: &[Point]) -> f64 {
+pub(super) fn area(ring: &[Point]) -> f64 {
     ring.iter()
         .zip(ring.iter().cycle().skip(1))
         .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
@@ -192,7 +208,7 @@ fn hole_point(ring: &[Point]) -> Option<Point> {
         .map(|x| [(x[0] + x[1]) * 0.5, mid[1]])
 }
 
-fn boss_offsets<'a>(rings: &'a [Vec<Point>], outer: usize) -> Vec<(&'a [Point], Point)> {
+pub(super) fn boss_offsets<'a>(rings: &'a [Vec<Point>], outer: usize) -> Vec<(&'a [Point], Point)> {
     rings
         .iter()
         .filter(|ring| {
@@ -215,7 +231,7 @@ fn guide(trace: Contour, spacing: f64) -> Option<Vec<Point>> {
     Some(dense.points)
 }
 
-fn seam_loop(
+pub(super) fn seam_loop(
     mut points: Vec<Point>,
     seed: Point,
     ray: Point,
@@ -234,7 +250,7 @@ fn seam_loop(
 // Move each interior vertex up to the fit tolerance. The original and fitted
 // chords have matching endpoints, so their linear correspondence has the same
 // bound throughout each chord. Never certify or emit the unfitted chain.
-fn fit(chain: &[Point]) -> Vec<Point> {
+pub(super) fn fit(chain: &[Point]) -> Vec<Point> {
     let mut fitted = chain.to_vec();
     for (i, w) in chain.windows(3).enumerate() {
         let target = lerp(w[1], lerp(w[0], w[2], 0.5), 0.5);
@@ -282,6 +298,23 @@ impl Planner<'_> {
             return false;
         };
         let max = grid.values.iter().copied().fold(0.0, f64::max);
+        if std::env::var_os("S5_TRACE_LEGACY_FIELD").is_some() {
+            let topology: Vec<_> = [0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.5]
+                .map(|phase| {
+                    (
+                        phase,
+                        grid.trace(phase * max)
+                            .iter()
+                            .map(|c| (area(&c.points), c.closed && contains(&c.points, seed)))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .into();
+            eprintln!(
+                "legacy Poisson seed={seed:?} orbit={orbit:.6} pitch={:.6} max={max:.6} topology={topology:?}",
+                grid.pitch
+            );
+        }
         let current = self.current().unwrap();
         let seam = unit(sub(current, seed));
         let tangent = super::geometry::left(seam);
@@ -464,7 +497,30 @@ impl Planner<'_> {
                     high = at;
                     continue;
                 };
-                match self.check_field_lap(&previous, &points) {
+                self.profile.last_guard.set(None);
+                let result = self.check_field_lap(&previous, &points);
+                if std::env::var_os("S5_TRACE_LEGACY_FIELD").is_some() {
+                    match &result {
+                        Ok(t) => eprintln!(
+                            "{kind} phase={phase:.6} trial={at:.6} accepted_certificate peak={:.6} aim={:.6} engaged={:.6} length={:.6}",
+                            t.peak, self.aim, t.engaged, t.length
+                        ),
+                        Err(b) => {
+                            eprint!(
+                                "{kind} phase={phase:.6} trial={at:.6} chord_end={:?} reason={}",
+                                b.at, b.reason
+                            );
+                            if let Some(g) = self.profile.last_guard.get() {
+                                eprint!(
+                                    " guard={} sample={:?} measured={:.6} limit={:.6}",
+                                    g.check, g.at, g.measured, g.limit
+                                );
+                            }
+                            eprintln!();
+                        }
+                    }
+                }
+                match result {
                     Ok(trial)
                         if trial.peak <= self.aim
                             || (at == end && trial.peak <= 1.1 * self.aim) =>
@@ -556,6 +612,15 @@ impl Planner<'_> {
             return Err(block);
         }
         if trial.engaged < 0.45 * trial.length || trial.work < 0.035 * self.step * trial.length {
+            if std::env::var_os("S5_TRACE_LEGACY_FIELD").is_some() {
+                eprintln!(
+                    "load at {:?}: fraction={:.6} min=0.45 work/mm={:.6} min={:.6}",
+                    previous[0],
+                    trial.engaged / trial.length,
+                    trial.work / trial.length,
+                    0.035 * self.step
+                );
+            }
             return Err(Block {
                 at: previous[0],
                 reason: "fitted lap does not sustain loaded cutting",
@@ -564,7 +629,12 @@ impl Planner<'_> {
         Ok(trial)
     }
 
-    fn field_notice(&mut self, kind: &'static str, location: Point, reason: &'static str) {
+    pub(super) fn field_notice(
+        &mut self,
+        kind: &'static str,
+        location: Point,
+        reason: &'static str,
+    ) {
         self.fallbacks.push(Notice {
             kind,
             location,

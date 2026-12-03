@@ -1,0 +1,18 @@
+legacy Poisson seed=[24.925766027113973, 28.965349264705882] orbit=3.000000 pitch=0.750000 max=10.426091 topology=[(0.0078125, [(319.4391962564782, true), (-23.457755360456417, true)]), (0.015625, [(313.7935837169637, true), (-24.415599625880304, true)]), (0.03125, [(303.92767521408484, true), (-26.33155487163276, true)]), (0.0625, [(256.2806802219594, false)]), (0.125, [(41.338371404372936, false), (175.02289563821074, false)]), (0.5, [(94.9380647090585, false)])]
+poisson_front phase=0.000000 trial=1.000000 chord_end=[27.549221828617895, 30.96383947616504] reason=engagement above normal ceiling guard=engagement_deg sample=[27.57067537853911, 30.87583498729948] measured=50.500000 limit=50.130296
+load at [27.925766027113973, 28.965349264705882]: fraction=0.214210 min=0.45 work/mm=0.002376 min=0.063000
+poisson_front phase=0.000000 trial=0.031250 chord_end=[27.925766027113973, 28.965349264705882] reason=fitted lap does not sustain loaded cutting
+load at [27.925766027113973, 28.965349264705882]: fraction=0.137899 min=0.45 work/mm=0.000771 min=0.063000
+poisson_front phase=0.000000 trial=0.015625 chord_end=[27.925766027113973, 28.965349264705882] reason=fitted lap does not sustain loaded cutting
+load at [27.925766027113973, 28.965349264705882]: fraction=0.098078 min=0.45 work/mm=0.000596 min=0.063000
+poisson_front phase=0.000000 trial=0.007812 chord_end=[27.925766027113973, 28.965349264705882] reason=fitted lap does not sustain loaded cutting
+legacy Poisson seed=[59.08028952205882, 45.03465073529412] orbit=3.000000 pitch=0.750000 max=10.656528 topology=[(0.0078125, [(317.36541854913503, true), (-22.999561401682058, true)]), (0.015625, [(311.89203780348566, true), (-24.055766533460655, true)]), (0.03125, [(302.200420535896, true), (-26.15060798730633, true)]), (0.0625, [(254.02815214832572, false)]), (0.125, [(179.92336787553768, false), (31.97089948893904, false)]), (0.5, [(96.68796070179417, false)])]
+poisson_front phase=0.000000 trial=1.000000 chord_end=[59.0169840933287, 48.34916576276504] reason=engagement above normal ceiling guard=engagement_deg sample=[59.0169840933287, 48.34916576276504] measured=50.500000 limit=50.130296
+load at [62.08028952205882, 45.03465073529412]: fraction=0.110121 min=0.45 work/mm=0.000663 min=0.063000
+poisson_front phase=0.000000 trial=0.031250 chord_end=[62.08028952205882, 45.03465073529412] reason=fitted lap does not sustain loaded cutting
+load at [62.08028952205882, 45.03465073529412]: fraction=0.101097 min=0.45 work/mm=0.000391 min=0.063000
+poisson_front phase=0.000000 trial=0.015625 chord_end=[62.08028952205882, 45.03465073529412] reason=fitted lap does not sustain loaded cutting
+load at [62.08028952205882, 45.03465073529412]: fraction=0.098453 min=0.45 work/mm=0.000291 min=0.063000
+poisson_front phase=0.000000 trial=0.007812 chord_end=[62.08028952205882, 45.03465073529412] reason=fitted lap does not sustain loaded cutting
+Planned level 5
+Wrote 1 level plans to /private/tmp/s5-run11-repeat-legacy

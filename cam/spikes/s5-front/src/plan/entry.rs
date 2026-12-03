@@ -1,5 +1,7 @@
 //! Replay the source descent and use its floor footprint to start clearing.
 
+mod channel;
+
 use std::f64::consts::TAU;
 
 use crate::section::{ExceptionKind, MoveKind, PathPoint, Point};
@@ -71,8 +73,20 @@ impl Planner<'_> {
     }
 
     fn clear_entered_wall_region(&mut self, index: usize, floor: EntryFloor) {
+        let mut core = floor.core;
+        if let Some(entry) = core
+            && self.front_mode.solved.is_some()
+        {
+            let result = self.solve_pocket_region(index, entry);
+            if result.complete {
+                self.solved_complete.push(index);
+                return;
+            }
+            if result.advanced {
+                core = None;
+            }
+        }
         let checkpoint = super::wall_distance::RungCheckpoint::save(self);
-        let core = floor.core;
         self.clear_wall_distance(index, core);
         // A few cells can survive tessellation and wall clearance. A
         // resolved patch beyond that scale warrants the existing cleanup.
@@ -383,11 +397,22 @@ impl Planner<'_> {
                 "The slotted racetrack is narrower than one stepover and the side rail starts axially in the swept raceway.",
             );
         }
+        let bottleneck = self.front_mode.solved.is_some().then(|| {
+            section.iter().fold(width, |width, &at| {
+                let at = add(at, ridge);
+                let span = limit(self, at, across, self.step)
+                    + limit(self, at, scale(across, -1.0), self.step);
+                width.min(span)
+            })
+        });
         for i in 0..2 {
             let end = add(section[i], ridge);
             let outward = unit(sub(section[i], section[1 - i]));
             let extension = limit(self, end, outward, self.radius);
             if extension > self.material.pitch {
+                if let Some(width) = bottleneck {
+                    self.try_channel_end(end, outward, extension, width);
+                }
                 self.slot_end(end, outward, extension - 0.012, (a + b) * 0.5 - 0.012);
             }
         }

@@ -1,7 +1,7 @@
 //! Ordered offsets of the protected-side centre boundary.
 use std::f64::consts::{PI, TAU};
 
-mod field;
+pub(super) mod field;
 
 use field::{DistanceGrid, WallRegion, area};
 
@@ -13,6 +13,7 @@ use super::{
     geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
     motion::roll,
     pocket::{align_at_seam, contains},
+    ring::LAP_LOADED_LENGTH,
     ring::round_wall_notches,
 };
 
@@ -44,7 +45,13 @@ impl Planner<'_> {
     }
 
     pub(super) fn finish_wall_distance_residue(&mut self) {
-        if self.level.section.local_refinement || !self.wall_regions.iter().any(|r| r.open) {
+        if self.level.section.local_refinement
+            || (!self.wall_regions.iter().any(|r| r.open)
+                && !self
+                    .solved_complete
+                    .iter()
+                    .any(|&i| WallRegion::new(self, i).open))
+        {
             return;
         }
         let trigger = (self.radius / self.field.pitch).powi(2) as usize;
@@ -142,7 +149,10 @@ impl Planner<'_> {
             .iter()
             .enumerate()
         {
-            if area(ring) > 0.0 && !self.wall_regions.iter().any(|r| r.region == index) {
+            if area(ring) > 0.0
+                && !self.wall_regions.iter().any(|r| r.region == index)
+                && !self.solved_complete.contains(&index)
+            {
                 self.clear_wall_distance(index, None);
             }
         }
@@ -457,7 +467,17 @@ impl Planner<'_> {
         Some(trial)
     }
 
-    fn cut_distance_front(&mut self, mut contour: Contour, wall: bool, fillets: &[Point]) {
+    fn cut_distance_front(&mut self, contour: Contour, wall: bool, fillets: &[Point]) {
+        self.cut_wall_family_front(contour, wall, fillets, false);
+    }
+
+    pub(super) fn cut_wall_family_front(
+        &mut self,
+        mut contour: Contour,
+        wall: bool,
+        fillets: &[Point],
+        solved: bool,
+    ) -> bool {
         let n = contour.points.len();
         if contour.closed
             && let Some(from) = self.current()
@@ -477,12 +497,28 @@ impl Planner<'_> {
         let loaded: Vec<_> = points
             .windows(2)
             .zip(&legal)
-            .map(|(w, &ok)| ok && !self.material.clear_capsule(w[0], w[1], self.radius))
+            .map(|(w, &ok)| {
+                if !ok {
+                    return false;
+                }
+                if !solved || wall {
+                    return !self.material.clear_capsule(w[0], w[1], self.radius);
+                }
+                // A tangent pixel in the conservative capsule mask is not
+                // enough to start a separate cut. Find new radial stock on
+                // the climb side before scheduling the loaded interval.
+                let right = scale(left(unit(sub(w[1], w[0]))), -1.0);
+                let depth = self.radius - self.material.pitch;
+                [w[0], lerp(w[0], w[1], 0.5), w[1]]
+                    .into_iter()
+                    .any(|p| self.material.occupied(add(p, scale(right, depth))))
+            })
             .collect();
         if !loaded.iter().any(|&v| v) {
-            return;
+            return false;
         }
         if contour.closed
+            && !solved
             && legal.iter().all(|&v| v)
             && let Some(from) = self.current()
             && distance(from, points[0]) <= 1.3 * self.step
@@ -493,7 +529,7 @@ impl Planner<'_> {
         {
             self.commit_as(trial, PassFamily::OffsetRing);
             self.record_fillets(fillets);
-            return;
+            return false;
         }
         if contour.closed
             && let Some(break_at) = legal.iter().position(|&ok| !ok).or_else(|| {
@@ -511,8 +547,7 @@ impl Planner<'_> {
             let mut loaded = loaded;
             legal.rotate_left((break_at + 1) % n);
             loaded.rotate_left((break_at + 1) % n);
-            self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets);
-            return;
+            return self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets, solved);
         }
         if contour.closed && loaded.iter().all(|&ok| ok) {
             // Pick one headland seam before running the expensive chord checks.
@@ -522,7 +557,7 @@ impl Planner<'_> {
                 points.push(points[0]);
             }
         }
-        self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets);
+        self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets, solved)
     }
 
     fn wall_seam(&self, points: &[Point], begin: usize, end: usize, wall: bool) -> Option<usize> {
@@ -554,8 +589,10 @@ impl Planner<'_> {
         loaded: &[bool],
         wall: bool,
         fillets: &[Point],
-    ) {
+        solved: bool,
+    ) -> bool {
         let mut start = 0;
+        let mut full_loaded_lap = false;
         while start < legal.len() {
             let mut end = (start..legal.len())
                 .find(|&i| !legal[i])
@@ -587,8 +624,20 @@ impl Planner<'_> {
             }
             if let Some(a) = (start..end).find(|&i| loaded[i]) {
                 let b = (a..end).rfind(|&i| loaded[i]).unwrap() + 1;
-                match self.certify_wall_interval(points, start, a, b, end, wall) {
+                let mut trial = self.certify_wall_interval(points, start, a, b, end, wall);
+                if solved && trial.is_err() {
+                    trial = self
+                        .retry_solved_interval(points, start, a, b, end, wall)
+                        .or(trial);
+                }
+                match trial {
                     Ok(mut trial) => {
+                        full_loaded_lap |= points.first() == points.last()
+                            && b == legal.len()
+                            && trial.chain.get(trial.wall_front_lead.unwrap_or(0))
+                                == points.first()
+                            && trial.chain.last() == points.last()
+                            && trial.loaded >= LAP_LOADED_LENGTH * trial.length;
                         if wall {
                             trial.wall_contour_start = Some(0);
                         }
@@ -607,6 +656,56 @@ impl Planner<'_> {
             }
             start = end + usize::from(legal.get(end) == Some(&false));
         }
+        full_loaded_lap
+    }
+
+    fn retry_solved_interval(
+        &self,
+        points: &[Point],
+        start: usize,
+        a: usize,
+        b: usize,
+        end: usize,
+        wall: bool,
+    ) -> Result<Trial, Block> {
+        let mut failure = Block {
+            at: points[a],
+            reason: "no certified tangent arrival on the solved contour",
+        };
+        let to = if points.first() == points.last() && b == end {
+            b
+        } else {
+            (b + 2).min(end)
+        };
+        let run_up = (self.radius / self.spacing).ceil() as usize;
+        let begin = a.saturating_sub(run_up).max(start);
+        for i in [
+            a,
+            ((a + 3).min(b - 1)),
+            a.saturating_sub(3).max(begin),
+            begin,
+        ] {
+            let p = points[i];
+            let tangent = unit(sub(points[i + 1], p));
+            for angle in [0.30, 0.56, 1.08] {
+                let mut chain = roll(p, tangent, self.radius, -angle, self.spacing * 0.5);
+                if !self.pocket_link_clear(chain[0], chain[0])
+                    || !chain.windows(2).all(|w| self.legal(w[0], w[1]))
+                {
+                    continue;
+                }
+                let lead = chain.len() - 1;
+                chain.extend_from_slice(&points[i + 1..=to]);
+                match self.wall_certificate(chain, Join::Lift(None), wall) {
+                    Ok(mut trial) => {
+                        trial.wall_front_lead = Some(lead);
+                        return Ok(trial);
+                    }
+                    Err(block) => failure = block,
+                }
+            }
+        }
+        Err(failure)
     }
 
     fn certify_wall_interval(
@@ -660,7 +759,12 @@ impl Planner<'_> {
         Ok(trial)
     }
 
-    fn wall_certificate(&self, chain: Vec<Point>, join: Join, wall: bool) -> Result<Trial, Block> {
+    pub(super) fn wall_certificate(
+        &self,
+        chain: Vec<Point>,
+        join: Join,
+        wall: bool,
+    ) -> Result<Trial, Block> {
         let mut trial = self.try_chain(chain.clone(), join, false, Shape::Front)?;
         if let Some(block) = trial.blocked {
             if !wall || block.reason != "engagement above normal ceiling" {

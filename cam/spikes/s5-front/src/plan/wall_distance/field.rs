@@ -11,14 +11,14 @@ use crate::plan::{
     pocket::contains,
 };
 
-pub(super) struct WallRegion<'a> {
+pub(in crate::plan) struct WallRegion<'a> {
     pub(super) outer: &'a [Point],
     walls: Vec<&'a [Point]>,
-    pub(super) open: bool,
+    pub(in crate::plan) open: bool,
 }
 
 impl<'a> WallRegion<'a> {
-    pub(super) fn new(planner: &Planner<'a>, index: usize) -> Self {
+    pub(in crate::plan) fn new(planner: &Planner<'a>, index: usize) -> Self {
         let section = &planner.level.section;
         let outer = &section.centre_domain_polylines[index];
         // The open envelope is a computational stock boundary. It has no
@@ -41,7 +41,7 @@ impl<'a> WallRegion<'a> {
         Self { outer, walls, open }
     }
 
-    pub(super) fn parallel_boundary(&self, offset: f64) -> Vec<Contour> {
+    pub(in crate::plan) fn parallel_boundary(&self, offset: f64) -> Vec<Contour> {
         // Offset the same oriented wall set used by the distance raster.
         // Near zero vector evaluation retains corridors below one cell.
         let paths = self
