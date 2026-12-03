@@ -353,20 +353,6 @@ impl TravelDomain {
         self.centre_legal(a, b) && self.protected_clear(a, b)
     }
 
-    pub(crate) fn legal_with_margin(&self, a: Point, b: Point, margin: f64) -> bool {
-        !self.domain.iter().any(|&(c, d)| {
-            (0..2).all(|i| {
-                a[i].min(b[i]) - margin <= c[i].max(d[i])
-                    && c[i].min(d[i]) - margin <= a[i].max(b[i])
-            }) && (crossing(a, b, c, d).is_some()
-                || point_segment_distance(a, c, d) < margin
-                || point_segment_distance(b, c, d) < margin
-                || point_segment_distance(c, a, b) < margin
-                || point_segment_distance(d, a, b) < margin)
-        }) && contains(&self.domain, a)
-            && !protected_chord(&self.protected, a, b, self.radius + margin)
-    }
-
     pub(crate) fn centre_legal(&self, a: Point, b: Point) -> bool {
         outside_chord(&self.domain, a, b, 0.0).is_none()
     }
@@ -381,26 +367,6 @@ mod engagement_tests {
     use super::super::{
         engagement_angles, engagement_degrees, forward_engagement, refined_engagement_deg,
     };
-
-    #[test]
-    fn fed_link_inset_checks_whole_chord_and_protected_radius() {
-        use super::TravelDomain;
-
-        let square = |lo, hi| {
-            let corners = [[lo, lo], [hi, lo], [hi, hi], [lo, hi], [lo, lo]];
-            corners.windows(2).map(|edge| (edge[0], edge[1])).collect()
-        };
-        let rules = TravelDomain {
-            domain: square(0.0, 10.0),
-            protected: square(4.0, 6.0),
-            radius: 1.0,
-        };
-        let margin = 0.001;
-        assert!(rules.legal_with_margin([1.0, 2.99], [9.0, 2.99], margin));
-        assert!(!rules.legal_with_margin([1.0, 2.9995], [9.0, 2.9995], margin));
-        assert!(!rules.legal_with_margin([0.0005, 2.0], [0.002, 3.0], margin));
-        assert!(!rules.legal_with_margin([1.0, 5.0], [9.0, 5.0], margin));
-    }
 
     #[test]
     fn a_half_degree_reporting_bin_does_not_decide_a_tight_ceiling() {
