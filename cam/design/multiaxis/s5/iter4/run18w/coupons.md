@@ -18,6 +18,22 @@ Every variant runs three one-way offsets and one exact wall pass. Fed geometry a
 | dump | Match | P P P P — P P P P P | 48.5/48.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.55 | 2.449 | 3 / 0.049 | [dump](a-straight-band-run19w-trim-dump.png) |
 | harmonic-trial | Fail | P P F P — P F F — P | 46.0/51.0 | 0.000 / 2 | 4 / 0 | 3/3 | 1.3% | 61.594/351.343 | 496.06 | 2.246 | — | [harmonic-trial](a-straight-band-run19w-trim-harmonic-trial.png) |
 
+### b-convex-band
+
+Every variant runs six closed offsets, two one-way offsets and one exact wall lap. The worst bidirectional path difference after applying the fixture symmetry is 1.149 mm at nominal scale. The dump has one diagnostic loaded crossing.
+
+| Variant | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Field solves / mean ms | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| base | Pass | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1416.67 | 2.478 | 11 / 0.122 | [base](b-convex-band-run19w-trim-base.png) |
+| rotate | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1416.67 | 2.727 | 11 / 0.138 | — |
+| shift | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1416.67 | 2.638 | 11 / 0.121 | — |
+| mirror | Match | P P P P — P P P P P | 42.5/53.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1422.67 | 3.393 | 11 / 0.143 | — |
+| double | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1416.67 | 2.992 | 11 / 0.156 | — |
+| wall-plus | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.070/1277.701 | 1416.67 | 2.596 | 11 / 0.132 | — |
+| wall-minus | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/1277.771 | 1416.67 | 2.377 | 11 / 0.133 | — |
+| dump | Match | P P P P — P P P P P | 42.5/54.0 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.132/1277.446 | 1422.41 | 2.575 | 12 / 0.120 | [dump](b-convex-band-run19w-trim-dump.png) |
+| harmonic-trial | Fail | P P P P — P F P — P | 40.0/47.0 | 0.000 / 0 | 0 / 0 | 14/14 | 6.1% | 1.195/1277.736 | 1255.39 | 0.477 | — | [harmonic-trial](b-convex-band-run19w-trim-harmonic-trial.png) |
+
 
 ## Run 19w eight-variant gate
 
