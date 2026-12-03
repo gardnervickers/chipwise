@@ -1434,12 +1434,15 @@ fn operation_view(
                 "toolNumber":tool.and_then(|tool| tool["number"].as_u64())})
         })
         .collect::<Vec<_>>();
+    let report = spec::operation_report(kind);
     let mut view = json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
-        "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
+        "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome),
+        "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
+        "profilesContour":report.profiles_contour});
     let rest = strategy.is_some_and(spec::StrategySpec::displays_rest_contact_faces);
     if (rest || chipwise_cam::finish_selection::supports_kind(&op.kind))
         && geometry.is_object()
@@ -2267,6 +2270,85 @@ mod tests {
             view["targets"]["features"],
             json!(["pockets:3.4", "fillets:7"])
         );
+    }
+
+    #[test]
+    fn display_capture_includes_classification_of_the_final_client_choice() {
+        let cases = [
+            (
+                "holes",
+                json!({"operation_kind":"drilling","peck_mm":2}),
+                None,
+                ("peck", "peck", true, false),
+            ),
+            (
+                "holes",
+                json!({"operation_kind":"drilling","peck_mm":2}),
+                Some("bore"),
+                ("bore", "bore", true, false),
+            ),
+            (
+                "holes",
+                json!({"operation_kind":"spot"}),
+                None,
+                ("drill", "drill", true, false),
+            ),
+            (
+                "tap",
+                json!({}),
+                Some("tapping"),
+                ("tapping", "tap", false, false),
+            ),
+            (
+                "outside_profile",
+                json!({}),
+                None,
+                ("contour", "none", false, true),
+            ),
+            (
+                "outside_profile",
+                json!({}),
+                Some("profile"),
+                ("profile", "none", false, false),
+            ),
+            (
+                "edge_chamfer",
+                json!({}),
+                None,
+                ("chamfer", "none", false, false),
+            ),
+        ];
+        for (native_kind, calculated, edit, (kind, cycle, depth_is_length, profiles_contour)) in
+            cases
+        {
+            let op = Operation {
+                id: "operation".into(),
+                kind: native_kind.into(),
+                calculated: Some(calculated),
+                ..Operation::default()
+            };
+            let mut draft = Draft::new("part.step", "");
+            if let Some(kind) = edit {
+                draft.ops.entry(op.id.clone()).or_default().kind = Some(kind.into());
+            }
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &Value::Null,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            );
+            assert_eq!(view["kind"], kind);
+            assert_eq!(view["holeCycle"], cycle, "{kind}");
+            assert_eq!(view["depthIsLength"], depth_is_length, "{kind}");
+            assert_eq!(view["profilesContour"], profiles_contour, "{kind}");
+        }
     }
 
     #[test]

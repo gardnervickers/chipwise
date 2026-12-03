@@ -68,6 +68,145 @@ fn explicit_z_aliases_work_in_params_readouts_and_on_the_operation() {
 }
 
 #[test]
+fn hole_lengths_and_breakthrough_notes_follow_the_snapshot_operation() {
+    for (kind, depth_is_length, checks_breakthrough) in [
+        ("drill", true, true),
+        ("drilling", false, true),
+        ("peck", true, true),
+        ("holes", true, true),
+        ("tap", true, true),
+        ("tapping", false, true),
+        ("spot", true, false),
+        ("bore", true, false),
+        ("counterbore", true, false),
+        ("threadMill", true, false),
+        ("reaming", false, false),
+        ("other", false, false),
+    ] {
+        let sheet = build(json!({"job":{"setups":[{
+            "stockBounds":{"min":[0,0,-10],"max":[100,60,0]},
+            "ops":[
+                {"kind":kind,"params":{"depth":3}},
+                {"kind":kind,"params":{"depth":-2}},
+                {"kind":kind,"params":{"depth":3,"zBottom":-4}},
+                {"kind":kind,"zMin":-11.125}
+            ]
+        }]}}));
+        let rows = &sheet.setups[0].ops;
+        assert_eq!(
+            rows[0].z.text,
+            if depth_is_length { MISSING } else { "3.0" },
+            "{kind}"
+        );
+        assert_eq!(rows[1].z.text, "−2.0", "{kind}");
+        assert_eq!(rows[2].z.text, "−4.0", "{kind}");
+        assert_eq!(rows[3].z.text, "−11.1", "{kind}");
+        assert_eq!(
+            rows[3].notes.iter().find(|note| note.text.starts_with("Breakthrough"))
+                .map(|note| note.text.as_str()),
+            checks_breakthrough.then_some(
+                "Breakthrough 1.125 mm below stock. Keep at least 1.2 mm of clearance beneath the stock at the hole exits."
+            ),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn tool_kind_controls_long_reach_for_edge_tools() {
+    for kind in ["chamfer", "deburr"] {
+        let tool: Tool = serde_json::from_value(json!({"kind":kind,"dia":2})).unwrap();
+        assert_eq!(long_reach_ratio(Some(&tool), Some(10.0)), Some(5.0));
+    }
+}
+
+#[test]
+fn feature_families_use_rectangular_pocket_geometry() {
+    for kind in ["pocket", "slot"] {
+        let feature: input::Feature = serde_json::from_value(json!({
+            "kind":kind,"center":[2,3],"size":[4,5]
+        }))
+        .unwrap();
+        let FeatureGeometry::Pocket { center, size } = feature_geometry(&feature).unwrap().geometry
+        else {
+            panic!("{kind} must use pocket geometry");
+        };
+        assert_eq!(center, [2.0, 3.0]);
+        assert_eq!(size, [4.0, 5.0]);
+    }
+}
+
+#[test]
+fn cycle_parameter_displays_the_peck_word_and_g83() {
+    for cycle in ["peck", "G83"] {
+        let sheet = build(json!({"job":{"setups":[{"ops":[
+            {"params":{"cycle":cycle,"peck":2}}
+        ]}]}}));
+        assert_eq!(sheet.setups[0].ops[0].hint, "peck Q2 (G83)");
+    }
+}
+
+#[test]
+fn grip_limit_notes_follow_the_profile_or_explicit_control() {
+    let mut value = manifold();
+    value["job"]["setups"][1]["ops"] = json!([
+        {"kind":"contour","params":{"zBottom":-37.5}},
+        {"kind":"profile","params":{"zBottom":-37.5}},
+        {"kind":"profile","params":{"zBottom":-37.5,"toGripLimit":true}},
+        {"kind":"contour","params":{"zBottom":-36}}
+    ]);
+    let sheet = build(value);
+    let notes: Vec<_> = sheet.setups[1]
+        .ops
+        .iter()
+        .flat_map(|row| {
+            row.notes
+                .iter()
+                .map(move |note| (row.n, note.text.as_str()))
+        })
+        .filter(|(_, note)| note.contains("grip limit"))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (1, "cuts below the grip limit by 1.5 mm."),
+            (3, "cuts below the grip limit by 1.5 mm."),
+        ]
+    );
+}
+
+#[test]
+fn snapshot_classification_takes_precedence_over_legacy_kind() {
+    let mut value = manifold();
+    value["job"]["setups"][1]["ops"] = json!([
+        {"kind":"renamed","depthIsLength":true,"params":{"depth":3}},
+        {"depthIsLength":false,"kind":"drill","params":{"depth":3}},
+        {"kind":"renamed","holeCycle":"tap","zMin":-43},
+        {"kind":"tap","holeCycle":"none","zMin":-43},
+        {"kind":"renamed","profilesContour":true,"zMin":-37.5},
+        {"kind":"contour","profilesContour":false,"zMin":-37.5}
+    ]);
+    let sheet = build(value);
+    let rows = &sheet.setups[1].ops;
+    assert_eq!(rows[0].z.text, MISSING);
+    assert_eq!(rows[1].z.text, "3.0");
+    for (index, text, expected) in [
+        (2, "Breakthrough", true),
+        (3, "Breakthrough", false),
+        (4, "cuts below the grip limit", true),
+        (5, "cuts below the grip limit", false),
+    ] {
+        assert_eq!(
+            rows[index]
+                .notes
+                .iter()
+                .any(|note| note.text.starts_with(text)),
+            expected,
+        );
+    }
+}
+
+#[test]
 fn setup_sheet_shows_breakthrough_and_required_gap_from_posted_depth() {
     let mut value = ready();
     value["job"]["setups"] = json!([{

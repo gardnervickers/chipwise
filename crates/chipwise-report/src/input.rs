@@ -424,6 +424,9 @@ pub struct Op {
     pub time: Option<f64>,
     pub params: Params,
     pub readouts: Readouts,
+    pub hole_cycle: Option<HoleCycle>,
+    pub depth_is_length: Option<bool>,
+    pub profiles_contour: Option<bool>,
 }
 
 impl Default for Op {
@@ -444,8 +447,27 @@ impl Default for Op {
             time: None,
             params: Params::default(),
             readouts: Readouts::default(),
+            hole_cycle: None,
+            depth_is_length: None,
+            profiles_contour: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HoleCycle {
+    None,
+    Drill,
+    Peck,
+    Spot,
+    Tap,
+    Bore,
+    Counterbore,
+    Ream,
+    ThreadMill,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -493,12 +515,38 @@ impl Op {
             let depth = self.params.get(ProgramParam::Depth)?;
             // Section 8 also uses positive depth for the length of a hole or
             // bore. It does not identify a position in the work coordinates.
-            let hole = matches!(
-                self.kind.as_str(),
-                "drill" | "peck" | "spot" | "bore" | "counterbore" | "tap" | "threadMill" | "holes"
-            );
-            (!hole || number(depth.value()).is_none_or(|z| z <= 0.0)).then_some(depth)
+            (!self.depth_is_length() || number(depth.value()).is_none_or(|z| z <= 0.0))
+                .then_some(depth)
         })
+    }
+
+    // Older snapshots can still be opened by the CLI's --job option. Use
+    // the historical client kind rules only for missing classification fields.
+    fn depth_is_length(&self) -> bool {
+        if let Some(depth_is_length) = self.depth_is_length {
+            return depth_is_length;
+        }
+        matches!(
+            self.kind.as_str(),
+            "drill" | "peck" | "spot" | "bore" | "counterbore" | "tap" | "threadMill" | "holes"
+        )
+    }
+
+    pub(crate) fn checks_hole_breakthrough(&self) -> bool {
+        self.hole_cycle.map_or_else(
+            || {
+                matches!(
+                    self.kind.as_str(),
+                    "drill" | "drilling" | "peck" | "holes" | "tap" | "tapping"
+                )
+            },
+            |cycle| matches!(cycle, HoleCycle::Drill | HoleCycle::Peck | HoleCycle::Tap),
+        )
+    }
+
+    pub(crate) fn profiles_contour(&self) -> bool {
+        self.profiles_contour
+            .unwrap_or_else(|| self.kind == "contour")
     }
 }
 

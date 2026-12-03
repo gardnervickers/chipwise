@@ -56,6 +56,9 @@ pub struct ClientDisplay {
     pub feed_from_pitch: bool,
     /// Override that drives Ra when this surface finish reports pass spacing.
     pub finish_spacing: &'static str,
+    pub(super) hole_cycle: HoleCycle,
+    /// Whether a positive depth is a length in the setup sheet.
+    pub(super) depth_is_length: bool,
 }
 
 impl ClientDisplay {
@@ -64,6 +67,8 @@ impl ClientDisplay {
         chip_load_unit: ChipLoadUnit::PerTooth,
         feed_from_pitch: false,
         finish_spacing: settings::STEPOVER.client,
+        hole_cycle: HoleCycle::None,
+        depth_is_length: false,
     };
 
     pub(super) const PER_REV: Self = Self {
@@ -110,6 +115,34 @@ impl ClientDisplay {
             ..Self::DEFAULT
         }
     }
+
+    pub(super) const fn with_hole_cycle(
+        self,
+        hole_cycle: HoleCycle,
+        depth_is_length: bool,
+    ) -> Self {
+        Self {
+            hole_cycle,
+            depth_is_length,
+            ..self
+        }
+    }
+}
+
+/// Cycle family of the operation shown in the workbench, independent of NC words.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HoleCycle {
+    #[default]
+    None,
+    Drill,
+    Peck,
+    Spot,
+    Tap,
+    Bore,
+    Counterbore,
+    Ream,
+    ThreadMill,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -58,6 +58,20 @@ Imports receive a job ID and queue for the planner when its worker is occupied. 
 
 A snapshot has `jobId`, `rev`, `file:{name,sha256,size,bounds,modelBounds,featureCount}`, `settings`, `fixtures`, `setups`, and `readiness:{state,blockers,notes}`. The feature count covers recognized machining features. The features endpoint also includes faces and edges for geometry selection. Each setup has `id,name,side,time,ops`. Planned setups include `stockBounds` and `partBounds` as `{min,max}` in their own work coordinates. Operations have stable `id`, display number `n`, `kind,name,enabled,edited,status,reason,toolId,toolDescription,toolNumber,time,targets,params,readouts`. Generated operations report the deepest cutting Z in `zMin` and Z travel heights in `params.clearance` and `params.retract`, also in the setup frame. Generated operations supply their recognized features or faces in `targets` where available. Use `toolDescription` and `toolNumber` for display. Keep `toolId` and operation IDs for editing and targeting. User-facing diagnostics use operation names and tool descriptions.
 
+Every snapshot operation also includes three fields from the strategy specs for
+the final workbench choice, including draft edits and disabled operations.
+
+| Field | Meaning |
+| --- | --- |
+| `holeCycle` | Display cycle family, one of `none`, `drill`, `peck`, `spot`, `tap`, `bore`, `counterbore`, `ream`, or `threadMill`. The setup sheet checks hole-exit clearance for `drill`, `peck`, and `tap` when the tool's tip goes below the stock. The cycle parameter and posted NC still provide their own cycle details. |
+| `depthIsLength` | Boolean. A positive `params.depth` measures a length and is skipped when looking for a work-coordinate Z bottom. Some older client choices, including `drilling` and `tapping`, retain the Z fallback. |
+| `profilesContour` | Boolean. The primary outside-profile choice is subject to the grip-limit warning. Any operation with `params.toGripLimit` enabled is also subject to the warning. |
+
+The setup-sheet route builds a fresh snapshot from the current job, including
+jobs restored from saved drafts. The offline report CLI can also open older
+snapshot files with `--job`. For each missing classification field it applies
+the historical client-kind rule.
+
 An enabled operation with a planner refusal or an unavailable strategy
 includes `refusal:{code,stage,title,detail,at?,actions}`. The original planner
 message remains in `reason`. Codes are `entry_blocked`, `stock_too_large`,

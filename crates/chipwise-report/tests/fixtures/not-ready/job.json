@@ -29,7 +29,7 @@
       "id": "top", "name": "Top · clamp", "side": "top",
       "ops": [
         {
-          "id": "op-1", "n": 1, "kind": "facing", "name": "Face plate",
+          "id": "op-1", "n": 1, "kind": "facing", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Face plate",
           "status": "generated", "toolId": "T1", "time": 42,
           "params": {
             "rpm": 9000,
@@ -38,7 +38,7 @@
           }
         },
         {
-          "id": "op-2", "n": 2, "kind": "counterbore", "name": "Counterbore Ø12 × 2",
+          "id": "op-2", "n": 2, "kind": "counterbore", "holeCycle": "counterbore", "depthIsLength": true, "profilesContour": false, "name": "Counterbore Ø12 × 2",
           "status": "noTool", "reason": "No counterbore tool in the selected carousel.", "params": {"zBottom": -6}
         }
       ]
