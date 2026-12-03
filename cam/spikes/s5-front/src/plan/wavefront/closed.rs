@@ -4,7 +4,7 @@ use crate::section::{PassFamily, Point, segments};
 
 use super::super::{
     Join, MAX_VERTICES, Shape, Trial,
-    geometry::{CutChords, add, distance, dot, left, scale, segment_distance, sub, unit},
+    geometry::{CutChords, add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
     material::Material,
 };
 use super::{
@@ -12,7 +12,7 @@ use super::{
     frame::Frame,
     passes::{self, Candidate, Ending},
     poisson::Component,
-    remaining_after_pass,
+    remaining_after_pass, wall,
 };
 
 const START_LIMIT: usize = 16;
@@ -92,7 +92,15 @@ pub(super) fn next(
         let iso = planner.radius - advance * planner.step;
         let mut contours: Vec<_> = super::super::contour::trace(&planner.field, iso)
             .iter()
-            .flat_map(|c| passes::clip(planner, c))
+            .flat_map(|c| {
+                passes::clip(
+                    planner,
+                    c,
+                    &planner.level.section.centre_domain_polylines,
+                    0.0,
+                    |a, b| planner.field.legal(a, b),
+                )
+            })
             .filter(|contour| {
                 super::contour_edges(contour).any(|(a, b)| {
                     component
@@ -172,11 +180,10 @@ fn prepare(
             Ok(candidate)
                 if remaining_after_pass(remaining, &candidate.trial.material).is_some() && {
                     let prior = prior_bodies(planner, PassFamily::OffsetRing);
-                    candidate
-                        .trial
-                        .chain
-                        .windows(2)
-                        .all(|w| !prior.crosses(w[0], w[1], planner.step))
+                    candidate.trial.chain.windows(2).all(|w| {
+                        interior_legal(planner, w[0], w[1])
+                            && !prior.crosses(w[0], w[1], planner.step)
+                    })
                 } =>
             {
                 return Ok(candidate);
@@ -285,7 +292,7 @@ fn prepare_spans(
                 route.push(p);
                 previous = p;
             }
-            let mut trial = match certify_span(planner, route, finishing) {
+            let mut trial = match certify_span(planner, route, finishing, wall) {
                 Ok(trial) => trial,
                 Err(block) => {
                     failure = block;
@@ -329,18 +336,43 @@ fn prepare_spans(
     best.map(|(_, candidate)| candidate).ok_or(failure)
 }
 
-pub(super) fn certify_span(
+fn interior_legal(planner: &Planner<'_>, a: Point, b: Point) -> bool {
+    // Closed banks keep the strict chord check after smoothing and lead-in.
+    // The dumped wall runs use the wall certificate's tolerance.
+    planner.field.legal(a, b) && planner.field.clears_protected(a, b, planner.radius)
+}
+
+fn certify_span(
     planner: &mut Planner<'_>,
-    chain: Vec<Point>,
+    mut chain: Vec<Point>,
     finishing: bool,
+    wall: bool,
 ) -> Result<Trial, Block> {
+    let limit = if wall {
+        None
+    } else {
+        chain
+            .windows(2)
+            .position(|w| !interior_legal(planner, w[0], w[1]))
+            .map(|i| (i + 1, chain[i + 1]))
+    };
+    if let Some((end, _)) = limit {
+        chain.truncate(end);
+    }
     // The caller rejects intersections between distinct cutting passes in
     // this family. Approaches can join the bank across other families, with
     // the complete chain still subject to the live-stock chord certificate.
     let history = std::mem::take(&mut planner.cut_chords);
     let checked = planner.try_chain(chain, Join::Lift(None), finishing, Shape::Front);
     planner.cut_chords = history;
-    checked
+    let mut trial = checked?;
+    if let Some((_, at)) = limit {
+        trial.blocked.get_or_insert(Block {
+            at,
+            reason: "centre-domain or protected-stock chord limit",
+        });
+    }
+    Ok(trial)
 }
 
 fn depart(
@@ -353,13 +385,13 @@ fn depart(
     let incoming = unit(sub(end, trial.chain[trial.chain.len() - 2]));
     for (route, kind) in leads(planner, &trial.material, end, incoming, 1.0) {
         let mut outgoing = trial.clone();
-        if route
-            .windows(2)
-            .all(|chord| !prior.crosses(chord[0], chord[1], planner.step))
-            && route
-                .iter()
-                .skip(1)
-                .all(|&p| planner.advance(&mut outgoing, p, None, finishing).is_ok())
+        if route.windows(2).all(|chord| {
+            interior_legal(planner, chord[0], chord[1])
+                && !prior.crosses(chord[0], chord[1], planner.step)
+        }) && route
+            .iter()
+            .skip(1)
+            .all(|&p| planner.advance(&mut outgoing, p, None, finishing).is_ok())
             && (!finishing || planner.finish_budget(&outgoing))
         {
             return (outgoing, kind);
@@ -433,9 +465,9 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
     }
     let mut spans = Vec::new();
     let mut tips = Vec::new();
-    for mut wall in planner.exact_wall_spans() {
+    for mut wall in wall::contours_at_spacing(planner, 0.5 * planner.spacing) {
         let side = super::contour_edges(&wall).find_map(|(a, b)| {
-            let p = super::lerp(a, b, 0.5);
+            let p = lerp(a, b, 0.5);
             let offset = scale(left(unit(sub(b, a))), planner.material.pitch);
             let [left, right] = [add(p, offset), sub(p, offset)];
             let [left_legal, right_legal] = [left, right].map(|q| planner.field.legal(q, q));
@@ -451,11 +483,6 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
         if !forward {
             wall.points.reverse();
         }
-        let Some(mut wall) = super::wall::certified_offset(planner, wall) else {
-            continue;
-        };
-        super::wall::subdivide(&mut wall, 0.5 * planner.spacing);
-
         let n = wall.points.len();
         let mut corners: Vec<_> = (0..n)
             .filter(|&i| {
@@ -511,15 +538,7 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
         spans.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
         let mut next = None;
         for span in &spans {
-            let thin_and_loaded = |a, b| {
-                let normal = scale(left(unit(sub(b, a))), planner.step);
-                let p = add(super::lerp(a, b, 0.5), normal);
-                planner.field.legal(p, p)
-                    && planner.material.clear_capsule(p, p, planner.radius)
-                    && !planner.material.clear_capsule(a, b, planner.radius)
-            };
-            let strips = super::wall::loaded_spans(planner, span.clone(), thin_and_loaded);
-            for strip in strips {
+            for strip in loaded_strips(planner, span) {
                 let candidate = prepare_spans(planner, &strip, false, true, remaining)
                     .or_else(|_| prepare_spans(planner, &strip, true, true, remaining));
                 match candidate {
@@ -560,4 +579,38 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
         }
     }
     super::closed_corner::finish(planner, &tips, &mut budget);
+}
+
+fn loaded_strips(planner: &Planner<'_>, span: &Contour) -> Vec<Contour> {
+    let radius = planner.radius;
+    let clearance = passes::travel_radius(planner);
+    let mut strips = Vec::new();
+    let mut points = Vec::new();
+    for chord in span.points.windows(2) {
+        let [a, b] = [chord[0], chord[1]];
+        let normal = scale(left(unit(sub(b, a))), planner.step);
+        let p = add(lerp(a, b, 0.5), normal);
+        if planner.field.legal(p, p)
+            && planner.material.clear_capsule(p, p, radius)
+            && !planner.material.clear_capsule(a, b, radius)
+            && !planner.material.clear_capsule(a, b, clearance)
+        {
+            if points.is_empty() {
+                points.push(a);
+            }
+            points.push(b);
+        } else if !points.is_empty() {
+            strips.push(Contour {
+                points: std::mem::take(&mut points),
+                closed: false,
+            });
+        }
+    }
+    if !points.is_empty() {
+        strips.push(Contour {
+            points,
+            closed: false,
+        });
+    }
+    strips
 }

@@ -40,6 +40,10 @@ pub(super) fn interior_boundary(planner: &Planner<'_>) -> Polylines {
 }
 
 pub(super) fn contours(planner: &Planner<'_>) -> Vec<Contour> {
+    contours_at_spacing(planner, planner.spacing)
+}
+
+pub(super) fn contours_at_spacing(planner: &Planner<'_>, spacing: f64) -> Vec<Contour> {
     let section = &planner.level.section;
     section
         .wall_offset_polylines
@@ -74,7 +78,7 @@ pub(super) fn contours(planner: &Planner<'_>) -> Vec<Contour> {
             if score < 0.0 {
                 contour.points.reverse();
             }
-            subdivide(&mut contour, planner.spacing);
+            subdivide(&mut contour, spacing);
             contour
         })
         .collect()

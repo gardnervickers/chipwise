@@ -4,10 +4,10 @@ use crate::section::{MoveKind, PassFamily, Point};
 
 use super::super::{
     Join, Shape, Trial,
-    geometry::{CutChords, dot},
+    geometry::{CutChords, add, distance, dot, left, lerp, scale, sub, unit},
 };
 use super::closed::{leads, prior_bodies};
-use super::{Block, Planner, add, distance, left, lerp, remaining_after_pass, scale, sub, unit};
+use super::{Block, Planner, remaining_after_pass};
 
 pub(super) struct Corner {
     pub(super) at: Point,
@@ -23,7 +23,7 @@ pub(super) fn finish(planner: &mut Planner<'_>, corners: &[Corner], budget: &mut
 
 fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize) {
     let inward = unit(sub(corner.outgoing, corner.incoming));
-    let probe = super::add(corner.at, scale(inward, planner.step));
+    let probe = add(corner.at, scale(inward, planner.step));
     let thin =
         planner.legal(probe, probe) && planner.material.clear_capsule(probe, probe, planner.radius);
     let pinched = dot(corner.incoming, corner.outgoing) < 0.0;
@@ -40,7 +40,7 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize)
         let mut best = rounded(planner, corner, &prior, remaining, thin);
         for fraction in [0.0, 0.15, 0.35, 0.60] {
             for direction in [scale(corner.incoming, -1.0), inward, corner.outgoing] {
-                let goal = super::add(corner.at, scale(direction, planner.step * fraction));
+                let goal = add(corner.at, scale(direction, planner.step * fraction));
                 if !planner.legal(goal, goal)
                     || planner.material.clear_capsule(goal, goal, planner.radius)
                 {
