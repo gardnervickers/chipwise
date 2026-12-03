@@ -1681,10 +1681,11 @@ fn setup_page(
         index > 0,
         native_frame,
     );
-    if let Some([x, y, z]) = &setup.touch_off_labels {
-        origin.xy = format!("{x} and {y}");
+    if let Some([_, _, z]) = &setup.touch_off_labels {
         origin.z.clone_from(z);
-        origin.short = format!("X0 {x}\nY0 {y}\nZ0 {z}");
+    }
+    if let Some(summary) = &setup.touch_off_summary {
+        origin.short.clone_from(summary);
     } else if generated_vise && !setup.touch_off.is_empty() {
         origin.short = setup.touch_off.replace(", ", "\n");
     }
@@ -2165,6 +2166,8 @@ fn setup_page(
         } else {
             &origin.custom
         },
+        flip_touch_off: (generated_vise && !setup.touch_off.is_empty())
+            .then_some(setup.touch_off.as_str()),
         fixtures: geom_fixtures,
         features: geom_features,
         lowest_side_cut: grip_limit,
