@@ -186,19 +186,24 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
 
 /// Check the emitted wall approach and each subsequent chord in schedule order.
 pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Block> {
+    let Some(&start) = trial.chain.first() else {
+        return Err(Block {
+            at: planner.field.origin,
+            reason: "wall recovery has no usable chord",
+        });
+    };
     let Some(replay) = &mut planner.closed_arrivals else {
         return Ok(());
     };
     replay.sync(&planner.path);
     let mut stock = replay.stock.clone();
     let mut section = replay.section.clone();
-    let start = trial.chain[0];
     let world = |point| replay.chart.world(point);
     let depth = replay.depth;
     let current = planner
         .path
         .last()
-        .filter(|p| (p.z_chart_depth - depth).abs() <= EPS);
+        .filter(|p| (p.z_chart_depth - planner.level.depth).abs() <= EPS);
     let route_clear = |from: Point, route: &[Point]| {
         std::iter::once(from)
             .chain(route.iter().copied())
@@ -225,7 +230,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
     }
     for (i, chord) in trial.chain.windows(2).enumerate() {
         let [a, b] = [world(chord[0]), world(chord[1])];
-        if trial.clear_chords[i] {
+        if trial.clear_chords.get(i) == Some(&true) {
             if !stock.clear_link(a, b, depth) && !stock.clear_arrival(b, depth) {
                 return Err(Block {
                     at: chord[1],

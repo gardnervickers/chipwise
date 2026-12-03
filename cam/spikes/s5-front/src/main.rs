@@ -188,7 +188,7 @@ fn plan_directory(
                 Some(stock) => plan::plan_with_stock(level, mode, Some(stock)),
                 None => plan::plan_with_fronts(level, mode),
             })
-            .map_err(|err| format!("{}: {err}", file.display()))
+                .map_err(|err| format!("{}: {err}", file.display()))
         };
         let retry_stock = stock
             .as_ref()
@@ -201,9 +201,7 @@ fn plan_directory(
         let mut planned = if let Some(probes) = env::var_os("S5_ORIENTATION_PROBES") {
             let probes = read_json(Path::new(&probes))?;
             let trace = out.join(format!("level-{index}-orientation.json"));
-            plan::orientation_trace::write(probes, &trace, || {
-                plan(&dump.level, mode, stock.as_ref())
-            })??
+            plan::orientation_trace::write(probes, &trace, || plan(&dump.level, mode, stock.as_ref()))??
         } else {
             plan(&dump.level, mode, stock.as_ref())?
         };
@@ -214,7 +212,9 @@ fn plan_directory(
         if mode.wavefront
             && let Some(checks) = &link_checks
             && checks.omitted_cut_chords > 0
-            && let Some(mut prior) = transfer_stock.clone()
+            && let Some(mut prior) = transfer_stock
+                .clone()
+                .or_else(|| clearance::ClearedColumns::new(&dump.level, model?))
         {
             let mut retry = plan(
                 &dump.level,

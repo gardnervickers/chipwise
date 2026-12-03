@@ -243,7 +243,11 @@ fn rank_thin_floor(
     remaining: usize,
     best: &mut Option<(usize, Trial)>,
 ) {
-    let join = if planner.current() == chain.first().copied() {
+    let join = if planner
+        .path
+        .last()
+        .is_some_and(|&p| on_floor(planner, p) && Some(p.xy()) == chain.first().copied())
+    {
         Join::Continue
     } else {
         Join::Lift(None)

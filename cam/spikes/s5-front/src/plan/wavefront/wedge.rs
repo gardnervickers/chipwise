@@ -13,7 +13,7 @@ use super::{arrival, closed, passes, remaining_after_pass, wall};
 
 /// Recover a narrow stock rim from the cleared exterior bank after the
 /// regular front stops. Start near the wall on the next unloaded side.
-pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame::Frame) {
+pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame::Frame) -> bool {
     let section = &planner.level.section;
     let stock = Polygon::new(&section.stock_polylines);
     if planner.closed_arrivals.is_none()
@@ -23,13 +23,18 @@ pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame
             .flatten()
             .any(|&p| stock.contains(p))
     {
-        return;
+        return false;
     }
     let mut remaining = planner.material.residue_cells().count();
+    let before = remaining;
     let mut walls = wall::contours(planner);
     let current = planner.current();
     walls.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
     for wall in walls {
+        if let Some((after, trial)) = rim_span(planner, &wall.points, remaining) {
+            planner.commit_as(trial, PassFamily::WallOffset);
+            remaining = after;
+        }
         // Work from short overlapping spans so a blocked approach does not
         // hide the already cleared start of the next wall piece.
         let mut i = 0;
@@ -42,14 +47,13 @@ pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame
             }
             let span = &wall.points[i..=end];
             if let Some((after, trial)) = rim_span(planner, span, remaining) {
-                let run = trial.chain.clone();
                 planner.commit_as(trial, PassFamily::WallOffset);
-                withdraw(planner, &run);
                 remaining = after;
             }
             i = end;
         }
     }
+    remaining < before
 }
 
 fn rim_span(planner: &mut Planner<'_>, span: &[Point], remaining: usize) -> Option<(usize, Trial)> {
@@ -62,10 +66,27 @@ fn rim_span(planner: &mut Planner<'_>, span: &[Point], remaining: usize) -> Opti
     }
     let mut best = None;
     let prior = closed::prior_bodies(planner, PassFamily::WallOffset);
-    for run in inset_runs(planner, span) {
-        let outcome = certify_run(planner, &run, false, true);
-        if let Some(trial) = outcome.trial
-            && let Some(after) = remaining_after_pass(remaining, &trial.material)
+    let Some(direct) = span.first().zip(span.last()) else {
+        return None;
+    };
+    let short = distance(*direct.0, *direct.1) <= 3.0 * planner.radius;
+    let contour = Contour {
+        points: span.to_vec(),
+        closed: false,
+    };
+    let mut trials = Vec::new();
+    if let Ok(run) = wall::recover_span(planner, &contour, remaining) {
+        trials.push(run.cut.trial);
+    }
+    if short {
+        trials.extend(
+            inset_runs(planner, span)
+                .into_iter()
+                .filter_map(|run| certify_run(planner, &run, false, true).trial),
+        );
+    }
+    for trial in trials {
+        if let Some(after) = remaining_after_pass(remaining, &trial.material)
             && best.as_ref().is_none_or(|(old, _)| after < *old)
             && trial
                 .chain
@@ -488,12 +509,13 @@ fn certify_run(
 /// Find clear stations bordering the fine stock bank even when the field
 /// contour and wall tangents stop short of the tip.
 pub(super) fn shaving_runs(planner: &Planner<'_>, tip: Point, inward: Point) -> Vec<Vec<Point>> {
-    let pitch = planner.radius / 8.0;
+    let subdivisions = 8;
+    let pitch = planner.radius / f64::from(subdivisions);
     let cross = left(inward);
     let clearance = passes::travel_radius(planner);
     let mut bank = Vec::new();
-    for along in 0..=16 {
-        for across in -8..=8 {
+    for along in 0..=2 * subdivisions {
+        for across in -subdivisions..=subdivisions {
             let at = add(
                 tip,
                 add(

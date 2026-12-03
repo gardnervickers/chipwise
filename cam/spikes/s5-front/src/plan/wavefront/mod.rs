@@ -43,6 +43,8 @@ pub(super) use chart::plan_in_chart;
 pub(super) struct Stats {
     #[serde(skip)]
     pub(super) closed_regions: bool,
+    #[serde(skip)]
+    pub(super) exterior_rim: bool,
     solves: usize,
     solve_ms: f64,
     iterations: usize,
@@ -344,7 +346,7 @@ impl Planner<'_> {
                 }
             }
         }
-        closed::finish_walls(self, grid.frame);
+        stats.exterior_rim = closed::finish_walls(self, grid.frame);
         closed_entry::recover_thin_floor(self);
         stats
     }
@@ -647,6 +649,9 @@ impl Planner<'_> {
         remaining: usize,
         recover: bool,
     ) -> Result<(wall::Run, usize), Block> {
+        if !arrival::wall_retry(self) {
+            return self.wavefront_wall(walls, frame, remaining, recover);
+        }
         let (candidate, _) = self.wavefront_wall(walls, frame, remaining, recover)?;
         let checked = wedge::scheduled_wall(self, candidate, remaining)?;
         let after = checked.cut.trial.material.residue_cells().count();
