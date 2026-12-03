@@ -126,6 +126,31 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Point> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }
 
+/// Counter-clockwise rectangle with per-corner fillets, in the order
+/// bottom-left, bottom-right, top-right, top-left; a zero radius keeps the
+/// sharp corner.
+fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, radii: [f64; 4]) -> Vec<Point> {
+    let corners = [
+        ([x0, y0], [1.0, 1.0], 0.5),
+        ([x1, y0], [-1.0, 1.0], 0.75),
+        ([x1, y1], [-1.0, -1.0], 0.0),
+        ([x0, y1], [1.0, -1.0], 0.25),
+    ];
+    let mut ring = Vec::new();
+    for (([x, y], [sx, sy], turn), radius) in corners.into_iter().zip(radii) {
+        if radius <= 0.0 {
+            ring.push([x, y]);
+            continue;
+        }
+        let centre = [x + sx * radius, y + sy * radius];
+        for i in 0..=32 {
+            let (sin, cos) = (TAU * (turn + 0.25 * i as f64 / 32.0)).sin_cos();
+            ring.push([centre[0] + radius * cos, centre[1] + radius * sin]);
+        }
+    }
+    ring
+}
+
 fn circle([x, y]: Point, radius: f64) -> Vec<Point> {
     (0..128)
         .map(|i| {
@@ -185,6 +210,13 @@ fn external(name: &'static str, stock: Vec<Point>, part: Vec<Point>) -> Coupon {
     coupon(name, vec![stock], vec![part], vec![], vec![], None)
 }
 
+/// An exterior coupon whose wall offset sits at exactly the tool radius, as
+/// in the sampled production dumps (their walls lie within about 1 um either
+/// side of R), instead of the corpus' strictly-outside construction margin.
+fn external_dump_wall(name: &'static str, stock: Vec<Point>, part: Vec<Point>) -> Coupon {
+    coupon_with_wall(name, vec![stock], vec![part], vec![], vec![], None, R)
+}
+
 fn pocket(
     name: &'static str,
     cavity: Vec<Point>,
@@ -218,8 +250,28 @@ fn coupon(
     reserved_bores: Polylines,
     exact_centre: Option<Polylines>,
 ) -> Coupon {
+    coupon_with_wall(
+        name,
+        stock,
+        protected,
+        entries,
+        reserved_bores,
+        exact_centre,
+        R + 2.0 * ARC_TOL,
+    )
+}
+
+fn coupon_with_wall(
+    name: &'static str,
+    stock: Polylines,
+    protected: Polylines,
+    entries: Vec<Entry>,
+    reserved_bores: Polylines,
+    exact_centre: Option<Polylines>,
+    wall_distance: f64,
+) -> Coupon {
     let removable_polylines = difference(&stock, &protected);
-    let wall = offset(&protected, R + 2.0 * ARC_TOL);
+    let wall = offset(&protected, wall_distance);
     let stock_travel = offset(&stock, PAD);
     let centre_domain_polylines = exact_centre.unwrap_or_else(|| difference(&stock_travel, &wall));
     let mut wall_offset_polylines = wall;
@@ -279,7 +331,7 @@ fn signed_area(ring: &[Point]) -> f64 {
         / 2.0
 }
 
-fn rounded_rect(low: Point, high: Point, radius: f64) -> Vec<Point> {
+fn rounded_box(low: Point, high: Point, radius: f64) -> Vec<Point> {
     let centres = [
         [high[0] - radius, high[1] - radius],
         [low[0] + radius, high[1] - radius],
@@ -319,7 +371,7 @@ fn boss_bridge() -> Coupon {
     let [dx, dy] = [9.22 * R / 2.0, 6.55 * R / 2.0];
     pocket(
         "o-boss-bridge",
-        rounded_rect([cx - dx, cy - dy], [cx + dx, cy + dy], 0.45 * R),
+        rounded_box([cx - dx, cy - dy], [cx + dx, cy + dy], 0.45 * R),
         vec![circle([cx, cy], 1.39 * R)],
         vec![
             Entry::helix([cx - 2.75 * R, cy - 1.25 * R]),
@@ -368,7 +420,7 @@ fn exterior_thin_skin() -> Coupon {
     external(
         "q-exterior-thin-skin",
         rect(0.0, 0.0, far[0], far[1]),
-        rounded_rect([skin, skin], [far[0] + R, far[1] + R], corner),
+        rounded_box([skin, skin], [far[0] + R, far[1] + R], corner),
     )
 }
 
@@ -380,7 +432,7 @@ fn boss_wall_corner() -> Coupon {
     let far_x = cx + 1.5 * R;
     pocket(
         "r-boss-wall-corner",
-        rounded_rect([cx - 4.61 * R, wall_y], [far_x, cy + 2.0 * R], 0.45 * R),
+        rounded_box([cx - 4.61 * R, wall_y], [far_x, cy + 2.0 * R], 0.45 * R),
         vec![
             circle([cx, cy], boss_radius),
             rect(cx, cy - boss_radius, far_x + R, cy + boss_radius),
@@ -509,6 +561,16 @@ fn corpus() -> Vec<Coupon> {
         ),
         external("l-asymmetric-skin", asymmetric_stock, circle(centre, 16.0)),
         tool_diameter_coupon(),
+        // Bracket L4 as sampled: a 124 x 84 blank around a part with 8.34 mm
+        // fillets on one short side and 0.34 mm fillets on the other, 1.66 mm
+        // of stock (under one stepover) on three faces and 11.66 mm on the
+        // fourth, and the production wall tolerance. Exercises short fronts
+        // at the fillets, one-pass skins and walls at exactly R.
+        external_dump_wall(
+            "n-short-side-band",
+            rect(0.0, 0.0, 124.0, 84.0),
+            rounded_rect(1.66, 1.66, 112.34, 82.34, [8.34, 0.34, 0.34, 8.34]),
+        ),
         boss_bridge(),
         island_funnel(),
         exterior_thin_skin(),
