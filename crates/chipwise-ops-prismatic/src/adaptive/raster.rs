@@ -1074,6 +1074,24 @@ impl<'a> Raster<'a> {
         previous: Option<Point2>,
         recovery: bool,
     ) -> Option<Point2> {
+        let chosen = self.step_inner(from, previous, recovery);
+        if xplat::near(from) {
+            eprintln!(
+                "xplat step from {} prev {} recovery {recovery} -> {}",
+                xplat::point(from),
+                previous.map_or("none".into(), xplat::point),
+                chosen.map_or("none".into(), xplat::point)
+            );
+        }
+        chosen
+    }
+
+    fn step_inner(
+        &self,
+        from: Point2,
+        previous: Option<Point2>,
+        recovery: bool,
+    ) -> Option<Point2> {
         let prior = previous
             .map(|p| (from - p) * self.scale)
             .filter(|direction| direction.length() > self.min_length);
@@ -1112,10 +1130,21 @@ impl<'a> Raster<'a> {
             return None;
         }
         let admissible = |candidate: Candidate, minimum_mean| {
-            self.legal(from, candidate.end)
+            let verdict = self.legal(from, candidate.end)
                 && self
                     .chord_load(from, candidate.end, maximum, true, minimum_mean)
-                    .is_some_and(|peak| (minimum..=maximum).contains(&peak))
+                    .is_some_and(|peak| (minimum..=maximum).contains(&peak));
+            if xplat::near(from) {
+                let legal = self.legal(from, candidate.end);
+                let peak = self.chord_load(from, candidate.end, maximum, true, minimum_mean);
+                eprintln!(
+                    "xplat   try end {} legal {legal} peak {} mean {:016x} -> {verdict}",
+                    xplat::point(candidate.end),
+                    peak.map_or("none".into(), |p| format!("{:016x}", p.to_bits())),
+                    f64::to_bits(minimum_mean)
+                );
+            }
+            verdict
         };
         // Advance an established, nearly straight cut farther before another
         // steering search. A failed trial does not change the stock state.
@@ -1177,6 +1206,18 @@ impl<'a> Raster<'a> {
             }
             candidates.retain(|c| c.load > minimum / 2.0 && c.load < maximum + 0.14);
             candidates.sort_by(|a, b| a.score.total_cmp(&b.score));
+            if xplat::near(from) {
+                eprintln!(
+                    "xplat  base {:016x} factor {factor} length {:016x} target {:016x} min {:016x} max {:016x}",
+                    base.to_bits(), length.to_bits(), target.to_bits(), minimum.to_bits(), maximum.to_bits()
+                );
+                for c in &candidates {
+                    eprintln!(
+                        "xplat   turn {:016x} load {:016x} score {:016x} end {}",
+                        c.turn.to_bits(), c.load.to_bits(), c.score.to_bits(), xplat::point(c.end)
+                    );
+                }
+            }
             for &candidate in &candidates {
                 // A high peak alone can hide a mostly empty long chord.
                 // Feed across multiple steering steps only if the whole
@@ -1746,5 +1787,29 @@ mod tests {
         }
         p95.sort_by(f64::total_cmp);
         assert!(p95.last().unwrap() - p95[0] <= 5.0, "{p95:?}");
+    }
+}
+
+/// xplat diagnostic (side branch only): with CHIPWISE_XPLAT_NEAR="x,y,r",
+/// steps starting within r of (x, y) print their search as f64 bit patterns.
+mod xplat {
+    use super::Point2;
+    use std::sync::OnceLock;
+
+    fn filter() -> Option<(f64, f64, f64)> {
+        static FILTER: OnceLock<Option<(f64, f64, f64)>> = OnceLock::new();
+        *FILTER.get_or_init(|| {
+            let text = std::env::var("CHIPWISE_XPLAT_NEAR").ok()?;
+            let v: Vec<f64> = text.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            (v.len() == 3).then(|| (v[0], v[1], v[2]))
+        })
+    }
+
+    pub(super) fn near(p: Point2) -> bool {
+        filter().is_some_and(|(x, y, r)| (p.x - x).hypot(p.y - y) <= r)
+    }
+
+    pub(super) fn point(p: Point2) -> String {
+        format!("({:.6},{:.6} | {:016x},{:016x})", p.x, p.y, p.x.to_bits(), p.y.to_bits())
     }
 }
