@@ -172,37 +172,53 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             eval::with_posted_model(model, || plan::plan_with_fronts(level, mode))
                 .map_err(|err| format!("{}: {err}", file.display()))
         };
-        let setup_ms = preparation.elapsed().as_secs_f64() * 1000.0;
+        let retry_stock = stock
+            .as_ref()
+            .filter(|stock| {
+                dump.section_source.as_deref() == Some("floor")
+                    && clearance::can_approach_open_floor(&dump.level, stock.model, deepest_prior)
+            })
+            .cloned();
+        let preparation_ms = preparation.elapsed().as_secs_f64() * 1000.0;
         let mut planned = plan(&dump.level)?;
-        let supplemental = std::time::Instant::now();
-        let open_floor_stock_admitted = dump.section_source.as_deref() == Some("floor")
-            && stock.as_ref().is_some_and(|stock| {
-                let first_arrival = planned
-                    .after_path
-                    .iter()
-                    .find(|point| (point.z_chart_depth - dump.level.depth).abs() <= 1e-8);
-                first_arrival.is_some_and(|start| {
-                    !stock.clear_arrival(start.xy(), dump.level.depth)
-                        && clearance::admit_open_floor_stock(
-                            &mut dump.level,
-                            stock.model,
-                            deepest_prior,
-                        )
-                })
-            });
-        let preparation_ms = setup_ms + supplemental.elapsed().as_secs_f64() * 1000.0;
-        let discarded_plan_ms = if open_floor_stock_admitted {
-            let old_ms = planned.plan_wall_ms();
-            planned = plan(&dump.level)?;
-            old_ms
-        } else {
-            0.0
-        };
-        planned.add_preparation_time(preparation_ms + discarded_plan_ms);
-        let link_checks = stock
+        let mut link_checks = stock
             .as_mut()
             .map(|stock| planned.certify_links(&dump.level, stock))
             .transpose()?;
+        let mut open_floor_stock_admitted = false;
+        let mut discarded_plan_ms = 0.0;
+        if let Some(mut prior_stock) = retry_stock
+            && let Some(current) = &link_checks
+            && current.omitted_cut_mm > dump.level.tool_radius
+            && current.omitted_cut_chords * 9
+                > planned
+                    .after_path
+                    .iter()
+                    .filter(|p| p.kind.is_cut_pass())
+                    .count()
+        {
+            // Keep the frozen front input unless stock prevents access to a
+            // substantial part of its output and the kernel has an open entry.
+            let retry = std::time::Instant::now();
+            clearance::admit_open_floor_stock(&mut dump.level, prior_stock.model);
+            let mut alternate = plan(&dump.level)?;
+            let alternate_checks = alternate.certify_links(&dump.level, &mut prior_stock)?;
+            let retry_ms = retry.elapsed().as_secs_f64() * 1000.0;
+            if alternate_checks.omitted_cut_mm < current.omitted_cut_mm
+                && alternate_checks.omitted_entry_chords == 0
+                && alternate.after_path.iter().any(|p| p.kind.is_cut_pass())
+            {
+                discarded_plan_ms = planned.plan_wall_ms();
+                alternate.add_preparation_time((retry_ms - alternate.plan_wall_ms()).max(0.0));
+                planned = alternate;
+                link_checks = Some(alternate_checks);
+                stock = Some(prior_stock);
+                open_floor_stock_admitted = true;
+            } else {
+                discarded_plan_ms = retry_ms;
+            }
+        }
+        planned.add_preparation_time(preparation_ms + discarded_plan_ms);
         for point in &planned.after_path {
             if point.kind.is_entry() || point.kind.is_cut_pass() {
                 deepest_prior = deepest_prior.min(point.z_chart_depth);

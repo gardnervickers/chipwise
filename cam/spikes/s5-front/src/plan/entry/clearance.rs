@@ -40,6 +40,7 @@ pub(crate) struct PostedModel {
     pub blank_max: [f64; 3],
 }
 
+#[derive(Clone)]
 pub(crate) struct ClearedColumns {
     pub model: PostedModel,
     origin: Point,
@@ -654,33 +655,33 @@ pub(crate) fn admit_unswept_entry_cavities(level: &mut Level, deepest_prior: f64
 /// A supplemental exterior floor can begin before the surrounding stock has
 /// been reached. Give the existing front solver the stock between its rest
 /// target and the open edge so its first arrival can come from air.
-pub(crate) fn admit_open_floor_stock(
-    level: &mut Level,
+pub(crate) fn can_approach_open_floor(
+    level: &Level,
     model: PostedModel,
     deepest_prior: f64,
 ) -> bool {
-    use clipper2_rust::{FillRule, PathD, PathsD, PointD, area, difference_d, union_d};
-
     let depth = level.depth;
-    if depth >= deepest_prior - POST_PAD
-        || level.before_path.iter().any(|p| p.kind == MoveKind::Ramp)
-        || !level.before_path.iter().any(|p| p.kind.is_cut_pass())
+    if depth >= deepest_prior - POST_PAD || !level.before_path.iter().any(|p| p.kind.is_cut_pass())
     {
         return false;
     }
     let [min_x, min_y, _] = model.blank_min;
     let [max_x, max_y, _] = model.blank_max;
-    let starts_outside = level.before_path.iter().any(|p| {
+    level.before_path.iter().any(|p| {
         if p.kind != MoveKind::Rapid || (p.z_chart_depth - depth).abs() > POST_PAD {
             return false;
         }
         let dx = (p.x - p.x.clamp(min_x, max_x)).abs();
         let dy = (p.y - p.y.clamp(min_y, max_y)).abs();
         dx.hypot(dy) >= level.tool_radius - POST_PAD
-    });
-    if !starts_outside {
-        return false;
-    }
+    })
+}
+
+pub(crate) fn admit_open_floor_stock(level: &mut Level, model: PostedModel) {
+    use clipper2_rust::{FillRule, PathD, PathsD, PointD, area, difference_d, union_d};
+
+    let [min_x, min_y, _] = model.blank_min;
+    let [max_x, max_y, _] = model.blank_max;
     let to_path =
         |ring: &[Point]| -> PathD { ring.iter().map(|&[x, y]| PointD::new(x, y)).collect() };
     let blank = vec![to_path(&[
@@ -716,5 +717,4 @@ pub(crate) fn admit_open_floor_stock(
         .into_iter()
         .map(|ring| ring.into_iter().map(|p| [p.x, p.y]).collect())
         .collect();
-    true
 }
