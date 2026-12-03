@@ -1,0 +1,225 @@
+diff --git a/src/eval/verify.rs b/src/eval/verify.rs
+--- a/src/eval/verify.rs
++++ b/src/eval/verify.rs
+@@ -31,0 +32 @@
++    pub contact_chord_mm: f64,
+@@ -57,0 +59 @@
++        self.contact_chord_mm *= scale;
+@@ -175,0 +178 @@
++            self.result.contact_chord_mm += motion.planar * (end - start);
+@@ -349,0 +353,7 @@
++    }
++
++    pub(crate) fn endpoint_checks(&self, point: Point) -> (bool, bool) {
++        (
++            outside_chord(&self.domain, point, point, 0.0).is_none(),
++            !protected_chord(&self.protected, point, point, self.radius - GEOMETRY_TOL),
++        )
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -5,0 +6 @@
++mod pass_ends;
+@@ -74,0 +76,3 @@
++        [command, input, out, model] if command == Path::new("pass-ends") => {
++            pass_ends::replay(input, out, model)
++        }
+diff --git a/src/pass_ends.rs b/src/pass_ends.rs
+new file mode 100644
+--- /dev/null
++++ b/src/pass_ends.rs
+@@ -0,0 +1,92 @@
++//! Offline replay of exported pass ends in chronological physical stock.
++
++use std::{error::Error, path::Path};
++
++use serde::Deserialize;
++use serde_json::json;
++
++use crate::{
++    after_file,
++    clearance::{ClearedColumns, PostedModel},
++    eval::{SectionTravelStock, TravelDomain},
++    level_files, read_json, read_level,
++    section::{MoveKind, PassTag, PathPoint},
++    tolerance::band,
++};
++
++#[derive(Deserialize)]
++struct Model {
++    planner_model: PostedModel,
++}
++
++#[derive(Deserialize)]
++struct Artifact {
++    after_path: Vec<PathPoint>,
++    pass_tags: Vec<PassTag>,
++}
++
++pub(crate) fn replay(input: &Path, output: &Path, model_file: &Path) -> Result<(), Box<dyn Error>> {
++    let model: Model = read_json(model_file)?;
++    let mut columns = None;
++    for (index, file) in level_files(input)? {
++        let dump = read_level(index, &file)?;
++        let level = &dump.level;
++        let Artifact { after_path, mut pass_tags } = read_json(&after_file(output, index))?;
++        if columns.is_none() {
++            columns = ClearedColumns::new(level, model.planner_model);
++        }
++        let stock = columns.as_mut().ok_or("unsupported scheduled stock columns")?;
++        let mut section = SectionTravelStock::new(level, &after_path)?;
++        let domain = TravelDomain::new(&level.section, level.tool_radius);
++        let margin = band(&level.section, level.tool_radius) + 0.005;
++        pass_tags.sort_by_key(|tag| tag.last_chord);
++        let mut ends = pass_tags.iter().peekable();
++        for (i, pair) in after_path.windows(2).enumerate() {
++            let [a, b] = [pair[0], pair[1]];
++            let chord = i + 1;
++            if b.kind.is_cut_pass() || b.kind.is_entry() {
++                stock.stamp(a, b);
++                section.stamp(a, b);
++                if b.kind.is_entry()
++                    && after_path.get(chord + 1).is_none_or(|next| !next.kind.is_entry())
++                {
++                    let cut = PathPoint { kind: MoveKind::Cut, ..b };
++                    stock.stamp(cut, cut);
++                }
++            }
++            while ends.peek().is_some_and(|tag| tag.last_chord == chord) {
++                let tag = ends.next().ok_or("pass end disappeared")?;
++                let point = b.xy();
++                let (centre, protected) = domain.endpoint_checks(point);
++                let live = stock.clear_link(point, point, level.depth);
++                let section = section.clear(point, point);
++                let clear = |margin| stock.clear_height(point, point, margin) <= level.depth;
++                let label = if !centre {
++                    "centre"
++                } else if !protected {
++                    "protected"
++                } else if !live {
++                    "live_margin"
++                } else if !section {
++                    "section_margin"
++                } else {
++                    "clear"
++                };
++                let rise = after_path[chord + 1..].iter().find(|p| {
++                    p.xy() != point || p.z_chart_depth != b.z_chart_depth
++                }).is_some_and(|p| p.z_chart_depth > b.z_chart_depth + 1e-8);
++                println!("{}", json!({
++                    "level": index, "chord": chord, "family": tag.family, "xy": point,
++                    "label": label, "centre_clear": centre, "protected_clear": protected,
++                    "section_clear": section, "live_clear": live, "rise": rise,
++                    "band_margin_mm": margin, "band_live_clear": clear(margin),
++                    "m010_live_clear": clear(0.010), "m020_live_clear": clear(0.020),
++                }));
++            }
++        }
++        if ends.next().is_some() {
++            return Err(format!("pass end outside the exported path on level {index}").into());
++        }
++    }
++    Ok(())
++}
+diff --git a/src/plan/wavefront/arrival.rs b/src/plan/wavefront/arrival.rs
+--- a/src/plan/wavefront/arrival.rs
++++ b/src/plan/wavefront/arrival.rs
+@@ -82,11 +82,21 @@
+-        !exterior_departure(stock, from, to)
+-            || match self.band_margin {
+-                // The scheduled columns retain any cell whose full area was
+-                // not proved clear. clear_height includes every touched cell.
+-                Some(margin) => stock.clear_height(from, to, margin) <= self.depth,
+-                None => self.material.clear_capsule(
+-                    from,
+-                    to,
+-                    self.material.radius * (1.0 + 1.0 / 120.0),
+-                ),
+-            }
++        if !exterior_departure(stock, from, to) {
++            return true;
++        }
++        let old = self.material.clear_capsule(
++            from,
++            to,
++            self.material.radius * (1.0 + 1.0 / 120.0),
++        );
++        let check = |margin| stock.clear_height(from, to, margin) <= self.depth;
++        if let Some(margin) = self.band_margin {
++            let band = check(margin);
++            let ten = check(0.010);
++            let twenty = check(0.020);
++            eprintln!(
++                "S5_BAND_QUERY depth={} margin={} from={:?} to={:?} off={} band={} m010={} m020={}",
++                self.depth, margin, from, to, old, band, ten, twenty,
++            );
++            band
++        } else {
++            old
++        }
+diff --git a/src/plan/wavefront/passes.rs b/src/plan/wavefront/passes.rs
+--- a/src/plan/wavefront/passes.rs
++++ b/src/plan/wavefront/passes.rs
+@@ -12,0 +13,2 @@
++#[path = "refusal_trace.rs"]
++pub(super) mod refusal_trace;
+@@ -362,2 +364,3 @@
+-        reason: "front has no certified approach from cleared stock",
+-    };
++        reason: refusal_trace::OPEN,
++    };
++    let mut checks = refusal_trace::Checks::default();
+@@ -425,0 +429 @@
++                        checks.start_rechecks += 1;
+@@ -430 +434 @@
+-                    Ok(_) => {}
++                    Ok(_) => checks.finish_budget += 1,
+@@ -434,0 +439,5 @@
++    }
++    if failure.reason == refusal_trace::OPEN && refusal_trace::enabled(planner) {
++        refusal_trace::open(
++            planner, &points, wall, finishing, allow_lift, &starts, &ends, checks,
++        );
+@@ -922,0 +932,20 @@
++fn tangent_legal_limit(
++    planner: &Planner<'_>,
++    start: Point,
++    samples: usize,
++    at: impl Fn(usize) -> Point,
++) -> usize {
++    // An illegal prefix of a straight ray stays illegal as it grows.
++    // Find the last legal station before looking for the cleared centre.
++    let (mut legal, mut beyond) = (0, samples + 1);
++    while beyond - legal > 1 {
++        let middle = (legal + beyond) / 2;
++        if planner.legal(start, at(middle)) {
++            legal = middle;
++        } else {
++            beyond = middle;
++        }
++    }
++    legal
++}
++
+@@ -937,11 +966 @@
+-    // An illegal prefix of a straight ray stays illegal as it grows.
+-    // Find the last legal station before looking for the cleared centre.
+-    let (mut legal, mut beyond) = (0, samples + 1);
+-    while beyond - legal > 1 {
+-        let middle = (legal + beyond) / 2;
+-        if planner.legal(start, at(middle)) {
+-            legal = middle;
+-        } else {
+-            beyond = middle;
+-        }
+-    }
++    let legal = tangent_legal_limit(planner, start, samples, at);
+diff --git a/src/plan/wavefront/refusal_trace.rs b/src/plan/wavefront/refusal_trace.rs
+--- a/src/plan/wavefront/refusal_trace.rs
++++ b/src/plan/wavefront/refusal_trace.rs
+@@ -484 +484 @@
+-        Ok(trial) if !finishing || draft.finish_budget(&trial) => {
++        Ok(mut trial) if !finishing || draft.finish_budget(&trial) => {
+@@ -486 +486 @@
+-            let result = arrival::check(&mut draft, &trial);
++            let result = arrival::check(&mut draft, &mut trial);
