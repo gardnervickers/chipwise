@@ -1,0 +1,465 @@
+--- a/cam/spikes/s5-front/src/main.rs
++++ b/cam/spikes/s5-front/src/main.rs
+@@ -147,6 +147,8 @@
+     }
+ }
+ 
++mod search_probe;
++
+ fn plan_directory(
+     input: &Path,
+     out: &Path,
+@@ -183,12 +185,14 @@
+             } else {
+                 0
+             };
+-        let plan = |level: &Level, mode, stock: Option<&clearance::ClearedColumns>| {
++        let plan = |level: &Level, mode: plan::FrontMode, stock: Option<&clearance::ClearedColumns>| {
++            let scope = search_probe::scope("plan", format_args!("schedule={}", mode.schedule_arrivals));
+             eval::with_posted_model(model, || match stock {
+                 Some(stock) => plan::plan_with_stock(level, mode, Some(stock)),
+                 None => plan::plan_with_fronts(level, mode),
+             })
+-                .map_err(|err| format!("{}: {err}", file.display()))
++                .map(|mut planned| { planned.search_attempt = scope.id; planned })
++            .map_err(|err| format!("{}: {err}", file.display()))
+         };
+         let retry_stock = stock
+             .as_ref()
+@@ -216,6 +220,7 @@
+                 .clone()
+                 .or_else(|| clearance::ClearedColumns::new(&dump.level, model?))
+         {
++            let _search = search_probe::scope("retry", format_args!("omitted cut with deferred arrival"));
+             let mut retry = plan(
+                 &dump.level,
+                 plan::FrontMode {
+@@ -246,6 +251,7 @@
+             // The deferred starts are provisional until the schedule can
+             // certify them all. Replay the locally checked fallback from the
+             // same incoming stock, before advancing the schedule.
++            let _search = search_probe::scope("retry", format_args!("deferred arrivals failed posted gate"));
+             let mut fallback = plan(
+                 &dump.level,
+                 plan::FrontMode {
+@@ -272,6 +278,7 @@
+         {
+             // Keep the frozen front input unless stock prevents access to a
+             // substantial part of its output and the kernel has an open entry.
++            let _search = search_probe::scope("retry", format_args!("omitted cut on open floor"));
+             let retry = std::time::Instant::now();
+             clearance::admit_open_floor_stock(&mut dump.level, prior_stock.model);
+             let mut alternate = plan(
+@@ -298,6 +305,7 @@
+                 discarded_plan_ms += retry_ms;
+             }
+         }
++        search_probe::write(*index, planned.search_attempt);
+         planned.add_preparation_time(preparation_ms + discarded_plan_ms);
+         let transfer_started = std::time::Instant::now();
+         let incoming = transfer_stock
+--- a/cam/spikes/s5-front/src/plan/mod.rs
++++ b/cam/spikes/s5-front/src/plan/mod.rs
+@@ -50,6 +50,8 @@
+ 
+ #[derive(Default, Serialize)]
+ pub(crate) struct Planned {
++    #[serde(skip)]
++    pub(crate) search_attempt: usize,
+     pub(super) after_path: Path,
+     #[serde(skip)]
+     pub(super) link_margin_mm: f64,
+@@ -362,6 +364,7 @@
+     closed_arrivals: Option<wavefront::arrival::Replay>,
+ ) -> Result<Planned, String> {
+     let profile = Rc::new(Profile::default());
++    crate::search_probe::set_profile(&profile);
+     let fields = profile.measure(Stage::Fields);
+     let field = Field::new(level, geometry_chart)?;
+     let components = field.components();
+@@ -534,6 +537,7 @@
+         })
+         .collect();
+     Ok(Planned {
++        search_attempt: 0,
+         after_path: planner.path,
+         link_margin_mm: LINK_MARGIN,
+         pass_tags: planner.pass_tags,
+@@ -1302,7 +1306,12 @@
+                 last_chord: first_chain_chord + n - 1,
+             });
+         }
++        let first_tag = self.pass_tags.len();
+         self.tag_passes_from(first, family);
++        if crate::search_probe::root_profile(&self.profile) {
++            crate::search_probe::push(format!("commit	{}	{}	{first_tag}	{}	{family:?}",
++                crate::search_probe::current(), crate::search_probe::origin(&trial.chain), self.pass_tags.len()));
++        }
+     }
+ 
+     fn tag_passes_from(&mut self, first: usize, family: PassFamily) {
+--- a/cam/spikes/s5-front/src/plan/motion.rs
++++ b/cam/spikes/s5-front/src/plan/motion.rs
+@@ -296,6 +296,7 @@
+     ) -> Result<Trial, Block> {
+         let _timer = self.profile.measure(Stage::Checks);
+         self.profile.count(Work::CandidateTrials);
++        let scope = crate::search_probe::scope("chain", format_args!("{shape:?},{}", chain.len()));
+         let mut trial = Trial {
+             chain: vec![chain[0]],
+             lead: Vec::new(),
+@@ -356,6 +357,7 @@
+                 reason: "candidate had no sustained right-side cutting",
+             }));
+         }
++        crate::search_probe::record_origin(&trial.chain, scope.id);
+         Ok(trial)
+     }
+ 
+@@ -2196,6 +2198,11 @@
+             }
+             spans
+         };
++        for (source_tag, tag) in self.pass_tags.iter().enumerate() {
++            for (first, last) in runs(tag.first_chord, tag.last_chord) {
++                crate::search_probe::push(format!("remap	{}	{source_tag}	{first}	{last}", self.search_attempt));
++            }
++        }
+         self.pass_tags = self
+             .pass_tags
+             .iter()
+--- a/cam/spikes/s5-front/src/plan/wavefront/inventory.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/inventory.rs
+@@ -25,6 +25,7 @@
+ }
+ 
+ pub(super) fn mark(site: &'static str) {
++    crate::search_probe::push(format!("site	{}	{site}", crate::search_probe::current()));
+     COUNTS.with_borrow_mut(|counts| {
+         if let Some(counts) = counts {
+             *counts.entry(site).or_default() += 1;
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -246,7 +246,10 @@
+                 }
+             }
+             let closed = (visits <= COMPONENT_ITERATION_LIMIT)
+-                .then(|| closed::next(self, &component, grid.frame, remaining, &mut stats))
++                .then(|| {
++                    let _search = crate::search_probe::scope("closed", format_args!("next"));
++                    closed::next(self, &component, grid.frame, remaining, &mut stats)
++                })
+                 .flatten();
+             let result = if visits > COMPONENT_ITERATION_LIMIT {
+                 Err(Block {
+@@ -409,8 +412,11 @@
+                 }
+             }
+         }
+-        stats.exterior_rim = closed::finish_walls(self, grid.frame);
+-        closed_entry::recover_thin_floor(self);
++        {
++            let _search = crate::search_probe::scope("closed", format_args!("finish"));
++            stats.exterior_rim = closed::finish_walls(self, grid.frame);
++            closed_entry::recover_thin_floor(self);
++        }
+         self.drop_terminal_wall_travel();
+         stats
+     }
+@@ -495,6 +501,7 @@
+             if attempt == 2 && best.is_none() {
+                 level = minimum;
+             }
++            let _search = crate::search_probe::scope("level", format_args!("{level:.8},normal"));
+             let front = if levels.insert(level, false) {
+                 self.wavefront_at(grid, component, interior, level, false, remaining)
+             } else {
+@@ -518,6 +525,7 @@
+             }
+             match front {
+                 Ok((candidate, family)) => {
++                    crate::search_probe::push(format!("accepted	{}	level", crate::search_probe::current()));
+                     let measured = candidate.trial.peak;
+                     let error = (measured - self.aim).abs();
+                     if best.as_ref().is_none_or(|(prior, _, _)| error < *prior) {
+@@ -554,7 +562,10 @@
+         if failure.reason == "engagement above normal ceiling"
+             && levels.insert(minimum, true)
+             && let Ok((candidate, family)) =
+-                self.wavefront_at(grid, component, interior, minimum, true, remaining)
++                {
++                    let _search = crate::search_probe::scope("level", format_args!("{minimum:.8},finishing"));
++                    self.wavefront_at(grid, component, interior, minimum, true, remaining)
++                }
+         {
+             return Ok((candidate, family));
+         }
+@@ -598,6 +609,7 @@
+         }
+         contours.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
+         for mut contour in contours {
++            let _search = crate::search_probe::scope("front", format_args!("closed={}", contour.closed));
+             // Marching squares puts low values on the right. Cut with the
+             // high-value (stock) side on the right instead.
+             contour.points.reverse();
+@@ -654,6 +666,7 @@
+         };
+         let mut split = Vec::new();
+         for (run, from_lap) in runs {
++            let _search = crate::search_probe::scope("wall", format_args!("closed={}", run.closed));
+             // The live chord replay measures the strip's engagement. A run
+             // that exceeds the allowance yields to another interior front.
+             let mut result = if run.closed {
+@@ -717,6 +730,7 @@
+         // Once the field has no active sites, allow short wall finishes too.
+         split.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
+         for span in split {
++            let _search = crate::search_probe::scope("wall", format_args!("split"));
+             match wedge::recover_wall(self, &span, remaining, minimum_wall_body) {
+                 Ok(candidate) => {
+                     if let Some(after) =
+--- a/cam/spikes/s5-front/src/plan/wavefront/passes.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/passes.rs
+@@ -226,6 +226,7 @@
+ }
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
++#[derive(Debug)]
+ pub(super) enum Ending {
+     Cleared,
+     Tangent,
+@@ -285,6 +286,7 @@
+                 points: points[front..points.len() - back].to_vec(),
+                 closed: false,
+             };
++            let _search = crate::search_probe::scope("pretrim", format_args!("{front},{back}"));
+             if let Ok(candidate) = prepare_open(planner, &body, finishing, false, false, frame) {
+                 return Ok(candidate);
+             }
+@@ -372,6 +374,7 @@
+         -1.0,
+         (experiment || trace).then_some(&start_observations),
+         trace,
++        "approach",
+     );
+     let ends = departures(
+         planner,
+@@ -380,6 +383,7 @@
+         1.0,
+         experiment.then_some(&end_observations),
+         false,
++        "ending",
+     );
+     // Exhaust tangent pairs before considering roll-offs or the wall stop.
+     for start in &mut starts {
+@@ -395,6 +399,8 @@
+                 {
+                     continue;
+                 }
++                let _search = crate::search_probe::scope("pair", format_args!("{:?},{},{:?},{}",
++                    start.kind, start.trim, end.kind, end.trim));
+                 match certify(planner, open_chain(&points, start, end), finishing) {
+                     Ok(trial) if !finishing || planner.finish_budget(&trial) => {
+                         if planner.pocket_link_clear(trial.chain[0], trial.chain[0]) {
+@@ -757,6 +763,7 @@
+             continue;
+         }
+         trials[kind] += 1;
++        let _search = crate::search_probe::scope("alternate", format_args!("{:?},{}", alternate.kind, alternate.trim));
+         if let Ok(trial) = certify(planner, chain, finishing)
+             && (!finishing || planner.finish_budget(&trial))
+             && planner.pocket_link_clear(trial.chain[0], trial.chain[0])
+@@ -807,12 +814,15 @@
+     cleared_side: f64,
+     observations: Option<&ApproachObservations>,
+     trace: bool,
++    probe_stage: &str,
+ ) -> Vec<Departure> {
++    let _search = crate::search_probe::scope(probe_stage, format_args!("build"));
+     let mut candidates = Vec::new();
+     let Some(&endpoint) = points.last() else {
+         return candidates;
+     };
+     if planner.pocket_link_clear(endpoint, endpoint) {
++        let _search = crate::search_probe::scope("trim", format_args!("{probe_stage},Cleared,0"));
+         return vec![Departure {
+             trim: 0,
+             route: vec![endpoint],
+@@ -831,6 +841,7 @@
+     };
+     observe_start(endpoint);
+     for (trim, i) in (1..points.len()).rev().enumerate() {
++        let _search = crate::search_probe::scope("trim", format_args!("{probe_stage},Tangent,{trim}"));
+         let [from, at] = [points[i - 1], points[i]];
+         let tangent = unit(sub(at, from));
+         if !wall && points_toward_wall(planner, at, tangent) {
+@@ -870,6 +881,7 @@
+         }
+     }
+     for (trim, pair) in points.windows(2).rev().enumerate() {
++        let _search = crate::search_probe::scope("trim", format_args!("{probe_stage},RollOff,{trim}"));
+         let [from, at] = [pair[0], pair[1]];
+         let tangent = unit(sub(at, from));
+         if let Some(route) = trace_roll_off(
+@@ -890,6 +902,7 @@
+             });
+         }
+     }
++    let _search = crate::search_probe::scope("trim", format_args!("{probe_stage},Lift,0"));
+     candidates.push(Departure {
+         trim: 0,
+         route: vec![endpoint],
+@@ -1227,6 +1240,12 @@
+         })
+         .chain(stations.into_iter().map(|station| (None, station)));
+     for (method, (seam, a, b, t)) in candidates {
++        let label = match method {
++            Some(WallApproach::Tangent) => "wall tangent",
++            Some(WallApproach::Blend) => "wall blend",
++            None => "lap",
++        };
++        let _search = crate::search_probe::scope("seam", format_args!("{label},{seam},{t:.6}"));
+         let at = lerp(a, b, t);
+         let mut lap = vec![at];
+         lap.extend(
+@@ -1353,6 +1372,7 @@
+         };
+         let starts = routes(unit(sub(at, *first)), -1.0);
+         for start in &starts {
++            let _search = crate::search_probe::scope("closed-approach", format_args!("{}", start.len()));
+             let mut chain = start.iter().rev().copied().collect::<Vec<_>>();
+             chain.extend(lap.points.iter().skip(1).copied());
+             match certify(planner, chain, finishing) {
+--- a/cam/spikes/s5-front/src/plan/wavefront/retessellate.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/retessellate.rs
+@@ -231,6 +231,7 @@
+     original: &Trial,
+     family: PassFamily,
+ ) -> Option<Replacement> {
++    let _search = crate::search_probe::scope("retessellate", format_args!("{}", crate::search_probe::origin(&original.chain)));
+     if original.shape != Shape::Front || original.blocked.is_some() {
+         return None;
+     }
+--- a/cam/spikes/s5-front/src/plan/wavefront/wall.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/wall.rs
+@@ -229,6 +229,7 @@
+         let approaches: Vec<_> =
+             closed::leads(planner, &planner.material, at, backwards, -1.0).collect();
+         for (mut route, start) in approaches {
++            let _search = crate::search_probe::scope("wall-approach", format_args!("{start:?},{i}"));
+             route.reverse();
+             route.dedup_by(|a, b| {
+                 distance(*a, *b) <= crate::tolerance::chart_roundoff(planner.radius)
+@@ -354,11 +355,13 @@
+     };
+     let tangent = unit(sub(*at, *previous));
+     for (route, ending) in closed::leads(planner, &trial.material, *at, tangent, 1.0) {
++        let _search = crate::search_probe::scope("wall-ending", format_args!("{ending:?}"));
+         if route.windows(2).all(|chord| {
+             trial
+                 .material
+                 .clear_capsule(chord[0], chord[1], passes::travel_radius(planner))
+         }) {
++            crate::search_probe::push(format!("accepted	{}	wall-ending", crate::search_probe::current()));
+             return (ending, route.into_iter().skip(1).collect());
+         }
+     }
+@@ -450,6 +453,7 @@
+     if chain.len() == trial.chain.len() {
+         return;
+     }
++    let _search = crate::search_probe::scope("coalesce", format_args!("{}", crate::search_probe::origin(&trial.chain)));
+     if let Ok(mut corrected) = passes::certify_with_join(planner, chain, finishing, trial.join)
+         && corrected
+             .material
+--- /dev/null
++++ b/cam/spikes/s5-front/src/search_probe.rs
+@@ -0,0 +1,88 @@
++
++use std::{cell::{Cell, RefCell}, time::Instant};
++
++thread_local! {
++    static RECORDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
++    static NEXT: Cell<usize> = const { Cell::new(1) };
++    static PARENT: Cell<usize> = const { Cell::new(0) };
++    static PROFILE: Cell<*const ()> = const { Cell::new(std::ptr::null()) };
++    static CHAINS: RefCell<Vec<(usize, Vec<[f64; 2]>)>> = const { RefCell::new(Vec::new()) };
++    static ORIGINS: RefCell<std::collections::HashMap<usize, (usize, [f64; 2])>> = RefCell::new(Default::default());
++    static CHILD_NS: Cell<u128> = const { Cell::new(0) };
++}
++
++pub(crate) struct Span {
++    pub(crate) id: usize,
++    parent: usize,
++    start: Instant,
++    earlier_children: u128,
++}
++
++pub(crate) fn scope(stage: &str, info: std::fmt::Arguments<'_>) -> Span {
++    let id = NEXT.with(|x| { let id = x.get(); x.set(id + 1); id });
++    let parent = PARENT.with(|x| x.replace(id));
++    let earlier_children = CHILD_NS.with(|x| x.replace(0));
++    push(format!("start\t{id}\t{parent}\t{stage}\t{info}"));
++    Span { id, parent, earlier_children, start: Instant::now() }
++}
++
++pub(crate) fn current() -> usize {
++    PARENT.with(Cell::get)
++}
++
++impl Drop for Span {
++    fn drop(&mut self) {
++        let ns = self.start.elapsed().as_nanos();
++        let children = CHILD_NS.with(|x| x.replace(self.earlier_children + ns));
++        PARENT.with(|x| x.set(self.parent));
++        let id = self.id;
++        push(format!("end\t{id}\t{ns}\t{}", ns.saturating_sub(children)));
++    }
++}
++
++pub(crate) fn record_origin(chain: &[[f64; 2]], id: usize) {
++    if let Some(&first) = chain.first() {
++        ORIGINS.with_borrow_mut(|map| map.insert(chain.as_ptr() as usize, (id, first)));
++        CHAINS.with_borrow_mut(|paths| paths.push((id, chain.to_vec())));
++    }
++}
++
++pub(crate) fn origin(chain: &[[f64; 2]]) -> usize {
++    ORIGINS.with_borrow(|map| {
++        map.get(&(chain.as_ptr() as usize))
++            .filter(|(_, first)| chain.first() == Some(first))
++            .map_or_else(|| {
++                CHAINS.with_borrow(|paths| {
++                    paths.iter().rev()
++                        .filter(|(_, prefix)| chain.starts_with(prefix))
++                        .max_by_key(|(_, prefix)| prefix.len())
++                        .map_or(0, |(id, _)| *id)
++                })
++            }, |(id, _)| *id)
++    })
++}
++
++pub(crate) fn push(record: String) {
++    RECORDS.with_borrow_mut(|x| x.push(record));
++}
++
++pub(crate) fn set_profile<T>(profile: &std::rc::Rc<T>) {
++    PROFILE.with(|x| x.set(std::rc::Rc::as_ptr(profile).cast()));
++}
++
++pub(crate) fn root_profile<T>(profile: &std::rc::Rc<T>) -> bool {
++    PROFILE.with(|x| x.get() == std::rc::Rc::as_ptr(profile).cast())
++}
++
++pub(crate) fn write(level: usize, selected: usize) {
++    eprintln!("search22\tlevel\t{level}\t{selected}");
++    RECORDS.with_borrow_mut(|r| {
++        for record in r.drain(..) {
++            eprintln!("search22\t{record}");
++        }
++    });
++    ORIGINS.with_borrow_mut(|map| map.clear());
++    CHAINS.with_borrow_mut(|paths| paths.clear());
++    NEXT.with(|x| x.set(1));
++    PROFILE.with(|x| x.set(std::ptr::null()));
++}
