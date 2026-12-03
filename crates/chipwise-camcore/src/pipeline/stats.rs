@@ -114,6 +114,12 @@ pub struct PlanWork {
     pub avoid_swept_checks: usize,
     /// Physical avoid scenes constructed.
     pub avoid_scenes: usize,
+    /// Machine body and travel queries at poses.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub machine_pose_checks: usize,
+    /// Machine body and travel queries on chords.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub machine_chord_checks: usize,
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -151,6 +157,8 @@ impl PlanWork {
             avoid_pose_checks,
             avoid_swept_checks,
             avoid_scenes,
+            machine_pose_checks,
+            machine_chord_checks,
         } = other;
         self.passes += passes;
         self.guide_samples += guide_samples;
@@ -182,6 +190,8 @@ impl PlanWork {
         self.avoid_pose_checks += avoid_pose_checks;
         self.avoid_swept_checks += avoid_swept_checks;
         self.avoid_scenes += avoid_scenes;
+        self.machine_pose_checks += machine_pose_checks;
+        self.machine_chord_checks += machine_chord_checks;
     }
 }
 

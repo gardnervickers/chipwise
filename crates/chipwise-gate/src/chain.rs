@@ -7,7 +7,8 @@ use chipwise_camcore::{
     axis::MachineAdmissible,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
     pipeline::{
-        self, CancellationToken, OpInput, PlanEnv, PlanError, PlanOptions, Stage as PlanStage,
+        self, CancellationToken, LazyStockDistance, MachineObstacles, OpInput, PlanEnv, PlanError,
+        PlanOptions, PoseObstacles, Stage as PlanStage,
     },
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, ObstacleKind};
@@ -212,7 +213,7 @@ fn with_environment<'scene, T>(
     };
     let fallback = std::cell::OnceCell::new();
     macro_rules! environment {
-        () => {
+        ($machine:expr) => {
             PlanEnv {
                 part: input.part,
                 part_bvh: scene.part_bvh(input.part).unwrap_or_else(|| {
@@ -221,7 +222,7 @@ fn with_environment<'scene, T>(
                     })
                 }),
                 scene: &scene,
-                pose_obstacles: None,
+                pose_obstacles: $machine,
                 assembly: input.assembly,
                 admissible: &admissible,
                 tolerance: input.tolerance,
@@ -233,7 +234,7 @@ fn with_environment<'scene, T>(
     }
     let removal = match authorization {
         Authorization::None => RemovalVolumes::default(),
-        Authorization::Pattern => pipeline::authorized_removal(operation, &environment!())
+        Authorization::Pattern => pipeline::authorized_removal(operation, &environment!(None))
             .map_err(|error| failure(Stage::Plan, error))?,
         Authorization::Resolved(removal) => removal.clone(),
     };
@@ -241,20 +242,38 @@ fn with_environment<'scene, T>(
         scene.set_authorized_removal(removal.clone());
         scene.prepare_removal_clearance(input.assembly, input.tolerance.total());
     }
-    let mut env = environment!();
-    let linker = StandardLinker::new(input.link_options, Some(input.stock));
-    let path = plan(operation, &mut env, &linker).map_err(|e| {
-        let stage = match e.stage {
-            PlanStage::Linking => Stage::Link,
-            PlanStage::Validation => Stage::Validate,
-            _ => Stage::Plan,
-        };
-        Failure {
-            stage,
-            detail: e.to_string(),
-            plan_error: Some(Box::new(e)),
-        }
-    })?;
+    let path = {
+        // The profile's bodies and travel in the same scene and stock, so
+        // recovery can react before lowering would refuse the motion.
+        let stock = LazyStockDistance::new(input.stock);
+        let machine = MachineObstacles::new(
+            input.machine,
+            input.setup,
+            &operation.tool.0,
+            input.assembly,
+            &scene,
+            stock.as_ref(),
+            input.setup.start_joints.unwrap_or_default(),
+        );
+        let mut env = environment!(
+            machine
+                .as_ref()
+                .map(|machine| machine as &dyn PoseObstacles)
+        );
+        let linker = StandardLinker::new(input.link_options, Some(input.stock));
+        plan(operation, &mut env, &linker).map_err(|e| {
+            let stage = match e.stage {
+                PlanStage::Linking => Stage::Link,
+                PlanStage::Validation => Stage::Validate,
+                _ => Stage::Plan,
+            };
+            Failure {
+                stage,
+                detail: e.to_string(),
+                plan_error: Some(Box::new(e)),
+            }
+        })?
+    };
     Ok((path, scene, removal))
 }
 

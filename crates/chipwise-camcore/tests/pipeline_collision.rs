@@ -2,6 +2,8 @@
 mod access;
 #[path = "pipeline_collision/avoid.rs"]
 mod avoid;
+#[path = "pipeline_collision/machine.rs"]
+mod machine;
 #[path = "pipeline_collision/recovered_mutations.rs"]
 mod recovered_mutations;
 #[path = "pipeline_collision/tilt_mutations.rs"]
@@ -310,6 +312,23 @@ fn tilt_away_clears_the_holder_within_one_search_ring_of_the_analytic_minimum() 
         assert!(sample.tip.y < 0.0 && sample.contact.is_some(), "{sample:?}");
     }
     coupon.assert_clear(&result, &scene);
+    let [avoided] = result.avoidance.as_slice() else {
+        panic!("one tilted stretch, got {:?}", result.avoidance);
+    };
+    assert_eq!(
+        avoided.action,
+        chipwise_camcore::pipeline::AvoidanceAction::Tilted
+    );
+    assert_eq!(
+        avoided.obstacle,
+        Some(chipwise_camcore::axis::ObstacleKind::Fixture)
+    );
+    assert_eq!(avoided.obstacle_name, "fixture");
+    assert_eq!(
+        avoided.component,
+        Some(chipwise_cutter::ComponentKind::Holder)
+    );
+    assert_eq!(avoided.samples, piece.samples.len());
     let bytes = serde_json::to_vec(&result).unwrap();
     assert_eq!(
         serde_json::from_slice::<ResolvedOperation>(&bytes).unwrap(),
@@ -938,29 +957,4 @@ fn tilt_away_reports_the_binding_obstacle_kind_in_the_full_scene() {
             }
         }
     }
-}
-
-#[test]
-fn planning_refuses_a_pose_dependent_obstacle_provider() {
-    use chipwise_camcore::pipeline::PoseObstacles;
-
-    struct MovingMachineBodies;
-    impl PoseObstacles for MovingMachineBodies {}
-
-    let coupon = Coupon::new(DQuat::IDENTITY);
-    let bvh = Bvh::new(&coupon.floor);
-    let scene = coupon.scene(&[]);
-    let mut env = coupon.env(&bvh, &scene, &Admissible::All);
-    let fixed = Fixed(Unit3::Z);
-    let job = coupon.job(&fixed, CollisionResponse::Fail);
-    assert!(resolve(&job, &env).is_ok());
-    env.pose_obstacles = Some(&MovingMachineBodies);
-    let error = resolve(&job, &env).unwrap_err();
-    assert_eq!(error.kind, PlanErrorKind::InvalidInput);
-    assert_eq!(error.stage, Stage::Clearance);
-    assert!(
-        error
-            .message
-            .contains("Pose-dependent obstacle providers are unsupported")
-    );
 }
