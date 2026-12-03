@@ -19,3 +19,14 @@ Machine configuration, calibration and live tool catalogs belong to the external
 Preserve ignored runtime.json, native caches, local build output and unrelated dirty state. Running the installer changes Fusion runtime configuration and add-in registration; source cleanup and tests do not authorize installation or deployment.
 
 Coordinate edits between engine and Fusion owners. Source/headless checks do not establish live Fusion Apply/Cancel behavior, generated toolpath acceptance or physical machining validation.
+
+## Issues and claiming work
+
+GitHub issues are the source of truth for planned and in-progress work. The pinned **Roadmap** issue (label `roadmap`) lists every open issue by priority; keep it current.
+
+- **Labels.** Each issue has one or more `area:*` labels and exactly one priority (`P0` gets compute first, then `P1`, `P2`, `P3`). `needs-decision` means it waits on the owner; `speculative` means an idea to confirm with the owner before big work.
+- **Status.** At most one status label. None means open and unclaimed. `status:claimed` (owned, not started), `status:in-progress`, `status:blocked` (say on what in a comment), `status:review` (worker done; waiting for review or the owner's look).
+- **Claim before working.** Only claim an issue with no status label: add `status:claimed` and comment `Claimed by <thread or agent>`. Never take over someone else's claim; ask in a comment. Switch to `status:in-progress` when work starts.
+- **Split freely.** Issues start large. The owner of an issue may split it: open each piece with the same area and priority labels, attach it as a sub-issue of the parent (or list it as `- [ ] #N` in the parent body), and keep the parent open until all pieces close.
+- **Keep it current.** Change the status label when the state changes and comment with what a newcomer needs (branch, commit, result). Close with a comment naming the commit on `main`, and tick it in the Roadmap. New work gets a new issue linked from the Roadmap.
+- **Research** that informs upcoming work goes in `docs/research/` and is linked from the issues it informs.
