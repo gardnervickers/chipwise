@@ -14,11 +14,12 @@ pub(super) enum Stage {
     EngagementReplay,
     Links,
     Entries,
+    Order,
 }
 
 #[derive(Default)]
 pub(super) struct Profile {
-    times: [Cell<f64>; 8],
+    times: [Cell<f64>; 9],
     children: Cell<f64>,
     pub(super) link_nodes: Cell<usize>,
     work: [Cell<usize>; 14],
@@ -80,6 +81,7 @@ pub(super) struct StageMs {
     engagement_replay: f64,
     links: f64,
     entries: f64,
+    order: f64,
 }
 
 impl Profile {
@@ -169,6 +171,7 @@ impl Profile {
             engagement_replay,
             links,
             entries,
+            order,
         ] = std::array::from_fn(|i| self.times[i].get());
         StageMs {
             fields: fields + field_solve,
@@ -179,6 +182,7 @@ impl Profile {
             engagement_replay,
             links,
             entries,
+            order,
         }
     }
 }

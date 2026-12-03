@@ -633,9 +633,8 @@ fn recover_open_lead(
 ) -> bool {
     let heading = unit(sub(next.xy(), end.xy()));
     let radius = replay.material.radius;
-    // Use the upcoming cut tangent so a successful approach continues
-    // directly into the original chord. Test short leads before long ones.
-    for (back, side) in [
+    let depth = end.z_chart_depth;
+    let nearby = [
         (0.05, 0.0),
         (0.10, 0.0),
         (0.25, 0.0),
@@ -645,17 +644,51 @@ fn recover_open_lead(
         (0.90, 0.12),
         (1.35, 0.25),
         (1.8, 0.35),
-    ] {
-        let start = add(
+        (0.15, 0.08),
+        (0.4, 0.20),
+        (0.8, 0.38),
+        (1.4, 0.68),
+        (2.5, 1.0),
+    ];
+    let candidates = nearby.into_iter().map(|(back, side)| {
+        add(
             sub(end.xy(), scale(heading, back * radius)),
             scale(left(heading), side * radius),
-        );
-        let heading = unit(sub(end.xy(), start));
-        if !domain.legal(start, end.xy()) || !stock.clear_arrival(start, end.z_chart_depth) {
+        )
+    });
+    let rails = stock.rail_arrivals(end.xy(), depth);
+    let model = stock.model;
+    let edge_starts = (0..2).flat_map(|axis| {
+        let along = 1 - axis;
+        [
+            model.blank_min[axis] - radius - LINK_MARGIN,
+            model.blank_max[axis] + radius + LINK_MARGIN,
+        ]
+        .into_iter()
+        .filter(move |&boundary| (boundary - end.xy()[axis]).abs() <= 1.5 * radius)
+        .flat_map(move |boundary| {
+            [0.35, 0.7, 1.25, 2.0].into_iter().map(move |back| {
+                let mut start = end.xy();
+                start[axis] = boundary;
+                start[along] -= heading[along].signum() * back * radius;
+                start
+            })
+        })
+    });
+    let starts = rails.into_iter().chain(candidates).chain(edge_starts);
+    for start in starts {
+        let advance = sub(end.xy(), start);
+        let length = distance(start, end.xy());
+        if length < EPS
+            || dot(heading, unit(advance)) < -0.05
+            || !domain.legal(start, end.xy())
+            || !stock.clear_arrival(start, depth)
+        {
             continue;
         }
-        let count = (distance(start, end.xy()) / replay.material.pitch).ceil() as usize;
-        let z = end.z_chart_depth + 0.0001;
+        let heading = unit(advance);
+        let count = (length / replay.material.pitch).ceil() as usize;
+        let z = depth + 0.0001;
         let mut engaged = false;
         let is_climb_cut = (1..=count).all(|i| {
             let previous = lerp(start, end.xy(), (i - 1) as f64 / count as f64);
@@ -671,13 +704,22 @@ fn recover_open_lead(
             engaged |= sides[0] > 0;
             sides[1] == 0 && engagement_degrees(sides) <= 1.10 * replay.aim
         });
-        if !is_climb_cut || !engaged || !replay.sweep(start, end.xy(), true, false) {
+        if !is_climb_cut {
             continue;
         }
-        let start = at(start, end.z_chart_depth, MoveKind::Rapid);
+        let start = at(start, depth, MoveKind::Rapid);
+        if !engaged {
+            if stock.clear_link(start.xy(), end.xy(), depth) {
+                assert!(lift_to(output, start, stock, safe));
+                output.push(at(end.xy(), depth, MoveKind::Rapid));
+                return true;
+            }
+            continue;
+        }
+        replay.sweep(start.xy(), end.xy(), false, false);
         let arrival = lift_to(output, start, stock, safe);
         assert!(arrival);
-        let cut = at(end.xy(), end.z_chart_depth, MoveKind::Cut);
+        let cut = at(end.xy(), depth, MoveKind::Cut);
         stock.stamp(start, cut);
         output.push(cut);
         return true;
@@ -698,6 +740,7 @@ pub(crate) struct LinkChecks {
     blocked_arrivals: Vec<BlockedArrival>,
     omitted_cut_mm: f64,
     pub(crate) omitted_cut_chords: usize,
+    omitted_entry_chords: usize,
     reentered_cut_runs: usize,
     open_edge_leads: usize,
     rejected_cut_chords: usize,
@@ -755,6 +798,14 @@ fn lift_to(
 }
 
 impl super::Planned {
+    pub(crate) fn plan_wall_ms(&self) -> f64 {
+        self.plan_wall_ms
+    }
+
+    pub(crate) fn add_preparation_time(&mut self, elapsed_ms: f64) {
+        self.plan_wall_ms += elapsed_ms;
+    }
+
     pub(crate) fn certify_links(
         &mut self,
         level: &crate::section::Level,
@@ -783,6 +834,7 @@ impl super::Planned {
         };
         let mut kept = vec![false; original.len()];
         let mut changed_cut_history = false;
+        let mut pending_cut_start = 0;
         let finishes = self
             .finish_stretches
             .iter()
@@ -930,13 +982,21 @@ impl super::Planned {
                 }
                 stats.entry_ms += started.elapsed().as_secs_f64() * 1000.0;
             } else if b.kind.is_cut_pass() {
-                let reconnect = !adjacent
-                    && (stats.omitted_cut_chords % 8 == 0
-                        || i <= 2
-                        || !original[i - 1].kind.is_cut_pass())
+                if !a.kind.is_cut_pass() {
+                    pending_cut_start = i;
+                }
+                let try_reconnect = !adjacent && (i - pending_cut_start).is_multiple_of(8);
+                let reconnect = try_reconnect
                     && domain.legal(a.xy(), a.xy())
                     && stock.clear_arrival(a.xy(), a.z_chart_depth);
-                if adjacent || reconnect {
+                let recovered = try_reconnect
+                    && !reconnect
+                    && recover_open_lead(&mut output, a, b, stock, &domain, &mut replay, safe);
+                if recovered {
+                    stats.open_edge_leads += 1;
+                    changed_cut_history = true;
+                }
+                if adjacent || reconnect || recovered {
                     let started = std::time::Instant::now();
                     let accept = replay.sweep(a.xy(), b.xy(), changed_cut_history, recheck(a, b));
                     stats.cut_replay_ms += started.elapsed().as_secs_f64() * 1000.0;
@@ -962,6 +1022,12 @@ impl super::Planned {
                 stock.stamp(a, b);
                 output.push(b);
                 kept[i] = true;
+                if original.get(i + 1).is_none_or(|next| !next.kind.is_entry()) {
+                    let endpoint = at(b.xy(), b.z_chart_depth, MoveKind::Cut);
+                    stock.stamp(endpoint, endpoint);
+                }
+            } else if b.kind.is_entry() {
+                stats.omitted_entry_chords += 1;
             }
             remap[i] = output.len() - 1;
             i += 1;

@@ -17,8 +17,14 @@ const POST_PAD: f64 = 0.0001;
 // chord tolerance away from the curve. Erode entry evidence on both axes.
 const NATIVE_ENTRY_PAD: f64 = 0.0201;
 
-fn sweep_pad(end: PathPoint) -> f64 {
-    if end.kind == MoveKind::Ramp {
+fn exact_entry_rail(a: PathPoint, b: PathPoint, radius: f64) -> bool {
+    b.kind == MoveKind::Ramp
+        && a.z_chart_depth == b.z_chart_depth
+        && segment_distance_sq(a.xy(), b.xy(), b.xy()) >= (radius * 0.5).powi(2)
+}
+
+fn sweep_pad(a: PathPoint, b: PathPoint, radius: f64) -> f64 {
+    if b.kind == MoveKind::Ramp && !exact_entry_rail(a, b, radius) {
         NATIVE_ENTRY_PAD
     } else {
         POST_PAD
@@ -101,7 +107,7 @@ impl ClearedColumns {
     }
 
     pub(crate) fn stamp(&mut self, a: PathPoint, b: PathPoint) {
-        let pad = sweep_pad(b);
+        let pad = sweep_pad(a, b, self.radius);
         let axial_pad = pad - POST_PAD;
         let lower = a.z_chart_depth.max(b.z_chart_depth) + axial_pad;
         if a.z_chart_depth.min(b.z_chart_depth) < self.model.blank_max[2] {
@@ -183,28 +189,19 @@ impl ClearedColumns {
         if self.sweep_bins.get(&self.key(p)).is_some_and(|sweeps| {
             sweeps.iter().rev().take(768).any(|&index| {
                 let [a, b] = self.sweeps[index];
-                let too_short_for_raceway = b.kind == MoveKind::Ramp
-                    && (a.z_chart_depth != b.z_chart_depth
-                        || segment_distance_sq(a.xy(), b.xy(), b.xy())
-                            < (self.radius * 0.5).powi(2));
-                !too_short_for_raceway
+                (b.kind != MoveKind::Ramp || exact_entry_rail(a, b, self.radius))
                     && clip_sweep(
                         a,
                         b,
                         self.model.blank_max[2] - self.model.flute_length_mm + POST_PAD,
                         depth,
                     )
-                    .is_some_and(|[a, b]| {
-                        (0..2).any(|axis| {
-                            let along = 1 - axis;
-                            a[axis] == b[axis]
-                                && p[axis] == a[axis]
-                                && (a[along].min(b[along])..=a[along].max(b[along]))
-                                    .contains(&p[along])
-                        })
-                    })
+                    .is_some_and(|[a, b]| segment_distance_sq(p, a, b) <= 1e-24)
             })
         }) {
+            return true;
+        }
+        if self.disc_covered_by_sweeps(p, depth) {
             return true;
         }
 
@@ -221,7 +218,7 @@ impl ClearedColumns {
                     return false;
                 }
                 *budget -= 1;
-                let pad = sweep_pad(b);
+                let pad = sweep_pad(a, b, self.radius);
                 let Some([a, b]) = clip_sweep(
                     a,
                     b,
@@ -258,6 +255,107 @@ impl ClearedColumns {
         true
     }
 
+    fn disc_covered_by_sweeps(&self, centre: Point, depth: f64) -> bool {
+        use std::f64::consts::TAU;
+
+        let Some(indices) = self.sweep_bins.get(&self.key(centre)) else {
+            return false;
+        };
+        let outer = self.radius + POST_PAD;
+        let capsules: Vec<_> = indices
+            .iter()
+            .rev()
+            .take(256)
+            .filter_map(|&index| {
+                let [a, b] = self.sweeps[index];
+                let pad = sweep_pad(a, b, self.radius);
+                let [a, b] = clip_sweep(
+                    a,
+                    b,
+                    self.model.blank_max[2] - self.model.flute_length_mm + pad,
+                    depth - (pad - POST_PAD),
+                )?;
+                let inner = self.radius - pad - 1e-8;
+                (segment_distance_sq(centre, a, b) < inner * inner).then_some((a, b, inner))
+            })
+            .take(24)
+            .collect();
+        let covered = |theta: f64| {
+            let (s, c) = theta.sin_cos();
+            let p = [centre[0] + outer * c, centre[1] + outer * s];
+            capsules
+                .iter()
+                .any(|&(a, b, r)| segment_distance_sq(p, a, b) <= r * r)
+        };
+        if !(0..8).all(|i| covered(i as f64 * TAU / 8.0)) {
+            return false;
+        }
+        // Each capsule contains the requested centre. Its membership on the
+        // requested circumference can change only at a cap or side crossing.
+        // Coverage of that entire circumference therefore proves the disc.
+        let mut angles = vec![0.0, TAU];
+        let mut intersections = |angle: f64, cosine: f64| {
+            if cosine.abs() <= 1.0 {
+                let half = cosine.acos();
+                angles.extend([
+                    (angle - half).rem_euclid(TAU),
+                    (angle + half).rem_euclid(TAU),
+                ]);
+            }
+        };
+        for &(a, b, inner) in &capsules {
+            for endpoint in [a, b] {
+                let [dx, dy] = [endpoint[0] - centre[0], endpoint[1] - centre[1]];
+                let d = dx.hypot(dy);
+                if d > 0.0 {
+                    intersections(
+                        dy.atan2(dx),
+                        (d * d + outer * outer - inner * inner) / (2.0 * d * outer),
+                    );
+                }
+            }
+            let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+            let length = dx.hypot(dy);
+            if length > 0.0 {
+                let [nx, ny] = [-dy / length, dx / length];
+                let offset = (a[0] - centre[0]) * nx + (a[1] - centre[1]) * ny;
+                for side in [-inner, inner] {
+                    intersections(ny.atan2(nx), (offset + side) / outer);
+                }
+            }
+        }
+        angles.sort_unstable_by(f64::total_cmp);
+        angles
+            .windows(2)
+            .all(|pair| covered(pair[0].midpoint(pair[1])))
+    }
+
+    /// Candidate entry stations on the exact planar legs of the most recent
+    /// native racetrack, inset from the end so the lead can approach a cap.
+    pub(crate) fn rail_arrivals(&self, p: Point, depth: f64) -> Vec<Point> {
+        let indices = self.sweep_bins.get(&self.key(p)).into_iter().flatten();
+        indices
+            .rev()
+            .filter_map(|&index| {
+                let [a, b] = self.sweeps[index];
+                if !exact_entry_rail(a, b, self.radius)
+                    || (a.z_chart_depth - depth).abs() > 1e-8
+                    || depth + self.model.flute_length_mm < self.model.blank_max[2] + POST_PAD
+                {
+                    return None;
+                }
+                let [a, b] = [a.xy(), b.xy()];
+                let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+                let length = dx.hypot(dy);
+                let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length;
+                let inset = (0.05 * self.radius).min(length * 0.25);
+                let t = along.clamp(inset, length - inset) / length;
+                Some([a[0] + t * dx, a[1] + t * dy])
+            })
+            .take(4)
+            .collect()
+    }
+
     /// Conservative fixed-axis cylindrical point containment. Clip the
     /// interpolation parameter to the axial slab, then test radial distance
     /// to the remaining part of the segment.
@@ -278,7 +376,7 @@ impl ClearedColumns {
         self.sweep_bins.get(&self.key(point)).is_some_and(|sweeps| {
             sweeps.iter().rev().take(768).any(|&index| {
                 let [a, b] = self.sweeps[index];
-                let pad = sweep_pad(b);
+                let pad = sweep_pad(a, b, self.radius);
                 clip_sweep(a, b, z - self.model.flute_length_mm + pad, z - pad).is_some_and(
                     |[a, b]| segment_distance_sq(point, a, b) < (self.radius - pad).powi(2),
                 )
@@ -409,6 +507,31 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_racetrack_legs_prove_an_interior_arrival() {
+        let model = PostedModel {
+            cut_feed_mm_min: 1000.0,
+            entry_feed_mm_min: 500.0,
+            flute_length_mm: 5.0,
+            blank_min: [-4.0, -4.0, -5.0],
+            blank_max: [4.0, 4.0, 0.0],
+        };
+        let mut stock = ClearedColumns::from_radius(1.0, model).unwrap();
+        for x in [-0.04, 0.04] {
+            let point = |y| PathPoint {
+                x,
+                y,
+                z_chart_depth: -1.0,
+                kind: MoveKind::Ramp,
+            };
+            stock.stamp(point(-2.0), point(2.0));
+        }
+        assert!(!stock.clear_link([0.0, 0.0], [0.0, 0.5], -1.0));
+        assert!(stock.clear_arrival([0.0, 1.8], -1.0));
+        assert!(!stock.clear_arrival([0.0, 2.05], -1.0));
+        assert!(!stock.clear_arrival([0.0, 1.8], -1.01));
+    }
+
+    #[test]
     fn clearance_requires_earlier_sweeps_and_a_contiguous_axial_column() {
         let model = PostedModel {
             cut_feed_mm_min: 1000.0,
@@ -526,4 +649,72 @@ pub(crate) fn admit_unswept_entry_cavities(level: &mut Level, deepest_prior: f64
         .map(|ring| ring.into_iter().map(|p| [p.x, p.y]).collect())
         .collect();
     additions.len()
+}
+
+/// A supplemental exterior floor can begin before the surrounding stock has
+/// been reached. Give the existing front solver the stock between its rest
+/// target and the open edge so its first arrival can come from air.
+pub(crate) fn admit_open_floor_stock(
+    level: &mut Level,
+    model: PostedModel,
+    deepest_prior: f64,
+) -> bool {
+    use clipper2_rust::{FillRule, PathD, PathsD, PointD, area, difference_d, union_d};
+
+    let depth = level.depth;
+    if depth >= deepest_prior - POST_PAD
+        || level.before_path.iter().any(|p| p.kind == MoveKind::Ramp)
+        || !level.before_path.iter().any(|p| p.kind.is_cut_pass())
+    {
+        return false;
+    }
+    let [min_x, min_y, _] = model.blank_min;
+    let [max_x, max_y, _] = model.blank_max;
+    let starts_outside = level.before_path.iter().any(|p| {
+        if p.kind != MoveKind::Rapid || (p.z_chart_depth - depth).abs() > POST_PAD {
+            return false;
+        }
+        let dx = (p.x - p.x.clamp(min_x, max_x)).abs();
+        let dy = (p.y - p.y.clamp(min_y, max_y)).abs();
+        dx.hypot(dy) >= level.tool_radius - POST_PAD
+    });
+    if !starts_outside {
+        return false;
+    }
+    let to_path =
+        |ring: &[Point]| -> PathD { ring.iter().map(|&[x, y]| PointD::new(x, y)).collect() };
+    let blank = vec![to_path(&[
+        [min_x, min_y],
+        [max_x, min_y],
+        [max_x, max_y],
+        [min_x, max_y],
+    ])];
+    let protected: PathsD = level
+        .section
+        .protected_polylines
+        .iter()
+        .map(|ring| to_path(ring))
+        .collect();
+    let exterior: PathsD = difference_d(&blank, &protected, FillRule::NonZero, 6)
+        .into_iter()
+        .filter(|ring| {
+            area(ring) < 0.0
+                || ring.iter().any(|p| {
+                    [p.x - min_x, p.x - max_x, p.y - min_y, p.y - max_y]
+                        .iter()
+                        .any(|d| d.abs() <= POST_PAD)
+                })
+        })
+        .collect();
+    let targets: PathsD = level
+        .section
+        .removable_polylines
+        .iter()
+        .map(|ring| to_path(ring))
+        .collect();
+    level.section.removable_polylines = union_d(&targets, &exterior, FillRule::NonZero, 6)
+        .into_iter()
+        .map(|ring| ring.into_iter().map(|p| [p.x, p.y]).collect())
+        .collect();
+    true
 }

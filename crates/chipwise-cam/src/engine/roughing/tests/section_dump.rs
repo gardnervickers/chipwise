@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chipwise_camcheck::{gate::Location, posted::PostedReplay, roughing::CuttingQuality};
+use chipwise_camcheck::{gate::Location, posted::PostedReplay};
 use chipwise_camcore::{
     pattern::Pass,
     pipeline::{PlanErrorKind, Stage},
@@ -29,6 +29,7 @@ use super::{
     json, oracles, post_sample, sample_job,
 };
 
+mod audit;
 mod contact;
 
 const CHORD_ERROR_MM: f64 = 0.01;
@@ -1135,9 +1136,44 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
         .iter()
         .find(|op| op.id == id)
         .unwrap();
-    let (replay, cutting_quality, _, _) =
+    let (replay, engagement, case, tool) =
         measure_camcheck(&part, &planned, operation, path, &params);
-    let baseline = camcheck_json(&replay, &cutting_quality, &before_sources, sections.len());
+    let depths: Vec<_> = sections
+        .iter()
+        .map(|(section, _)| section.level.depth)
+        .collect();
+    let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let before_entries = path
+        .spans
+        .iter()
+        .enumerate()
+        .flat_map(|(span, path)| match path {
+            Span::ConstantAxis { moves, .. } => moves
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| matches!(m.kind, MoveKind::Ramp | MoveKind::Plunge))
+                .map(|(item, m)| ((span, item), EntryOrigin::new(m, Some((span, item)))))
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let mut baseline = camcheck_json(
+        &replay,
+        &engagement,
+        &before_sources,
+        &before_entries,
+        frame,
+        sections.len(),
+    );
+    baseline["level_stock"] = json!(audit::levels(
+        &replay,
+        &case,
+        &tool,
+        stock,
+        frame,
+        &before_sources,
+        &depths
+    ));
     drop(replay);
     if let Some(directory) = after_dir {
         let after = replay_after(
@@ -1158,18 +1194,99 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
         result["baseline_cycle_split"] = baseline["cycle_split"].clone();
         result["baseline_cutting_quality"] = baseline["cutting_quality"].clone();
         result["baseline_levels"] = baseline["levels"].clone();
+        result["baseline_level_stock"] = baseline["level_stock"].clone();
+        result["baseline_entry_violations"] = baseline["entry_violations"].clone();
         result["sample"] = json!(sample);
         write_json(&output, &result);
         eprintln!("S5 {sample} camcheck wrote {}", output.display());
         if result["swept_link_certificate_required"] == true {
-            assert_eq!(
-                result["cutting_quality"]["engaged_link_mm"].as_f64(),
-                Some(0.0)
-            );
-            assert_eq!(
-                result["cutting_quality"]["engaged_link_moves"].as_u64(),
-                Some(0)
-            );
+            let mut failures = Vec::new();
+            let quality = &result["cutting_quality"];
+            if quality["engaged_link_mm"] != 0.0 || quality["engaged_link_moves"] != 0 {
+                failures.push("posted fed-link stock contact".to_string());
+            }
+            if quality["wrong_direction_mm"] != 0.0 {
+                failures.push("posted wrong-direction cutting".to_string());
+            }
+            if result["entry_violations"] != 0 {
+                failures.push("posted entry violations".to_string());
+            }
+            for (level, (before, after)) in result["baseline_levels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(result["levels"].as_array().unwrap())
+                .enumerate()
+            {
+                if after["entry_count"].as_u64().unwrap() > before["entry_count"].as_u64().unwrap()
+                    || after["entry_s"].as_f64().unwrap()
+                        > before["entry_s"].as_f64().unwrap() + 1e-6
+                {
+                    failures.push(format!("L{level} exceeded kernel entry count or time"));
+                }
+                let after_entries = after["entries"].as_array().unwrap();
+                for entry in before["entries"].as_array().unwrap() {
+                    if entry["ramp_s"].as_f64().unwrap() > 0.0
+                        && !after_entries.iter().any(|after| {
+                            after["ramp_s"].as_f64().unwrap() > 0.0
+                                && after["to_chart"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .zip(entry["to_chart"].as_array().unwrap())
+                                    .all(|(a, b)| {
+                                        (a.as_f64().unwrap() - b.as_f64().unwrap()).abs()
+                                            <= DEPTH_MATCH_MM
+                                    })
+                        })
+                    {
+                        failures.push(format!(
+                            "L{level} missing source ramp ending at {}",
+                            entry["to_chart"]
+                        ));
+                    }
+                }
+                if after_entries
+                    .iter()
+                    .any(|entry| entry["stock_checked"] != true || entry["stock_collisions"] != 0)
+                {
+                    failures.push(format!(
+                        "L{level} has an unchecked entry or posted entry stock collision"
+                    ));
+                }
+            }
+            for (level, (before, after)) in result["baseline_level_stock"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(result["level_stock"].as_array().unwrap())
+                .enumerate()
+            {
+                if before["level_present"] == true && after["level_present"] != true {
+                    failures.push(format!("L{level} missing from posted cutting and entries"));
+                } else if before["floor_cut"] == true && after["floor_cut"] != true {
+                    failures.push(format!("L{level} missing horizontal floor cutting"));
+                }
+                let collisions = after["rapid_collisions"].as_array().unwrap().len();
+                if collisions > 0 {
+                    failures.push(format!(
+                        "L{level} has {collisions} posted rapid stock collisions"
+                    ));
+                }
+                if result["omitted_cut_chords"][level].as_u64().unwrap_or(0) > 0 {
+                    failures.push(format!(
+                        "L{level} omitted {} planned cut chords",
+                        result["omitted_cut_chords"][level]
+                    ));
+                }
+                if result["omitted_entry_chords"][level].as_u64().unwrap_or(0) > 0 {
+                    failures.push(format!(
+                        "L{level} omitted {} planned entry chords",
+                        result["omitted_entry_chords"][level]
+                    ));
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
         }
         return;
     }
@@ -1295,7 +1412,7 @@ fn measure_camcheck(
     params: &RoughingParams,
 ) -> (
     PostedReplay,
-    CuttingQuality,
+    oracles::Engagement,
     chipwise_camcheck::Case,
     chipwise_sim::tool::Tool,
 ) {
@@ -1314,33 +1431,73 @@ fn measure_camcheck(
             SpindleDirection::Cw,
         ),
     );
-    (replay, engagement.cutting_quality, case, tool)
+    (replay, engagement, case, tool)
+}
+
+#[derive(Clone, Copy)]
+struct EntryOrigin {
+    kind: &'static str,
+    kernel: Option<(usize, usize)>,
+}
+
+impl EntryOrigin {
+    fn new(m: &Move, kernel: Option<(usize, usize)>) -> Self {
+        let kind = match (m.kind, m.curve) {
+            (MoveKind::Plunge, _) => "plunge",
+            (MoveKind::Ramp, Curve3::Helix { .. }) => "helix",
+            _ => "ramp",
+        };
+        Self { kind, kernel }
+    }
 }
 
 #[derive(Serialize)]
 struct EntryRun {
-    from_part: [f64; 3],
-    to_part: [f64; 3],
+    from_chart: [f64; 3],
+    to_chart: [f64; 3],
+    types: std::collections::BTreeSet<&'static str>,
+    native_kernel_moves: std::collections::BTreeSet<(usize, usize)>,
+    first_nc_line: usize,
+    last_nc_line: usize,
+    stock_checked: bool,
+    removed_mm3: f64,
+    stock_collisions: usize,
     ramp_s: f64,
     plunge_s: f64,
 }
 
 fn camcheck_json(
     replay: &PostedReplay,
-    quality: &CuttingQuality,
+    engagement: &oracles::Engagement,
     sources: &BTreeMap<(usize, usize), usize>,
+    entry_origins: &BTreeMap<(usize, usize), EntryOrigin>,
+    frame: Rigid<Chart, PartFrame>,
     level_count: usize,
 ) -> Value {
+    let quality = &engagement.cutting_quality;
+    let chart = |p| {
+        frame
+            .inverse()
+            .apply_point(PointIn::new(p))
+            .into_inner()
+            .to_array()
+    };
+    let volume = replay.sweep.simulation.removed_volume_by_line();
+    let mut stock_collisions = BTreeMap::<usize, usize>::new();
+    for finding in &replay.sweep.simulation.collisions {
+        *stock_collisions.entry(finding.line).or_default() += 1;
+    }
     let mut splits: Vec<_> = (0..level_count).map(|_| CycleSplit::default()).collect();
     let mut unassigned = CycleSplit::default();
     let mut entries: Vec<Vec<EntryRun>> = (0..level_count).map(|_| Vec::new()).collect();
     let mut previous_entry = None;
     let motion = &replay.sweep.motion;
-    for ((origin, timed), &rapid) in motion
+    for (i, ((origin, timed), &rapid)) in motion
         .origins
         .iter()
         .zip(&motion.moves)
         .zip(&replay.commanded_rapid)
+        .enumerate()
     {
         let duration = timed.t1 - timed.t0;
         let level = sources.get(&(origin.span, origin.item)).copied();
@@ -1351,14 +1508,28 @@ fn camcheck_json(
             let runs = &mut entries[level];
             if previous_entry != entry_level {
                 runs.push(EntryRun {
-                    from_part: origin.from.tip.to_array(),
-                    to_part: origin.to.tip.to_array(),
+                    from_chart: chart(origin.from.tip),
+                    to_chart: chart(origin.to.tip),
+                    types: Default::default(),
+                    native_kernel_moves: Default::default(),
+                    first_nc_line: replay.physical_lines[i],
+                    last_nc_line: replay.physical_lines[i],
+                    stock_checked: true,
+                    removed_mm3: 0.0,
+                    stock_collisions: 0,
                     ramp_s: 0.0,
                     plunge_s: 0.0,
                 });
             }
             let run = runs.last_mut().unwrap();
-            run.to_part = origin.to.tip.to_array();
+            run.to_chart = chart(origin.to.tip);
+            run.last_nc_line = replay.physical_lines[i];
+            run.stock_checked &= !timed.rapid;
+            run.removed_mm3 += volume.get(&timed.line).copied().unwrap_or(0.0);
+            run.stock_collisions += stock_collisions.get(&timed.line).copied().unwrap_or(0);
+            let source = entry_origins[&(origin.span, origin.item)];
+            run.types.insert(source.kind);
+            run.native_kernel_moves.extend(source.kernel);
             match origin.kind {
                 MoveKind::Ramp => run.ramp_s += duration,
                 MoveKind::Plunge => run.plunge_s += duration,
@@ -1403,6 +1574,8 @@ fn camcheck_json(
         "cutting_quality": quality,
         "direction_gate": quality.direction_gate(),
         "link_gate": quality.link_gate(),
+        "entry_violations": engagement.entry_violations,
+        "enclosed_ramps": engagement.enclosed_ramps,
         "levels": levels,
         "unassigned_cycle_split": unassigned,
     })
@@ -1417,6 +1590,15 @@ struct AfterFile {
     replay_source_entries: bool,
     #[serde(default)]
     link_tags: Vec<AfterLink>,
+    #[serde(default)]
+    link_checks: Option<AfterLinkChecks>,
+}
+
+#[derive(Deserialize)]
+struct AfterLinkChecks {
+    omitted_cut_chords: usize,
+    #[serde(default)]
+    omitted_entry_chords: usize,
 }
 
 #[derive(Deserialize)]
@@ -1483,6 +1665,7 @@ fn replay_after(
     let mut previous: Option<Point3> = None;
     let mut chords = BTreeMap::new();
     let mut link_sources = BTreeMap::new();
+    let mut entry_origins = BTreeMap::new();
     let mut native_entries = 0;
     let mut merged_chords = 0;
     let mut stitch_chords = 0;
@@ -1621,18 +1804,24 @@ fn replay_after(
                     // straight legs of source racetracks only.
                     assert!(
                         source.points.windows(2).all(|p| {
-                            p[0].z != p[1].z
-                                || (p[0].x != p[1].x && p[0].y != p[1].y)
-                                || p[0].distance(p[1]) < 0.5 * tool_radius
+                            p[0].z != p[1].z || p[0].distance(p[1]) < 0.5 * tool_radius
                         }),
                         "native curved entry contains a chord reserved for straight racetracks"
                     );
                 }
+                entry_origins.insert(
+                    (0, item),
+                    EntryOrigin::new(original, Some((source.span, source.item))),
+                );
                 moves.push((*original).clone());
                 native_entries += 1;
                 index += source.points.len() - 2;
             } else {
-                moves.push(movement(from, to, kind));
+                let m = movement(from, to, kind);
+                if matches!(kind, MoveKind::Ramp | MoveKind::Plunge) {
+                    entry_origins.insert((0, item), EntryOrigin::new(&m, None));
+                }
+                moves.push(m);
             }
         }
         previous = file.after_path.last().map(PathPoint::point);
@@ -1644,15 +1833,11 @@ fn replay_after(
         }],
         ..before.clone()
     };
-    let (replay, quality, case, tool) = measure_camcheck(part, planned, operation, &after, params);
-    let contacts = contact::check(
-        &replay,
-        &case,
-        &tool,
-        planned.job.stock.bounds(part.bbox).unwrap(),
-        frame,
-        &chords,
-    );
+    let (replay, engagement, case, tool) =
+        measure_camcheck(part, planned, operation, &after, params);
+    let quality = &engagement.cutting_quality;
+    let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let contacts = contact::check(&replay, &case, &tool, stock, frame, &chords);
     assert!(
         (contacts.iter().map(|c| c.engaged_link_mm).sum::<f64>() - quality.engaged_link_mm).abs()
             < 1e-7
@@ -1673,7 +1858,39 @@ fn replay_after(
             .sum::<usize>(),
         quality.wrong_direction_moves
     );
-    let mut result = camcheck_json(&replay, &quality, &sources, sections.len());
+    let mut result = camcheck_json(
+        &replay,
+        &engagement,
+        &sources,
+        &entry_origins,
+        frame,
+        sections.len(),
+    );
+    let depths: Vec<_> = sections
+        .iter()
+        .map(|(section, _)| section.level.depth)
+        .collect();
+    result["level_stock"] = json!(audit::levels(
+        &replay, &case, &tool, stock, frame, &sources, &depths
+    ));
+    result["omitted_cut_chords"] = json!(
+        paths
+            .iter()
+            .map(|path| path
+                .link_checks
+                .as_ref()
+                .map(|checks| checks.omitted_cut_chords))
+            .collect::<Vec<_>>()
+    );
+    result["omitted_entry_chords"] = json!(
+        paths
+            .iter()
+            .map(|path| path
+                .link_checks
+                .as_ref()
+                .map(|checks| checks.omitted_entry_chords))
+            .collect::<Vec<_>>()
+    );
     let require_certificate = paths
         .iter()
         .any(|file| file.swept_link_certificate_required);

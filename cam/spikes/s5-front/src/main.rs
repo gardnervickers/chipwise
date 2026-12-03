@@ -156,17 +156,49 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
         if stock.is_none()
             && let Some(model) = model
         {
-            stock = clearance::ClearedColumns::new(&dump.level, model);
+            stock = Some(
+                clearance::ClearedColumns::new(&dump.level, model)
+                    .ok_or("posted stock model exceeds the clearance raster limits")?,
+            );
         }
+        let preparation = std::time::Instant::now();
         let unswept_entry_cavities =
             if stock.is_some() && dump.section_source.as_deref() == Some("floor") {
                 clearance::admit_unswept_entry_cavities(&mut dump.level, deepest_prior)
             } else {
                 0
             };
-        let mut planned =
-            eval::with_posted_model(model, || plan::plan_with_fronts(&dump.level, mode))
-                .map_err(|err| format!("{}: {err}", file.display()))?;
+        let plan = |level: &Level| {
+            eval::with_posted_model(model, || plan::plan_with_fronts(level, mode))
+                .map_err(|err| format!("{}: {err}", file.display()))
+        };
+        let setup_ms = preparation.elapsed().as_secs_f64() * 1000.0;
+        let mut planned = plan(&dump.level)?;
+        let supplemental = std::time::Instant::now();
+        let open_floor_stock_admitted = dump.section_source.as_deref() == Some("floor")
+            && stock.as_ref().is_some_and(|stock| {
+                let first_arrival = planned
+                    .after_path
+                    .iter()
+                    .find(|point| (point.z_chart_depth - dump.level.depth).abs() <= 1e-8);
+                first_arrival.is_some_and(|start| {
+                    !stock.clear_arrival(start.xy(), dump.level.depth)
+                        && clearance::admit_open_floor_stock(
+                            &mut dump.level,
+                            stock.model,
+                            deepest_prior,
+                        )
+                })
+            });
+        let preparation_ms = setup_ms + supplemental.elapsed().as_secs_f64() * 1000.0;
+        let discarded_plan_ms = if open_floor_stock_admitted {
+            let old_ms = planned.plan_wall_ms();
+            planned = plan(&dump.level)?;
+            old_ms
+        } else {
+            0.0
+        };
+        planned.add_preparation_time(preparation_ms + discarded_plan_ms);
         let link_checks = stock
             .as_mut()
             .map(|stock| planned.certify_links(&dump.level, stock))
@@ -196,6 +228,9 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
                 replay_source_entries: model.is_some(),
                 swept_link_certificate_required: model.is_some(),
                 unswept_entry_cavities,
+                open_floor_stock_admitted,
+                preparation_ms,
+                discarded_plan_ms,
             },
         )?;
         println!("Planned level {index}");
@@ -215,6 +250,9 @@ struct PlanArtifact {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     swept_link_certificate_required: bool,
     unswept_entry_cavities: usize,
+    open_floor_stock_admitted: bool,
+    preparation_ms: f64,
+    discarded_plan_ms: f64,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
