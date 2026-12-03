@@ -904,15 +904,13 @@ pub(super) fn measure(
         .flat_map(|(owner, pass)| pass.cuts.iter().map(move |&index| (owner, &motions[index])))
         .collect();
     details.geometric_cut_crossings = leads::between_pass_cut_crossings(&mut geometric_chords);
-    if level.is_structural_leftover_fixture() {
-        details.family_crossings = Some(measure_family_crossings(
-            level,
-            motions,
-            &passes,
-            &details.passes,
-            lead_tags,
-        ));
-    }
+    details.family_crossings = Some(measure_family_crossings(
+        level,
+        motions,
+        &passes,
+        &details.passes,
+        lead_tags,
+    ));
     measure_fed(motions, fed, level.tool_radius, exceptions, &mut details);
     details.tiny_move_count = details.tiny_moves.len();
     details.short_family_pass_count = details.short_family_passes.len();

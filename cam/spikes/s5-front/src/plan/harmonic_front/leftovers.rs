@@ -189,7 +189,7 @@ fn components<T: Copy + Eq>(
 
 impl<'a> Planner<'a> {
     pub(super) fn structural_leftovers(&self) -> bool {
-        self.front_mode.inspect_incomplete && self.level.is_structural_leftover_fixture()
+        self.front_mode.inspect_incomplete
     }
 
     pub(super) fn front_removes_stock(&self, points: &[Point]) -> bool {

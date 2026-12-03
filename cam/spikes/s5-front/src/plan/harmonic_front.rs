@@ -1406,8 +1406,6 @@ impl Planner<'_> {
         allow_prefix: bool,
         history: &mut FrontHistory,
     ) -> Result<CertifiedFront, Block> {
-        // Scope the old diagnostic guard to fixtures outside this experiment.
-        // The selected levels use the live material replay for engagement.
         history.trials += 1;
         let saved = std::mem::take(&mut self.cut_chords);
         let result = self.replay_harmonic(
