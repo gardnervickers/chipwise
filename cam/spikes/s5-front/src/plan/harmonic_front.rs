@@ -8,6 +8,10 @@ mod leftovers;
 mod pocket;
 #[path = "harmonic_front/interval.rs"]
 mod interval;
+#[path = "harmonic_front/pocket_start.rs"]
+mod pocket_start;
+#[path = "harmonic_front/simple_pocket.rs"]
+mod simple_pocket;
 pub(in crate::plan) use leftovers::LeftoverRegion;
 
 use crate::section::{PassFamily, Point};
@@ -83,7 +87,7 @@ impl Planner<'_> {
         field: &RegionGrid,
     ) -> Progress {
         if let Some(entry) = core {
-            return self.follow_harmonic_pocket(index, entry, at, solve_ms, field);
+            return self.follow_pocket_with_start_repair(index, entry, at, solve_ms, field);
         }
         let region = WallRegion::new(self, index);
         let shoulder = field

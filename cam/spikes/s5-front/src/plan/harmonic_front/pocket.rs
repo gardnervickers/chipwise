@@ -506,25 +506,34 @@ impl Planner<'_> {
             if full
                 && !wall
                 && let Some(prior) = lap
-                && let Some((chain, aligned)) = self.pocket_spiral(prior, &contour.points, entry)
             {
                 let profile = std::rc::Rc::clone(&self.profile);
                 let timer = profile.measure(Stage::Checks);
-                let checked = self.certify_harmonic(chain, Join::Continue, false, false, history);
+                let mut checked =
+                    self.pocket_spiral(prior, &contour.points, entry)
+                        .map(|(chain, aligned)| {
+                            self.certify_harmonic(chain, Join::Continue, false, false, history)
+                                .map(|front| (front, aligned))
+                        });
+                if checked.as_ref().is_none_or(Result::is_err)
+                    && let Some(start) = self.try_entry_front(entry, &contour.points, history)
+                {
+                    checked = Some(Ok(start));
+                }
                 drop(timer);
                 match checked {
-                    Ok(mut front) => {
+                    Some(Ok((mut front, aligned))) => {
                         front.trial.spiral = true;
                         self.commit_harmonic(front, history);
                         result.accepted += 1;
                         result.lap = Some(aligned);
                         continue;
                     }
-                    Err(block) if !correction => {
+                    Some(Err(block)) if !correction => {
                         result.blocked = Some(block);
                         continue;
                     }
-                    Err(_) => {}
+                    _ => {}
                 }
             }
             for mut points in intervals {
