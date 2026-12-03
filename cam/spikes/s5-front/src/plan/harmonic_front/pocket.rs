@@ -1,9 +1,9 @@
 //! Follow the engaged lobes of the potential contours from an entry to the wall.
 
 use super::{
-    Block, Contour, Core, EPS, FrontHistory, GAP_FLOOR_SHARE, Join, Planner, Point, Progress,
-    RegionGrid, Stage, WALL_MARGIN, WallRegion, Work, add, align_at_seam, distance, dot, left,
-    lerp, prepare, scale, sub, tangent_runup, unit,
+    Block, Contour, Core, EPS, FrontHistory, FrontTrim, GAP_FLOOR_SHARE, Join, Planner, Point,
+    Progress, RegionGrid, Stage, WALL_MARGIN, WallRegion, Work, add, align_at_seam, distance, dot,
+    left, lerp, prepare, scale, sub, tangent_runup, unit,
 };
 use crate::plan::{contour::signed_curvature, pocket::ray_hit};
 
@@ -58,7 +58,9 @@ impl Planner<'_> {
 
         for _ in 0..MAX_LEVELS {
             let remaining = field.wall_limit - phase;
-            let mut advance = self.pocket_phase_step(field, &previous).min(remaining);
+            let mut advance = self
+                .pocket_phase_step(field, &previous, lap.is_some())
+                .min(remaining);
             if remaining <= EPS {
                 break;
             }
@@ -82,7 +84,9 @@ impl Planner<'_> {
                         .into_iter()
                         .filter_map(|c| prepare(c, 0.75 * self.spacing, false))
                         .map(|mut c| {
-                            self.fit_pocket_entry(&mut c, entry, lap.as_deref());
+                            if lap.is_some() {
+                                self.fit_pocket_entry(&mut c, entry, lap.as_deref());
+                            }
                             c
                         })
                         .collect()
@@ -92,7 +96,6 @@ impl Planner<'_> {
                     cut = self.cut_pocket_fronts(
                         &contours,
                         &walls,
-                        &previous,
                         entry,
                         lap.as_deref(),
                         wall,
@@ -117,10 +120,10 @@ impl Planner<'_> {
                         self.stops.push(block);
                     }
                 }
-                if (cut.accepted > 0 && (wall || blocked.is_none()))
+                if (cut.accepted > 0 && (wall || blocked.is_none() || lap.is_none()))
                     || (wall && blocked.is_none() && !walls.is_empty())
                 {
-                    if blocked.is_none() {
+                    if !wall || blocked.is_none() {
                         phase = next;
                     }
                     previous = contours;
@@ -141,14 +144,15 @@ impl Planner<'_> {
                     committed_prefix = true;
                     lap = None;
                 }
-                advance = if attempt == 0
+                advance = if lap.is_some()
+                    && attempt == 0
                     && !committed_prefix
                     && blocked.is_some_and(|b| {
                         b.reason.contains("crosses") || b.reason.contains("no clear tangent start")
                     }) {
                     (advance * 1.35).min(remaining)
                 } else if blocked.is_some() {
-                    advance * 0.67
+                    advance * if lap.is_some() { 0.67 } else { 0.50 }
                 } else {
                     (advance * 1.45).min(remaining)
                 };
@@ -242,7 +246,7 @@ impl Planner<'_> {
         (dot(self.heading()?, unit(sub(chain[1], start))) > 0.94).then_some((chain, next))
     }
 
-    fn pocket_phase_step(&self, field: &RegionGrid, previous: &[Contour]) -> f64 {
+    fn pocket_phase_step(&self, field: &RegionGrid, previous: &[Contour], lap: bool) -> f64 {
         let mut minimum = f64::INFINITY;
         let q = self.radius * self.aim.to_radians().cos();
         for trace in previous {
@@ -269,13 +273,18 @@ impl Planner<'_> {
                         } else {
                             self.step
                         };
-                        minimum = minimum.min(magnitude * width.clamp(0.24 * self.step, self.step));
+                        let step = if lap {
+                            0.78 * width.clamp(0.24 * self.step, self.step)
+                        } else {
+                            self.step
+                        };
+                        minimum = minimum.min(magnitude * step);
                     }
                 }
             }
         }
         if minimum.is_finite() {
-            (0.78 * minimum).clamp(1e-6, 0.25)
+            minimum.clamp(1e-6, 0.25)
         } else {
             0.12
         }
@@ -285,7 +294,6 @@ impl Planner<'_> {
         &mut self,
         contours: &[Contour],
         walls: &[Contour],
-        previous: &[Contour],
         entry: Core,
         lap: Option<&[Point]>,
         wall: bool,
@@ -299,16 +307,22 @@ impl Planner<'_> {
             let (mut intervals, mut skipped) =
                 self.harmonic_intervals(contour, wall, None, normal_floor);
             let is_lap = |arcs: &[Vec<Point>]| arcs.len() == 1 && arcs[0].first() == arcs[0].last();
-            if !wall && !is_lap(&intervals) && (lap.is_some() || intervals.is_empty()) {
-                // A tight wrap reaches the angular floor with less radial
-                // intrusion than a nearly flat arc. Keep the regular floor
-                // when that correction still does not give a loaded lap.
+            if !wall && lap.is_some() && !is_lap(&intervals) {
                 let (tight, trim) =
                     self.harmonic_intervals(contour, false, None, self.material.pitch);
                 if is_lap(&tight) || intervals.is_empty() {
                     intervals = tight;
                     skipped = trim;
                 }
+            }
+            if !wall
+                && lap.is_none()
+                && let Some(mut arc) = self.pocket_advance_arc(contour, walls, entry)
+            {
+                if correction {
+                    arc = self.respace_harmonic_shoulder(&arc, FrontTrim::default());
+                }
+                (intervals, skipped) = self.harmonic_intervals(&arc, false, None, normal_floor);
             }
             result.trimmed_mm += skipped;
             let full = is_lap(&intervals);
@@ -357,7 +371,12 @@ impl Planner<'_> {
                     }
                     self.merge_pocket_runout(&mut points, walls);
                     match self.cut_pocket_predecessor_arc(
-                        previous, &points, entry, finishing, correction, history,
+                        &points,
+                        contour,
+                        entry,
+                        finishing,
+                        correction && lap.is_some(),
+                        history,
                     ) {
                         Some(Ok(stopped)) => {
                             result.accepted += 1;
@@ -374,13 +393,13 @@ impl Planner<'_> {
                     &points,
                     wall,
                     wall || finishing,
-                    wall || correction,
+                    wall || correction && lap.is_some(),
                     history,
                 ) {
                     Ok(stopped) => {
                         result.accepted += 1;
                         result.blocked = stopped.or(result.blocked);
-                        if full && stopped.is_none() && !wall {
+                        if lap.is_some() && full && stopped.is_none() && !wall {
                             result.lap = Some(contour.points.clone());
                         }
                     }
@@ -391,59 +410,118 @@ impl Planner<'_> {
         result
     }
 
+    fn pocket_advance_arc(
+        &self,
+        contour: &Contour,
+        walls: &[Contour],
+        entry: Core,
+    ) -> Option<Contour> {
+        let wall_tip = walls
+            .iter()
+            .flat_map(|wall| wall.points.iter().copied())
+            .max_by(|&a, &b| distance(a, entry.seed).total_cmp(&distance(b, entry.seed)))?;
+        let axis = unit(sub(wall_tip, entry.seed));
+        let points = &contour.points;
+        let n = points.len();
+        let tip = (0..n).max_by(|&a, &b| dot(points[a], axis).total_cmp(&dot(points[b], axis)))?;
+        let outward = |i: usize| {
+            let tangent = unit(sub(points[(i + 1) % n], points[(i + n - 1) % n]));
+            -dot(left(tangent), axis)
+        };
+        let mut before = 0;
+        while before < n / 2 && outward((tip + n - before - 1) % n) > -0.10 {
+            before += 1;
+        }
+        let mut after = 0;
+        while after + before + 2 < n && outward((tip + after + 1) % n) > -0.10 {
+            after += 1;
+        }
+        (before + after > 2).then(|| Contour {
+            points: (0..=before + after)
+                .map(|i| points[(tip + n - before + i) % n])
+                .collect(),
+            closed: false,
+        })
+    }
+
     fn cut_pocket_predecessor_arc(
         &mut self,
-        prior: &[Contour],
         points: &[Point],
+        contour: &Contour,
         entry: Core,
         finishing: bool,
         allow_prefix: bool,
         history: &mut FrontHistory,
     ) -> Option<Result<Option<Block>, Block>> {
-        let predecessor = prior.iter().find(|c| c.closed)?;
-        // Start on the swept side of the predecessor. Match the two
-        // contours in polar order until the cubic blend has zero slope at
-        // the target end; an approach straight across the old contour can
-        // still carry stock where its chord intersects the old path.
-        let station = |p: Point, shift: f64| {
-            let ray = unit(sub(p, entry.seed));
-            ray_hit(&predecessor.points, entry.seed, ray).map(|(_, at)| add(at, scale(ray, -shift)))
-        };
-        let shift = [0.15, 0.30, 0.50, 0.72]
-            .into_iter()
-            .map(|width| self.step * width)
-            .find(|&shift| {
-                station(points[0], shift).is_some_and(|p| self.pocket_link_clear(p, p))
-            })?;
-        let mut chain = Vec::with_capacity(points.len());
-        let mut span = 0.0;
-        let mut lead = 0;
-        for (i, &p) in points.iter().enumerate() {
-            if i > 0 {
-                span += distance(points[i - 1], p);
-            }
-            let k = (span / (0.34 * self.radius)).min(1.0);
-            let at = if k < 1.0 {
-                let from = station(p, shift)?;
-                lead = chain.len();
-                lerp(from, p, k * k * (3.0 - 2.0 * k))
-            } else {
-                p
-            };
-            if chain.last().is_none_or(|&last| distance(last, at) > EPS) {
-                chain.push(at);
+        // Start from a station that was actually swept on this lobe. A
+        // nominal predecessor can be outside its fitted spiral or light
+        // enough to have been trimmed away at the bundle.
+        let target = points[0];
+        let tangent = unit(sub(points[1], target));
+        let inward = left(tangent);
+        let limit = self.aim * if finishing { 1.25 } else { 1.10 };
+        let nearby = self
+            .cut_chords
+            .near(target, 1.75 * self.radius, self.step)
+            .collect::<Vec<_>>();
+        let mut stations = nearby
+            .iter()
+            .copied()
+            .filter_map(|[a, station]| {
+                let direction = unit(sub(station, a));
+                let delta = sub(target, station);
+                let length = distance(target, station);
+                if !(0.25 * self.radius..=1.35 * self.radius).contains(&length)
+                    || dot(tangent, direction) < 0.75
+                    || dot(tangent, delta) < 0.80 * length
+                    || dot(inward, delta) > self.material.pitch
+                {
+                    return None;
+                }
+                let preference = dot(tangent, direction) + dot(tangent, delta) / length
+                    - (length / self.radius - 0.75).abs();
+                Some((preference, station, direction, length))
+            })
+            .collect::<Vec<_>>();
+        stations.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut candidates = Vec::new();
+        for (_, station, direction, length) in stations.into_iter().take(8) {
+            let count = (length / (self.spacing * 0.60)).ceil() as usize;
+            let polar = self.pocket_tangent_launch(
+                station,
+                target,
+                &contour.points,
+                &nearby,
+                entry.seed,
+                count.max(3),
+            );
+            let cubic = tangent_runup(station, direction, target, tangent, count.max(3));
+            for lead in polar.into_iter().chain([cubic]) {
+                if lead.windows(2).all(|w| self.legal(w[0], w[1])) {
+                    let score =
+                        self.coarse_harmonic_arrival(&lead, points[1], limit, &history.loaded);
+                    candidates.push((score, length, lead));
+                }
             }
         }
-        if lead + 2 >= chain.len() {
-            return None;
-        }
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         let profile = std::rc::Rc::clone(&self.profile);
-        let timer = profile.measure(Stage::Checks);
-        let retry = allow_prefix.then(|| chain.clone());
-        let checked =
-            self.certify_harmonic(chain, Join::Lift(None), finishing, allow_prefix, history);
-        drop(timer);
-        Some(checked.map(|mut front| {
+        let mut failure = None;
+        for (_, _, mut chain) in candidates.into_iter().take(3) {
+            let lead = chain.len() - 1;
+            chain.extend_from_slice(&points[1..]);
+            let retry = allow_prefix.then(|| chain.clone());
+            let timer = profile.measure(Stage::Checks);
+            let checked =
+                self.certify_harmonic(chain, Join::Lift(None), finishing, allow_prefix, history);
+            drop(timer);
+            let mut front = match checked {
+                Ok(front) => front,
+                Err(block) => {
+                    failure = Some(Err(block));
+                    continue;
+                }
+            };
             let stopped = front.stopped;
             let traversed = front.trial.chain.len();
             front.trial.wall_front_lead = Some(lead);
@@ -453,15 +531,58 @@ impl Planner<'_> {
                 && self.current() == Some(candidate[traversed - 1])
                 && traversed + 2 < candidate.len()
             {
-                return self.resume_pocket_nose(
+                return Some(Ok(self.resume_pocket_nose(
                     candidate[traversed..].to_vec(),
                     block,
                     finishing,
                     history,
-                );
+                )));
             }
-            stopped
-        }))
+            return Some(Ok(stopped));
+        }
+        failure
+    }
+
+    fn pocket_tangent_launch(
+        &self,
+        station: Point,
+        target: Point,
+        guide: &[Point],
+        previous: &[[Point; 2]],
+        seed: Point,
+        count: usize,
+    ) -> Option<Vec<Point>> {
+        let from = unit(sub(station, seed));
+        let to = unit(sub(target, seed));
+        if dot(left(from), to) <= 0.0 {
+            return None;
+        }
+        let mut lead = vec![station];
+        for i in 1..count {
+            let t = i as f64 / count as f64;
+            let ray = unit(lerp(from, to, t));
+            let axis = left(ray);
+            let outer = distance(ray_hit(guide, seed, ray)?.1, seed);
+            let swept = previous
+                .iter()
+                .filter_map(|&[a, b]| {
+                    let a = sub(a, seed);
+                    let b = sub(b, seed);
+                    let da = dot(a, axis);
+                    let db = dot(b, axis);
+                    if da > 0.0 || db <= 0.0 {
+                        return None;
+                    }
+                    let offset = dot(lerp(a, b, da / (da - db)), ray);
+                    (offset > 0.0 && offset <= outer + self.material.pitch).then_some(offset)
+                })
+                .max_by(f64::total_cmp)?;
+            let blend = t * t * (3.0 - 2.0 * t);
+            let radius = swept + (outer - swept) * blend;
+            lead.push(add(seed, scale(ray, radius)));
+        }
+        lead.push(target);
+        Some(lead)
     }
 
     fn resume_pocket_nose(

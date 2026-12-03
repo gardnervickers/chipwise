@@ -5,6 +5,8 @@ mod leads;
 mod motion;
 pub(crate) mod orderliness;
 #[cfg(test)]
+mod run14c;
+#[cfg(test)]
 mod tests;
 mod verify;
 
@@ -17,8 +19,8 @@ use crate::section::{
 };
 pub(crate) use grid::capsule_x_span;
 use grid::{Lattice, Mask};
-pub(crate) use motion::with_posted_model;
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
+pub(crate) use motion::{posted_model, with_posted_model};
 pub(crate) use verify::{FinishStretch, RapidChecks, TravelDomain, Verification};
 
 const ANGLE_STEP: f64 = 0.5;
@@ -94,6 +96,8 @@ pub(crate) struct Stroke {
     pub to: Point,
     pub kind: MoveKind,
     pub engagement_deg: Option<f64>,
+    #[cfg(test)]
+    chord_index: usize,
 }
 
 pub(crate) struct PassStart {
@@ -559,6 +563,8 @@ fn unscored_stroke(result: &mut Evaluation, motion: &Motion, start: f64, end: f6
             from: motion.point(start),
             to: motion.point(end),
             engagement_deg: None,
+            #[cfg(test)]
+            chord_index: motion.chord_index,
             kind,
         });
     }
@@ -864,6 +870,8 @@ fn replay(
                         to: point,
                         kind: motion.kind,
                         engagement_deg: Some(angle),
+                        #[cfg(test)]
+                        chord_index: motion.chord_index,
                     });
                 }
                 previous = point;

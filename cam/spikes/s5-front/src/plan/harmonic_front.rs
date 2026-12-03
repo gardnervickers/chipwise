@@ -1,5 +1,7 @@
 //! Stock-loaded intervals and gradient-based spacing for harmonic fronts.
 
+#[path = "harmonic_front/corridor.rs"]
+mod corridor;
 #[path = "harmonic_front/pocket.rs"]
 mod pocket;
 
@@ -47,6 +49,8 @@ struct FrontTrim<'a> {
     corridor: &'a [[Point; 2]],
     shoulder: Option<(Point, Point)>,
     keep_light_stock: bool,
+    shoulder_wall: Option<[Point; 2]>,
+    consolidate: bool,
 }
 
 impl FrontTrim<'_> {
@@ -69,7 +73,11 @@ impl Planner<'_> {
         if let Some(entry) = core {
             return self.follow_harmonic_pocket(index, entry, at, solve_ms, field);
         }
-        let walls: Vec<_> = WallRegion::new(self, index)
+        let region = WallRegion::new(self, index);
+        let shoulder = field
+            .channel
+            .and_then(|neck| self.shoulder_wall(&region, neck));
+        let walls: Vec<_> = region
             .parallel_boundary(WALL_MARGIN)
             .into_iter()
             .filter_map(|wall| prepare(wall, 0.55 * self.spacing, true))
@@ -105,9 +113,12 @@ impl Planner<'_> {
             corridor: &corridor,
             shoulder: None,
             keep_light_stock: false,
+            shoulder_wall: shoulder,
+            consolidate: false,
         };
         self.cut_exterior_rungs(index, open, field, trim, false, &mut progress, &mut history);
-        if open
+        if shoulder.is_none()
+            && open
             && progress.advanced
             && walls.iter().any(|wall| {
                 let (spans, _) = self.harmonic_intervals(wall, true, None, 0.0);
@@ -149,6 +160,9 @@ impl Planner<'_> {
         // Solving can stop at a critical contour or a failed start. The
         // vector wall has independent geometry and is always attempted.
         // Keep the exact wall last, including the one-pass corridor.
+        if let Some(shoulder) = shoulder {
+            self.cut_shoulder_corridor(field.channel.unwrap(), shoulder, &mut history);
+        }
         self.cut_harmonic_corridor(&corridor, &mut history);
         let wall_block = self.finish_harmonic_wall(&walls, &mut history);
         progress.wall_branches = self.pass_tags.len() - wall_start;
@@ -200,6 +214,7 @@ impl Planner<'_> {
         for _ in 0..level_budget {
             let trim = FrontTrim {
                 keep_light_stock: finishing_shoulder || phase >= 0.85,
+                consolidate: trim.channel.is_some() && (finishing_shoulder || phase >= 0.955),
                 ..trim
             };
             let correct_locally = finishing_shoulder || phase >= 0.80;
@@ -270,6 +285,7 @@ impl Planner<'_> {
                 let mut passes = self.pass_tags.len() - before;
                 if passes > 0
                     && refusal.is_some()
+                    && !trim.consolidate
                     && let Some((checkpoint, loaded, accepted, prefixes)) = checkpoint
                 {
                     // The predictor needs a swept predecessor on both bay
@@ -700,16 +716,28 @@ impl Planner<'_> {
                         .into_iter()
                         .any(|p| neck.blocks(p, self.spacing))
                 });
-                let deferred = loaded
-                    && trim.corridor.iter().any(|&[a, b]| {
-                        super::segment_distance(mid, a, b) <= self.step
-                            && dot(unit(sub(b, a)), heading) > 0.9
-                    });
+                let deferred = trim.corridor.iter().any(|&[a, b]| {
+                    super::segment_distance(mid, a, b) <= self.step
+                        && dot(unit(sub(b, a)), heading) > 0.9
+                }) || trim.shoulder_wall.is_some_and(|[a, b]| {
+                    let tangent = unit(sub(b, a));
+                    let station = dot(sub(mid, a), tangent);
+                    let width = dot(sub(mid, a), left(tangent));
+                    (0.0..=distance(a, b)).contains(&station)
+                        && (0.0..=self.step).contains(&width)
+                        && dot(tangent, heading) > 0.85
+                });
                 (
                     length,
                     loaded,
                     outside_channel && trim.on_shoulder(mid) && !deferred && self.legal(w[0], w[1]),
                     above_floor,
+                    if wall {
+                        above_floor
+                    } else {
+                        self.material
+                            .occupied(add(mid, scale(right, self.radius - 0.5 * floor)))
+                    },
                 )
             })
             .collect();
@@ -719,11 +747,29 @@ impl Planner<'_> {
             return (vec![points], 0.0);
         }
 
-        // Merge interruptions shorter than two tangent extensions, then
-        // rotate a loop into the deepest air span before extracting arcs.
-        let mut keep: Vec<_> = chords.iter().map(|c| c.1 && c.2).collect();
-        let count = keep.len();
-        let feed_through = 0.30 * self.radius;
+        // Open above the floor and close below half of it. Start the
+        // cyclic scan at a break so hysteresis also works at the seam.
+        let count = chords.len();
+        let seam = if contour.closed {
+            chords.iter().position(|c| !c.2 || !c.4).unwrap_or(0)
+        } else {
+            0
+        };
+        let mut keep = vec![false; count];
+        let mut cutting = false;
+        for i in (seam..seam + count).map(|i| i % count) {
+            let chord = chords[i];
+            cutting = chord.2 && (chord.1 || (cutting && chord.4));
+            keep[i] = cutting;
+        }
+        // Bridge short dropouts at the neck shoulders. Keep the broader
+        // air breaks, and never bridge an illegal centre chord.
+        let shoulder = trim.consolidate;
+        let feed_through = if shoulder {
+            4.0 * self.radius
+        } else {
+            0.30 * self.radius
+        };
         for i in 0..count {
             if !keep[i] || (i + 1 == count && !contour.closed) {
                 continue;
@@ -766,7 +812,12 @@ impl Planner<'_> {
             let end = (start..count).find(|&i| !keep[i]).unwrap_or(count);
             cursor = end;
             let arc_mm: f64 = (start..end).map(|i| chords[(i + shift) % count].0).sum();
-            if !wall && arc_mm < self.spacing {
+            let minimum = if shoulder {
+                6.0 * self.radius
+            } else {
+                self.spacing
+            };
+            if !wall && arc_mm < minimum {
                 continue;
             }
             let mut a = start;
@@ -856,7 +907,9 @@ impl Planner<'_> {
             let tangent = unit(sub(points[i + 1], p));
             if !full && self.pocket_link_clear(p, p) {
                 starts.push((i, vec![p], Join::Lift(None)));
-                break;
+                if self.harmonic_arrival_known(p) {
+                    break;
+                }
             }
             if i == 0
                 && !full
@@ -904,10 +957,12 @@ impl Planner<'_> {
         let mut starts: Vec<_> = starts
             .into_iter()
             .map(|start| {
-                let (i, lead, _) = &start;
+                let (i, lead, join) = &start;
                 let quality =
                     self.coarse_harmonic_arrival(lead, points[*i + 1], limit, &history.loaded);
-                (quality, start)
+                let unproven_start =
+                    !matches!(join, Join::Continue) && !self.harmonic_arrival_known(lead[0]);
+                ((quality, unproven_start), start)
             })
             .collect();
         starts.sort_by(|(quality_a, (i, a, _)), (quality_b, (j, b, _))| {
@@ -1101,6 +1156,26 @@ impl Planner<'_> {
         None
     }
 
+    fn harmonic_arrival_known(&self, point: Point) -> bool {
+        let Some(model) = crate::eval::posted_model() else {
+            return false;
+        };
+        let depth = self.level.depth;
+        let [x, y] = std::array::from_fn(|axis| {
+            (model.blank_min[axis] - point[axis])
+                .max(point[axis] - model.blank_max[axis])
+                .max(0.0)
+        });
+        if x.hypot(y) >= self.radius + 0.0001 {
+            return true;
+        }
+        depth + model.flute_length_mm > model.blank_max[2] + 0.0001
+            && self
+                .cut_chords
+                .near(point, 0.0, self.step)
+                .any(|chord| chord.contains(&point))
+    }
+
     fn harmonic_predecessor_runup(&self, target: Point, tangent: Point) -> Option<Vec<Point>> {
         let mut candidates = Vec::new();
         for [a, b] in self.cut_chords.near(target, 2.0 * self.radius, self.step) {
@@ -1109,8 +1184,8 @@ impl Planner<'_> {
             let length = distance(b, target);
             if length >= 0.55 * self.radius
                 && length <= 2.0 * self.radius
-                && dot(direction, tangent) > 0.90
-                && dot(direction, ahead) >= 0.93 * length
+                && dot(direction, tangent) > 0.75
+                && dot(direction, ahead) >= 0.83 * length
                 && dot(left(direction), ahead) <= 0.04
             {
                 candidates.push((length, b, direction));
@@ -1118,18 +1193,13 @@ impl Planner<'_> {
         }
         candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (length, from, direction) in candidates.into_iter().take(12) {
-            for shift in [0.0, 0.12, 0.30] {
-                let start = add(from, scale(left(direction), shift));
-                if !self.legal(start, start)
-                    || !self.material.clear_capsule(start, start, self.radius)
-                {
-                    continue;
-                }
-                let n = (length / (0.55 * self.spacing)).ceil() as usize;
-                let lead = tangent_runup(start, direction, target, tangent, n);
-                if lead.windows(2).all(|w| self.legal(w[0], w[1])) {
-                    return Some(lead);
-                }
+            if !self.legal(from, from) {
+                continue;
+            }
+            let n = (length / (0.55 * self.spacing)).ceil() as usize;
+            let lead = tangent_runup(from, direction, target, tangent, n);
+            if lead.windows(2).all(|w| self.legal(w[0], w[1])) {
+                return Some(lead);
             }
         }
         None
@@ -1143,14 +1213,20 @@ impl Planner<'_> {
         allow_prefix: bool,
         history: &mut FrontHistory,
     ) -> Result<CertifiedFront, Block> {
-        // Reuse the ordinary live-stock advance for geometry, climb and
-        // engagement. Give it the committed loaded-chord index for this
-        // region. The ordinary index still serves linking and fallback.
+        // The front's crossing rule uses the measured load on both
+        // chords. Let the normal advance measure the candidate once and
+        // apply that rule with the region's loaded-chord index.
         history.trials += 1;
-        std::mem::swap(&mut self.cut_chords, &mut history.loaded);
-        let result =
-            self.replay_harmonic(&chain, join, finishing, allow_prefix, &mut history.checks);
-        std::mem::swap(&mut self.cut_chords, &mut history.loaded);
+        let saved = std::mem::take(&mut self.cut_chords);
+        let result = self.replay_harmonic(
+            &chain,
+            join,
+            finishing,
+            allow_prefix,
+            &history.loaded,
+            &mut history.checks,
+        );
+        self.cut_chords = saved;
         result.and_then(|front| {
             if let Some(stopped) = front.stopped
                 && history.accepted_prefixes.contains(&front.trial.chain)
@@ -1167,6 +1243,7 @@ impl Planner<'_> {
         join: Join,
         finishing: bool,
         allow_prefix: bool,
+        loaded: &CutChords,
         checks: &mut usize,
     ) -> Result<CertifiedFront, Block> {
         self.profile.count(Work::CandidateTrials);
@@ -1207,42 +1284,33 @@ impl Planner<'_> {
             let from = *trial.chain.last().unwrap();
             let previous_peak = std::mem::take(&mut trial.peak);
             *checks += 1;
-            if let Err(reason) = self.advance(&mut trial, to, prior, finishing) {
-                let mut failure = Some(reason);
-                if reason == "candidate crosses a committed cut outside a swept-clear link" {
-                    // Replay just this chord to measure the load. Preserve a
-                    // prefix only if it still ends before the rejected chord.
-                    let prefix = allow_prefix.then(|| trial.clone());
-                    let saved = std::mem::take(&mut self.cut_chords);
-                    *checks += 1;
-                    failure = match self.advance(&mut trial, to, prior, finishing) {
-                        Ok(()) if trial.peak <= CROSSING_LOAD_DEG => None,
-                        Ok(()) => {
-                            let reason = "loaded harmonic chord crosses a committed loaded cut";
-                            let Some(prefix) = prefix else {
-                                self.cut_chords = saved;
-                                return Err(Block { at: to, reason });
-                            };
-                            trial = prefix;
-                            Some(reason)
-                        }
-                        Err(reason) => Some(reason),
-                    };
-                    self.cut_chords = saved;
-                }
-                if let Some(reason) = failure {
-                    let block = Block { at: to, reason };
-                    let [engaged, travelled] = if self.field.enclosed_at(trial.chain[0]) {
-                        [0.20 * self.radius, 0.35 * self.radius]
+            let crosses = loaded.crosses(from, to, self.step);
+            let prefix = (crosses && allow_prefix).then(|| trial.clone());
+            let failure = match self.advance(&mut trial, to, prior, finishing) {
+                Ok(()) if crosses && trial.peak > CROSSING_LOAD_DEG => {
+                    let reason = "loaded harmonic chord crosses a committed loaded cut";
+                    if let Some(prefix) = prefix {
+                        trial = prefix;
                     } else {
-                        [self.radius, 2.0 * self.radius]
-                    };
-                    if !allow_prefix || trial.engaged < engaged || trial.length < travelled {
-                        return Err(block);
+                        return Err(Block { at: to, reason });
                     }
-                    stopped = Some(block);
-                    break;
+                    Some(reason)
                 }
+                Ok(()) => None,
+                Err(reason) => Some(reason),
+            };
+            if let Some(reason) = failure {
+                let block = Block { at: to, reason };
+                let [engaged, travelled] = if self.field.enclosed_at(trial.chain[0]) {
+                    [0.20 * self.radius, 0.35 * self.radius]
+                } else {
+                    [self.radius, 2.0 * self.radius]
+                };
+                if !allow_prefix || trial.engaged < engaged || trial.length < travelled {
+                    return Err(block);
+                }
+                stopped = Some(block);
+                break;
             }
             if trial.peak > CROSSING_LOAD_DEG {
                 loaded_chords.push([from, to]);

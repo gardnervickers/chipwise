@@ -174,6 +174,10 @@ pub(crate) fn with_posted_model<T>(
     result
 }
 
+pub(crate) fn posted_model() -> Option<crate::clearance::PostedModel> {
+    POSTED_MODEL.get()
+}
+
 /// Exact-stop linear-block cost for the bundled XYZ profile used by camcheck.
 /// Match its axis-wise 300 mm/s and 1000 mm/s² limits. The model uses the
 /// operation's actual commanded feeds and omits post coordinate rounding.
