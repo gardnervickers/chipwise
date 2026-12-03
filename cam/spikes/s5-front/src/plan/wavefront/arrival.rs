@@ -347,9 +347,82 @@ pub(super) fn certify_wall_travel(planner: &mut Planner<'_>, trial: &mut Trial) 
     let Some(mut travel) = section_travel(planner, false) else {
         return;
     };
-    for (pair, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
+    let band = crate::tolerance::band(&planner.level.section, planner.radius);
+    let wall_contact = |a, b| {
+        planner
+            .field
+            .legal_wall(a, b, planner.radius, band, planner.field.legal(a, b))
+    };
+    let mut wall_replay = planner.closed_arrivals.as_ref().and_then(|replay| {
+        let domain = &replay.routes.as_ref()?.domain;
+        let first = trial.wall_contour_start?;
+        let needs_check = trial
+            .chain
+            .windows(2)
+            .zip(&trial.clear_chords)
+            .enumerate()
+            .skip(first)
+            .any(|(_, (pair, &clear))| {
+                let [a, b] = [pair[0], pair[1]];
+                clear
+                    && !domain.legal(replay.chart.world(a), replay.chart.world(b))
+                    && wall_contact(a, b)
+            });
+        needs_check.then_some(())?;
+        Some((
+            replay.stock.clone()?,
+            replay.section.clone()?,
+            domain,
+            replay.depth,
+            replay.chart,
+            first,
+        ))
+    });
+    for (index, (pair, clear)) in trial
+        .chain
+        .windows(2)
+        .zip(&mut trial.clear_chords)
+        .enumerate()
+    {
         let [a, b] = [pair[0], pair[1]];
         *clear &= travel.clear(a, b);
+        if let Some((stock, section, domain, depth, chart, first)) = &mut wall_replay {
+            let [from, to] = [a, b].map(|point| {
+                chart.world_pose(PathPoint {
+                    x: point[0],
+                    y: point[1],
+                    z_chart_depth: planner.level.depth,
+                    kind: MoveKind::Cut,
+                })
+            });
+            let [aw, bw] = [from.xy(), to.xy()];
+            // A wall contact that cannot serve as travel can keep its
+            // original chord only if it certifies as ordinary cutting.
+            let cut = *clear
+                && index >= *first
+                && !domain.legal(aw, bw)
+                && wall_contact(a, b)
+                && !stock.clear_arrival(bw, *depth)
+                && section
+                    .committed_climb(stock, aw, bw, *depth, false)
+                    .is_ok()
+                && section.sweep(aw, bw, true, false).is_ok();
+            if cut {
+                *clear = false;
+                let count = (distance(a, b) / trial.material.pitch).ceil().max(1.0) as usize;
+                for station in 0..=count {
+                    trial
+                        .material
+                        .stamp(lerp(a, b, station as f64 / count as f64));
+                }
+            }
+            if !*clear {
+                stock.stamp(from, to);
+                if !cut {
+                    let _ = section.sweep(aw, bw, false, false);
+                }
+            }
+        }
         if !*clear {
             travel.stamp(a, b);
         }
@@ -491,10 +564,12 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
         });
     }
     let mut section = section.clone();
-    let mut wall_stock = (super::bites::enabled()
-        && trial.wall_contour_start.is_some()
-        && trial.clear_chords.contains(&true))
-    .then(|| stock.clone());
+    // Section stock includes the projected entry sweep. The chronological
+    // sweep can leave material inside that footprint at the cutting floor.
+    let check_air = (trial.spiral
+        || (super::bites::enabled() && trial.wall_contour_start.is_some()))
+        && trial.clear_chords.contains(&true);
+    let mut wall_stock = check_air.then(|| stock.clone());
     if let Some(stock) = &mut wall_stock {
         for pair in trial.lead.windows(2) {
             let [a, b] = [pair[0], pair[1]].map(world);
@@ -505,14 +580,16 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
         let [a, b] = [pair[0], pair[1]].map(world);
         // The scheduler certifies transfers separately. They do not stamp
         // stock ahead of the next loaded chord.
-        if trial.wall_contour_start.is_some() && trial.clear_chords.get(index) == Some(&true) {
+        if (trial.wall_contour_start.is_some() || check_air)
+            && trial.clear_chords.get(index) == Some(&true)
+        {
             if wall_stock.as_ref().is_some_and(|stock| {
                 !stock.clear_link(a.xy(), b.xy(), replay.depth)
                     && !stock.clear_arrival(b.xy(), replay.depth)
             }) {
                 return Err(Block {
                     at: pair[1],
-                    reason: "wall air span has no scheduled transfer to its cut station",
+                    reason: "front air span has no scheduled transfer to its cut station",
                 });
             }
             continue;

@@ -13,6 +13,17 @@ python3 "$coverage/audit.py" --stage coupons --spike /path/to/frozen/s5 \
   --out /private/tmp/s5-cut-coverage
 ```
 
+The default-path acceptance gate runs all 64 wavefront twins with bites
+disabled and returns a failing status if any cut is missing from the decoded
+program. It also accepts the pinned t/u fixture directory when those coupons
+are outside the worktree.
+
+```sh
+python3 cam/spikes/s5-front/run16.py posted-coupon-twins --bin /path/to/frozen/s5 \
+  --coupon-poster /private/tmp/s5-coupon-post --coupon-dir /path/to/t-and-u-fixtures \
+  --out /private/tmp/s5-default-posted-coupons
+```
+
 For samples, collect both flags with `S5_TRACE_CUT_COVERAGE=1`. Run the cached production camcheck for cut coverage and a measured-only posted trace for any exact removal-free fed replays. Then audit those receipts without planning again.
 
 ```sh

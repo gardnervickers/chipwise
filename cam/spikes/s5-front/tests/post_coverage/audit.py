@@ -248,7 +248,9 @@ def coupon_case(args, mode, name, variant, source):
         state["nc_exit"] = exec_logged([args.coupon_poster, after, model, nc], log, env)
         if not state["nc_exit"]:
             state["nc"] = nc_coupon_coverage(nc, state["planner"])
-            state["pass"] = result(state["planner"], state["nc"])
+            state["pass"] = bool(state["planner"]["matched_source_cut_chords"]) and result(
+                state["planner"], state["nc"]
+            )
     return state
 
 
