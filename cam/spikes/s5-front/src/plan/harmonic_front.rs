@@ -49,6 +49,8 @@ struct FrontHistory {
     finishing_leftovers: bool,
     probe: Option<leftovers::LeftoverProbe>,
     cutting_leftover: bool,
+    wall_bands: bool,
+    cleanup_return: Vec<Point>,
     clearance: Option<(usize, crate::clearance::ClearedColumns)>,
 }
 
@@ -59,6 +61,7 @@ struct FrontTrim<'a> {
     shoulder: Option<(Point, Point)>,
     keep_light_stock: bool,
     shoulder_wall: Option<[Point; 2]>,
+    terminal_walls: &'a [Contour],
     consolidate: bool,
 }
 
@@ -123,12 +126,17 @@ impl Planner<'_> {
             shoulder: None,
             keep_light_stock: false,
             shoulder_wall: shoulder,
+            terminal_walls: if self.structural_leftovers() {
+                &walls
+            } else {
+                &[]
+            },
             consolidate: false,
         };
         self.cut_exterior_rungs(index, open, field, trim, false, &mut progress, &mut history);
         if self.structural_leftovers() && open {
             let (block, wall_branches) =
-                self.finish_leftovers(index, field.channel, shoulder, &walls, &mut history);
+                self.finish_leftovers(index, field.channel, shoulder, &walls, None, &mut history);
             progress.wall_branches = wall_branches;
             progress.field_owned = true;
             progress.advanced |= progress.wall_branches > 0;
@@ -283,6 +291,9 @@ impl Planner<'_> {
                         self.harmonic_intervals_except(contour, false, trim, floor);
                     trimmed += skipped;
                     for points in intervals {
+                        if self.short_stretch_fits_wall(&points, trim.terminal_walls) {
+                            continue;
+                        }
                         if self.harmonic_coarse_width(std::slice::from_ref(&points))
                             > 1.35 * self.step
                         {
@@ -375,6 +386,48 @@ impl Planner<'_> {
             points,
             closed: true,
         }
+    }
+
+    fn short_stretch_fits_wall(&self, points: &[Point], walls: &[Contour]) -> bool {
+        if walls.is_empty()
+            || points.windows(2).map(|w| distance(w[0], w[1])).sum::<f64>() >= 0.8 * self.radius
+        {
+            return false;
+        }
+        let mut nearby = Vec::new();
+        for wall in walls {
+            nearby.extend(
+                wall.points
+                    .iter()
+                    .zip(wall.points.iter().cycle().skip(1))
+                    .filter(|&(&a, &b)| {
+                        super::segment_distance(points[0], a, b) <= 1.5 * self.radius
+                            && self.coarse_harmonic_arrival(&[a], b, 0.85 * self.aim, None) == 0
+                    }),
+            );
+        }
+        if nearby.is_empty() {
+            return false;
+        }
+
+        // Defer only if the wall reaches every stock site in the short
+        // sweep. Use normal cutting as the bound here so this decision
+        // cannot spend the level's shared finishing allowance in advance.
+        for w in points.windows(2) {
+            let reach = self.radius + distance(w[0], w[1]);
+            for p in self
+                .material
+                .residue_near(w[0], reach)
+                .filter(|&p| super::segment_distance(p, w[0], w[1]) <= self.radius)
+            {
+                if !nearby.iter().any(|&(&a, &b)| {
+                    super::segment_distance(p, a, b) <= self.radius - 0.1 * self.material.pitch
+                }) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn single_step_corridor(&self, walls: &[Contour]) -> Vec<[Point; 2]> {
@@ -798,8 +851,8 @@ impl Planner<'_> {
         let bay_trim = self.structural_leftovers() && trim.shoulder_wall.is_some();
         let feed_through = if shoulder {
             4.0 * self.radius
-        } else if bay_trim {
-            0.90 * self.radius
+        } else if bay_trim || (wall && self.structural_leftovers()) {
+            1.10 * self.radius
         } else {
             0.30 * self.radius
         };
@@ -966,7 +1019,7 @@ impl Planner<'_> {
         for i in (0..stop).step_by(samples) {
             let p = points[i];
             let tangent = unit(sub(points[i + 1], p));
-            if history.finishing_leftovers && !full {
+            if history.finishing_leftovers {
                 starts.extend(
                     self.leftover_tangent_starts(p, tangent)
                         .into_iter()
@@ -1152,18 +1205,6 @@ impl Planner<'_> {
                             });
                             continue;
                         }
-                    }
-                    if history.cutting_leftover
-                        && matches!(front.trial.join, Join::Lift(None))
-                        && let Some(mut route) = self.leftover_return(
-                            front.trial.chain[0],
-                            front.trial.chain[1],
-                            history,
-                        )
-                    {
-                        route.pop();
-                        front.trial.return_link = route;
-                        front.trial.join = Join::ClearRapid;
                     }
                     front.trial.wall_front_lead = Some(lead);
                     if wall {
@@ -1372,8 +1413,6 @@ impl Planner<'_> {
         allow_prefix: bool,
         history: &mut FrontHistory,
     ) -> Result<CertifiedFront, Block> {
-        // Scope the old diagnostic guard to fixtures outside this experiment.
-        // The selected levels use the live material replay for engagement.
         history.trials += 1;
         let saved = std::mem::take(&mut self.cut_chords);
         let result = self.replay_harmonic(
@@ -1544,10 +1583,10 @@ impl Planner<'_> {
         if front.stopped.is_some() {
             history.accepted_prefixes.push(front.trial.chain.clone());
         }
-        let family = if front.trial.spiral {
-            PassFamily::SpiralToOffset
-        } else if front.trial.wall_contour_start.is_some() {
+        let family = if front.trial.wall_contour_start.is_some() || history.wall_bands {
             PassFamily::WallOffset
+        } else if front.trial.spiral {
+            PassFamily::SpiralToOffset
         } else if history.cutting_leftover {
             PassFamily::LeftoverArc
         } else {
@@ -1555,6 +1594,18 @@ impl Planner<'_> {
         };
         if history.cutting_leftover {
             self.extend_cleanup_runout(&mut front);
+            if !history.cleanup_return.is_empty() && matches!(front.trial.join, Join::Lift(None)) {
+                self.sync_leftover_clearance(history);
+                if let Some(mut route) =
+                    self.leftover_return(front.trial.chain[0], front.trial.chain[1], history)
+                {
+                    self.probe_leftover_return(self.current().unwrap(), &route, history);
+                    route.pop();
+                    front.trial.return_link = route;
+                    front.trial.join = Join::Down;
+                }
+            }
+            history.cleanup_return.clone_from(&front.trial.chain);
         }
         self.commit_as(front.trial, family);
         history.accepted += 1;

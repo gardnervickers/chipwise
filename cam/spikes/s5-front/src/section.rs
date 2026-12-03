@@ -148,21 +148,6 @@ impl Level {
         self.top - self.depth
     }
 
-    pub(crate) fn is_structural_leftover_fixture(&self) -> bool {
-        // Level numbers also occur in other dumps and synthetic sections.
-        let Some((_, [x, y])) = bounds(&self.section.stock_polylines) else {
-            return false;
-        };
-        let (depth, stock_x, stock_y) = match self.level {
-            11 => (-8.4, 114.0, 84.0),
-            5 => (-16.8, 104.0, 74.0),
-            _ => return false,
-        };
-        (self.depth - depth).abs() < 1e-6
-            && (x - stock_x).abs() < 1e-3
-            && (y - stock_y).abs() < 1e-3
-    }
-
     pub fn validate(&self, path: &[PathPoint]) -> Result<(), &'static str> {
         if !self.stepdown().is_finite() || self.stepdown() <= 0.0 {
             return Err("top and depth must define a positive stepdown");

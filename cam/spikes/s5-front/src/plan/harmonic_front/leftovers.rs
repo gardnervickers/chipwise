@@ -11,9 +11,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    Block, Contour, FrontHistory, FrontTrim, GAP_FLOOR_SHARE, Join, Neck, Planner, Point, Stage,
-    Trial, WALL_MARGIN, WallRegion, add, distance, dot, left, lerp, prepare, scale, sub,
-    tangent_runup, unit,
+    Block, Contour, Core, FrontHistory, FrontTrim, Join, Neck, Planner, Point, Stage, Trial,
+    WALL_MARGIN, WallRegion, add, distance, dot, left, lerp, prepare, scale, sub, tangent_runup,
+    unit,
 };
 use crate::{
     plan::{
@@ -28,7 +28,7 @@ use crate::{
 const MIN_AREA_MM2: f64 = 2.0;
 const MAX_RUNGS: usize = 64;
 const LEVEL_REFINEMENTS: usize = 6;
-const MIN_REMOVAL_MM2: f64 = 1.0;
+pub(super) const MIN_REMOVAL_MM2: f64 = 1.0;
 const FIELD_END: f64 = 0.998;
 
 #[derive(Clone, Serialize)]
@@ -36,10 +36,12 @@ pub(in crate::plan) struct LeftoverRegion {
     region: &'static str,
     location: Point,
     area_mm2: f64,
+    centre_width_mm: f64,
+    interior_stock_mm2: f64,
     finisher: &'static str,
     residue_mm2: f64,
     reason: Option<&'static str>,
-    arcs: usize,
+    chains: usize,
     far_patch: Option<Point>,
 }
 
@@ -105,6 +107,10 @@ impl LeftoverProbe {
 
 enum LeftoverGuide<'a> {
     Field(&'a LeftoverField),
+    WallBand {
+        region: usize,
+        width: f64,
+    },
     Channel {
         wall: [Point; 2],
         start: f64,
@@ -116,6 +122,7 @@ impl LeftoverGuide<'_> {
     fn first_increment(&self, step: f64) -> f64 {
         match self {
             Self::Field(field) => 3.0 * field.advance,
+            Self::WallBand { width, .. } => (0.65 * step / width).min(1.0),
             Self::Channel { start, throat, .. } => step / (throat - start).abs(),
         }
     }
@@ -180,9 +187,9 @@ fn components<T: Copy + Eq>(
     patches
 }
 
-impl Planner<'_> {
+impl<'a> Planner<'a> {
     pub(super) fn structural_leftovers(&self) -> bool {
-        self.front_mode.inspect_incomplete && self.level.is_structural_leftover_fixture()
+        self.front_mode.inspect_incomplete
     }
 
     pub(super) fn front_removes_stock(&self, points: &[Point]) -> bool {
@@ -242,9 +249,12 @@ impl Planner<'_> {
             .count();
         air == 0
             || stock.clear_arrival(trial.chain[air], depth)
-            || trial.chain[..=air]
-                .windows(2)
-                .all(|w| stock.clear_link(w[0], w[1], depth))
+            || trial.chain[..=air].windows(2).all(|w| {
+                stock.clear_link(w[0], w[1], depth)
+                    || stock.retraces_cut(w[0], w[1], depth)
+                    || stock.clear_fed_strip(w[0], w[1], depth)
+                    || stock.exterior_leg(w[0], w[1], depth)
+            })
     }
 
     pub(super) fn leftover_return(
@@ -257,9 +267,33 @@ impl Planner<'_> {
         let Some((_, stock)) = &history.clearance else {
             return self.pocket_link(to, Some(next));
         };
-        let clear = |a, b| self.legal(a, b) && stock.clear_link(a, b, self.level.depth);
+        let clear = |a, b| {
+            self.legal(a, b)
+                && (stock.clear_link(a, b, self.level.depth)
+                    || stock.retraces_cut(a, b, self.level.depth)
+                    || stock.clear_fed_strip(a, b, self.level.depth)
+                    || stock.exterior_leg(a, b, self.level.depth))
+        };
         if clear(from, to) {
             return Some(vec![to]);
+        }
+        // Cross back on the cleared side. The previous stroke supplies
+        // stations on that front even if a chord between the two banks
+        // would cut across the still-loaded side of its bow.
+        let mut route = Vec::new();
+        let mut at = from;
+        for &station in history.cleanup_return.iter().rev() {
+            if clear(at, to) {
+                route.push(to);
+                return Some(route);
+            }
+            if station != at {
+                if !clear(at, station) {
+                    break;
+                }
+                route.push(station);
+                at = station;
+            }
         }
         self.pocket_link(to, Some(next)).filter(|route| {
             std::iter::once(from)
@@ -373,6 +407,18 @@ impl Planner<'_> {
         }
     }
 
+    pub(super) fn probe_leftover_return(
+        &self,
+        from: Point,
+        route: &[Point],
+        history: &FrontHistory,
+    ) {
+        if let Some(probe) = &history.probe {
+            let points: Vec<_> = std::iter::once(from).chain(route.iter().copied()).collect();
+            probe.write(json!({"event": "return", "points": points}));
+        }
+    }
+
     pub(super) fn probe_leftover_refuse(
         &self,
         points: &[Point],
@@ -405,6 +451,7 @@ impl Planner<'_> {
         neck: Option<Neck>,
         shoulder: Option<[Point; 2]>,
         walls: &[Contour],
+        pocket: Option<(Core, &[Point])>,
         history: &mut FrontHistory,
     ) -> (Option<Block>, usize) {
         history.finishing_leftovers = true;
@@ -417,32 +464,50 @@ impl Planner<'_> {
         });
         let open = WallRegion::new(self, index).open;
         let original = self.leftover_patches(index, split);
-        let mut arc_counts = Vec::new();
-        let before_wall: Vec<_> = original.iter().map(|p| self.patch_stock(p)).collect();
-        let mut wall_refusal = None;
-        let mut wall_branches = 0;
-        if open {
-            let wall_zone = if split.is_some() {
-                Zone::Band
-            } else {
-                Zone::Whole
-            };
-            let patches: Vec<_> = original.iter().filter(|p| p.zone == wall_zone).collect();
-            self.start_leftover_probe(region_name(wall_zone, open, index), &patches, history);
-            (wall_refusal, wall_branches) = if split.is_some() {
-                let first = self.pass_tags.len();
-                let refusal = self.finish_harmonic_wall(walls, history);
-                (refusal, self.pass_tags.len() - first)
-            } else {
-                self.finish_leftover_wall_band(index, walls, history)
-            };
-        }
-        let after_open_wall: Vec<_> = original.iter().map(|p| self.patch_stock(p)).collect();
-        for zone in [Zone::LowerFunnel, Zone::UpperFunnel, Zone::Whole] {
-            if !original.iter().any(|patch| patch.zone == zone) || (open && split.is_none()) {
+        let centre_region = self.leftover_centre_region(index);
+        let mut finishers = Vec::new();
+        for zone in [
+            Zone::LowerFunnel,
+            Zone::UpperFunnel,
+            Zone::Band,
+            Zone::Whole,
+        ] {
+            let patches: Vec<_> = original.iter().filter(|patch| patch.zone == zone).collect();
+            if patches.is_empty() {
                 continue;
             }
-            let patches: Vec<_> = original.iter().filter(|patch| patch.zone == zone).collect();
+            // Distance is measured to live stock sites, including sites outside
+            // the centre domain. Only legal cutter centres enter the guide.
+            let centres = self.leftover_centres(&centre_region, zone, split);
+            let width = centres
+                .iter()
+                .enumerate()
+                .filter(|(_, loaded)| loaded.is_some())
+                .map(|(i, _)| self.field.clearance[i] + 0.5 * self.field.pitch)
+                .fold(0.0, f64::max);
+            let inside_stock = patches
+                .iter()
+                .map(|patch| {
+                    patch
+                        .cells
+                        .iter()
+                        .filter(|&&i| {
+                            self.field.remaining[i]
+                                && centre_region.contains(self.field.index_point(i))
+                        })
+                        .count()
+                })
+                .sum::<usize>();
+            let all_stock = patches
+                .iter()
+                .map(|patch| self.patch_stock(patch))
+                .sum::<usize>();
+            let wall_supported =
+                inside_stock == 0 || (2 * inside_stock < all_stock && width < self.radius);
+            let wall_band = zone == Zone::Band
+                || open && split.is_none()
+                || (split.is_none() && wall_supported)
+                || width <= self.step + self.field.pitch;
             let remaining = |planner: &Self| {
                 patches
                     .iter()
@@ -450,13 +515,23 @@ impl Planner<'_> {
                     .sum::<usize>()
             };
             self.start_leftover_probe(region_name(zone, open, index), &patches, history);
-            history.cutting_leftover = true;
+            if let Some(probe) = &history.probe {
+                let centres: Vec<_> = centres
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, loaded)| loaded.map(|_| self.field.index_point(i)))
+                    .collect();
+                probe.write(json!({"event": "centres", "points": centres, "width_mm": width}));
+            }
+            history.cutting_leftover = !wall_band;
+            history.wall_bands = wall_band;
+            history.cleanup_return.clear();
             let first = history.accepted;
             let mut far = None;
             let mut refused = None;
             let channel = shoulder
                 .zip(split)
-                .filter(|(_, split)| split.east - split.west < 6.0 * self.radius)
+                .filter(|(_, split)| !wall_band && split.east - split.west < 6.0 * self.radius)
                 .map(|(wall, split)| {
                     let heading = unit(sub(wall[1], wall[0]));
                     let throat = dot(sub(split.neck.midpoint(), wall[0]), heading);
@@ -473,12 +548,23 @@ impl Planner<'_> {
                         throat,
                     }
                 });
-            for _ in 0..2 {
+            if wall_band && !(open && split.is_some()) {
+                refused = if let (Some((entry, lap)), [wall]) = (pocket, walls) {
+                    self.cut_pocket_wall_bands(entry, lap, wall, history)
+                } else {
+                    let guide = LeftoverGuide::WallBand {
+                        region: index,
+                        width: width.max(self.step),
+                    };
+                    self.cut_leftover_guide(&guide, zone, split, walls, history)
+                };
+            }
+            for sweep in 0..if wall_band { 0 } else { 2 } {
                 let before = remaining(self);
                 if before as f64 * self.field.pitch.powi(2) < MIN_AREA_MM2 {
                     break;
                 }
-                let fields = self.leftover_fields(index, zone, split);
+                let fields = self.leftover_fields(&centre_region, zone, split);
                 for field in &fields {
                     far.get_or_insert(field.far);
                     if let Some(probe) = &history.probe {
@@ -491,7 +577,10 @@ impl Planner<'_> {
                         );
                     }
                 }
-                refused = if let Some(guide) = &channel {
+                refused = if let Some(guide) = channel
+                    .as_ref()
+                    .filter(|_| zone != Zone::UpperFunnel || sweep == 0)
+                {
                     self.cut_leftover_guide(guide, zone, split, walls, history)
                 } else {
                     let mut refusal = None;
@@ -515,44 +604,45 @@ impl Planner<'_> {
                 }
             }
             history.cutting_leftover = false;
-            arc_counts.push((
+            history.wall_bands = false;
+            let finisher = if wall_band {
+                "wall-offset bands"
+            } else if channel.is_some() {
+                "channel strokes"
+            } else {
+                "leftover arcs"
+            };
+            finishers.push((
                 zone,
                 history.accepted - first,
                 far,
                 refused,
-                channel.is_some(),
+                finisher,
+                width,
+                inside_stock as f64 * self.field.pitch.powi(2),
             ));
         }
-        let after_arcs: Vec<_> = original.iter().map(|p| self.patch_stock(p)).collect();
         if let Some(neck) = neck {
             history.probe = None;
             self.clear_neck(neck, history);
         }
-        if !open {
-            (wall_refusal, wall_branches) = self.finish_leftover_wall_band(index, walls, history);
-        }
+        let wall_zone = if split.is_some() {
+            Zone::Band
+        } else {
+            Zone::Whole
+        };
+        let patches: Vec<_> = original.iter().filter(|p| p.zone == wall_zone).collect();
+        self.start_leftover_probe(region_name(wall_zone, open, index), &patches, history);
+        let first_wall = self.pass_tags.len();
+        let wall_refusal = self.finish_harmonic_wall(walls, history);
+        let wall_branches = self.pass_tags.len() - first_wall;
         history.probe = None;
         let mut unresolved = None;
         let cell_area = self.field.pitch.powi(2);
-        for (i, patch) in original.iter().enumerate() {
-            let (arcs, far_patch, arc_refusal, channel) = arc_counts
-                .iter()
-                .find(|row| row.0 == patch.zone)
-                .map_or((0, None, None, false), |row| (row.1, row.2, row.3, row.4));
+        for patch in &original {
+            let (_, chains, far_patch, arc_refusal, finisher, centre_width_mm, interior_stock_mm2) =
+                *finishers.iter().find(|row| row.0 == patch.zone).unwrap();
             let residue_mm2 = self.patch_stock(patch) as f64 * cell_area;
-            let removed_by_arcs = after_arcs[i] < after_open_wall[i];
-            let removed_by_band = after_open_wall[i] < before_wall[i]
-                || residue_mm2 < after_arcs[i] as f64 * cell_area;
-            let finisher = match (removed_by_arcs, removed_by_band, channel) {
-                (true, true, _) if arcs == 0 => "wall pass and adjacent cleanup",
-                (true, false, _) if arcs == 0 => "adjacent cleanup",
-                (true, true, true) => "channel strokes and wall pass",
-                (true, false, true) => "channel strokes",
-                (true, true, false) => "leftover arcs and wall-offset band",
-                (true, false, false) => "leftover arcs",
-                (false, true, _) => "wall-offset band",
-                (false, false, _) => "recorded gap",
-            };
             let reason = (residue_mm2 >= MIN_AREA_MM2).then(|| {
                 arc_refusal.or(wall_refusal).map_or(
                     "no certified leftover or wall-offset continuation reached this stock",
@@ -571,10 +661,12 @@ impl Planner<'_> {
                 region: region_name(patch.zone, open, index),
                 location: patch.location,
                 area_mm2: patch.cells.len() as f64 * cell_area,
+                centre_width_mm,
+                interior_stock_mm2,
                 finisher,
                 residue_mm2,
                 reason,
-                arcs,
+                chains,
                 far_patch,
             });
         }
@@ -587,6 +679,18 @@ impl Planner<'_> {
             .iter()
             .filter(|&&i| self.field.remaining[i])
             .count()
+    }
+
+    fn leftover_centre_region(&self, index: usize) -> CentreRegion<'a> {
+        let rings = &self.level.section.centre_domain_polylines;
+        let outer = &rings[index];
+        let holes = rings
+            .iter()
+            .filter_map(|ring| {
+                (area(ring) < 0.0 && contains(outer, ring[0])).then_some(ring.as_slice())
+            })
+            .collect();
+        CentreRegion { outer, holes }
     }
 
     fn leftover_patches(&self, index: usize, split: Option<Split>) -> Vec<StockPatch> {
@@ -654,23 +758,17 @@ impl Planner<'_> {
 
     fn leftover_fields(
         &self,
-        index: usize,
+        region: &CentreRegion<'_>,
         zone: Zone,
         split: Option<Split>,
     ) -> Vec<LeftoverField> {
         let _timer = self.profile.measure(Stage::Fields);
         let raster = &self.field;
-        let ring = &self.level.section.centre_domain_polylines[index];
         let admits = |i| {
             let p = raster.index_point(i);
-            raster.clearance[i] > 0.0 && contains(ring, p) && in_zone(p, zone, split)
+            raster.clearance[i] > 0.0 && region.contains(p) && in_zone(p, zone, split)
         };
-        let loaded: Vec<_> = raster
-            .distance
-            .iter()
-            .enumerate()
-            .map(|(i, &d)| (d < self.radius - 0.15 * raster.pitch && admits(i)).then_some(()))
-            .collect();
+        let loaded = self.leftover_centres(region, zone, split);
         let mut unvisited = loaded.clone();
         components(&mut unvisited, raster.width, raster.height)
             .into_iter()
@@ -678,6 +776,29 @@ impl Planner<'_> {
             .filter_map(|(_, cells)| {
                 let zeros = |i: usize| loaded[i].is_none() && admits(i);
                 LeftoverField::new(raster, cells, zeros, self.step)
+            })
+            .collect()
+    }
+
+    fn leftover_centres(
+        &self,
+        region: &CentreRegion<'_>,
+        zone: Zone,
+        split: Option<Split>,
+    ) -> Vec<Option<()>> {
+        let raster = &self.field;
+        raster
+            .distance
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| {
+                let p = raster.index_point(i);
+                (d <= self.radius
+                    && raster.clearance[i] > 0.0
+                    && in_zone(p, zone, split)
+                    && region.contains(p)
+                    && self.legal(p, p))
+                .then_some(())
             })
             .collect()
     }
@@ -756,7 +877,7 @@ impl Planner<'_> {
                 for finishing in [false, true] {
                     let candidates = self.leftover_level(guide, target, zone, split, walls);
                     for mut points in candidates {
-                        if !finishing && matches!(guide, LeftoverGuide::Field(_)) {
+                        if !finishing && !matches!(guide, LeftoverGuide::WallBand { .. }) {
                             points = self
                                 .respace_harmonic_shoulder(
                                     &Contour {
@@ -766,6 +887,9 @@ impl Planner<'_> {
                                     FrontTrim::default(),
                                 )
                                 .points;
+                        }
+                        if points.len() < 3 {
+                            continue;
                         }
                         match self.try_harmonic_interval(&points, false, finishing, true, history) {
                             Ok((front, lead)) => {
@@ -861,12 +985,13 @@ impl Planner<'_> {
                 throat,
             } => {
                 let station = start + (throat - start) * phase;
-                let points = self.funnel_arc(
+                let points = self.funnel_stroke(
                     *a,
                     unit(sub(*b, *a)),
                     station,
                     (throat - start).signum(),
                     *throat,
+                    zone == Zone::UpperFunnel,
                 );
                 if points.len() < 3 {
                     return Vec::new();
@@ -876,10 +1001,29 @@ impl Planner<'_> {
                     closed: false,
                 }]
             }
+            LeftoverGuide::WallBand { region, width } => {
+                let offset = (1.0 - phase) * width;
+                return WallRegion::new(self, *region)
+                    .parallel_boundary(WALL_MARGIN + offset)
+                    .into_iter()
+                    .filter_map(|c| prepare(c, 0.55 * self.spacing, true))
+                    .map(|c| self.station_harmonic_wall(c))
+                    .flat_map(|c| self.harmonic_intervals(&c, true, None, 0.0).0)
+                    .filter(|points| self.front_removes_stock(points))
+                    .collect();
+            }
+        };
+        let clip = if matches!(guide, LeftoverGuide::Channel { .. }) && zone == Zone::UpperFunnel {
+            split.map(|s| Split {
+                west: s.west - self.radius,
+                ..s
+            })
+        } else {
+            split
         };
         contours
             .iter()
-            .flat_map(|trace| self.clip_leftover_arc(trace, zone, split))
+            .flat_map(|trace| self.clip_leftover_arc(trace, zone, clip))
             .filter_map(|contour| {
                 let points = contour.points;
                 let loaded = |w: &[Point]| !self.material.clear_capsule(w[0], w[1], self.radius);
@@ -900,7 +1044,7 @@ impl Planner<'_> {
             .collect()
     }
 
-    fn arc_removal(&self, points: &[Point]) -> f64 {
+    pub(super) fn arc_removal(&self, points: &[Point]) -> f64 {
         let cells: HashSet<_> = points
             .windows(2)
             .flat_map(|w| self.field.swept_cells(w[0], w[1], self.radius))
@@ -950,43 +1094,6 @@ impl Planner<'_> {
             .collect()
     }
 
-    fn finish_leftover_wall_band(
-        &mut self,
-        index: usize,
-        walls: &[Contour],
-        history: &mut FrontHistory,
-    ) -> (Option<Block>, usize) {
-        // The last narrow strip follows the real vector wall. Try successive
-        // offsets first so the exact pass sees only stock it can take at aim.
-        let spacing = 0.55 * self.spacing;
-        for steps in [2.5, 2.0, 1.5, 1.0, 0.67, 0.33] {
-            let contours =
-                WallRegion::new(self, index).parallel_boundary(WALL_MARGIN + steps * self.step);
-            for contour in contours
-                .into_iter()
-                .filter_map(|c| prepare(c, spacing, true))
-            {
-                let contour = self.station_harmonic_wall(contour);
-                let (intervals, _) =
-                    self.harmonic_intervals(&contour, false, None, GAP_FLOOR_SHARE * self.step);
-                for points in intervals {
-                    if self.front_removes_stock(&points) {
-                        let _ = self.cut_harmonic_interval(
-                            &points,
-                            false,
-                            steps <= 0.67,
-                            true,
-                            history,
-                        );
-                    }
-                }
-            }
-        }
-        let wall_start = self.pass_tags.len();
-        let refusal = self.finish_harmonic_wall(walls, history);
-        (refusal, self.pass_tags.len() - wall_start)
-    }
-
     pub(super) fn finish_exact_wall_stretch(
         &mut self,
         points: &[Point],
@@ -1000,7 +1107,8 @@ impl Planner<'_> {
         // downstream wall. Retry its loaded remainder independently, still
         // travelling in the original climb direction.
         let mut rest = points;
-        for _ in 0..4 {
+        let enclosed = self.field.enclosed_at(points[0]);
+        for attempt in 0..if enclosed { 8 } else { 4 } {
             let first_stock = rest
                 .windows(2)
                 .position(|w| !self.material.clear_capsule(w[0], w[1], self.radius));
@@ -1008,7 +1116,15 @@ impl Planner<'_> {
                 return None;
             };
             let blocked = closest_station(rest, refusal.at);
-            let start = first_stock.max(blocked + 1);
+            // Once a lobe shoulder refuses a restart, look past that
+            // shoulder as well as beside it. The next far tip still gets
+            // an independent exact-wall attempt in the same direction.
+            let skip = if enclosed && attempt >= 2 {
+                1 << (attempt - 2)
+            } else {
+                1
+            };
+            let start = first_stock.max(blocked + skip);
             if start + 2 >= rest.len() {
                 break;
             }

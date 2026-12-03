@@ -324,13 +324,10 @@ fn tagged_stay_down_intervals_share_a_pass_but_keep_separate_fed_diagnostics() {
 }
 
 #[test]
-fn leftover_fixture_gates_only_crossings_between_passes_in_the_same_family() {
+fn crossings_are_gated_only_between_passes_in_the_same_family() {
     use crate::section::PassFamily::{LeftoverArc, OffsetRing};
 
-    let mut level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
-    level.level = 11;
-    level.depth = -8.4;
-    level.section.stock_polylines = vec![rectangle([-8.0, 114.0], [-2.0, 84.0])];
+    let level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
     let depth = level.depth;
     let motions = timed(&[
         point(-2.0, depth, MoveKind::Cut),

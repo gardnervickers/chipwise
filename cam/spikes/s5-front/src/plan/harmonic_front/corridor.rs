@@ -99,11 +99,15 @@ impl Planner<'_> {
     }
 
     fn funnel_width(&self, origin: Point, heading: Point, station: f64) -> f64 {
+        self.funnel_width_to(origin, heading, station, 2.0 * self.radius)
+    }
+
+    fn funnel_width_to(&self, origin: Point, heading: Point, station: f64, limit: f64) -> f64 {
         let on_wall = add(origin, scale(heading, station));
         let inward = left(heading);
         let mut width = 0.0;
         let quantum = self.material.pitch;
-        while width + quantum <= 2.0 * self.radius
+        while width + quantum <= limit
             && self.legal(
                 add(on_wall, scale(inward, width)),
                 add(on_wall, scale(inward, width + quantum)),
@@ -122,12 +126,25 @@ impl Planner<'_> {
         sense: f64,
         throat: f64,
     ) -> Vec<Point> {
-        let width = self.funnel_width(origin, heading, station);
+        self.funnel_stroke(origin, heading, station, sense, throat, false)
+    }
+
+    pub(super) fn funnel_stroke(
+        &self,
+        origin: Point,
+        heading: Point,
+        station: f64,
+        sense: f64,
+        throat: f64,
+        clear_bank: bool,
+    ) -> Vec<Point> {
+        let limit = if clear_bank { 3.0 } else { 2.0 } * self.radius;
+        let width = self.funnel_width_to(origin, heading, station, limit);
         if width <= self.material.pitch {
             return Vec::new();
         }
         let remaining = sense * (throat - station);
-        let bulge = (0.35 * width).min(remaining * 0.33);
+        let bulge = (0.35 * width.min(2.0 * self.radius)).min(remaining * 0.33);
         let count = (width / (0.45 * self.spacing)).ceil() as usize;
         let inward = left(heading);
         let mut points = Vec::with_capacity(count + 5);
@@ -136,7 +153,7 @@ impl Planner<'_> {
             let width_share = if sense > 0.0 { t } else { 1.0 - t };
             let (up, across) = (std::f64::consts::PI * width_share).sin_cos();
             let along = station + sense * bulge * up;
-            let local_width = self.funnel_width(origin, heading, along).min(width);
+            let local_width = self.funnel_width_to(origin, heading, along, width);
             let offset = 0.5 * local_width * (1.0 - across);
             points.push(add(
                 add(origin, scale(heading, along)),
