@@ -148,6 +148,17 @@ impl Planner<'_> {
             return None;
         }
         let end = *entry.last().unwrap();
+        if let Some(at) = [start.xy(), end.xy()]
+            .into_iter()
+            .find(|&at| self.field.exact_fit_at(at).is_some())
+        {
+            self.fallbacks.push(Notice {
+                kind: "enclosed_entry_blocked",
+                location: at,
+                reason: "enclosed entry refused for an exact-fit cutter",
+            });
+            return None;
+        }
         if end.z_chart_depth > self.level.depth + FLOOR_TOL {
             self.fallbacks.push(Notice {
                 kind: "enclosed_entry_above_level",
