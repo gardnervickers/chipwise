@@ -3,6 +3,7 @@ use crate::section::{PassFamily, PathPoint, Point};
 
 #[path = "harmonic_front.rs"]
 mod harmonic_front;
+pub(super) use harmonic_front::LeftoverRegion;
 use serde::Serialize;
 use std::{collections::BTreeMap, time::Instant};
 

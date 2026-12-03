@@ -65,6 +65,8 @@ pub(crate) struct Planned {
     wall_regions: Vec<WallStats>,
     region_methods: Vec<RegionMethod>,
     solved_attempts: Vec<solved_front::SolvedAttempt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    leftover_regions: Vec<solved_front::LeftoverRegion>,
 }
 
 #[derive(Serialize)]
@@ -158,6 +160,7 @@ struct Planner<'a> {
     solved_regions: Vec<usize>,
     solved_complete: Vec<usize>,
     solved_attempts: Vec<solved_front::SolvedAttempt>,
+    leftover_regions: Vec<solved_front::LeftoverRegion>,
     front_mode: FrontMode,
 }
 
@@ -252,6 +255,7 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         solved_regions: Vec::new(),
         solved_complete: Vec::new(),
         solved_attempts: Vec::new(),
+        leftover_regions: Vec::new(),
         front_mode,
     };
     drop(fields);
@@ -393,6 +397,7 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         wall_regions: planner.wall_regions,
         region_methods,
         solved_attempts: planner.solved_attempts,
+        leftover_regions: planner.leftover_regions,
     })
 }
 

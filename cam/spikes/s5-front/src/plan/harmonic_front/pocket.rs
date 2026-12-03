@@ -16,6 +16,7 @@ struct CutResult {
     trimmed_mm: f64,
     blocked: Option<Block>,
     lap: Option<Vec<Point>>,
+    handoff: bool,
 }
 
 impl Planner<'_> {
@@ -54,9 +55,10 @@ impl Planner<'_> {
         let mut phase = 0.0_f64;
         let mut blocked = None;
         let mut wall_attempted = false;
+        let structural = self.structural_leftovers();
         let trace = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();
 
-        for _ in 0..MAX_LEVELS {
+        'bulk: for _ in 0..MAX_LEVELS {
             let remaining = field.wall_limit - phase;
             let mut advance = self
                 .pocket_phase_step(field, &previous, lap.is_some())
@@ -72,6 +74,9 @@ impl Planner<'_> {
                     break;
                 }
                 let wall = next == field.wall_limit;
+                if wall && structural {
+                    break 'bulk;
+                }
                 progress.rung_trials += 1;
                 progress.contour_values += 1;
                 let contours = if wall {
@@ -103,6 +108,13 @@ impl Planner<'_> {
                         attempt + 1 == LEVEL_ATTEMPTS,
                         &mut history,
                     );
+                }
+                if structural && cut.handoff {
+                    if phase == 0.0 && attempt + 1 < LEVEL_ATTEMPTS {
+                        advance = (1.45 * advance).min(remaining);
+                        continue;
+                    }
+                    break 'bulk;
                 }
                 if trace {
                     eprintln!(
@@ -162,7 +174,11 @@ impl Planner<'_> {
             }
         }
 
-        if !wall_attempted && !walls.is_empty() {
+        if structural {
+            (blocked, progress.wall_branches) =
+                self.finish_leftovers(index, None, None, &walls, &mut history);
+            progress.complete = blocked.is_none();
+        } else if !wall_attempted && !walls.is_empty() {
             // Scalar contours end at the raster's first wall samples. The
             // vector wall still needs its own checked pass, even when no
             // earlier scalar value can be accepted.
@@ -181,7 +197,7 @@ impl Planner<'_> {
         progress.complement = Some(field.complement(phase));
         progress.passes = self.pass_tags.len() - first_pass;
         progress.advanced = progress.passes > 0;
-        progress.field_owned = progress.advanced && !walls.is_empty();
+        progress.field_owned = structural || progress.advanced && !walls.is_empty();
         progress.exact_front_trials = history.trials;
         progress.harmonic_chord_checks = history.checks;
         progress.accepted_front_chains = history.accepted;
@@ -314,6 +330,10 @@ impl Planner<'_> {
                     intervals = tight;
                     skipped = trim;
                 }
+            }
+            if self.structural_leftovers() && !is_lap(&intervals) {
+                result.handoff = true;
+                return result;
             }
             if !wall
                 && lap.is_none()
@@ -619,7 +639,7 @@ impl Planner<'_> {
         }
     }
 
-    fn merge_pocket_runout(&self, points: &mut Vec<Point>, walls: &[Contour]) {
+    pub(super) fn merge_pocket_runout(&self, points: &mut Vec<Point>, walls: &[Contour]) {
         let end = *points.last().unwrap();
         let heading = unit(sub(end, points[points.len() - 2]));
         let target = walls
