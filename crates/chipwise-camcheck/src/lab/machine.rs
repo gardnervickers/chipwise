@@ -145,6 +145,7 @@ pub(super) fn replay(case: &Case, motion: &Motion) -> Result<Replay, Error> {
             ("xyzac-table-table", seated(case, Rigid::identity(), 25.0)?)
         }
         "coupon/helical-groove/ball4" => ("xyza-table", translated(Rigid::identity(), 20.0)?),
+        id if id.starts_with("wrapped/") => ("xyza-table", translated(Rigid::identity(), 20.0)?),
         "coupon/pocket-box/flat6" => {
             let side = case
                 .transforms
