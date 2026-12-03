@@ -1,46 +1,42 @@
 # S5 run 18w stopped at b-convex-band
 
-The amended tangent endings work on [a-straight-band](a-straight-band-amended.png). The next coupon, b-convex-band, produces a closed first wavefront with no preceding tool pose. A half-turn fixes the input geometry and exchanges every possible first cutting station. The planner records a gap before cutting. [Coupon results](coupons.md) · [Frozen b fixture](../../../../../spikes/s5-front/coupons/run16/b-convex-band/level-0.json)
+The clarified start rule lets the planner cut a full first lap on the symmetric coupon. The second lap continues through a certified tangential blend. The planner clears all independently measured reachable stock. After the contours open against the keep offset, the terminal moves cross earlier passes. Coupon b fails X, T and the visual gate. Coupon a passes its regression replay. [Coupon results](coupons.md)
 
-![The traced closed Poisson front on coupon b. A half-turn exchanges the two marked stations. Its fixed point lies inside protected material.](b-convex-band-closed-start.svg)
+![Coupon b wavefront machining view showing the two outside laps, crossing open fronts around the keep, and the final wall offset in yellow.](b-convex-band-wavefront.png)
 
-## Why the first pass is blocked
+## Where the replay fails
 
-Coupon b has an exterior air collar, one centred keep, and an empty source path. The half-turn around the keep centre maps the legal centre domain, stock, and removable material onto themselves. In the frozen dump, the opposite vertices of those three geometries agree exactly in the symmetry check. The keep and wall-offset vertices agree within 1.5 × 10⁻¹⁴ mm. The first gradient prediction and both lower trial levels trace a single closed front. The wall remains more than one stepover away across much of the active annulus.
+The first same-family intersection is at (9.009, 45.151) mm. Chord 1034, the first cutting chord of pass 7, crosses chord 947 inside pass 5. Both passes are open wavefronts. The new cut leaves a swept-clear rapid at (8.650, 45.217) and continues to (9.388, 45.082). The full replay reports 43 same-family crossings and 20 unexcepted tiny runs. For example, chords 1034–1057 form a 17.836 mm fed stretch, below the 36 mm tiny-run threshold. [Harmonic comparison](b-convex-band-harmonic.png)
 
-Let F select the first station of a chronological toolpath from the input, and let H be the half-turn. Rotation invariance of the ordered path requires F(H(input)) = H(F(input)). Since H(input) = input, the station must be fixed by H. The sole fixed point is inside the protected keep and outside the legal centre domain. The same argument applies if the first move is a lead from cleared space, or if the planner tries to start with an open segment. The half-turn preserves climb direction. Making a finer field grid, changing the selected level, or searching more lead shapes cannot provide a legal fixed point.
+The first two laps use the cleared collar and then the swept material of the preceding lap. The open traces approach the keep offset and their ends turn toward the wall. Trimming and rolling off those ends can produce legal climb chords that begin cutting while they cross a previously swept track. The engagement certificate permits that transition because the load stays within limit. The independent verifier measured a 50.0° maximum, zero wrong-direction length, zero protected overlap and zero uncleared travel chords.
 
-The correctness conditions are legal centres, climb and the engagement certificate. The obstruction is the additional requirement to choose an ordered start from geometry alone, for a single cutter with no initial pose. A supplied machine pose would give the ordering rule an independent geometric reference. Treating a lap as cyclic geometry would also permit the field to return the closed contour, with seam selection deferred until a pose becomes available. The prototype currently records a gap for any closed first front with no predecessor. The symmetry witness proves the restriction for this coupon.
+The continuation used the existing chord certificate and stock stamp. Closed seams are ranked by distance from the live incoming pose when present. Without a pose, the seam comes from the section's principal frame, with signs resolved by sorted geometric signatures of the section boundaries. The lap is rebuilt from that seam, including its closing chord. The wall lap retains the vector wall vertices. The historical symmetry picture shows the first lap that previously went uncut. [Previous stop figure](b-convex-band-closed-start.svg)
 
-## Replay
+Smoothing the sampled traces and correcting the level against the measured maximum reduced the number of short, lightly loaded passes. A shallower roll-off reduced crossings and still produced the witness above. The tests used the Neumann field and selected ends by current stock and chord certification. A geometry-only ending rule that passes b remains unresolved.
 
-One 1.5 mm Poisson solve took 0.387 ms in the traced run. The full plan took 1.132 s including attribution of the reachable gap. There were zero accepted passes and 1277.736 mm² of reachable stock remained. The unchanged harmonic comparison took 0.404 s and left 1.195 mm². The harmonic path can choose a seam under its existing rules. [Harmonic machinist view](b-convex-band-harmonic.png)
-
-The run reached the stop before enclosed-entry integration, closed-lap blending, and the channel rule. Coupons c and later, twins, and real levels were outside the proof after this stop. The previous tangent-at-wall obstruction is preserved in the [initial field figure](a-straight-band-wavefront.svg).
+The conjugate-gradient solve averaged 0.090–0.092 ms over 39 solves. The complete plan took 3.610–3.839 s. The primary replay spent 2.466 s in engagement checks, including rejected trials. The comparison used the current harmonic planner on the same frozen input. Five focused spike tests passed. The proof stopped at b before enclosed-entry integration, channel validation, later coupons, twins or real levels.
 
 ## Reproduce
 
-Run from the worktree root. The final Python command reproduces the b figure and reports the half-turn discrepancies. For the passing checkpoint, set `case_name=a-straight-band` and omit that command.
+Run from the worktree root. The `compare` command writes the machinist picture and replay metrics. The plan JSON holds the solve timer and pass tags.
 
 ```sh
 export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=1
 unset S5_POST_MODEL
 nix develop ~/src/github.com/gardnervickers/chipwise -c bash -eu -c '
   spike=cam/spikes/s5-front
-  report=cam/design/multiaxis/s5/iter4/run18w
   cargo build -j 8 --offline --release --manifest-path "$spike/Cargo.toml"
   s5="$spike/target/release/s5"
-  case_name=b-convex-band
-  input="$spike/coupons/run16/$case_name"
   out=$(mktemp -d /tmp/s5-run18w.XXXXXX)
-  mkdir "$out/wavefront"
-  S5_TRACE_SOLVED_FIELD=1 "$s5" plan "$input" "$out/wavefront" --fronts wavefront 2>"$out/trace.log"
-  "$s5" plan "$input" "$out/harmonic" --fronts harmonic-trial
-  for mode in wavefront harmonic; do
-    "$s5" compare "$input" "$out/$mode" --levels 0
-    "$s5" coupons reach "$input" "$out/$mode"
+  for coupon in b-convex-band a-straight-band; do
+    input="$spike/coupons/run16/$coupon"
+    for mode in wavefront harmonic-trial; do
+      dir="$out/$coupon/$mode"
+      "$s5" plan "$input" "$dir" --fronts "$mode"
+      "$s5" compare "$input" "$dir" --levels 0
+      "$s5" coupons reach "$input" "$dir"
+    done
   done
-  python "$report/closed_start_picture.py" "$input/level-0.json" "$out/trace.log" \
-    "$out/b-closed-start.svg"
+  printf "%s\n" "$out"
 '
 ```
