@@ -120,7 +120,7 @@ pub(super) fn front(
             "pass constraints"
         } else if !stock.preserves_stock(planner, original, &trial) {
             "section stock"
-        } else if enclosed && let Err(block) = arrival::check(planner, &trial) {
+        } else if enclosed && let Err(block) = arrival::check(planner, &mut trial) {
             block.reason
         } else {
             trace(planner, family, original, trial.chain.len() - 1, "accepted");
@@ -182,7 +182,7 @@ pub(super) fn wall(
         "pass constraints"
     } else if !stock.preserves_stock(planner, original, &trial) {
         "section stock"
-    } else if let Err(block) = arrival::check_wall(planner, &trial) {
+    } else if let Err(block) = arrival::check_wall(planner, &mut trial) {
         block.reason
     } else {
         trace_curves(family, curves);

@@ -32,16 +32,21 @@ pub(in super::super) fn plan_in_chart(
         // if it cannot resolve the centre domain.
         let mut level = level.clone();
         super::wall::clean_dump(&mut level);
-        return plan_section(&level, mode, None);
+        return super::inventory::section(level.level, || plan_section(&level, mode, None));
     };
     // The chart is free to rotate. Rank its routes with planar costs.
     let arrivals = Some(super::arrival::Replay::new(
-        level, stock, chart, mode.schedule_arrivals,
+        level,
+        stock,
+        chart,
+        mode.schedule_arrivals,
     )?);
     let mut local = chart.map_level(level);
     super::wall::clean_dump(&mut local);
     let mut plan = crate::eval::with_posted_model(None, || {
-        super::crossings::with_frame(level, chart, || plan_section(&local, mode, arrivals))
+        super::inventory::section(level.level, || {
+            super::crossings::with_frame(level, chart, || plan_section(&local, mode, arrivals))
+        })
     })?;
     for point in &mut plan.after_path {
         [point.x, point.y] = chart.world(point.xy());
@@ -150,7 +155,7 @@ impl Chart {
         key
     }
 
-    fn local(self, p: Point) -> Point {
+    pub(super) fn local(self, p: Point) -> Point {
         let d = sub(p, self.origin);
         [dot(d, self.axis), dot(d, left(self.axis))]
             .map(|v| (v / self.units / QUANTUM).round() * QUANTUM)

@@ -292,7 +292,7 @@ pub(super) fn recover_span(
                 continue;
             }
             arrival::certify_wall_travel(planner, &mut trial);
-            if scheduled && let Err(block) = arrival::check(planner, &trial) {
+            if scheduled && let Err(block) = arrival::check(planner, &mut trial) {
                 failure = block;
                 continue;
             }

@@ -9,6 +9,7 @@ mod closed_entry;
 mod crossings;
 mod entry_seed;
 mod frame;
+mod inventory;
 mod passes;
 mod poisson;
 mod retessellate;

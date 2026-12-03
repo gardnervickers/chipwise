@@ -1,5 +1,6 @@
 //! Continue a pocket front through wall contact and recover its usable spans.
 
+use super::inventory::mark;
 use crate::section::{PassFamily, Point, segments};
 
 use super::super::{
@@ -79,14 +80,21 @@ pub(super) fn next(
     frame: Frame,
     remaining: usize,
 ) -> Option<Result<(Candidate, PassFamily), Block>> {
+    mark("closed.next");
     if !owns(planner, component) {
         return None;
     }
+    mark("closed.owned");
     let mut failure = Block {
         at: component.seed,
         reason: "no certified pocket front from the live bank",
     };
-    for advance in [0.45, 0.25, 0.10] {
+    for (advance, site) in [
+        (0.45, "closed.level_45"),
+        (0.25, "closed.level_25"),
+        (0.10, "closed.level_10"),
+    ] {
+        mark(site);
         // Interior level sets of (R - distance_to_live_stock) / stepover.
         // Cleared centres are the zero boundary. Extrapolate the signed
         // values to reconstruct subcell contours, then clip at the unit
@@ -117,16 +125,20 @@ pub(super) fn next(
         contours.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
         let mut best = None;
         for contour in contours {
+            mark("closed.contour");
             let family = if contour.closed {
                 PassFamily::OffsetRing
             } else {
                 PassFamily::OneWayOffset
             };
-            match prepare(planner, &contour, frame, component, remaining).and_then(|candidate| {
-                super::arrival::check(planner, &candidate.trial)?;
-                Ok(candidate)
-            }) {
+            match prepare(planner, &contour, frame, component, remaining).and_then(
+                |mut candidate| {
+                    super::arrival::check(planner, &mut candidate.trial)?;
+                    Ok(candidate)
+                },
+            ) {
                 Ok(candidate) => {
+                    mark("closed.contour_accepted");
                     let after = candidate.trial.material.residue_cells().count();
                     if best.as_ref().is_none_or(|(prior, _, _)| after < *prior) {
                         best = Some((after, candidate, family));
@@ -136,6 +148,7 @@ pub(super) fn next(
             }
         }
         if let Some((_, candidate, family)) = best {
+            mark("closed.advance_selected");
             return Some(Ok((candidate, family)));
         }
     }
@@ -182,6 +195,7 @@ fn prepare(
     remaining: usize,
 ) -> Result<Candidate, Block> {
     let failure = if contour.closed {
+        mark("closed.lap");
         match passes::prepare(planner, contour, false, false, frame) {
             Ok(candidate)
                 if remaining_after_pass(remaining, &candidate.trial.material).is_some() && {
@@ -192,6 +206,7 @@ fn prepare(
                     })
                 } =>
             {
+                mark("closed.lap_accepted");
                 return Ok(candidate);
             }
             Ok(_) => "closed lap crosses a prior ring or removes too little stock",
@@ -202,6 +217,7 @@ fn prepare(
     };
 
     let Some(mut body) = contour.resample(planner.spacing, MAX_VERTICES) else {
+        mark("closed.resample_refused");
         return Err(Block {
             at: component.seed,
             reason: failure,
@@ -253,6 +269,7 @@ fn prepare_spans(
     wall: bool,
     remaining: usize,
 ) -> Result<Candidate, Block> {
+    mark("closed.spans");
     let family = if wall {
         PassFamily::WallOffset
     } else if body.closed {
@@ -283,6 +300,7 @@ fn prepare_spans(
         let approaches: Vec<_> =
             leads(planner, &planner.material, at, scale(tangent, -1.0), -1.0).collect();
         for (mut route, start) in approaches {
+            mark("closed.span_approach");
             route.reverse();
             let lead_chords = route.len() - 1;
             // The exporter's lead tag needs two chords. A shorter approach
@@ -293,6 +311,7 @@ fn prepare_spans(
             let mut previous = at;
             for p in body.points.iter().copied().cycle().skip(i + 1).take(count) {
                 if prior.crosses(previous, p, planner.step) {
+                    mark("closed.span_clipped_at_crossing");
                     break;
                 }
                 route.push(p);
@@ -319,6 +338,7 @@ fn prepare_spans(
             }
             let full = trial.chain.last() == Some(&body.points[(i + count) % n]);
             let (trial, end) = if wall {
+                mark("closed.departure_lift");
                 (trial, Ending::Lift)
             } else {
                 depart(planner, trial, finishing, &prior)
@@ -327,7 +347,7 @@ fn prepare_spans(
             trial.front = true;
             trial.wall_front_lead = (lead_chords > 0).then_some(lead_chords);
             trial.wall_contour_start = wall.then_some(lead_chords);
-            if let Err(block) = super::arrival::check(planner, &trial) {
+            if let Err(block) = super::arrival::check(planner, &mut trial) {
                 failure = block;
                 continue;
             }
@@ -335,13 +355,18 @@ fn prepare_spans(
                 trial,
                 endings: Some([start, end]),
             };
+            mark("closed.span_accepted");
             if full && end != Ending::Lift && (!body.closed && i == 0) {
+                mark("closed.span_full_selection");
                 return Ok(candidate);
             }
             if best.as_ref().is_none_or(|(prior, _)| after < *prior) {
                 best = Some((after, candidate));
             }
         }
+    }
+    if best.is_some() {
+        mark("closed.span_ranked_selection");
     }
     best.map(|(_, candidate)| candidate).ok_or(failure)
 }
@@ -358,6 +383,7 @@ pub(super) fn certify_span(
     finishing: bool,
     wall: bool,
 ) -> Result<Trial, Block> {
+    mark("closed.span_certificate");
     let limit = if wall {
         None
     } else {
@@ -367,6 +393,7 @@ pub(super) fn certify_span(
             .map(|i| (i + 1, chain[i + 1]))
     };
     if let Some((end, _)) = limit {
+        mark("closed.span_clipped_at_wall");
         chain.truncate(end);
     }
     // The caller rejects intersections between distinct cutting passes in
@@ -376,6 +403,7 @@ pub(super) fn certify_span(
     let checked = planner.try_chain(chain, Join::Lift(None), finishing, Shape::Front);
     planner.cut_chords = history;
     let mut trial = checked?;
+    mark("closed.span_certificate_accepted");
     if let Some((_, at)) = limit {
         trial.blocked.get_or_insert(Block {
             at,
@@ -394,6 +422,7 @@ fn depart(
     let end = trial.chain[trial.chain.len() - 1];
     let incoming = unit(sub(end, trial.chain[trial.chain.len() - 2]));
     for (route, kind) in leads(planner, &trial.material, end, incoming, 1.0) {
+        mark("closed.departure");
         let mut outgoing = trial.clone();
         if route.windows(2).all(|chord| {
             interior_legal(planner, chord[0], chord[1])
@@ -404,6 +433,7 @@ fn depart(
             .all(|&p| planner.advance(&mut outgoing, p, None, finishing).is_ok())
             && (!finishing || planner.finish_budget(&outgoing))
         {
+            mark("closed.departure_accepted");
             return (outgoing, kind);
         }
     }
@@ -476,12 +506,14 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) -> bool {
     if !has_pocket_wall(planner) {
         return false;
     }
+    mark("closed.pocket_wall_finish");
     let mut budget = super::COMPONENT_ITERATION_LIMIT;
     while budget > 0 && finish_pocket_walls(planner, frame, &mut budget) {}
     false
 }
 
 fn finish_pocket_walls(planner: &mut Planner<'_>, frame: Frame, budget: &mut usize) -> bool {
+    mark("closed.pocket_wall_round");
     let mut spans = Vec::new();
     let mut tips = Vec::new();
     for mut wall in wall::contours_at_spacing(planner, 0.5 * planner.spacing) {
@@ -557,14 +589,21 @@ fn finish_pocket_walls(planner: &mut Planner<'_>, frame: Frame, budget: &mut usi
         let mut next = None;
         for span in &spans {
             for strip in loaded_strips(planner, span) {
+                mark("closed.wall_strip");
                 let candidate = prepare_spans(planner, &strip, false, true, remaining)
-                    .or_else(|_| prepare_spans(planner, &strip, true, true, remaining))
+                    .or_else(|_| {
+                        mark("closed.wall_strip_allowance");
+                        prepare_spans(planner, &strip, true, true, remaining)
+                    })
                     .or_else(|block| {
                         let Some(inset) = inset_straight_strip(planner, &strip) else {
                             return Err(block);
                         };
-                        prepare_spans(planner, &inset, false, true, remaining)
-                            .or_else(|_| prepare_spans(planner, &inset, true, true, remaining))
+                        mark("closed.wall_strip_inset");
+                        prepare_spans(planner, &inset, false, true, remaining).or_else(|_| {
+                            mark("closed.wall_strip_inset_allowance");
+                            prepare_spans(planner, &inset, true, true, remaining)
+                        })
                     });
                 match candidate {
                     Ok(candidate) => {
@@ -594,6 +633,7 @@ fn finish_pocket_walls(planner: &mut Planner<'_>, frame: Frame, budget: &mut usi
         let Some(after) = remaining_after_pass(remaining, &trial.material) else {
             break;
         };
+        mark("closed.wall_strip_committed");
         planner.commit_as(trial, PassFamily::WallOffset);
         *budget -= 1;
         remaining = after;
@@ -616,8 +656,10 @@ fn finish_pocket_walls(planner: &mut Planner<'_>, frame: Frame, budget: &mut usi
             continue;
         }
         let prior = prior_bodies(planner, PassFamily::WallOffset);
+        mark("closed.wall_wedge");
         let mut outcome = super::wedge::certify(planner, &span.points, false);
         if outcome.trial.is_none() {
+            mark("closed.wall_wedge_allowance");
             outcome = super::wedge::certify(planner, &span.points, true);
         }
         if let Some(gap) = outcome.leftover.filter(|gap| gap.area_mm2 > 0.0) {
@@ -635,6 +677,7 @@ fn finish_pocket_walls(planner: &mut Planner<'_>, frame: Frame, budget: &mut usi
             })
             && let Some(after) = remaining_after_pass(remaining, &trial.material)
         {
+            mark("closed.wall_wedge_committed");
             let route = trial.chain.clone();
             planner.commit_as(trial, PassFamily::WallOffset);
             super::wedge::withdraw(planner, &route);

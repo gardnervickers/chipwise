@@ -900,7 +900,7 @@ fn certify(
     remaining: usize,
     finishing: bool,
 ) -> Result<Candidate, Block> {
-    let candidate = if front.contour.closed {
+    let mut candidate = if front.contour.closed {
         passes::prepare(planner, &front.contour, finishing, false, frame)?
     } else {
         let at = front.contour.points[0];
@@ -932,7 +932,7 @@ fn certify(
             reason: "variable front exceeds its finishing length allowance",
         });
     }
-    arrival::check(planner, &candidate.trial)?;
+    arrival::check(planner, &mut candidate.trial)?;
     if remaining_after_pass(remaining, &candidate.trial.material).is_none() {
         return Err(Block {
             at: candidate.trial.chain[0],

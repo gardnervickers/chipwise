@@ -1,5 +1,6 @@
 //! Access for enclosed regions separated by a legal wall or a narrow neck.
 
+use super::inventory::mark;
 use std::collections::HashMap;
 
 use crate::section::{MoveKind, PassFamily, PathPoint, Point, Polylines, segments};
@@ -30,6 +31,7 @@ impl Search {
         grid: &Grid,
         interior: &Polylines,
     ) -> Result<Option<Vec<Point>>, Block> {
+        mark("entry.activate");
         if planner.level.section.centre_domain_polylines.len() < 2
             || !closed::owns(planner, component)
         {
@@ -67,6 +69,7 @@ impl Search {
                     })
             });
             if has_floor_access {
+                mark("entry.floor_access");
                 continue;
             }
             if let Some(route) = feed_across(planner, region.iter().map(|&i| points[i])) {
@@ -83,6 +86,7 @@ impl Search {
                 self.relocated.insert(seed, centre);
                 return Ok(Some(sweep));
             }
+            mark("entry.no_region_access");
             failure = Some(Block {
                 at: points[seed],
                 reason: "enclosed region has no cleared fed route or legal source helix placement",
@@ -113,7 +117,9 @@ impl Search {
             .filter(|index| self.region_of.get(index) == Some(region))
             .map(|index| points[index])
             .filter(|&point| distance(point, previous) >= diameter);
+        mark("entry.relocation_retry");
         let (_, sweep) = place_helix(planner, eligible, component.seed, grid)?;
+        mark("entry.relocation_accepted");
         self.relocated.remove(region);
         Some(sweep)
     }
@@ -126,6 +132,7 @@ fn on_floor(planner: &Planner<'_>, p: PathPoint) -> bool {
 /// Recover an enclosed floor bank when the wall leaves less than one
 /// stepover of legal centre room on the stock side of the entry sweep.
 pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
+    mark("entry.thin_floor");
     if planner.reused_entry_chords == 0 {
         return;
     }
@@ -149,6 +156,7 @@ pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
     if bank.is_empty() {
         return;
     }
+    mark("entry.thin_floor_bank");
     let orbit: Vec<_> = planner
         .path
         .iter()
@@ -175,6 +183,7 @@ pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
                 let end = add(b, scale(tangent, planner.radius * 0.5));
                 let count = (distance(a, end) / planner.material.pitch).ceil() as usize;
                 for tapered in [true, false] {
+                    mark("entry.tangent_advance");
                     let chain = (0..=count)
                         .map(|i| {
                             let t = i as f64 / count as f64;
@@ -191,6 +200,7 @@ pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
         let Some((after, trial)) = best else {
             break;
         };
+        mark("entry.tangent_committed");
         planner.fallbacks.push(Notice {
             kind: "thin_floor_recovery",
             location: trial.chain[0],
@@ -233,6 +243,7 @@ fn recover_floor_coil(planner: &mut Planner<'_>, centre: Point) -> bool {
         let prior = closed::prior_bodies(planner, PassFamily::CornerPeel);
         let mut best = None;
         for scale in [1.0, 0.5, 0.25, 0.125] {
+            mark("entry.coil_advance");
             let advance = scale * room.min(planner.step);
             let chain = entry_seed::coil(
                 centre,
@@ -252,6 +263,7 @@ fn recover_floor_coil(planner: &mut Planner<'_>, centre: Point) -> bool {
             reason: "verified entry orbit has less than one stepover of radial room to the legal wall",
         });
         planner.commit_as(trial, PassFamily::CornerPeel);
+        mark("entry.coil_committed");
         remaining = count;
         committed = true;
     }
@@ -265,6 +277,7 @@ fn rank_thin_floor(
     remaining: usize,
     best: &mut Option<(usize, Trial)>,
 ) {
+    mark("entry.thin_floor_trial");
     let Some(&start) = chain.first() else {
         return;
     };
@@ -301,11 +314,12 @@ fn rank_thin_floor(
         return;
     }
     closed::certify_travel(planner, &mut trial, true);
-    if arrival::check(planner, &trial).is_ok()
+    if arrival::check(planner, &mut trial).is_ok()
         && let Some(after) = remaining_after_pass(remaining, &trial.material)
         && best.as_ref().is_none_or(|(count, _)| after < *count)
         && arrival::planar_load(planner, &trial).is_ok()
     {
+        mark("entry.thin_floor_ranked");
         *best = Some((after, trial));
     }
 }
@@ -326,6 +340,7 @@ fn feed_across(
             && planner.material.clear_capsule(from, to, radius)
             && arrival::clear_link(planner, from, to)
     })?;
+    mark("entry.fed_access");
     planner.emit(to, planner.level.depth, MoveKind::Link);
     planner.fallbacks.push(Notice {
         kind: "closed_component_entry",
@@ -375,6 +390,7 @@ fn place_helix(
     });
     for (at, _) in placements.into_iter().take(closed::START_LIMIT) {
         for &(centre, entry) in &templates {
+            mark("entry.helix_trial");
             let offset = sub(at, centre);
             let moved: Vec<_> = entry
                 .iter()
@@ -404,6 +420,7 @@ fn place_helix(
             });
             entry_seed::grow(planner, &moved);
             let sweep = planner.path[first - 1..].iter().map(|p| p.xy()).collect();
+            mark("entry.helix_accepted");
             return Some((at, sweep));
         }
     }

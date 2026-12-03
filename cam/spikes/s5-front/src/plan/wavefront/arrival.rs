@@ -1,14 +1,18 @@
 //! Verify recovery proposals against the stock the schedule can reach.
 
+use std::{cell::RefCell, rc::Rc};
+
+use super::inventory::mark;
 use crate::{
     clearance::ClearedColumns,
-    eval::{FinishStretch, SectionTravelStock},
+    eval::{FinishStretch, SectionTravelStock, TravelDomain},
     section::{Level, MoveKind, PassFamily, PathPoint, Point},
 };
 
 use super::super::{
     Block, EPS, Join, Planner, Trial,
     geometry::{distance, lerp},
+    link::stock_route::{Router, Search},
     material::Material,
     motion::CutReplay,
 };
@@ -82,6 +86,7 @@ pub(in super::super) struct Replay {
     stock: Option<ClearedColumns>,
     section: Option<CutReplay>,
     travel: SectionTravelStock,
+    routes: Option<Routes>,
     consumed: usize,
     entries: Vec<std::ops::Range<usize>>,
 }
@@ -100,6 +105,11 @@ impl Replay {
             stock: stock.cloned(),
             section: stock.map(|_| CutReplay::new(level)).transpose()?,
             travel: SectionTravelStock::new(level, &level.before_path)?,
+            routes: stock.map(|_| Routes {
+                domain: Rc::new(TravelDomain::new(&level.section, level.tool_radius)),
+                router: RefCell::default(),
+                radius: level.tool_radius,
+            }),
             consumed: 1,
             entries: Vec::new(),
         })
@@ -216,7 +226,108 @@ pub(super) fn certify_wall_travel(planner: &mut Planner<'_>, trial: &mut Trial) 
     }
 }
 
-pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Block> {
+struct Routes {
+    domain: Rc<TravelDomain>,
+    router: RefCell<Router>,
+    radius: f64,
+}
+
+impl Clone for Routes {
+    fn clone(&self) -> Self {
+        Self {
+            domain: self.domain.clone(),
+            router: RefCell::default(),
+            radius: self.radius,
+        }
+    }
+}
+
+fn check_approach(
+    replay: &Replay,
+    stock: &ClearedColumns,
+    current: Option<Point>,
+    start: Point,
+    trial: &mut Trial,
+) -> bool {
+    let Some(routes) = &replay.routes else {
+        return false;
+    };
+    let world = |p| replay.chart.world(p);
+    let clear = |a, b| {
+        let [a, b] = [world(a), world(b)];
+        routes.domain.legal(a, b)
+            && stock.clear_link(a, b, replay.depth)
+            && replay.travel.clear(a, b)
+    };
+    let clear_route = |from, via: &[Point], to| {
+        std::iter::once(from)
+            .chain(via.iter().copied())
+            .zip(via.iter().copied().chain([to]))
+            .all(|(a, b)| a == b || clear(a, b))
+    };
+    if let Some(from) = current {
+        if from == start {
+            trial.join = Join::Continue;
+            trial.return_link.clear();
+            return true;
+        }
+        if matches!(trial.join, Join::Down | Join::ClearRapid)
+            && clear_route(from, &trial.return_link, start)
+        {
+            mark("arrival.previous_route");
+            return true;
+        }
+        if clear(from, start) {
+            trial.join = Join::Down;
+            trial.return_link.clear();
+            mark("arrival.direct_route");
+            return true;
+        }
+        // The lattice uses the physical inflated capsule. Recheck the
+        // complete proposed route against the independent section replay.
+        if clear(from, from) && clear(start, start) {
+            match routes.router.borrow_mut().search(
+                stock,
+                &routes.domain,
+                world(from),
+                world(start),
+                replay.depth,
+                routes.radius,
+            ) {
+                Search::Found(mut route) => {
+                    route.pop();
+                    let local = route
+                        .into_iter()
+                        .map(|p| replay.chart.local(p))
+                        .collect::<Vec<_>>();
+                    if clear_route(from, &local, start) {
+                        trial.join = Join::Down;
+                        trial.return_link = local;
+                        mark("arrival.lattice_route");
+                        return true;
+                    }
+                }
+                Search::Budget => mark("arrival.route_budget"),
+                Search::Blocked(_) | Search::Disconnected => {}
+            }
+        }
+    }
+
+    let landing = match trial.join {
+        Join::Lift(Some(landing)) => landing,
+        _ => start,
+    };
+    if (landing == start || clear(landing, start))
+        && stock.clear_arrival(world(landing), replay.depth)
+    {
+        trial.join = Join::Lift((landing != start).then_some(landing));
+        trial.return_link.clear();
+        return true;
+    }
+    false
+}
+
+pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), Block> {
     let Some(replay) = &mut planner.closed_arrivals else {
         return Ok(());
     };
@@ -227,6 +338,7 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
     let (Some(stock), Some(section)) = (&replay.stock, &replay.section) else {
         return Ok(());
     };
+    mark("arrival.posted_pass");
     let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
     let world = |[x, y]: Point| {
         replay.chart.world_pose(PathPoint {
@@ -236,11 +348,13 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
             kind: MoveKind::Cut,
         })
     };
-    let continuous = matches!(trial.join, Join::Continue)
-        && planner.path.last().is_some_and(|p| {
-            p.xy() == start && (p.z_chart_depth - planner.level.depth).abs() <= EPS
-        });
-    if !continuous && !stock.clear_arrival(world(start).xy(), replay.depth) {
+    let current = planner
+        .path
+        .last()
+        .filter(|p| (p.z_chart_depth - planner.level.depth).abs() <= EPS)
+        .map(|p| p.xy());
+    if !check_approach(replay, stock, current, start, trial) {
+        mark("arrival.posted_pass_no_arrival");
         return Err(Block {
             at: start,
             reason: "pass has no axial arrival on scheduled stock",
@@ -259,17 +373,19 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
             .iter()
             .any(|span| span.from == pair[0] && span.to == pair[1]);
         if section.sweep(a.xy(), b.xy(), true, finishing).is_err() {
+            mark("arrival.posted_pass_load_refused");
             return Err(Block {
                 at: pair[1],
                 reason: "pass exceeds climb or engagement in the posted section chart",
             });
         }
     }
+    mark("arrival.posted_pass_accepted");
     Ok(())
 }
 
 /// Check the emitted wall approach and each subsequent chord in schedule order.
-pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Block> {
+pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), Block> {
     let Some(start) = trial.lead.first().or_else(|| trial.chain.first()).copied() else {
         return Err(Block {
             at: planner.field.origin,
@@ -284,50 +400,42 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
         return Ok(());
     };
     replay.sync(&planner.path);
-    let (Some(mut stock), Some(mut section)) = (replay.stock.clone(), replay.section.clone()) else {
+    let (Some(stock), Some(section)) = (&replay.stock, &replay.section) else {
         return Ok(());
     };
+    mark("arrival.wall_run");
     let world = |point| replay.chart.world(point);
     let depth = replay.depth;
     let current = planner
         .path
         .last()
-        .filter(|p| (p.z_chart_depth - planner.level.depth).abs() <= EPS);
-    let route_clear = |from: Point, route: &[Point]| {
-        std::iter::once(from)
-            .chain(route.iter().copied())
-            .zip(route.iter().copied().chain([start]))
-            .all(|(a, b)| a == b || stock.clear_link(world(a), world(b), depth))
-    };
-    let reachable = match trial.join {
-        Join::Continue => current.is_some_and(|p| p.xy() == start),
-        Join::ClearRapid | Join::Down => {
-            current.is_some_and(|p| route_clear(p.xy(), &trial.return_link))
-                || stock.clear_arrival(world(start), depth)
-        }
-        Join::Lift(air) => {
-            let landing = air.unwrap_or(start);
-            stock.clear_arrival(world(landing), depth)
-                && (landing == start || route_clear(landing, &[]))
-        }
-    };
-    if !reachable {
+        .filter(|p| (p.z_chart_depth - planner.level.depth).abs() <= EPS)
+        .map(|p| p.xy());
+    if !check_approach(replay, stock, current, start, trial) {
+        mark("arrival.wall_run_no_arrival");
         return Err(Block {
             at: start,
             reason: "wall recovery has no arrival on scheduled stock",
         });
     }
-    let chords = trial
-        .lead
-        .windows(2)
-        .map(|chord| (chord, false))
-        .chain(trial.chain.windows(2).enumerate().map(|(i, chord)| {
-            (chord, air.iter().any(|&(first, last, _)| (first..last).contains(&i)))
-        }));
+    // The prefix certificate can use the synchronized stock cache.
+    // Clone only for replaying the tentative wall chords.
+    let mut stock = stock.clone();
+    let mut section = section.clone();
+    let chords = trial.lead.windows(2).map(|chord| (chord, false)).chain(
+        trial.chain.windows(2).enumerate().map(|(i, chord)| {
+            (
+                chord,
+                air.iter()
+                    .any(|&(first, last, _)| (first..last).contains(&i)),
+            )
+        }),
+    );
     for (chord, clear) in chords {
         let [a, b] = [world(chord[0]), world(chord[1])];
         if clear {
             if !stock.clear_link(a, b, depth) && !stock.clear_arrival(b, depth) {
+                mark("arrival.wall_run_no_transfer");
                 return Err(Block {
                     at: chord[1],
                     reason: "wall recovery air span has no transfer or axial arrival on scheduled stock",
@@ -344,6 +452,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
                 .committed_climb(&stock, a, b, depth, finishing)
                 .is_err()
             {
+                mark("arrival.wall_run_load_refused");
                 return Err(Block {
                     at: chord[1],
                     reason: "wall recovery exceeds climb or engagement on scheduled stock",
@@ -359,6 +468,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
         };
         stock.stamp(pose(a), pose(b));
     }
+    mark("arrival.wall_run_accepted");
     Ok(())
 }
 
@@ -386,6 +496,7 @@ pub(super) fn planar_load(planner: &Planner<'_>, trial: &Trial) -> Result<(), Bl
         return Ok(());
     };
     super::crossings::in_world(|level, chart| {
+        mark("arrival.planar_pass");
         let mut draft = planner.clone();
         draft.profile = Default::default();
         draft.commit_as(trial.clone(), PassFamily::CornerPeel);
@@ -423,6 +534,7 @@ pub(super) fn planar_load(planner: &Planner<'_>, trial: &Trial) -> Result<(), Bl
                 reason: "terminal peel exceeds its recorded allowance in the independent section chart",
             });
         }
+        mark("arrival.planar_pass_accepted");
         Ok(())
     })
     .unwrap_or(Ok(()))

@@ -1,5 +1,6 @@
 //! Checked approaches to wall vertices left between two finished strips.
 
+use super::inventory::mark;
 use crate::section::{MoveKind, PassFamily, Point, segments};
 
 use super::super::{
@@ -43,6 +44,7 @@ fn finish_corner(
     budget: &mut usize,
     outgoing_length: Option<f64>,
 ) {
+    mark("corner.candidate");
     let inward = unit(sub(corner.outgoing, corner.incoming));
     let probe = add(corner.at, scale(inward, planner.step));
     let thin =
@@ -57,12 +59,14 @@ fn finish_corner(
             .material
             .clear_capsule(corner.at, corner.at, planner.radius)
     {
+        mark("corner.round");
         let prior = prior_bodies(planner, PassFamily::CornerPeel);
         // A wall endpoint can lie just outside the centre domain. Keep the
         // exact-wall trial and retry mixed wall/arc chords on the legal side.
         let roundoff = crate::tolerance::chart_roundoff(planner.radius);
         let band = crate::tolerance::band(&planner.level.section, planner.radius);
         let mut best = [0.0, roundoff, 2.0 * band].into_iter().find_map(|setback| {
+            mark("corner.rounded_setback");
             let vertex = add(corner.at, scale(inward, setback));
             rounded(
                 planner,
@@ -76,6 +80,7 @@ fn finish_corner(
         });
         for fraction in [0.0, 0.15, 0.35, 0.60] {
             for direction in [scale(corner.incoming, -1.0), inward, corner.outgoing] {
+                mark("corner.goal");
                 let goal = add(corner.at, scale(direction, planner.step * fraction));
                 if !planner.legal(goal, goal)
                     || planner.material.clear_capsule(goal, goal, planner.radius)
@@ -97,10 +102,14 @@ fn finish_corner(
                         }
                         // The arrival itself is the cut. The main chord
                         // checker measures its load and both stock sides.
+                        mark("corner.goal_approach");
                         let checked = certify_span(planner, route.clone(), false, true);
                         let checked = match checked {
                             Ok(ref trial) if trial.blocked.is_none() => checked,
-                            _ if thin => certify_span(planner, route, true, true),
+                            _ if thin => {
+                                mark("corner.goal_allowance");
+                                certify_span(planner, route, true, true)
+                            }
                             _ => checked,
                         };
                         let Ok(mut trial) = checked else { continue };
@@ -114,6 +123,7 @@ fn finish_corner(
                             continue;
                         };
                         if best.as_ref().is_none_or(|(prior, _)| after < *prior) {
+                            mark("corner.goal_ranked");
                             trial.front = true;
                             best = Some((after, trial));
                         }
@@ -133,9 +143,10 @@ fn finish_corner(
         }
         let Some((_, mut trial)) = best else { break };
         super::closed::certify_travel(planner, &mut trial, true);
-        if let Err(block) = super::arrival::check(planner, &trial)
+        if let Err(block) = super::arrival::check(planner, &mut trial)
             .and_then(|()| super::arrival::planar_load(planner, &trial))
         {
+            mark("corner.selected_refused_by_replay");
             planner.stops.push(block);
             break;
         }
@@ -146,6 +157,11 @@ fn finish_corner(
         if terminal && let Some(block) = trial.blocked {
             planner.stops.push(block);
         }
+        mark(if terminal {
+            "corner.terminal_committed"
+        } else {
+            "corner.peel_committed"
+        });
         planner.commit_as(trial, PassFamily::CornerPeel);
         *budget -= 1;
         remaining = after;
@@ -159,6 +175,11 @@ fn finish_corner(
         .material
         .clear_capsule(corner.at, corner.at, planner.radius)
     {
+        mark(if *budget == 0 {
+            "corner.iteration_gap"
+        } else {
+            "corner.approach_gap"
+        });
         planner.stops.push(Block {
             at: corner.at,
             reason: if *budget == 0 {
@@ -178,8 +199,10 @@ fn terminal_front(
 ) -> Option<(usize, Trial)> {
     let inward = unit(sub(corner.outgoing, corner.incoming));
     let mut best = None;
+    mark("corner.terminal");
     let mut runs = Vec::new();
     for step in [0.0, 0.25, 0.5, 1.0] {
+        mark("corner.terminal_inset");
         let end = add(corner.at, scale(inward, step * planner.step));
         if !planner.legal(end, end) || planner.material.clear_capsule(end, end, planner.radius) {
             continue;
@@ -193,6 +216,7 @@ fn terminal_front(
         }
     }
     if dot(corner.incoming, corner.outgoing) < -0.5 {
+        mark("corner.cusp_bank");
         // Start toward the open end and approach the tip along the incoming
         // wall tangent. At a tight cusp the exact wall may meet two flanks.
         let normal = left(corner.incoming);
@@ -237,6 +261,11 @@ fn terminal_front(
             run = &run[..=crossing];
         }
         for finishing in [false, true] {
+            mark(if finishing {
+                "corner.terminal_allowance"
+            } else {
+                "corner.terminal_normal"
+            });
             let outcome = wedge::certify(planner, run, finishing);
             if let Some(gap) = outcome
                 .leftover
@@ -252,6 +281,7 @@ fn terminal_front(
                 && let Some(after) = remaining_after_pass(remaining, &trial.material)
                 && best.as_ref().is_none_or(|(current, _)| after < *current)
             {
+                mark("corner.terminal_ranked");
                 trial.wall_contour_start = None;
                 best = Some((after, trial));
             }
@@ -259,6 +289,7 @@ fn terminal_front(
     }
     if best.is_none() && dot(corner.incoming, corner.outgoing) < -0.5 {
         for run in wedge::shaving_runs(planner, corner.at, inward) {
+            mark("corner.shaving");
             let outcome = wedge::certify(planner, &run, false);
             if let Some(mut trial) = outcome.trial
                 && trial
@@ -271,6 +302,7 @@ fn terminal_front(
             {
                 trial.wall_contour_start = None;
                 if super::arrival::planar_load(planner, &trial).is_ok() {
+                    mark("corner.shaving_ranked");
                     best = Some((after, trial));
                 }
             }
@@ -279,6 +311,7 @@ fn terminal_front(
     if best.is_none()
         && let Some(gap) = allowance
     {
+        mark("corner.terminal_allowance_gap");
         planner.stops.push(Block {
             at: gap.location,
             reason: gap.reason,
@@ -312,6 +345,7 @@ fn rounded(
             .to_vec()
     };
     for trim in trims {
+        mark("corner.rounded_trim");
         let radius = trim / slope;
         let start = sub(vertex, scale(corner.incoming, trim));
         let departure = add(vertex, scale(corner.outgoing, trim));
@@ -360,6 +394,11 @@ fn rounded(
                 .into_iter()
                 .filter(|&finishing| thin || !finishing)
             {
+                mark(if finishing {
+                    "corner.rounded_allowance"
+                } else {
+                    "corner.rounded_normal"
+                });
                 if let Ok(mut trial) = certify_span(planner, route.clone(), finishing, true)
                     && (trial.blocked.is_none() || pinched && trial.chain.len() > nose)
                     && planner.finish_budget(&trial)
@@ -395,11 +434,13 @@ fn rounded(
                             && extended.chain.len() > trial.chain.len()
                             && planner.finish_budget(&extended)
                         {
+                            mark("corner.rounded_extended");
                             extended.blocked = None;
                             extended.front = true;
                             return Some((extended.material.residue_cells().count(), extended));
                         }
                     }
+                    mark("corner.rounded_accepted");
                     return Some((after, trial));
                 }
             }
