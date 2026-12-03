@@ -134,14 +134,15 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
         let setup = issue["setup"]["id"]
             .as_str()
             .and_then(|id| job.setup_index(id))
-            .unwrap_or(usize::MAX);
+            // Whole-job rows lead their section.
+            .map_or(0, |index| index + 1);
         let op = job.op(&issue["op"]["id"]).map_or(u64::MAX, |op| op.n);
         (
             rank(issue["severity"].as_str().unwrap_or_default()),
             issue["accepted"] == true,
-            // A consequence sits right after what causes it.
-            !issue["causedBy"].is_null(),
             setup,
+            // A consequence follows what causes it within its setup.
+            !issue["causedBy"].is_null(),
             op,
         )
     };
@@ -1157,15 +1158,15 @@ mod tests {
         assert_eq!(
             titles,
             [
-                "The flip's cleanup toolpath was deleted",
                 "The part doesn't fit on this machine",
+                "The flip's cleanup toolpath was deleted",
                 "The flip cleanup leaves too much stock",
                 "The part is lightly held",
                 "Inside corners stay round (5 mm radius)",
             ],
             "{issues:#?}"
         );
-        let fit = &issues[1];
+        let fit = &issues[0];
         assert!(fit["setup"].is_null());
         assert!(
             fit["detail"]
@@ -1182,7 +1183,7 @@ mod tests {
             fit["fixes"][0]["commands"][0]["body"],
             json!({"machine":{"profileId":DEFAULT_MACHINE}})
         );
-        assert_eq!(issues[2]["causedBy"], issues[0]["id"]);
+        assert_eq!(issues[2]["causedBy"], issues[1]["id"]);
         assert!(
             issues[2]["detail"]
                 .as_str()
