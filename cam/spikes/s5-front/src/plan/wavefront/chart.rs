@@ -42,14 +42,17 @@ pub(in super::super) fn plan_in_chart(
         return super::inventory::section(level.level, || plan_section(&level, mode, None, None));
     };
     // The chart is free to rotate. Rank its routes with planar costs.
+    // The tracker plans once, so its thin wall spans need the scheduled
+    // check on that first plan as well as its tracked chords.
+    let tracking = super::level_track::enabled();
     let arrivals = Some(super::arrival::Replay::new(
         level,
         stock,
         chart,
-        mode.schedule_arrivals,
+        mode.schedule_arrivals || (tracking && stock.is_some()),
     )?);
     let mut local = chart.map_level(level);
-    let stepper = (super::stepper::enabled() || super::level_track::enabled())
+    let stepper = (super::stepper::enabled() || tracking)
         .then(|| super::stepper::Search::new(&local, chart, stock))
         .transpose()?;
     super::wall::clean_dump(&mut local);
