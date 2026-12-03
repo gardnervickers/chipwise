@@ -1,5 +1,30 @@
 # S5 run 18w coupon audit
 
+## Dump-wall tolerance
+
+### a-straight-band
+
+The base, rotate and mirror pass, along with the rebuilt walls at R and R − 1 µm.
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 3.984 | [base](a-straight-band-dump-walls-base.png) |
+| a-straight-band / wavefront rotate | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 2.256 | [rotate](a-straight-band-dump-walls-rotate.png) |
+| a-straight-band / wavefront mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 2.483 | [mirror](a-straight-band-dump-walls-mirror.png) |
+| a-straight-band / wavefront wall-zero | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 2.327 | [wall-zero](a-straight-band-dump-walls-wall-zero.png) |
+| a-straight-band / wavefront wall-under | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 3.453 | [wall-under](a-straight-band-dump-walls-wall-under.png) |
+| a-straight-band / harmonic-trial base | Fail | P P F P — P F F F P | 46.0/51.0 | 0.000 / 2 | 4 / 0 | 3/3 | 1.3% | 61.594/351.343 | 496.06 | 2.600 | [harmonic](a-straight-band-dump-walls-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| a-straight-band / base | 3 | 0.208 | 0.069 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / rotate | 3 | 0.168 | 0.056 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / mirror | 3 | 0.188 | 0.063 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / wall-zero | 3 | 0.168 | 0.056 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / wall-under | 3 | 0.173 | 0.058 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+
+Each variant cuts three one-way fronts and one wall pass with zero reachable residue. The rotation, reflection after applying the band’s symmetry, and both wall variants agree in fed geometry to within the 0.0125 mm sampling bound. The field pitch is 1.5 mm.
+
 ## Verified through the round pocket
 
 Run 18 grades the base and both twins. Gate X counts proper same-family intersections. Loaded crossings stay in the diagnostic column alongside reversals. Gate O requires a posted operation. The band paths and tags match the previous candidate byte for byte, so their earlier twin pictures still show the emitted geometry.

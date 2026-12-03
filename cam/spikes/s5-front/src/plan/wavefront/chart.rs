@@ -143,7 +143,7 @@ impl Chart {
             normalize_winding(&mut mapped);
             mapped
         };
-        Level {
+        let mut mapped = Level {
             level: level.level,
             top: level.top / self.units,
             depth: level.depth / self.units,
@@ -181,7 +181,9 @@ impl Chart {
                     p
                 })
                 .collect(),
-        }
+        };
+        super::wall::reconcile_domain(&mut mapped.section, mapped.tool_radius);
+        mapped
     }
 }
 

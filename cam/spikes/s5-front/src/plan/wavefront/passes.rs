@@ -650,9 +650,6 @@ fn closed(
                 })
             {
                 trial.wall_contour_start = Some(first_wall_chord);
-                if let Some(wall_chords) = trial.clear_chords.get_mut(first_wall_chord..) {
-                    wall_chords.fill(false);
-                }
                 return Ok(Candidate {
                     trial,
                     endings: None,
@@ -691,9 +688,6 @@ fn closed(
                     if wall {
                         let first_wall_chord = start.len() - 1;
                         trial.wall_contour_start = Some(first_wall_chord);
-                        if let Some(wall_chords) = trial.clear_chords.get_mut(first_wall_chord..) {
-                            wall_chords.fill(false);
-                        }
                     }
                     return Ok(Candidate {
                         trial,
@@ -781,11 +775,11 @@ fn pass_heading(planner: &Planner<'_>) -> Option<Point> {
     })
 }
 
-pub(super) fn merge_tip(planner: &mut Planner<'_>, tip: Candidate) -> Option<Candidate> {
+pub(super) fn merge_tip(planner: &mut Planner<'_>, tip: &Candidate) -> Option<Candidate> {
     let start = *tip.trial.chain.first()?;
     let outgoing = unit(sub(*tip.trial.chain.get(1)?, start));
     let mut chain = forward_runup(planner, start, outgoing)?;
-    chain.extend(tip.trial.chain.into_iter().skip(1));
+    chain.extend(tip.trial.chain.iter().copied().skip(1));
     let trial = certify_with_join(planner, chain, false, Join::Continue).ok()?;
     Some(Candidate {
         trial,

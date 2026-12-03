@@ -6,6 +6,7 @@ mod entry_seed;
 mod frame;
 mod passes;
 mod poisson;
+mod wall;
 
 use std::time::Instant;
 
@@ -71,11 +72,20 @@ impl Planner<'_> {
             return stats;
         };
         let mut rejected = Vec::<Point>::new();
+        let mut deferred_tips = Vec::<Point>::new();
+        let mut finishing_tips = false;
         loop {
             let mut components = grid.components();
             components.retain(|component| !rejected.contains(&component.seed));
             if components.is_empty() {
                 break;
+            }
+            if !finishing_tips {
+                components.retain(|component| !deferred_tips.contains(&component.seed));
+                if components.is_empty() {
+                    finishing_tips = true;
+                    continue;
+                }
             }
             let current = self.wavefront_pose();
             let radius = self.radius;
@@ -108,25 +118,24 @@ impl Planner<'_> {
                 stats.solves += 1;
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 if solved {
-                    self.next_wavefront(&grid, &component).and_then(|(candidate, family)| {
-                        if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
-                            return Ok((candidate, family));
-                        }
-                        if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, true) {
-                            return Ok((wall, PassFamily::WallOffset));
-                        }
-                        // The closed-front certificate already joined this lap
-                        // tangentially to the preceding cut.
-                        if candidate.trial.spiral {
-                            return Ok((candidate, family));
-                        }
-                        passes::merge_tip(self, candidate)
-                            .map(|tip| (tip, family))
-                            .ok_or(Block {
-                                at: component.seed,
-                                reason: "short front exceeds the exact wall allowance and cannot continue the previous pass",
-                            })
-                    })
+                    self.next_wavefront(&grid, &component)
+                        .and_then(|(candidate, family)| {
+                            if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
+                                return Ok((candidate, family));
+                            }
+                            // The closed-front certificate already joined this lap
+                            // tangentially to the preceding cut.
+                            if candidate.trial.spiral {
+                                return Ok((candidate, family));
+                            }
+                            if let Some(tip) = passes::merge_tip(self, &candidate) {
+                                return Ok((tip, family));
+                            }
+                            if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, true) {
+                                return Ok((wall, PassFamily::WallOffset));
+                            }
+                            Ok((candidate, family))
+                        })
                 } else {
                     Err(Block {
                         at: component.seed,
@@ -149,6 +158,23 @@ impl Planner<'_> {
             match result {
                 Ok((Candidate { trial, endings }, family)) => {
                     let sweep = trial.chain.clone();
+                    if family != PassFamily::WallOffset
+                        && !trial.spiral
+                        && !matches!(trial.join, super::Join::Continue)
+                        && trial.length < SHORT_FRONT_DIAMETERS * 2.0 * self.radius
+                    {
+                        if !finishing_tips {
+                            // Another component can still reduce the load on
+                            // the same wall contour. Revisit on live stock.
+                            deferred_tips.push(component.seed);
+                            continue;
+                        }
+                        self.fallbacks.push(Notice {
+                            kind: "wavefront_short_pass",
+                            location: sweep[0],
+                            reason: "live short front could neither join the prior cut nor finish within the exact wall allowance",
+                        });
+                    }
                     if let Some([start, end]) = endings {
                         stats.open_starts.record(start);
                         stats.open_ends.record(end);
@@ -166,9 +192,7 @@ impl Planner<'_> {
                         self.emit(end, self.safe_z, crate::section::MoveKind::Retract);
                     }
                     grid.update(self, &sweep);
-                    if family == PassFamily::WallOffset {
-                        rejected.push(component.seed);
-                    }
+                    finishing_tips = false;
                 }
                 Err(block) => {
                     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
@@ -356,11 +380,14 @@ impl Planner<'_> {
         });
         let current = self.wavefront_pose();
         candidates.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
+        // The raster resolves a strip width to about half a stock cell.
+        // Replay below still measures the exact wall chord at the ceiling.
+        let strip_width = self.step + 0.5 * self.material.pitch;
         if !finishing_tip
             && (!component
                 .points
                 .iter()
-                .all(|&p| segments(walls).any(|(a, b)| segment_distance(p, a, b) <= self.step))
+                .all(|&p| segments(walls).any(|(a, b)| segment_distance(p, a, b) <= strip_width))
                 || candidates.iter().any(|contour| {
                     contour.points.windows(2).any(|w| {
                         let heading = super::geometry::unit(super::geometry::sub(w[1], w[0]));
@@ -376,7 +403,7 @@ impl Planner<'_> {
                             [1.0, -1.0].into_iter().any(|side| {
                                 let p = super::geometry::add(
                                     wall,
-                                    super::geometry::scale(normal, side * self.step),
+                                    super::geometry::scale(normal, side * strip_width),
                                 );
                                 self.field.legal(wall, p)
                                     && !self.material.clear_capsule(p, p, self.radius)
@@ -392,6 +419,10 @@ impl Planner<'_> {
             reason: "thin wall strip had no certified exact offset pass",
         };
         for contour in candidates {
+            let Some(mut contour) = wall::certified_offset(self, contour) else {
+                failure.reason = "dump wall offset exceeds the protected-stock chord limit";
+                continue;
+            };
             // Classify the side of remaining stock without depending on input
             // ring winding. The exact replay still checks every cut chord.
             let support = |c: &Contour| {
@@ -414,7 +445,6 @@ impl Planner<'_> {
                     })
                     .sum::<f64>()
             };
-            let mut contour = contour;
             if support(&contour) < 0.0 {
                 contour.points.reverse();
             }
@@ -424,6 +454,8 @@ impl Planner<'_> {
                     if !candidate
                         .endings
                         .is_some_and(|[_, end]| end == Ending::Lift)
+                        && candidate.trial.material.residue_cells().count()
+                            < self.material.residue_cells().count()
                         && (!finishing_tip
                             || component.points.iter().all(|&p| {
                                 candidate.trial.material.clear_capsule(p, p, self.radius)
@@ -446,7 +478,7 @@ impl Planner<'_> {
     fn exact_wall_spans(&self) -> Vec<Contour> {
         let section = &self.level.section;
         let walls = &section.wall_offset_polylines;
-        let precision = self.material.pitch / 128.0;
+        let precision = 2.0 * wall::dump_tolerance(self.radius);
         section
             .centre_domain_polylines
             .iter()
@@ -456,10 +488,8 @@ impl Planner<'_> {
                 let mut broken = false;
                 for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
                     let mid = lerp(a, b, 0.5);
-                    let on_wall = segments(walls).any(|(c, d)| {
-                        [a, mid, b]
-                            .into_iter()
-                            .all(|p| segment_distance(p, c, d) <= precision)
+                    let on_wall = [a, mid, b].into_iter().all(|p| {
+                        segments(walls).any(|(c, d)| segment_distance(p, c, d) <= precision)
                     });
                     if on_wall {
                         if chain.is_empty() {
