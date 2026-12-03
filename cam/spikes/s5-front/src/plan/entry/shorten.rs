@@ -2,6 +2,7 @@
 
 use crate::{
     clearance::ClearedColumns,
+    plan::geometry::{dot, left, sub},
     section::{MoveKind, PathPoint},
 };
 
@@ -20,7 +21,7 @@ pub(in crate::plan) struct EntryPrefix {
 /// resweeps it. The retained descent uses the original entry floor.
 pub(in crate::plan) fn air_prefix(
     entry: &[PathPoint],
-    stock: &ClearedColumns,
+    stock: &mut ClearedColumns,
     floor_z: f64,
 ) -> Option<EntryPrefix> {
     let mut landing = 0;
@@ -57,11 +58,11 @@ pub(in crate::plan) fn air_prefix(
     })
 }
 
-/// A rectangular slot has four straight, exactly repeating XY legs. A
+/// A slot has four straight, exactly repeating XY legs. A
 /// retained turn at greater depth sweeps each skipped turn's full stock
 /// interval when the flute still reaches the stock top. The reused descent
 /// column must be independently clear at the landing station.
-fn slot_landing(entry: &[PathPoint], stock: &ClearedColumns, floor_z: f64) -> Option<usize> {
+fn slot_landing(entry: &[PathPoint], stock: &mut ClearedColumns, floor_z: f64) -> Option<usize> {
     const LEGS: usize = 4;
     let first = entry
         .windows(2)
@@ -71,18 +72,19 @@ fn slot_landing(entry: &[PathPoint], stock: &ClearedColumns, floor_z: f64) -> Op
         })
         .count();
     let first_lap = entry.get(first..=first + LEGS)?;
-    let axis = |a: PathPoint, b: PathPoint| match (a.x == b.x, a.y == b.y) {
-        (false, true) => Some(0),
-        (true, false) => Some(1),
-        _ => None,
-    };
-    let major = axis(first_lap[0], first_lap[1])?;
-    if first_lap[LEGS].xy() != first_lap[0].xy()
-        || first_lap
-            .windows(2)
-            .enumerate()
-            .any(|(i, p)| axis(p[0], p[1]) != Some((major + i) % 2))
-    {
+    if first_lap[LEGS].xy() != first_lap[0].xy() {
+        return None;
+    }
+    // The production chart may carry slight skew in an almost rectangular
+    // slot. Identify its shape without using the chart axes. The later
+    // complete-lap check still requires identical XY vertices.
+    let legs = std::array::from_fn::<_, LEGS, _>(|i| sub(first_lap[i + 1].xy(), first_lap[i].xy()));
+    let winding = dot(left(legs[0]), legs[1]).signum();
+    if (0..LEGS).any(|i| {
+        let a = legs[i];
+        let b = legs[(i + 1) % LEGS];
+        winding * dot(left(a), b) <= 0.0 || dot(a, b).abs() > 0.002 * (dot(a, a) * dot(b, b)).sqrt()
+    }) {
         return None;
     }
     let complete = |lap: &[PathPoint]| {
@@ -106,5 +108,5 @@ fn slot_landing(entry: &[PathPoint], stock: &ClearedColumns, floor_z: f64) -> Op
         .rev()
         .take(MAX_SLOT_LANDING_CHECKS)
         .map(|lap| first + LEGS * lap)
-        .find(|&i| stock.clear_arrival(entry[i].xy(), entry[i].z_chart_depth))
+        .find(|&i| stock.clear_slot_arrival(entry[i].xy(), entry[i].z_chart_depth))
 }

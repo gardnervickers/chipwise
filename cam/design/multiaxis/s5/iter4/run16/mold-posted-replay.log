@@ -1,0 +1,10 @@
+[82720:48148177:20261202,235948.059721:ERROR bootstrap.cc:65] bootstrap_check_in org.chromium.crashpad.child_port_handshake.82720.48148177.RFPESRUTPDEOQJHK: Permission denied (1100)
+[82720:48148177:20261202,235948.060025:FATAL child_port_handshake.cc:118] Check failed: server_port.is_valid(). 
+[82494:48148167:20261202,235948.060225:ERROR file_io.cc:107] ReadExactly: expected 4, observed 0
+
+running 1 test
+test engine::roughing::tests::section_dump::s5_after_camcheck ... S5 mold camcheck wrote /Users/gardnervickers/.claude/worktrees/chipwise-36d652456c/chipwise-s5-oracle/cam/design/multiaxis/s5/iter4/run16/mold-posted-replay.json
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 142 filtered out; finished in 38.95s
+

@@ -444,7 +444,7 @@ impl ClearedColumns {
         }) {
             return true;
         }
-        if self.disc_covered_by_sweeps(p, depth) {
+        if self.disc_covered_by_sweeps(p, depth, 24) {
             return true;
         }
 
@@ -515,7 +515,24 @@ impl ClearedColumns {
             .is_some_and(|[a, b]| segment_distance_sq(station, a, b) <= 1e-24)
     }
 
-    fn disc_covered_by_sweeps(&self, centre: Point, depth: f64) -> bool {
+    /// Prove a proposed slot landing with a larger sweep budget. The same
+    /// stock state is passed to the linker, which can reuse the proven
+    /// station during its standard axial arrival check.
+    pub(super) fn clear_slot_arrival(&mut self, centre: Point, depth: f64) -> bool {
+        if self.clear_arrival(centre, depth) {
+            return true;
+        }
+        if !self.disc_covered_by_sweeps(centre, depth, 96) {
+            return false;
+        }
+        self.station_depths
+            .entry(centre.map(f64::to_bits))
+            .and_modify(|z| *z = z.min(depth))
+            .or_insert(depth);
+        true
+    }
+
+    fn disc_covered_by_sweeps(&self, centre: Point, depth: f64, max_capsules: usize) -> bool {
         use std::f64::consts::TAU;
 
         let Some(indices) = self.sweep_bins.get(&self.key(centre)) else {
@@ -538,7 +555,7 @@ impl ClearedColumns {
                 let inner = self.radius - pad - 1e-8;
                 (segment_distance_sq(centre, a, b) < inner * inner).then_some((a, b, inner))
             })
-            .take(24)
+            .take(max_capsules)
             .collect();
         let covered = |theta: f64| {
             let (s, c) = theta.sin_cos();

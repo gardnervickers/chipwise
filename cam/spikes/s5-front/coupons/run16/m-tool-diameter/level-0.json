@@ -1,0 +1,362 @@
+{
+  "schema_version": 1,
+  "name": "m-tool-diameter",
+  "section_source": "base",
+  "frame": {
+    "origin": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "x": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "y": [
+      0.0,
+      1.0,
+      0.0
+    ],
+    "z": [
+      0.0,
+      0.0,
+      1.0
+    ]
+  },
+  "entries": [
+    {
+      "kind": "slot",
+      "from": [
+        14.0,
+        24.0
+      ],
+      "to": [
+        58.0,
+        24.0
+      ],
+      "half_width": 0.0
+    }
+  ],
+  "reserved_bores": [],
+  "level": 0,
+  "top": 0.0,
+  "depth": -4.2,
+  "tool_radius": 6.0,
+  "stepover": 1.799996356485262,
+  "max_engagement_rad": 0.7953988301841436,
+  "section": {
+    "orientation": "ccw_outer_cw_holes",
+    "stock_polylines": [
+      [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          72.0,
+          0.0
+        ],
+        [
+          72.0,
+          48.0
+        ],
+        [
+          0.0,
+          48.0
+        ]
+      ]
+    ],
+    "removable_polylines": [
+      [
+        [
+          64.0,
+          18.0
+        ],
+        [
+          64.0,
+          30.0
+        ],
+        [
+          8.0,
+          30.0
+        ],
+        [
+          8.0,
+          18.0
+        ]
+      ]
+    ],
+    "centre_domain_polylines": [
+      [
+        [
+          14.0,
+          24.0
+        ],
+        [
+          58.0,
+          24.0
+        ],
+        [
+          36.0,
+          24.0
+        ]
+      ]
+    ],
+    "wall_offset_polylines": [],
+    "protected_polylines": [
+      [
+        [
+          88.0,
+          64.0
+        ],
+        [
+          -16.0,
+          64.0
+        ],
+        [
+          -16.0,
+          -16.0
+        ],
+        [
+          88.0,
+          -16.0
+        ]
+      ],
+      [
+        [
+          8.0,
+          18.0
+        ],
+        [
+          8.0,
+          30.0
+        ],
+        [
+          64.0,
+          30.0
+        ],
+        [
+          64.0,
+          18.0
+        ]
+      ]
+    ],
+    "local_refinement": false,
+    "approach_stock_polylines": null,
+    "edges": [
+      {
+        "kind": "Open",
+        "points": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            72.0,
+            0.0
+          ]
+        ]
+      },
+      {
+        "kind": "Open",
+        "points": [
+          [
+            72.0,
+            0.0
+          ],
+          [
+            72.0,
+            48.0
+          ]
+        ]
+      },
+      {
+        "kind": "Open",
+        "points": [
+          [
+            72.0,
+            48.0
+          ],
+          [
+            0.0,
+            48.0
+          ]
+        ]
+      },
+      {
+        "kind": "Open",
+        "points": [
+          [
+            0.0,
+            48.0
+          ],
+          [
+            0.0,
+            0.0
+          ]
+        ]
+      },
+      {
+        "kind": "Closed",
+        "points": [
+          [
+            88.0,
+            64.0
+          ],
+          [
+            -16.0,
+            64.0
+          ]
+        ]
+      },
+      {
+        "kind": "Closed",
+        "points": [
+          [
+            -16.0,
+            64.0
+          ],
+          [
+            -16.0,
+            -16.0
+          ]
+        ]
+      },
+      {
+        "kind": "Closed",
+        "points": [
+          [
+            -16.0,
+            -16.0
+          ],
+          [
+            88.0,
+            -16.0
+          ]
+        ]
+      },
+      {
+        "kind": "Closed",
+        "points": [
+          [
+            88.0,
+            -16.0
+          ],
+          [
+            88.0,
+            64.0
+          ]
+        ]
+      },
+      {
+        "kind": "Closed",
+        "points": [
+          [
+            8.0,
+            18.0
+          ],
+          [
+            8.0,
+            30.0
+          ]
+        ]
+      },
+      {
+        "kind": "Closed",
+        "points": [
+          [
+            8.0,
+            30.0
+          ],
+          [
+            64.0,
+            30.0
+          ]
+        ]
+      },
+      {
+        "kind": "Closed",
+        "points": [
+          [
+            64.0,
+            30.0
+          ],
+          [
+            64.0,
+            18.0
+          ]
+        ]
+      },
+      {
+        "kind": "Closed",
+        "points": [
+          [
+            64.0,
+            18.0
+          ],
+          [
+            8.0,
+            18.0
+          ]
+        ]
+      }
+    ]
+  },
+  "before_path": [
+    {
+      "x": 14.0,
+      "y": 24.0,
+      "z_chart_depth": 0.0,
+      "kind": "Rapid"
+    },
+    {
+      "x": 58.0,
+      "y": 24.0,
+      "z_chart_depth": -2.1,
+      "kind": "Ramp"
+    },
+    {
+      "x": 58.0,
+      "y": 24.0,
+      "z_chart_depth": -2.1,
+      "kind": "Ramp"
+    },
+    {
+      "x": 14.0,
+      "y": 24.0,
+      "z_chart_depth": -4.2,
+      "kind": "Ramp"
+    },
+    {
+      "x": 14.0,
+      "y": 24.0,
+      "z_chart_depth": -4.2,
+      "kind": "Ramp"
+    },
+    {
+      "x": 58.0,
+      "y": 24.0,
+      "z_chart_depth": -4.2,
+      "kind": "Ramp"
+    },
+    {
+      "x": 58.0,
+      "y": 24.0,
+      "z_chart_depth": -4.2,
+      "kind": "Ramp"
+    },
+    {
+      "x": 14.0,
+      "y": 24.0,
+      "z_chart_depth": -4.2,
+      "kind": "Ramp"
+    },
+    {
+      "x": 14.0,
+      "y": 24.0,
+      "z_chart_depth": -4.2,
+      "kind": "Ramp"
+    }
+  ]
+}

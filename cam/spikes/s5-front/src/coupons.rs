@@ -7,7 +7,7 @@ use std::{
 };
 
 use clipper2_rust::{EndType, FillRule, JoinType, PathsD, PointD, difference_d, inflate_paths_d};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::section::{
     Edge, EdgeKind, Level, MoveKind, Orientation, Path as ToolPath, PathPoint, Point, Polylines,
@@ -35,7 +35,7 @@ struct Coupon {
     level: Level,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Frame {
     origin: [f64; 3],
     x: [f64; 3],
@@ -43,7 +43,7 @@ struct Frame {
     z: [f64; 3],
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Entry {
     Helix {
@@ -411,6 +411,24 @@ fn corpus() -> Vec<Coupon> {
     ]
 }
 
+#[derive(Deserialize, Serialize)]
+struct TwinDump {
+    #[serde(flatten)]
+    level: Level,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame: Option<Frame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entries: Option<Vec<Entry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reserved_bores: Option<Polylines>,
+}
+
 enum Twin {
     Rotate,
     Shift,
@@ -431,7 +449,36 @@ impl Twin {
         }
     }
 
-    fn apply(&self, level: &mut Level) {
+    fn apply(&self, dump: &mut TwinDump) {
+        let scale = if matches!(self, Self::Double) {
+            2.0
+        } else {
+            1.0
+        };
+        for ring in dump.reserved_bores.iter_mut().flatten() {
+            self.ring(ring);
+        }
+        for entry in dump.entries.iter_mut().flatten() {
+            match entry {
+                Entry::Helix {
+                    centre,
+                    orbit_radius,
+                } => {
+                    *centre = self.point(*centre);
+                    *orbit_radius *= scale;
+                }
+                Entry::Slot {
+                    from,
+                    to,
+                    half_width,
+                } => {
+                    *from = self.point(*from);
+                    *to = self.point(*to);
+                    *half_width *= scale;
+                }
+            }
+        }
+        let level = &mut dump.level;
         let section = &mut level.section;
         for rings in [
             &mut section.stock_polylines,
@@ -444,14 +491,22 @@ impl Twin {
         .chain(section.approach_stock_polylines.iter_mut())
         {
             for ring in rings {
-                self.points(ring);
+                self.ring(ring);
             }
         }
         for edge in &mut section.edges {
-            self.points(&mut edge.points);
+            for point in &mut edge.points {
+                *point = self.point(*point);
+            }
+            if matches!(self, Self::Mirror) {
+                edge.points.reverse();
+            }
         }
         for point in &mut level.before_path {
             [point.x, point.y] = self.point(point.xy());
+        }
+        if matches!(self, Self::Mirror) {
+            preserve_ramp_winding(&mut level.before_path);
         }
         if matches!(self, Self::Double) {
             level.top *= 2.0;
@@ -464,12 +519,39 @@ impl Twin {
         }
     }
 
-    fn points(&self, points: &mut [Point]) {
+    fn ring(&self, points: &mut [Point]) {
         for point in points.iter_mut() {
             *point = self.point(*point);
         }
         if matches!(self, Self::Mirror) {
-            points.reverse();
+            // Restore winding while retaining the corresponding ring seam.
+            points[1..].reverse();
+        }
+    }
+}
+
+/// Preserve the winding of supplied closed ramp laps after reflection,
+/// while keeping the height drop on its corresponding geometric chord.
+fn preserve_ramp_winding(path: &mut [PathPoint]) {
+    let mut cursor = 1;
+    while cursor < path.len() {
+        if path[cursor].kind != MoveKind::Ramp {
+            cursor += 1;
+            continue;
+        }
+        let mut seam = cursor - 1;
+        while cursor < path.len() && path[cursor].kind == MoveKind::Ramp {
+            let dx = path[cursor].x - path[seam].x;
+            let dy = path[cursor].y - path[seam].y;
+            if dx.hypot(dy) <= 1e-9 && cursor - seam >= 2 {
+                let (start_z, end_z) = (path[seam].z_chart_depth, path[cursor].z_chart_depth);
+                path[seam + 1..cursor].reverse();
+                for point in &mut path[seam + 1..cursor] {
+                    point.z_chart_depth = start_z - (point.z_chart_depth - end_z);
+                }
+                seam = cursor;
+            }
+            cursor += 1;
         }
     }
 }
@@ -495,10 +577,19 @@ pub(super) fn run(args: &[PathBuf]) -> Result<(), Box<dyn Error>> {
                 let dir = output.join(name);
                 fs::create_dir_all(&dir)?;
                 for (index, file) in &levels {
-                    let mut dump = read_level(*index, file)?.level;
+                    let mut dump: TwinDump = read_json(file)?;
+                    dump.level.validate(&dump.level.before_path)?;
                     twin.apply(&mut dump);
                     write_json(&dir.join(format!("level-{index}.json")), &dump)?;
                 }
+            }
+        }
+        [op, input, output] if op == Path::new("render-input") => {
+            fs::create_dir_all(output)?;
+            for (index, file) in level_files(input)? {
+                let level = read_level(index, &file)?.level;
+                let empty = crate::eval::evaluate(&level, &[])?;
+                crate::render::render_machinist(&level, &[], &empty, output)?;
             }
         }
         [op, input, output] if op == Path::new("reach") => {
@@ -515,7 +606,7 @@ pub(super) fn run(args: &[PathBuf]) -> Result<(), Box<dyn Error>> {
         }
         _ => {
             return Err(
-                "Usage: s5 coupons generate <out> | twins <input> <out> | reach <input> <plan-out>"
+                "Usage: s5 coupons generate <out> | twins <input> <out> | reach <input> <plan-out> | render-input <input> <out>"
                     .into(),
             );
         }
@@ -526,4 +617,26 @@ pub(super) fn run(args: &[PathBuf]) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 pub(crate) fn exact_width_fixture() -> Level {
     corpus().pop().unwrap().level
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflection_preserves_closed_ramp_winding_and_leg_drops() {
+        let mut ramp = [
+            path_point([0.0, 0.0], 0.0, MoveKind::Rapid),
+            path_point([-4.0, 0.0], -0.8, MoveKind::Ramp),
+            path_point([-4.0, 1.0], -1.0, MoveKind::Ramp),
+            path_point([0.0, 1.0], -1.8, MoveKind::Ramp),
+            path_point([0.0, 0.0], -2.0, MoveKind::Ramp),
+        ];
+        let reflected_area = signed_area(&ramp.map(PathPoint::xy));
+        preserve_ramp_winding(&mut ramp);
+        assert_eq!(-reflected_area, signed_area(&ramp.map(PathPoint::xy)));
+        assert_eq!(ramp[1].xy(), [0.0, 1.0]);
+        assert!((ramp[1].z_chart_depth + 0.2).abs() < 1e-12);
+        assert_eq!(ramp[4].z_chart_depth, -2.0);
+    }
 }
