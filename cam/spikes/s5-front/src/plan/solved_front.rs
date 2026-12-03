@@ -1,7 +1,7 @@
 //! Live-stock selection of contours from elliptic centre-domain fields.
 use crate::section::{PassFamily, PathPoint, Point};
 use serde::Serialize;
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
 use super::{
     EPS, Equation, Join, MAX_VERTICES, Planner, Stage, Trial, Work,
@@ -15,22 +15,32 @@ use super::{
 };
 
 const MAX_RUNGS: usize = 48;
+const MAX_RUNG_TRIALS: usize = 100;
 const BISECTIONS: usize = 6;
 const MAX_PARTIALS: usize = 8;
 const WALL_MARGIN: f64 = 0.025;
 const PHASE_EPS: f64 = 1.0 / 4096.0;
+const LINEAR_COMPLEMENT: f64 = 0.03;
+const MIN_COMPLEMENT: f64 = 1e-26;
 
 #[derive(Default)]
 pub(super) struct Progress {
     pub(super) advanced: bool,
     pub(super) complete: bool,
     phase: f64,
+    complement: Option<f64>,
     rungs: usize,
     passes: usize,
     wall_branches: usize,
     grid: Option<[usize; 2]>,
     solve_ms: f64,
     neck: Option<(Point, f64)>,
+    contour_values: usize,
+    rung_trials: usize,
+    active_nodes: usize,
+    solve_iterations: usize,
+    neck_updates: usize,
+    neck_complement: Option<[f64; 5]>,
 }
 
 #[derive(Clone, Serialize)]
@@ -41,10 +51,17 @@ pub(super) struct SolvedAttempt {
     solve_ms: f64,
     nearest_sub_pitch_neck: Option<(Point, f64)>,
     phase: f64,
+    complement: Option<f64>,
     rungs: usize,
     passes: usize,
     wall_branches: usize,
     complete: bool,
+    contour_values: usize,
+    rung_trials: usize,
+    active_nodes: usize,
+    solve_iterations: usize,
+    neck_updates: usize,
+    neck_complement: Option<[f64; 5]>,
 }
 
 struct RegionGrid {
@@ -52,8 +69,11 @@ struct RegionGrid {
     equation: Equation,
     scale: f64,
     critical: Vec<(f64, Point)>,
+    wall_limit: f64,
+    stretch_neck: bool,
     wall_seeds: Vec<Point>,
     neck: Option<(Point, f64)>,
+    neck_complement: Option<[f64; 5]>,
 }
 
 impl RegionGrid {
@@ -75,12 +95,17 @@ impl RegionGrid {
             (None, neck)
         };
         let envelope = Polygon::new(std::slice::from_ref(outer));
-        let walls = Polygon::new(
-            &bosses
+        let wall_rings = bosses
+            .iter()
+            .map(|(wall, _)| wall.to_vec())
+            .collect::<Vec<_>>();
+        let walls = Polygon::new(&wall_rings);
+        let neck_walls = refined_neck.map(|_| {
+            wall_rings
                 .iter()
-                .map(|(wall, _)| wall.to_vec())
-                .collect::<Vec<_>>(),
-        );
+                .map(|ring| Polygon::new(std::slice::from_ref(ring)))
+                .collect::<Vec<_>>()
+        });
         // Solve the complementary potential for Laplace to retain
         // precision in narrow necks near the u = 1 wall plateau.
         let clear_value = if poisson { 0.0 } else { 1.0 };
@@ -90,9 +115,22 @@ impl RegionGrid {
             if poisson { 1.0 } else { 0.0 },
             refined_neck,
             |p| {
+                let between_walls = || {
+                    neck_walls.as_ref().is_some_and(|walls| {
+                        walls
+                            .iter()
+                            .filter(|wall| wall.near_boundary(p, 2.0 * coarse))
+                            .take(2)
+                            .count()
+                            == 2
+                    })
+                };
+                let guard = 0.55 * coarse;
                 if !envelope.contains(p) {
                     Cell::Boundary(if open { clear_value } else { 0.0 })
                 } else if walls.contains(p)
+                    || (open && walls.near_boundary(p, guard) && !between_walls())
+                    || (!open && envelope.near_boundary(p, guard))
                     || closed_neck.is_some_and(|(midpoint, _)| distance(midpoint, p) <= coarse)
                 {
                     Cell::Boundary(0.0)
@@ -105,44 +143,76 @@ impl RegionGrid {
                 }
             },
         )?;
-        if !poisson {
-            for value in &mut grid.values {
-                *value = (1.0 - *value).clamp(0.0, 1.0);
-            }
-        }
-        if let Some((p, width)) = refined_neck
-            && std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some()
-        {
+        let neck_complement = refined_neck.map(|(p, width)| {
             let [x, y] = grid.nearest_station(p);
             let i = y * grid.width + x;
             let values = [i, i - 1, i + 1, i - grid.width, i + grid.width].map(|j| grid.values[j]);
-            eprintln!(
-                "region={index} wall neck={p:?} width={width:.6} field (centre, left, right, below, above)={values:?}"
-            );
+            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                eprintln!(
+                    "region={index} wall neck={p:?} width={width:.6} complement (centre, left, right, below, above)={values:?}"
+                );
+            }
+            values
+        });
+        if !poisson {
+            for value in &mut grid.values {
+                *value = -value.clamp(0.0, 1.0);
+            }
         }
         let scale = if poisson {
             grid.values.iter().copied().fold(0.0, f64::max)
         } else {
             1.0
         };
-        if scale <= EPS || !grid.values.iter().any(|v| *v > EPS && *v < scale - EPS) {
+        let base = if poisson { 0.0 } else { -1.0 };
+        if scale <= EPS
+            || !grid
+                .values
+                .iter()
+                .any(|v| *v > base + EPS && *v < base + scale - EPS)
+        {
             return None;
         }
-        let critical = saddles(&grid, scale);
+        let stretch_neck = !poisson && refined_neck.is_some();
+        let wall_limit = if stretch_neck {
+            neck_search_phase(MIN_COMPLEMENT)
+        } else {
+            1.0
+        };
+        let mut critical: Vec<_> = saddles(&grid, base, scale)
+            .into_iter()
+            .map(|(value, p)| {
+                let phase = if stretch_neck {
+                    neck_search_phase(-value)
+                } else {
+                    (value - base) / scale
+                };
+                (phase, p)
+            })
+            .filter(|(phase, _)| *phase < wall_limit)
+            .collect();
+        critical.dedup_by(|a, b| (a.0 - b.0).abs() <= PHASE_EPS);
         let wall_seeds = bosses.iter().map(|&(_, seed)| seed).collect();
         Some(Self {
             grid,
             equation,
             scale,
             critical,
+            wall_limit,
+            stretch_neck,
             wall_seeds,
             neck,
+            neck_complement,
         })
     }
 
     fn contours(&self, phase: f64, open: bool, seed: Option<Point>) -> Vec<Contour> {
+        let iso = match self.equation {
+            Equation::Laplace => -self.complement(phase),
+            Equation::Poisson => phase * self.scale,
+        };
         self.grid
-            .trace(phase * self.scale)
+            .trace(iso)
             .into_iter()
             .filter_map(|mut contour| {
                 // Low field faces the cleared side. Cutter motion needs that
@@ -174,13 +244,32 @@ impl RegionGrid {
             .collect()
     }
 
+    fn complement(&self, phase: f64) -> f64 {
+        let transition = 1.0 - LINEAR_COMPLEMENT;
+        if !self.stretch_neck || phase <= transition {
+            1.0 - phase
+        } else {
+            LINEAR_COMPLEMENT * (-(phase - transition) / LINEAR_COMPLEMENT).exp()
+        }
+    }
+
     fn phase_cap(&self, phase: f64) -> f64 {
         let Some(&(next, _)) = self.critical.iter().find(|(c, _)| *c > phase + PHASE_EPS) else {
-            return 1.0;
+            return self.wall_limit;
         };
         // The critical contour itself has no well-defined tangent. Switch
         // branches across a scalar interval less than the bisection resolution.
-        (next + PHASE_EPS).min(1.0)
+        (next + PHASE_EPS).min(self.wall_limit)
+    }
+}
+
+// Bisection stays linear through the ordinary phase range. Close to
+// the wall it brackets the same scalar values in complementary log space.
+fn neck_search_phase(complement: f64) -> f64 {
+    if complement >= LINEAR_COMPLEMENT {
+        1.0 - complement
+    } else {
+        1.0 - LINEAR_COMPLEMENT + LINEAR_COMPLEMENT * (LINEAR_COMPLEMENT / complement).ln()
     }
 }
 
@@ -197,37 +286,38 @@ fn narrowest_neck(walls: &[(&[Point], Point)]) -> Option<(Point, f64)> {
                             continue;
                         }
                         let q = lerp(a, b, (dot(sub(p, a), edge) / length2).clamp(0.0, 1.0));
-                        let gap = distance(p, q);
-                        if closest.is_none_or(|(_, best)| gap < best) {
-                            closest = Some((lerp(p, q, 0.5), gap));
+                        let delta = sub(p, q);
+                        let gap_squared = dot(delta, delta);
+                        if closest.is_none_or(|(_, best)| gap_squared < best) {
+                            closest = Some((lerp(p, q, 0.5), gap_squared));
                         }
                     }
                 }
             }
         }
     }
-    closest
+    closest.map(|(at, gap_squared)| (at, gap_squared.sqrt()))
 }
 
-fn saddles(grid: &Grid, scale: f64) -> Vec<(f64, Point)> {
+fn saddles(grid: &Grid, base: f64, scale: f64) -> Vec<(f64, Point)> {
     let mut found = Vec::new();
     for y in 1..grid.height - 1 {
         for x in 1..grid.width - 1 {
             let i = y * grid.width + x;
             let centre = grid.values[i];
-            if centre <= 0.0 || centre >= scale {
+            if centre <= base || centre >= base + scale {
                 continue;
             }
             let neighbors =
                 [i - 1, i - grid.width, i + 1, i + grid.width].map(|j| grid.values[j] - centre);
-            if neighbors
-                .iter()
-                .all(|d| d.abs() > 32.0 * f64::EPSILON * scale)
+            let tolerance =
+                neighbors.iter().map(|v| v.abs()).fold(0.0, f64::max) * 32.0 * f64::EPSILON;
+            if neighbors.iter().all(|d| d.abs() > tolerance)
                 && neighbors[0].signum() == neighbors[2].signum()
                 && neighbors[1].signum() == neighbors[3].signum()
                 && neighbors[0].signum() != neighbors[1].signum()
             {
-                found.push((centre / scale, grid.point(x, y)));
+                found.push((centre, grid.point(x, y)));
             }
         }
     }
@@ -235,12 +325,10 @@ fn saddles(grid: &Grid, scale: f64) -> Vec<(f64, Point)> {
         for x in 0..grid.width - 1 {
             let i = y * grid.width + x;
             let [a, b, c, d] =
-                [i, i + 1, i + grid.width, i + grid.width + 1].map(|j| grid.values[j] / scale);
-            if [a, b, c, d].iter().any(|&v| v <= EPS || v >= 1.0 - EPS) {
-                continue;
-            }
-            let cross = a - b - c + d;
-            if cross.abs() <= EPS {
+                [i, i + 1, i + grid.width, i + grid.width + 1].map(|j| grid.values[j]);
+            let cross = (d - c) - (b - a);
+            let spread = (d - a).abs().max((c - b).abs()).max((b - a).abs());
+            if cross.abs() <= 32.0 * f64::EPSILON * spread {
                 continue;
             }
             let t = (a - c) / cross;
@@ -248,12 +336,14 @@ fn saddles(grid: &Grid, scale: f64) -> Vec<(f64, Point)> {
             if (0.0..1.0).contains(&t) && (0.0..1.0).contains(&s) {
                 let (lo, hi) = (grid.point(x, y), grid.point(x + 1, y + 1));
                 let at = [lo[0] + t * (hi[0] - lo[0]), lo[1] + s * (hi[1] - lo[1])];
-                found.push((a + (b - a) * t, at));
+                let value = a + (b - a) * t;
+                if value > base && value < base + scale {
+                    found.push((value, at));
+                }
             }
         }
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
-    found.dedup_by(|a, b| (a.0 - b.0).abs() <= PHASE_EPS);
     found
 }
 
@@ -354,10 +444,17 @@ impl Planner<'_> {
             solve_ms: 0.0,
             nearest_sub_pitch_neck: None,
             phase: 1.0,
+            complement: Some(0.0),
             rungs: 1,
             passes: 1,
             wall_branches: 1,
             complete: true,
+            contour_values: 0,
+            rung_trials: 0,
+            active_nodes: 0,
+            solve_iterations: 0,
+            neck_updates: 0,
+            neck_complement: None,
         });
         self.field_notice(
             "solved_field_wall",
@@ -428,10 +525,17 @@ impl Planner<'_> {
             solve_ms: result.solve_ms,
             nearest_sub_pitch_neck: result.neck,
             phase: result.phase,
+            complement: result.complement,
             rungs: result.rungs,
             passes: result.passes,
             wall_branches: result.wall_branches,
             complete: result.complete,
+            contour_values: result.contour_values,
+            rung_trials: result.rung_trials,
+            active_nodes: result.active_nodes,
+            solve_iterations: result.solve_iterations,
+            neck_updates: result.neck_updates,
+            neck_complement: result.neck_complement,
         });
         if let Some(checkpoint) = checkpoint
             && result.advanced
@@ -504,9 +608,21 @@ impl Planner<'_> {
                 "discrete or bilinear gradient changes sign across the saddle",
             );
             if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
-                eprintln!("region={index} critical u={critical:.9} at={point:?}");
+                let v = field.complement(critical);
+                eprintln!(
+                    "region={index} critical phase={critical:.9} complement={v:.6e} at={point:?}"
+                );
+                if field.stretch_neck {
+                    let branches = [critical - PHASE_EPS, critical + PHASE_EPS].map(|phase| {
+                        field
+                            .contours(phase, open, core.map(|entry| entry.seed))
+                            .len()
+                    });
+                    eprintln!("region={index} critical branches before/after={branches:?}");
+                }
             }
         }
+        let exact_wall = region.parallel_boundary(WALL_MARGIN);
         let seam = core.map(|entry| unit(sub(at, entry.seed)));
         let radial_stations = core.map_or(0, |entry| {
             let outer = &self.level.section.centre_domain_polylines[index];
@@ -517,9 +633,8 @@ impl Planner<'_> {
             ((std::f64::consts::TAU * reach / self.spacing).ceil() as usize).clamp(64, MAX_VERTICES)
         });
         let radial_wall = core.zip(seam).and_then(|(entry, ray)| {
-            let wall = region
-                .parallel_boundary(WALL_MARGIN)
-                .into_iter()
+            let wall = exact_wall
+                .iter()
                 .find(|contour| contains(&contour.points, entry.seed))?;
             (1..=radial_stations)
                 .map(|i| {
@@ -537,17 +652,23 @@ impl Planner<'_> {
         let mut progress = Progress {
             grid: Some([field.grid.width, field.grid.height]),
             neck: field.neck,
+            active_nodes: field.grid.active_nodes,
+            solve_iterations: field.grid.iterations,
+            neck_updates: field.grid.neck_updates,
+            neck_complement: field.neck_complement,
             solve_ms,
             ..Progress::default()
         };
         let first_pass = self.pass_tags.len();
         let mut partials = 0;
+        let mut traced = BTreeMap::new();
+        let trace_work = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();
         for _ in 0..MAX_RUNGS {
             let cap = field.phase_cap(phase);
             let step: f64 = increment;
             let mut high = (phase + (step * 1.5).max(0.016)).min(cap);
-            if 1.0 - high <= PHASE_EPS {
-                high = 1.0;
+            if field.wall_limit - high <= PHASE_EPS {
+                high = field.wall_limit;
             }
             let mut accepted = None;
             let mut partial = None;
@@ -555,7 +676,7 @@ impl Planner<'_> {
             let mut lo = phase;
             let mut upper: Option<f64> = None;
             let mut offset = false;
-            let trace_work = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();
+            let mut tried = Vec::new();
             // Retry near the clear side on overload. A non-cutting or
             // geometrically blocked candidate can require a larger phase
             // increment before the bracket contains an admissible rung.
@@ -565,9 +686,12 @@ impl Planner<'_> {
                 && field.wall_seeds.len() == 1
                 && field.critical.is_empty();
             for attempt in 0..=BISECTIONS + usize::from(wall_first) {
+                if progress.rung_trials == MAX_RUNG_TRIALS {
+                    break;
+                }
                 let direct_wall = attempt == 0 && wall_first;
                 let trial_phase = if direct_wall {
-                    1.0
+                    field.wall_limit
                 } else if attempt == usize::from(wall_first) || offset {
                     high
                 } else {
@@ -577,12 +701,19 @@ impl Planner<'_> {
                 if trial_phase - lo < PHASE_EPS {
                     break;
                 }
-                let wall = trial_phase == 1.0;
-                self.profile.count(Work::ContourTraces);
-                let contours = {
+                let wall = trial_phase == field.wall_limit;
+                let phase_key = trial_phase.to_bits();
+                if tried.contains(&phase_key) {
+                    high = trial_phase;
+                    continue;
+                }
+                tried.push(phase_key);
+                let contours = traced.entry(phase_key).or_insert_with(|| {
+                    progress.contour_values += 1;
+                    self.profile.count(Work::ContourTraces);
                     let _timer = self.profile.measure(Stage::Tracing);
                     if wall && matches!(field.equation, Equation::Laplace) {
-                        region.parallel_boundary(WALL_MARGIN)
+                        exact_wall.clone()
                     } else if wall {
                         Vec::new()
                     } else {
@@ -591,7 +722,8 @@ impl Planner<'_> {
                     .into_iter()
                     .filter_map(|c| prepare(c, 0.55 * self.spacing, wall))
                     .collect::<Vec<_>>()
-                };
+                });
+                progress.rung_trials += 1;
                 if contours.is_empty() {
                     if direct_wall {
                         continue;
@@ -603,13 +735,14 @@ impl Planner<'_> {
                     continue;
                 }
                 let single_contour = contours.len() == 1;
-                let checkpoint = RungCheckpoint::save(self);
+                let mut checkpoint = (!single_contour).then(|| RungCheckpoint::save(self));
                 let cuts = self.pass_tags.len();
                 let stops = self.stops.len();
                 let mut next_closed = None;
                 let mut next_loaded = false;
+                let mut wall_branches = 0;
                 let mut blend_block = None;
-                let ordered = self.solved_contour_order(&contours);
+                let ordered = self.solved_contour_order(contours);
                 for i in ordered {
                     let contour = &contours[i];
                     if open
@@ -618,6 +751,7 @@ impl Planner<'_> {
                         && let Some(trial) = self.solved_tangent_arrival(contour, wall)
                     {
                         self.commit_as(trial, PassFamily::OffsetRing);
+                        wall_branches += usize::from(wall);
                         continue;
                     }
                     let aligned = if contour.closed && contours.len() == 1 {
@@ -629,7 +763,10 @@ impl Planner<'_> {
                     } else {
                         None
                     };
-                    if !open && let Some(ref target) = aligned {
+                    if !open
+                        && !wall
+                        && let Some(ref target) = aligned
+                    {
                         let from_entry = phase == 0.0 && previous.is_none();
                         match self.solved_blend(
                             previous.as_deref(),
@@ -649,16 +786,25 @@ impl Planner<'_> {
                             Err(block) => blend_block = Some(block),
                         }
                     }
+                    if checkpoint.is_none() {
+                        checkpoint = Some(RungCheckpoint::save(self));
+                    }
+                    let before_branch = self.pass_tags.len();
                     if self.cut_wall_family_front(contour.clone(), wall, &[], true)
                         && contours.len() == 1
                     {
                         next_loaded = true;
                         next_closed = Some(loop_from_station(&contour.points, self.current()));
                     }
+                    wall_branches += usize::from(wall && self.pass_tags.len() > before_branch);
                 }
                 if trace_work {
                     eprintln!(
-                        "region={index} from={phase:.6} at={trial_phase:.6} passes={} stops={:?}",
+                        "region={index} from={phase:.6} at={trial_phase:.6} contours={:?} passes={} stops={:?}",
+                        contours
+                            .iter()
+                            .map(|c| (c.closed, c.points.len()))
+                            .collect::<Vec<_>>(),
                         self.pass_tags.len() - cuts,
                         self.stops[stops..]
                             .iter()
@@ -667,7 +813,7 @@ impl Planner<'_> {
                     );
                 }
                 if self.pass_tags.len() > cuts && self.stops.len() == stops {
-                    accepted = Some((trial_phase, next_closed, next_loaded, contours.len()));
+                    accepted = Some((trial_phase, next_closed, next_loaded, wall_branches));
                     // Stop at the first proven rung. Bisection narrows the
                     // failed upper bound before accepting, without replaying
                     // a successful rung against an already changed stock.
@@ -693,10 +839,12 @@ impl Planner<'_> {
                         }
                     }
                     if !blocked_stations.is_empty() {
-                        partial = Some(contours);
+                        partial = Some(contours.clone());
                     }
                 }
-                checkpoint.restore(self);
+                if let Some(checkpoint) = checkpoint {
+                    checkpoint.restore(self);
+                }
                 if direct_wall {
                     continue;
                 }
@@ -744,7 +892,7 @@ impl Planner<'_> {
             };
             let where_cut = self.current().unwrap_or(at);
             self.field_notice(
-                if next == 1.0 {
+                if next == field.wall_limit {
                     "solved_field_wall"
                 } else {
                     "solved_field_rung"
@@ -753,9 +901,19 @@ impl Planner<'_> {
                 "fitted contour passed live-stock chord replay",
             );
             progress.advanced = true;
-            progress.phase = next;
+            let wall = next == field.wall_limit;
+            progress.phase = if wall {
+                1.0
+            } else if field.stretch_neck {
+                1.0 - field.complement(next)
+            } else {
+                next
+            };
+            if matches!(field.equation, Equation::Laplace) {
+                progress.complement = Some(if wall { 0.0 } else { field.complement(next) });
+            }
             progress.rungs += 1;
-            if next == 1.0 {
+            if wall {
                 progress.wall_branches = branches;
                 progress.complete = true;
                 break;
@@ -935,37 +1093,66 @@ impl Planner<'_> {
     fn solved_tangent_arrival(&self, contour: &Contour, wall: bool) -> Option<Trial> {
         let current = self.current()?;
         let heading = self.heading()?;
-        let points = loop_from_station(&contour.points, Some(current));
-        let offset = sub(current, points[0]);
-        let tangent = unit(sub(points[1], points[0]));
-        if distance(current, points[0]) > self.step * 1.5
-            || dot(heading, tangent) < 0.96
-            || dot(offset, left(tangent)) < -self.material.pitch
-        {
-            return None;
-        }
-        for length in [self.radius, 2.0 * self.radius] {
-            let mut chain = vec![current];
-            let mut s = 0.0;
-            for i in 1..=points.len() {
-                let point = points[i % points.len()];
-                s += distance(points[i - 1], point);
-                let u = (s / length).min(1.0);
-                // Cubic Hermite displacement. It starts tangent to the
-                // actual cut and reaches the new level set with zero drift.
-                let position = (1.0 - u).powi(2) * (1.0 + 2.0 * u);
-                let slope = s * (1.0 - u).powi(2);
-                chain.push(add(
-                    point,
-                    add(scale(offset, position), scale(sub(heading, tangent), slope)),
-                ));
+        let points = &contour.points;
+        let n = points.len();
+        let mut stations = Vec::new();
+        for (i, (&a, &b)) in points.iter().zip(points.iter().cycle().skip(1)).enumerate() {
+            let edge = sub(b, a);
+            let len = distance(a, b);
+            if len <= EPS {
+                continue;
             }
-            if let Ok(mut trial) = self.wall_certificate(chain, Join::Continue, wall) {
-                trial.spiral = true;
-                if wall {
-                    trial.wall_contour_start = Some(0);
+            let tangent = scale(edge, len.recip());
+            let f = (dot(sub(current, a), tangent) / len).clamp(0.0, 1.0);
+            let station = lerp(a, b, f);
+            let offset = sub(current, station);
+            if distance(current, station) <= self.step * 1.5
+                && dot(heading, tangent) >= 0.85
+                && dot(offset, left(tangent)) >= -0.04
+            {
+                stations.push((i, station, tangent));
+            }
+        }
+        stations.sort_by(|a, b| distance(current, a.1).total_cmp(&distance(current, b.1)));
+        for (i, seam, tangent) in stations.into_iter().take(3) {
+            let offset = sub(current, seam);
+            for length in [self.radius, 2.0 * self.radius, 0.5 * self.radius] {
+                let mut chain = vec![current];
+                let mut s = 0.0;
+                let route = (1..=n).map(|j| points[(i + j) % n]).chain([seam]);
+                let mut last = seam;
+                let mut wall_start = None;
+                let mut skipped_wall = Vec::new();
+                for point in route {
+                    let ds = distance(last, point);
+                    last = point;
+                    if ds < 0.12 * self.spacing {
+                        continue;
+                    }
+                    s += ds;
+                    let u = (s / length).min(1.0);
+                    // The displacement starts on the actual predecessor,
+                    // tangent to its outgoing chord, then decays to zero.
+                    let position = (1.0 - u).powi(2) * (1.0 + 2.0 * u);
+                    let slope = s * (1.0 - u).powi(2);
+                    if u == 1.0 {
+                        wall_start.get_or_insert(chain.len());
+                    } else if wall {
+                        skipped_wall.push(point);
+                    }
+                    chain.push(add(
+                        point,
+                        add(scale(offset, position), scale(sub(heading, tangent), slope)),
+                    ));
                 }
-                return Some(trial);
+                chain.extend(skipped_wall);
+                if let Ok(mut trial) = self.wall_certificate(chain, Join::Continue, wall) {
+                    trial.spiral = true;
+                    if wall {
+                        trial.wall_contour_start = wall_start.map(|j| j.saturating_sub(1));
+                    }
+                    return Some(trial);
+                }
             }
         }
         None
@@ -1001,7 +1188,7 @@ mod tests {
     fn discrete_saddle_can_separate_two_wall_contours() {
         let ring = [[-8.0, -8.0], [8.0, -8.0], [8.0, 8.0], [-8.0, 8.0]];
         let seeds = [[-2.0, 0.0], [2.0, 0.0]];
-        let field = Grid::solve(&ring, 0.5, 0.0, |p| {
+        let mut field = Grid::solve(&ring, 0.5, 0.0, |p| {
             if seeds.iter().any(|&s| distance(s, p) <= 1.0) {
                 Cell::Boundary(1.0)
             } else if contains(&ring, p) {
@@ -1011,7 +1198,7 @@ mod tests {
             }
         })
         .unwrap();
-        let found = saddles(&field, 1.0);
+        let found = saddles(&field, 0.0, 1.0);
         let &(critical, _) = found
             .iter()
             .find(|(_, p)| distance(*p, [0.0; 2]) < 0.51)
@@ -1025,5 +1212,20 @@ mod tests {
         };
         assert_eq!(wall_loops(critical - 0.02), 1);
         assert_eq!(wall_loops(critical + 0.02), 2);
+
+        let complement = 1e-21;
+        for value in &mut field.values {
+            *value = (*value - 1.0) * complement;
+        }
+        let found = saddles(&field, -complement, complement);
+        let &(tiny_saddle, _) = found
+            .iter()
+            .find(|(_, p)| distance(*p, [0.0; 2]) < 0.51)
+            .unwrap();
+        assert!((tiny_saddle / complement + 1.0 - critical).abs() < 1e-12);
+        assert_eq!(1.0 + tiny_saddle, 1.0);
+        let before = neck_search_phase(-tiny_saddle * 1.10);
+        let after = neck_search_phase(-tiny_saddle * 0.90);
+        assert!(after - before > PHASE_EPS);
     }
 }

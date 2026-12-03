@@ -1,6 +1,8 @@
 //! Working stock raster. Distances through the sweep-update band are exact
 //! distances to cell centres. Polygon tests separately guard the centre domain.
 
+use std::rc::Rc;
+
 use crate::section::{EdgeKind, Level, Point, bounds, segments};
 
 const NO_SITE: usize = usize::MAX;
@@ -31,9 +33,9 @@ pub(super) struct Field {
     /// Overestimates residual material. A cell is clear only when it was
     /// initially empty or a committed capsule contained the whole cell.
     possible_stock: Vec<bool>,
-    domain: Polygon,
-    protected: Polygon,
-    stock: Polygon,
+    domain: Rc<Polygon>,
+    protected: Rc<Polygon>,
+    stock: Rc<Polygon>,
     open_edges: Vec<(Point, Point)>,
     exterior_centres: Vec<bool>,
 }
@@ -109,9 +111,9 @@ impl Field {
             tile_columns,
             band,
             possible_stock: Vec::new(),
-            domain,
-            protected,
-            stock,
+            domain: Rc::new(domain),
+            protected: Rc::new(protected),
+            stock: Rc::new(stock),
             open_edges,
             exterior_centres: Vec::new(),
         };
@@ -665,6 +667,7 @@ pub(super) struct Polygon {
     edges: Vec<(Point, Point)>,
     bounds: Option<(Point, Point)>,
     rows: Vec<Vec<(Point, Point)>>,
+    row_starts: Vec<Vec<(Point, Point)>>,
     min_y: f64,
     row_height: f64,
 }
@@ -683,6 +686,7 @@ impl Polygon {
                 edges,
                 bounds: None,
                 rows: Vec::new(),
+                row_starts: Vec::new(),
                 min_y: 0.0,
                 row_height: 1.0,
             };
@@ -694,12 +698,14 @@ impl Polygon {
             edges,
             bounds: Some((lo, hi)),
             rows: vec![Vec::new(); count],
+            row_starts: vec![Vec::new(); count],
             min_y,
             row_height,
         };
         for &(a, b) in &polygon.edges {
             let start = polygon.row(a[1].min(b[1]) - EPS);
             let end = polygon.row(a[1].max(b[1]) + EPS);
+            polygon.row_starts[start].push((a, b));
             for row in &mut polygon.rows[start..=end] {
                 row.push((a, b));
             }
@@ -732,9 +738,11 @@ impl Polygon {
         }
         let low = self.row(low_y - EPS);
         let high = self.row(high_y + EPS);
-        self.rows[low..=high]
+        // The first row owns edges beginning below the query. Later
+        // rows contribute only new edges, even for tall wall segments.
+        self.rows[low]
             .iter()
-            .flatten()
+            .chain(self.row_starts[low + 1..high + 1].iter().flatten())
             .any(|&(a, b)| test(a, b))
     }
 
@@ -761,6 +769,9 @@ impl Polygon {
     }
 
     fn contains_chord(&self, a: Point, b: Point) -> bool {
+        if a == b {
+            return self.contains(a);
+        }
         if !self.contains(a) || !self.contains(b) {
             return false;
         }

@@ -2,7 +2,10 @@
 
 use crate::section::Point;
 
-use super::field::Field;
+use super::{
+    field::Field,
+    geometry::{add, scale},
+};
 
 const NONE: usize = usize::MAX;
 const EPS: f64 = 1e-10;
@@ -12,6 +15,30 @@ pub(super) struct Contour {
     /// Closed contours have an implicit final chord back to the first vertex.
     pub(super) points: Vec<Point>,
     pub(super) closed: bool,
+}
+
+/// Sample a cubic with the specified endpoint tangents. The caller
+/// certifies the sampled chords against the committed stock.
+pub(super) fn tangent_runup(
+    start: Point,
+    departure: Point,
+    end: Point,
+    arrival: Point,
+    intervals: usize,
+) -> Vec<Point> {
+    let arm = distance(start, end) / 3.0;
+    let first = add(start, scale(departure, arm));
+    let last = add(end, scale(arrival, -arm));
+    std::iter::once(start)
+        .chain((1..intervals).map(|i| {
+            let t = i as f64 / intervals as f64;
+            let a = lerp(start, first, t);
+            let b = lerp(first, last, t);
+            let c = lerp(last, end, t);
+            lerp(lerp(a, b, t), lerp(b, c, t), t)
+        }))
+        .chain([end])
+        .collect()
 }
 
 pub(super) fn trace(field: &Field, iso: f64) -> Vec<Contour> {
@@ -92,6 +119,9 @@ pub(super) fn marching_squares(
             let corners = [cell, cell + 1, cell + width + 1, cell + width];
             let v = corners.map(|i| values[i] - iso);
             let low = v.map(|value| value < 0.0);
+            if low[0] == low[1] && low[0] == low[2] && low[0] == low[3] {
+                continue;
+            }
             let edges = [
                 y * (width - 1) + x,
                 horizontal + y * width + x + 1,

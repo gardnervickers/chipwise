@@ -618,6 +618,7 @@ fn replay(
         let lateral = motion.planar * (end - start);
         let fed_at_level = lateral > EPS && (cutting(motion.kind) || motion.kind == MoveKind::Link);
         let mut low_mm = 0.0;
+        let mut radial_width = 0.0;
         let is_cut = cutting(motion.kind)
             && (motion.kind != MoveKind::Lead || verifier.is_none())
             && lateral > EPS;
@@ -736,6 +737,7 @@ fn replay(
                 } else {
                     let angle = result.load.observe(right, left, weight, aim);
                     loaded_chord |= angle > 0.0;
+                    radial_width += radius * (1.0 - angle.to_radians().cos());
                     if let Some(verifier) = verifier.as_deref_mut() {
                         verifier.load(point, left, angle, aim, weight, finishing);
                     }
@@ -783,6 +785,7 @@ fn replay(
             if is_pass && loaded_chord {
                 loaded_chords.push((result.passes.len() - 1, motion));
             }
+            radial_width /= samples as f64;
             unscored_stroke(&mut result, motion, end, 1.0, gap_kind);
             if end < 1.0 - EPS {
                 run.finish(&mut result.metrics, radius, cell_area, level.stepdown());
@@ -850,7 +853,12 @@ fn replay(
             unscored_stroke(&mut result, motion, 0.0, 1.0, kind);
         }
         if fed_at_level {
-            fed[motion_index] = Some(orderliness::FedChord { start, end, low_mm });
+            fed[motion_index] = Some(orderliness::FedChord {
+                start,
+                end,
+                low_mm,
+                radial_width,
+            });
         }
     }
 

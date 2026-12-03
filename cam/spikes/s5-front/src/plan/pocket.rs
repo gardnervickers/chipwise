@@ -316,7 +316,8 @@ impl Planner<'_> {
                     for portion in self.clip_pocket(contour, bounds) {
                         let wrapped = self.wrap_pocket(&portion, ring);
                         let mut result = self.pocket_trial(&wrapped);
-                        if result.as_ref().map_or(true, |t| t.blocked.is_some())
+                        if (wrapped.closed != portion.closed || wrapped.points != portion.points)
+                            && result.as_ref().map_or(true, |t| t.blocked.is_some())
                             && let Ok(open) = self.pocket_trial(&portion)
                             && result.as_ref().map_or(true, |t| open.work > t.work)
                         {
@@ -591,6 +592,10 @@ impl Planner<'_> {
                 }
             }
 
+            if best.is_none() {
+                best = self.terminal_tip_runup(tip, inward, heading, &rest);
+                last_rejection = self.profile.last_guard.get().or(last_rejection);
+            }
             let Some((mut trial, _)) = best else {
                 if let Some(block) = blocked {
                     self.stops.push(block);
@@ -628,6 +633,67 @@ impl Planner<'_> {
             reachable_samples,
             last_rejection,
         });
+    }
+
+    fn terminal_tip_runup(
+        &self,
+        tip: Point,
+        inward: Point,
+        across: Point,
+        rest: &[Point],
+    ) -> Option<(Trial, usize)> {
+        let mut goals = Vec::new();
+        for inset in [0.12, 0.30, 0.55] {
+            for lateral in [-0.55, -0.30, 0.0, 0.30, 0.55] {
+                let goal = add(
+                    add(tip, scale(inward, inset * self.radius)),
+                    scale(across, lateral * self.radius),
+                );
+                if self.legal(goal, goal) {
+                    let cells = rest
+                        .iter()
+                        .filter(|&&p| distance(p, goal) <= self.radius)
+                        .count();
+                    if cells > 46 {
+                        goals.push((cells, goal));
+                    }
+                }
+            }
+        }
+        goals.sort_by(|a, b| b.0.cmp(&a.0));
+        for (cells, goal) in goals.into_iter().take(6) {
+            let mut origins = Vec::new();
+            for [a, start] in self.cut_chords.near(goal, self.radius, self.step) {
+                let length = distance(start, goal);
+                if !(2.0 * self.spacing..=self.radius).contains(&length) {
+                    continue;
+                }
+                let heading = unit(sub(start, a));
+                let advance = unit(sub(goal, start));
+                let pitch = -dot(sub(goal, start), left(heading));
+                if dot(heading, advance) >= 0.80
+                    && dot(advance, across) >= 0.25
+                    && (0.025..=self.step).contains(&pitch)
+                {
+                    origins.push((length + pitch, length, start, heading, advance));
+                }
+            }
+            origins.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, length, start, heading, advance) in origins.into_iter().take(8) {
+                if !self.material.clear_capsule(start, start, self.radius) {
+                    continue;
+                }
+                let n = (length / (0.55 * self.spacing)).ceil() as usize;
+                let chain = contour::tangent_runup(start, heading, goal, advance, n);
+                if chain.windows(2).all(|w| {
+                    self.legal(w[0], w[1]) && !self.cut_chords.crosses(w[0], w[1], self.step)
+                }) && let Ok(trial) = self.wall_certificate(chain, Join::Lift(None), true)
+                {
+                    return Some((trial, cells));
+                }
+            }
+        }
+        None
     }
 
     fn extend_tip_trial(&self, trial: &mut Trial, tip: Point, inward: Point, across: Point) {

@@ -77,6 +77,8 @@ pub(crate) struct Region {
     spacing_mean_mm: Option<f64>,
     spacing_cv: Option<f64>,
     spacing_samples: usize,
+    spacing_over_radial_width_cv: Option<f64>,
+    spacing_over_radial_width_samples: usize,
     excluded_trimmed_samples: usize,
     median_pass_mm: f64,
 }
@@ -114,6 +116,7 @@ pub(super) struct FedChord {
     pub start: f64,
     pub end: f64,
     pub low_mm: f64,
+    pub radial_width: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -443,6 +446,8 @@ fn measure_regions(
     let sampling_pitch = level.tool_radius / 16.0;
     for (region, members) in groups {
         let mut spacing = Moments::default();
+        let mut spacing_over_radial_width = Moments::default();
+        let min_width = level.tool_radius * (1.0 - (0.5 * level.max_engagement_rad).cos());
         let mut excluded_trimmed_samples = 0;
         let mut first_stock_distance = Moments::default();
         let mut families = BTreeSet::new();
@@ -531,6 +536,9 @@ fn measure_regions(
                             excluded_trimmed_samples += 1;
                         } else {
                             spacing.push(distance);
+                            if active.radial_width >= min_width {
+                                spacing_over_radial_width.push(distance / active.radial_width);
+                            }
                         }
                     }
                 }
@@ -573,6 +581,8 @@ fn measure_regions(
             spacing_mean_mm: spacing.mean(),
             spacing_cv: cv,
             spacing_samples: spacing.count,
+            spacing_over_radial_width_cv: spacing_over_radial_width.cv(),
+            spacing_over_radial_width_samples: spacing_over_radial_width.count,
             excluded_trimmed_samples,
             median_pass_mm: median,
         });

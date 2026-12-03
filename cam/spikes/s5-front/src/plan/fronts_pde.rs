@@ -12,6 +12,8 @@ use super::{
 const MAX_CELLS: usize = 65_536;
 const MAX_ITERATIONS: usize = 192;
 const REL_RESIDUAL: f64 = 1e-6;
+const NECK_RELAX_SWEEPS: usize = 64;
+const NECK_RELAX_CEILING: f64 = 1e-5;
 const MAX_LAPS: usize = 48;
 const BISECTIONS: usize = 7;
 const FIT_TOLERANCE_MM: f64 = 0.02;
@@ -27,6 +29,9 @@ pub(super) struct Grid {
     pub(super) width: usize,
     pub(super) height: usize,
     pub(super) values: Vec<f64>,
+    pub(super) active_nodes: usize,
+    pub(super) iterations: usize,
+    pub(super) neck_updates: usize,
 }
 
 impl Grid {
@@ -85,6 +90,9 @@ impl Grid {
             width,
             height,
             values: vec![0.0; size],
+            active_nodes: 0,
+            iterations: 0,
+            neck_updates: 0,
         };
         let mut ids = vec![usize::MAX; size];
         let mut active = Vec::new();
@@ -135,7 +143,48 @@ impl Grid {
             );
             neighbors.push(std::array::from_fn(|j| (ids[adjacent[j]], weights[j])));
         }
-        for (i, value) in active.into_iter().zip(solve(&neighbors, &rhs)?) {
+        let (mut values, iterations) = solve(&neighbors, &rhs)?;
+        grid.active_nodes = active.len();
+        grid.iterations = iterations;
+        if source == 0.0
+            && let Some((midpoint, _)) = neck
+        {
+            let local: Vec<_> = active
+                .iter()
+                .enumerate()
+                .filter_map(|(j, &i)| {
+                    (values[j] <= NECK_RELAX_CEILING
+                        && distance(grid.point(i % width, i / width), midpoint) <= 16.0 * pitch)
+                        .then_some(j)
+                })
+                .collect();
+            // A global absolute residual can hide the entire signal in a
+            // thin neck. Relax the same stencil locally with nonnegative
+            // boundary values and preserve its small complementary values.
+            for &j in &local {
+                values[j] = 0.0;
+            }
+            for sweep in 0..NECK_RELAX_SWEEPS {
+                let order = (0..local.len()).map(|i| {
+                    local[if sweep % 2 == 0 {
+                        i
+                    } else {
+                        local.len() - i - 1
+                    }]
+                });
+                for j in order {
+                    let row = &neighbors[j];
+                    let weighted = rhs[j]
+                        + row
+                            .iter()
+                            .filter_map(|&(k, w)| values.get(k).map(|v| w * v.max(0.0)))
+                            .sum::<f64>();
+                    values[j] = weighted / row.iter().map(|(_, w)| w).sum::<f64>();
+                }
+            }
+            grid.neck_updates = local.len() * NECK_RELAX_SWEEPS;
+        }
+        for (i, value) in active.into_iter().zip(values) {
             grid.values[i] = value;
         }
         Some(grid)
@@ -165,7 +214,7 @@ impl Grid {
 
 // Five-point Dirichlet stencil with an IC(0) preconditioner. Off-diagonal
 // stencil neighbors have no triangles, so their lower factors need no fill.
-fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<Vec<f64>> {
+fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<(Vec<f64>, usize)> {
     let n = rhs.len();
     let stencil_diagonal: Vec<_> = neighbors
         .iter()
@@ -205,12 +254,12 @@ fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<Vec<f64>> {
     let mut z = vec![0.0; n];
     let mut stencil = vec![0.0; n];
     if tolerance2 == 0.0 {
-        return Some(x);
+        return Some((x, 0));
     }
     precondition(&r, &mut z);
     let mut p = z.clone();
     let mut rz = dot(&r, &z);
-    for _ in 0..MAX_ITERATIONS {
+    for iteration in 1..=MAX_ITERATIONS {
         for (i, a) in neighbors.iter().enumerate() {
             stencil[i] = stencil_diagonal[i] * p[i]
                 - a.iter()
@@ -223,7 +272,7 @@ fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<Vec<f64>> {
             r[i] -= alpha * stencil[i];
         }
         if dot(&r, &r) <= tolerance2 {
-            return Some(x);
+            return Some((x, iteration));
         }
         precondition(&r, &mut z);
         let next = dot(&r, &z);

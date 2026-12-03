@@ -9,7 +9,7 @@ use crate::section::{PassFamily, Point, bounds};
 
 use super::{
     Block, EPS, Join, MAX_PASSES, MAX_VERTICES, Notice, Planner, Shape, Stage, Trial, Work,
-    contour::Contour,
+    contour::{Contour, tangent_runup},
     geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
     motion::roll,
     pocket::{align_at_seam, contains},
@@ -550,6 +550,11 @@ impl Planner<'_> {
             return self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets, solved);
         }
         if contour.closed && loaded.iter().all(|&ok| ok) {
+            if solved && let Some(trial) = self.solved_lap_from_band(&points, wall) {
+                let full_loaded = trial.loaded >= LAP_LOADED_LENGTH * trial.length;
+                self.commit_as(trial, PassFamily::OffsetRing);
+                return full_loaded;
+            }
             // Pick one headland seam before running the expensive chord checks.
             if let Some(i) = self.wall_seam(&points, 0, n, wall) {
                 points.pop();
@@ -558,6 +563,44 @@ impl Planner<'_> {
             }
         }
         self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets, solved)
+    }
+
+    /// Search a bounded set of seams where an approach can remain between
+    /// the next front and the first committed cut on its cleared side.
+    fn solved_lap_from_band(&self, points: &[Point], wall: bool) -> Option<Trial> {
+        let n = points.len() - 1;
+        let spacing = (n / 32).max(1);
+        let mut starts = Vec::new();
+        for i in (0..n).step_by(spacing) {
+            let p = points[i];
+            let tangent = unit(sub(points[i + 1], p));
+            for angle in [0.13, 0.22, 0.34, 0.50, 0.73] {
+                let lead = roll(p, tangent, self.radius, -angle, self.spacing * 0.5);
+                if self.pocket_link_clear(lead[0], lead[0])
+                    && lead.windows(2).all(|chord| {
+                        self.legal(chord[0], chord[1])
+                            && !self.cut_chords.crosses(chord[0], chord[1], self.step)
+                    })
+                {
+                    let travel = self.current().map_or(0.0, |q| distance(q, lead[0]));
+                    starts.push((travel + self.radius * angle, i, lead));
+                    break;
+                }
+            }
+        }
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, i, mut chain) in starts.into_iter().take(4) {
+            let lead = chain.len() - 1;
+            chain.extend((1..=n).map(|j| points[(i + j) % n]));
+            if let Ok(mut trial) = self.wall_certificate(chain, Join::Lift(None), wall) {
+                trial.wall_front_lead = Some(lead);
+                if wall {
+                    trial.wall_contour_start = Some(lead);
+                }
+                return Some(trial);
+            }
+        }
+        None
     }
 
     fn wall_seam(&self, points: &[Point], begin: usize, end: usize, wall: bool) -> Option<usize> {
@@ -638,8 +681,12 @@ impl Planner<'_> {
                                 == points.first()
                             && trial.chain.last() == points.last()
                             && trial.loaded >= LAP_LOADED_LENGTH * trial.length;
-                        if wall {
-                            trial.wall_contour_start = Some(0);
+                        if wall && trial.wall_contour_start.is_none() {
+                            trial.wall_contour_start = if solved {
+                                trial.wall_front_lead
+                            } else {
+                                Some(0)
+                            };
                         }
                         self.commit_as(trial, PassFamily::OffsetRing);
                         self.record_fillets(fillets);
@@ -687,7 +734,7 @@ impl Planner<'_> {
         ] {
             let p = points[i];
             let tangent = unit(sub(points[i + 1], p));
-            for angle in [0.30, 0.56, 1.08] {
+            for angle in [0.13, 0.22, 0.30, 0.56, 1.08] {
                 let mut chain = roll(p, tangent, self.radius, -angle, self.spacing * 0.5);
                 if !self.pocket_link_clear(chain[0], chain[0])
                     || !chain.windows(2).all(|w| self.legal(w[0], w[1]))
@@ -699,6 +746,54 @@ impl Planner<'_> {
                 match self.wall_certificate(chain, Join::Lift(None), wall) {
                     Ok(mut trial) => {
                         trial.wall_front_lead = Some(lead);
+                        return Ok(trial);
+                    }
+                    Err(block) => failure = block,
+                }
+            }
+        }
+        // Leave a swept chord in its original forward direction.
+        // The first endpoint is on the predecessor, so this approach
+        // does not have to roll across that chord from the far side.
+        for i in [a, a.saturating_sub(3).max(begin), (a + 3).min(b - 1)] {
+            let target = points[i];
+            let forward = unit(sub(points[i + 1], target));
+            let mut runups = Vec::new();
+            for [before, start] in self.cut_chords.near(target, self.radius, self.step) {
+                let d = distance(start, target);
+                if !(self.spacing..self.radius).contains(&d) {
+                    continue;
+                }
+                let tangent = unit(sub(start, before));
+                let delta = sub(target, start);
+                let along = dot(delta, tangent);
+                let shift = -dot(delta, left(tangent));
+                if along >= d * 0.78
+                    && (0.015..=self.step).contains(&shift)
+                    && dot(tangent, forward) >= 0.86
+                {
+                    runups.push((d + 2.0 * shift, d, start, tangent));
+                }
+            }
+            runups.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, d, start, tangent) in runups.into_iter().take(5) {
+                if !self.material.clear_capsule(start, start, self.radius) {
+                    continue;
+                }
+                let n = (d / (0.55 * self.spacing)).ceil() as usize;
+                let mut chain = tangent_runup(start, tangent, target, forward, n);
+                if !chain.windows(2).all(|w| {
+                    self.legal(w[0], w[1]) && !self.cut_chords.crosses(w[0], w[1], self.step)
+                }) {
+                    continue;
+                }
+                let arrival = chain.len() - 1;
+                chain.extend_from_slice(&points[i + 1..=to]);
+                match self.wall_certificate(chain, Join::Lift(None), wall) {
+                    Ok(mut trial) => {
+                        if wall {
+                            trial.wall_contour_start = Some(arrival);
+                        }
                         return Ok(trial);
                     }
                     Err(block) => failure = block,
@@ -765,12 +860,12 @@ impl Planner<'_> {
         join: Join,
         wall: bool,
     ) -> Result<Trial, Block> {
-        let mut trial = self.try_chain(chain.clone(), join, false, Shape::Front)?;
+        let mut trial = self.check_wall_chain(chain.clone(), join, false)?;
         if let Some(block) = trial.blocked {
             if !wall || block.reason != "engagement above normal ceiling" {
                 return Err(block);
             }
-            trial = self.try_chain(chain, join, true, Shape::Front)?;
+            trial = self.check_wall_chain(chain, join, true)?;
             if let Some(block) = trial.blocked {
                 return Err(block);
             }
@@ -781,6 +876,34 @@ impl Planner<'_> {
         trial.front = true;
         trial.wall_front_lead = Some(0);
         Ok(trial)
+    }
+
+    fn check_wall_chain(
+        &self,
+        chain: Vec<Point>,
+        join: Join,
+        finishing: bool,
+    ) -> Result<Trial, Block> {
+        let trace = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();
+        if trace {
+            self.profile.last_guard.set(None);
+        }
+        let result = self.try_chain(chain, join, finishing, Shape::Front);
+        if trace
+            && let Some(block) = match &result {
+                Ok(trial) => trial.blocked,
+                Err(block) => Some(*block),
+            }
+        {
+            let guard = self.profile.last_guard.get();
+            eprintln!(
+                "field certificate rejected at={:?} finishing={finishing} reason={} measured={:?}",
+                block.at,
+                block.reason,
+                guard.map(|g| (g.check, g.at, g.measured, g.limit)),
+            );
+        }
+        result
     }
 
     fn record_fillets(&mut self, fillets: &[Point]) {
