@@ -207,6 +207,20 @@ impl Field {
         self.point(i % self.width, i / self.width)
     }
 
+    pub(super) fn nearest_raster_sites(&self, sites: &[bool]) -> (Vec<f64>, Vec<usize>) {
+        transform(
+            sites,
+            self.width,
+            Rect {
+                left: 0,
+                top: 0,
+                right: self.width,
+                bottom: self.height,
+            },
+            true,
+        )
+    }
+
     pub(super) fn cell(&self, point: Point) -> Option<usize> {
         let [x, y] = self.grid_coordinates(point).map(f64::round);
         (x >= 0.0 && y >= 0.0 && x < self.width as f64 && y < self.height as f64)

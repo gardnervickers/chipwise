@@ -134,7 +134,7 @@ impl Planner<'_> {
         self.cut_exterior_rungs(index, open, field, trim, false, &mut progress, &mut history);
         if self.structural_leftovers() && open {
             let (block, wall_branches) =
-                self.finish_leftovers(index, field.channel, shoulder, &walls, None, &mut history);
+                self.finish_leftovers(index, field.channel, &walls, &mut history);
             progress.wall_branches = wall_branches;
             progress.field_owned = true;
             progress.advanced |= progress.wall_branches > 0;
