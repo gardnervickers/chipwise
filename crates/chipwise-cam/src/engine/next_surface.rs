@@ -17,6 +17,7 @@ use chipwise_geom::{
 };
 use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
+    ridge::{self, RidgeOptions, RidgeProbe, RidgeReport, TuneOutcome, Tuned},
     scallop::{Scallop, Source},
     waterline::Waterline,
 };
@@ -47,6 +48,9 @@ enum FinishKind {
 const RASTER_ENTRY_PROBE_ROWS: usize = 32;
 const WATERLINE_ENTRY_PROBE_PASSES: usize = 128;
 const STOCK_BOUNDARY_LIMIT: &str = "exceeds the planning boundary budget of ";
+/// Plans per scallop operation, including the first. Each replan reuses the
+/// same inputs with a new cusp target, so the cost is bounded by count.
+const SCALLOP_TUNE_PLANS: usize = 3;
 
 impl NextPlanner for FinishingPlanner {
     fn plan(
@@ -230,52 +234,99 @@ impl NextPlanner for FinishingPlanner {
                     positive(&STEPOVER)?.powi(2) / (8.0 * radius)
                 }
             };
-            let mut pattern = Scallop::new(mesh, cusp).with_cusp_metric(&axis, None);
-            if let Some(value) = operation.overrides.get(SCALLOP_SEEDS.key()) {
-                let seeds: Vec<[f64; 3]> =
-                    serde_json::from_value(value.clone()).map_err(|err| {
-                        error(format!("Scallop needs setup-local XYZ seed points. {err}"))
-                    })?;
-                pattern.source = Source::InsideOut(
-                    seeds
-                        .into_iter()
-                        .map(|point| {
-                            frame
-                                .apply_point(PointIn::new(Point3::from_array(point)))
-                                .into_inner()
-                        })
-                        .collect(),
-                );
-            }
-            if let Some(value) = operation.overrides.get(SCALLOP_SPIRAL.key()) {
-                pattern = pattern.with_spiral(
+            let source = match operation.overrides.get(SCALLOP_SEEDS.key()) {
+                Some(value) => {
+                    let seeds: Vec<[f64; 3]> =
+                        serde_json::from_value(value.clone()).map_err(|err| {
+                            error(format!("Scallop needs setup-local XYZ seed points. {err}"))
+                        })?;
+                    Source::InsideOut(
+                        seeds
+                            .into_iter()
+                            .map(|point| {
+                                frame
+                                    .apply_point(PointIn::new(Point3::from_array(point)))
+                                    .into_inner()
+                            })
+                            .collect(),
+                    )
+                }
+                None => Source::OutsideIn,
+            };
+            let spiral = operation
+                .overrides
+                .get(SCALLOP_SPIRAL.key())
+                .map(|value| {
                     SCALLOP_SPIRAL
                         .decode(Some(value))
-                        .ok_or_else(|| error("Scallop spiral must be true or false.".into()))?,
-                );
-            }
-            let result = run(
-                &pattern,
-                LinkOptions {
-                    ordering: OrderingMode::AsGiven,
-                    stock_linking: StockLinking::Incoming,
-                    ..LinkOptions::default()
-                },
-            );
-            let mut planned = result.map_err(|err| {
-                finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
-            })?;
-            if let Some(diagnostics) = pattern.diagnostics() {
-                let execution = planned.execution.get_or_insert_with(|| OperationExecution {
-                    readouts: json!({}),
-                    notes: Vec::new(),
+                        .ok_or_else(|| error("Scallop spiral must be true or false.".into()))
+                })
+                .transpose()?;
+            let ball = input
+                .tool
+                .filter(|tool| tool["type"] == "ball_mill")
+                .and_then(|tool| tool["diameter"].as_f64())
+                .map(|diameter| diameter / 2.0)
+                .filter(|radius| radius.is_finite() && *radius > 0.0);
+            let surface = std::sync::OnceLock::new();
+            let plan = |target: f64| {
+                let mut pattern = Scallop::new(mesh, target).with_cusp_metric(&axis, None);
+                pattern.source = source.clone();
+                if let Some(spiral) = spiral {
+                    pattern = pattern.with_spiral(spiral);
+                }
+                let planned = run(
+                    &pattern,
+                    LinkOptions {
+                        ordering: OrderingMode::AsGiven,
+                        stock_linking: StockLinking::Incoming,
+                        ..LinkOptions::default()
+                    },
+                )
+                .map_err(|err| {
+                    finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
+                })?;
+                let ridge = ball.zip(planned.path.as_ref()).and_then(|(radius, path)| {
+                    let surface = surface.get_or_init(|| Bvh::new(mesh));
+                    RidgeProbe::new(surface, path, RidgeOptions::new(radius, allowance, cusp))?
+                        .measure()
                 });
+                Ok::<_, NextPlanError>(((planned, pattern.diagnostics()), ridge))
+            };
+            // Constant-cusp spacing is conservative. Measure the crests the
+            // plan actually leaves and nudge the target toward the limit.
+            let plans = if ball.is_some() {
+                SCALLOP_TUNE_PLANS
+            } else {
+                1
+            };
+            let tuned = ridge::tune(cusp, cusp, 1.0, plans, plan)?;
+            let ((mut planned, diagnostics), attempt) = (tuned.plan, &tuned.attempts[tuned.chosen]);
+            let execution = planned.execution.get_or_insert_with(|| OperationExecution {
+                readouts: json!({}),
+                notes: Vec::new(),
+            });
+            if let Some(diagnostics) = diagnostics {
                 execution.readouts["scallop"] = json!({
                     "requestedCuspMm": cusp,
                     "guideCoverage": diagnostics.coverage,
                     "workingTriangles": diagnostics.triangles,
                 });
                 execution.notes.extend(diagnostics.notes());
+            }
+            if let Some(ridge) = &attempt.ridge {
+                execution.readouts["scallop"]["autoTune"] = json!({
+                    "targetCuspMm": attempt.parameter,
+                    "worstRidgeMm": ridge.worst_mm,
+                    "maxRidgeMm": ridge.max_mm,
+                    "meanRidgeMm": ridge.mean_mm,
+                    "crests": ridge.crests,
+                    "plans": tuned.attempts.len(),
+                    "inBand": tuned.outcome == TuneOutcome::InBand,
+                });
+                execution
+                    .notes
+                    .extend(tune_note(cusp, attempt.parameter, ridge, &tuned));
             }
             planned
         } else if kind == FinishKind::Parallel {
@@ -360,6 +411,25 @@ impl NextPlanner for FinishingPlanner {
         }
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
+    }
+}
+
+fn tune_note<T>(limit: f64, target: f64, ridge: &RidgeReport, tuned: &Tuned<T>) -> Option<String> {
+    let measured = format!(
+        "the worst measured ridge is {:.4} mm against the {limit:.4} mm limit ({} crests checked)",
+        ridge.worst_mm, ridge.crests
+    );
+    if ridge.worst_mm > limit {
+        Some(format!(
+            "Scallop could not bring the ridges under the limit: {measured}. Use a smaller cusp height or a larger ball."
+        ))
+    } else if target == limit {
+        None
+    } else {
+        Some(format!(
+            "Scallop spacing auto-tuned over {} plans: {measured}.",
+            tuned.attempts.len()
+        ))
     }
 }
 
