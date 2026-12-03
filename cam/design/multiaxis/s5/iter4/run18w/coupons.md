@@ -1,5 +1,31 @@
 # S5 run 18w coupon audit
 
+## Band rechecks after the entry spiral
+
+Gate order follows [run 16](../run16/coupons.md). Gate X uses the same-family count from [run 17](../run17/coupons.md). The Cross column keeps run 16's loaded crossing diagnostic. A dash in O indicates that posted replay was unavailable for the isolated coupon.
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.753 | [Base](a-straight-band-spiral-recheck-base.png) |
+| a-straight-band / wavefront rotate | Match | P P P P — P P P P P | 46.0/46.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/350.007 | 228.25 | 1.624 | [Rotate](a-straight-band-spiral-recheck-rotate.png) |
+| a-straight-band / wavefront mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.588 | [Mirror](a-straight-band-spiral-recheck-mirror.png) |
+| a-straight-band / harmonic-trial base | Fail | P P P P — P F F F P | 44.5/52.0 | 0.000 / 0 | 1 / 0 | 5/5 | 8.4% | 44.569/351.343 | 755.05 | 1.809 | [Harmonic](a-straight-band-harmonic.png) |
+| b-convex-band / wavefront base | Pass | P P P P — P P P P P | 42.0/50.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1417.22 | 2.092 | [Base](b-convex-band-twin-gate-base.png) |
+| b-convex-band / wavefront rotate | Match | P P P P — P P P P P | 42.0/49.5 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.000/1276.383 | 1417.22 | 2.134 | [Rotate](b-convex-band-twin-gate-rotate.png) |
+| b-convex-band / wavefront mirror | Match | P P P P — P P P P P | 42.0/49.0 | 0.000 / 0 | 2 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1413.12 | 2.395 | [Mirror](b-convex-band-twin-gate-mirror.png) |
+| b-convex-band / harmonic-trial base | Pass | P P P P — P P P P P | 40.0/46.5 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1256.02 | 0.304 | [Harmonic](b-convex-band-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| a-straight-band / base | 3 | 0.118 | 0.039 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / rotate | 3 | 0.118 | 0.039 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / mirror | 3 | 0.130 | 0.043 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| b-convex-band / base | 11 | 1.729 | 0.157 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / rotate | 11 | 1.422 | 0.129 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / mirror | 10 | 1.316 | 0.132 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+
+Each of the six plans matches its preceding candidate byte for byte on paths and annotations under the run 16 determinism check. The same-family count is zero in all six. Cross-family counts on a are 0 / 0 / 0 and on b are 4 / 4 / 5 in base, rotate and mirror order. The prior b pictures therefore apply to these replays. [Congruence and convex-band symmetry](report.md#convex-band-diagnosis)
+
 ## Round-pocket entry replay
 
 | Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |

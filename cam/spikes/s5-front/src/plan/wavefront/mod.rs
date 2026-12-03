@@ -2,6 +2,7 @@
 //! the existing cutter certificate decides which motion can be committed.
 
 mod chart;
+mod entry_seed;
 mod frame;
 mod passes;
 mod poisson;
@@ -114,6 +115,11 @@ impl Planner<'_> {
                         if let Some(Ok(wall)) = self.wavefront_wall(&component, grid.frame, true) {
                             return Ok((wall, PassFamily::WallOffset));
                         }
+                        // The closed-front certificate already joined this lap
+                        // tangentially to the preceding cut.
+                        if candidate.trial.spiral {
+                            return Ok((candidate, family));
+                        }
                         passes::merge_tip(self, candidate)
                             .map(|tip| (tip, family))
                             .ok_or(Block {
@@ -190,7 +196,12 @@ impl Planner<'_> {
             })
             .collect();
         for index in self.region_order(&poses) {
-            self.replay_entry_only(entries[index]);
+            let entry = entries[index];
+            let reused = self.reused_entry_chords;
+            self.replay_entry_only(entry);
+            if self.reused_entry_chords > reused {
+                entry_seed::grow(self, entry);
+            }
         }
     }
 

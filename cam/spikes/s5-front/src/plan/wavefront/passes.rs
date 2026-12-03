@@ -95,7 +95,7 @@ pub(super) fn certify(
     certify_with_join(planner, chain, finishing, Join::Lift(None))
 }
 
-fn certify_with_join(
+pub(super) fn certify_with_join(
     planner: &mut Planner<'_>,
     chain: Vec<Point>,
     finishing: bool,
