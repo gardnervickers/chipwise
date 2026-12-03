@@ -42,7 +42,7 @@ def test_sim_change_selects_transitive_reverse_dependents_and_camcheck(metadata)
     assert plan["Rust formatting"] == ("python", "scripts/fmt_changed.py", "-p", "chipwise-sim",
                                        "--", "crates/chipwise-sim/src/lib.rs")
     assert plan["Rust tests"] == (
-        "cargo", "test", "--locked", "--profile", "ci", "-p", "chipwise-camcheck",
+        "python", "scripts/rust_tests.py", "-p", "chipwise-camcheck",
         "-p", "chipwise-ops-test", "-p", "chipwise-sim",
     )
     assert CAM_FAST_STEP in plan
@@ -54,7 +54,7 @@ def test_sim_change_selects_transitive_reverse_dependents_and_camcheck(metadata)
 def test_camcheck_change_selects_only_its_tests_reverse_dependents_and_acceptance(metadata):
     plan = plan_for("crates/chipwise-camcheck/src/bin/chipwise-camcheck.rs", metadata)
     assert plan["Rust tests"] == (
-        "cargo", "test", "--locked", "--profile", "ci", "-p", "chipwise-camcheck", "-p", "chipwise-ops-test",
+        "python", "scripts/rust_tests.py", "-p", "chipwise-camcheck", "-p", "chipwise-ops-test",
     )
     assert CAM_FAST_STEP in plan
 
@@ -87,7 +87,7 @@ def test_posted_program_checker_inputs_select_cam_tests(path, metadata):
     assert rust_input(path)
     plan = plan_for(path, metadata)
     assert plan["Rust tests"] == (
-        "cargo", "test", "--locked", "--profile", "ci", "-p", "chipwise-cam", "-p", "chipwise-cam-server",
+        "python", "scripts/rust_tests.py", "-p", "chipwise-cam", "-p", "chipwise-cam-server",
     )
     assert "Rust formatting" not in plan
     assert CAM_FAST_STEP not in plan
