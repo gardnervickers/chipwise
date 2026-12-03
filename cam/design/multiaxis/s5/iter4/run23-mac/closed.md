@@ -16,3 +16,18 @@ All eight variants pass residue, X, and the measured planar safety checks. The b
 | wall-plus | 1098.949 → 2.180 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.072 → 1.035 |
 | wall-minus | 1098.949 → 2.742 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.076 → 1.487 |
 | dump | 1098.949 → 2.188 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.073 → 1.262 |
+
+## e-one-boss
+
+All variants miss reachable residue. The input has two separated legal centre regions and supplies one entry. The populated lobe advances. The other lobe has no cleared centre at its boundary and cannot be entered by an at-depth link. A separate certified entry would be needed to clear that lobe. [Baseline machinist view](e/before.png) · [Run 23 machinist view](e/after.png)
+
+| Variant | Reachable mm² before → after / gate | Zero gates before → after | X before → after | Plan s before → after |
+| --- | ---: | --- | ---: | ---: |
+| base | 1555.664 → 781.110 / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.262 → 5.143 |
+| rotate | 1555.664 → 781.110 / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.263 → 5.475 |
+| shift | 1555.664 → 781.110 / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.263 → 5.290 |
+| mirror | 1114.998 → 781.339 / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.414 → 3.844 |
+| double | 6222.656 → 3124.441 / 37.468 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.261 → 5.279 |
+| wall-plus | 1555.559 → 786.190 / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.262 → 4.091 |
+| wall-minus | 1555.734 → 807.653 / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.276 → 3.363 |
+| dump | 1555.673 → 793.802 / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 0.201 → 2.464 |

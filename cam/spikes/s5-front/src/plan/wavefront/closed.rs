@@ -173,6 +173,11 @@ fn prepare_spans(
         for (mut route, start) in approaches {
             route.reverse();
             let lead_chords = route.len() - 1;
+            // The exporter's lead tag needs two chords. A shorter approach
+            // is counted as part of the cutting family.
+            if lead_chords == 1 && prior.crosses(route[0], route[1], planner.step) {
+                continue;
+            }
             let mut previous = at;
             for p in body.points.iter().copied().cycle().skip(i + 1).take(count) {
                 if prior.crosses(previous, p, planner.step) {

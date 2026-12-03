@@ -7,7 +7,7 @@ use super::{
     passes, remaining_after_pass,
 };
 use super::closed::{leads, prior_bodies};
-use super::super::{Join, Shape, Trial, geometry::{CutChords, dot}};
+use super::super::{Join, Shape, Trial, contour::tangent_runup, geometry::{CutChords, dot}};
 
 pub(super) struct Corner {
     pub(super) at: Point,
@@ -24,9 +24,12 @@ pub(super) fn finish(planner: &mut Planner<'_>, corners: &[Corner]) {
 fn finish_corner(planner: &mut Planner<'_>, corner: &Corner) {
     let inward = unit(sub(corner.outgoing, corner.incoming));
     let probe = super::add(corner.at, scale(inward, planner.step));
-    if !planner.legal(probe, probe)
+    let thin = planner.legal(probe, probe)
+        && planner.material.clear_capsule(probe, probe, planner.radius);
+    let pinched = dot(corner.incoming, corner.outgoing) < 0.0;
+    if !pinched && (!planner.legal(probe, probe)
         || !planner.material.clear_capsule(probe, probe, planner.radius)
-    {
+    ) {
         return;
     }
     let mut remaining = planner.material.residue_cells().count();
@@ -35,7 +38,7 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner) {
             break;
         }
         let prior = prior_bodies(planner, PassFamily::CornerPeel);
-        let mut best = rounded(planner, corner, &prior, remaining);
+        let mut best = if thin { rounded(planner, corner, &prior, remaining) } else { None };
         for fraction in [0.0, 0.15, 0.35, 0.60] {
             for direction in [scale(corner.incoming, -1.0), inward, corner.outgoing] {
                 let goal = super::add(corner.at, scale(direction, planner.step * fraction));
@@ -57,7 +60,8 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner) {
                         let checked = planner.try_chain(route.clone(), Join::Lift(None), false, Shape::Front);
                         let checked = match checked {
                             Ok(ref trial) if trial.blocked.is_none() => checked,
-                            _ => planner.try_chain(route, Join::Lift(None), true, Shape::Front),
+                            _ if thin => planner.try_chain(route, Join::Lift(None), true, Shape::Front),
+                            _ => checked,
                         };
                         let Ok(mut trial) = checked else { continue };
                         if trial.blocked.is_some() || trial.chain.last() != Some(&goal) {
@@ -80,6 +84,9 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner) {
                 break;
             }
         }
+        if best.is_none() && pinched {
+            best = across_pinched_tip(planner, corner.at, inward, &prior, remaining);
+        }
         let Some((_, mut trial)) = best else { break };
         passes::certify_travel(planner, &mut trial);
         let Some(after) = remaining_after_pass(remaining, &trial.material) else { break };
@@ -89,6 +96,81 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner) {
             planner.emit(at, planner.safe_z, MoveKind::Retract);
         }
     }
+}
+
+fn across_pinched_tip(
+    planner: &Planner<'_>,
+    tip: Point,
+    inward: Point,
+    prior: &CutChords,
+    remaining: usize,
+) -> Option<(usize, Trial)> {
+    let across = scale(left(inward), -1.0);
+    let mut rest: Vec<_> = planner.material.residue_near(tip, planner.radius)
+        .filter(|&p| distance(p, tip) <= planner.radius)
+        .collect();
+    if rest.is_empty() {
+        return None;
+    }
+    // This bank is unresolved by the lattice near the intersection of the
+    // walls. Prioritize a legal chord by its swept area at the apex.
+    let mut goals = Vec::new();
+    for along in [0.0, 0.25, 0.50, 0.80, 1.15, 1.60, 2.25, 3.0] {
+        for lateral in [0.0, -0.20, 0.20, -0.45, 0.45, -0.75, 0.75] {
+            let end = add(tip, scale(add(scale(inward, along), scale(across, lateral)), planner.step));
+            if !planner.legal(end, end) {
+                continue;
+            }
+            let coverage = rest.iter().filter(|&&p| distance(p, end) <= planner.radius).count();
+            if coverage > 0 {
+                goals.push((coverage, end));
+            }
+        }
+    }
+    rest.clear();
+    goals.sort_by_key(|(coverage, _)| std::cmp::Reverse(*coverage));
+    for (_, end) in goals.into_iter().take(10) {
+        let mut starts: Vec<_> = planner.cut_chords.near(end, planner.radius, planner.step)
+            .filter_map(|[a, start]| {
+                let length = distance(start, end);
+                if !(planner.spacing..=planner.radius).contains(&length)
+                    || !planner.material.clear_capsule(start, start, passes::travel_radius(planner))
+                    || !planner.legal(start, end)
+                {
+                    return None;
+                }
+                let heading = unit(sub(start, a));
+                let approach = unit(sub(end, start));
+                (dot(approach, across) > 0.15).then_some((length, start, heading, approach))
+            })
+            .collect();
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut tested = Vec::new();
+        for (length, start, heading, approach) in starts {
+            if tested.iter().any(|&p| distance(start, p) < planner.material.pitch) {
+                continue;
+            }
+            if tested.len() == 12 {
+                break;
+            }
+            tested.push(start);
+            let chord = vec![start, end];
+            let runup = tangent_runup(start, heading, end, approach, (length / planner.spacing).ceil() as usize);
+            for route in [chord, runup] {
+                if route.windows(2).any(|w| prior.crosses(w[0], w[1], planner.step)) {
+                    continue;
+                }
+                if let Ok(mut trial) = planner.try_chain(route, Join::Lift(None), false, Shape::Front)
+                    && trial.blocked.is_none()
+                    && let Some(after) = remaining_after_pass(remaining, &trial.material)
+                {
+                    trial.front = true;
+                    return Some((after, trial));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn rounded(
