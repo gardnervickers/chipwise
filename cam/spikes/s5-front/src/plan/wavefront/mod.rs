@@ -201,7 +201,10 @@ impl Planner<'_> {
             }
             if visits <= COMPONENT_ITERATION_LIMIT && wall_refused_at != Some(remaining) {
                 match self.wavefront_wall(
-                    &walls, grid.frame, remaining, SHORT_FRONT_DIAMETERS * 2.0 * self.radius,
+                    &walls,
+                    grid.frame,
+                    remaining,
+                    SHORT_FRONT_DIAMETERS * 2.0 * self.radius,
                 ) {
                     Ok((candidate, after)) => {
                         let sweep = candidate.cut.trial.chain.clone();
@@ -269,8 +272,13 @@ impl Planner<'_> {
                 }
             };
             let result = result.and_then(|(mut candidate, family)| {
-                closed::certify_travel(self, &mut candidate.trial, closed::owns(self, &component));
-                if closed::owns(self, &component) {
+                let enclosed = closed::owns(self, &component);
+                if family == PassFamily::OneWayOffset && !enclosed {
+                    passes::certify_open_travel(self, &mut candidate.trial);
+                } else {
+                    closed::certify_travel(self, &mut candidate.trial, enclosed);
+                }
+                if enclosed {
                     arrival::check(self, &candidate.trial)?;
                 }
                 let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
@@ -363,9 +371,8 @@ impl Planner<'_> {
         }
         self.path.truncate(last + 1);
         self.lead_tags.retain(|tag| tag.last_chord <= last);
-        self.fallbacks.retain(|notice| {
-            notice.kind != "contour_air_link" || notice.location != point.xy()
-        });
+        self.fallbacks
+            .retain(|notice| notice.kind != "contour_air_link" || notice.location != point.xy());
         if let Some(retract) = retract {
             self.emit(point.xy(), retract.z_chart_depth, MoveKind::Retract);
         }
@@ -612,6 +619,7 @@ impl Planner<'_> {
                     wall::coalesce_trial(self, trial, true, frame);
                 }
                 passes::certify_travel(self, trial);
+                arrival::certify_wall_travel(self, trial);
             }
             match result {
                 Ok(candidate) => {

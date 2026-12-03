@@ -1565,7 +1565,10 @@ impl super::Planned {
                 .map(|_| crate::eval::SectionTravelStock::new(level, &original))
                 .transpose()?,
             travel_stock_cursor: 0,
-            require_clear_capsule: self.wavefront.as_ref().is_some_and(|stats| stats.closed_regions),
+            require_clear_capsule: self
+                .wavefront
+                .as_ref()
+                .is_some_and(|stats| stats.closed_regions),
             radius: level.tool_radius,
             depth: level.depth,
             router: Router::default(),
@@ -1588,6 +1591,15 @@ impl super::Planned {
                 && a.xy() != b.xy()
         };
         let mut kept = vec![false; original.len()];
+        let open_front = |index| {
+            self.wavefront.is_some()
+                && to_source(index).is_some_and(|chord| {
+                    self.pass_tags.iter().any(|tag| {
+                        tag.family == crate::section::PassFamily::OneWayOffset
+                            && (tag.first_chord..=tag.last_chord).contains(&chord)
+                    })
+                })
+        };
         let mut changed_cut_history = false;
         let mut attempted_staged = false;
         let finishes = self
@@ -1936,6 +1948,31 @@ impl super::Planned {
                 }
                 stats.entry_ms += started.elapsed().as_secs_f64() * 1000.0;
             } else if b.kind.is_cut_pass() {
+                if adjacent
+                    && open_front(i)
+                    && on_floor(a)
+                    && on_floor(b)
+                    && domain.legal(a.xy(), b.xy())
+                {
+                    connections.record_travel_stock(&output);
+                    if connections.section_clear(a.xy(), b.xy()) {
+                        let clear_capsule = stock.clear_link(a.xy(), b.xy(), level.depth);
+                        let clear_fed = !connections.require_clear_capsule
+                            && (stock.retraces_cut(a.xy(), b.xy(), level.depth)
+                                || stock.clear_fed_strip(a.xy(), b.xy(), level.depth));
+                        if clear_capsule || clear_fed {
+                            if !clear_capsule {
+                                connections.boundary_fed_chords.push(output.len());
+                            }
+                            output.push(PathPoint {
+                                kind: MoveKind::Link,
+                                ..b
+                            });
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
                 let recovery = std::time::Instant::now();
                 let reconnect = !adjacent
                     && domain.legal(a.xy(), a.xy())

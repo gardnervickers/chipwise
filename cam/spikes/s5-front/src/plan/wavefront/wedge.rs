@@ -18,25 +18,22 @@ pub(super) fn recover_wall(
     remaining: usize,
     minimum_body: f64,
 ) -> Result<wall::Run, Block> {
-    let ordinary = wall::recover_span(planner, span, remaining, minimum_body);
+    let failure = match wall::recover_span(planner, span, remaining, minimum_body) {
+        Ok(candidate) => return Ok(candidate),
+        Err(failure) => failure,
+    };
+    if minimum_body > 0.0 {
+        return Err(failure);
+    }
     let enclosed = span.points.windows(2).any(|chord| {
         let inward = left(unit(sub(chord[1], chord[0])));
         let bank = add(lerp(chord[0], chord[1], 0.5), scale(inward, planner.step));
         planner.field.legal(bank, bank) && planner.field.enclosed_at(bank)
     });
-    let failure = match ordinary {
-        Ok(candidate) => {
-            if enclosed || minimum_body > 0.0 {
-                arrival::check(planner, &candidate.cut.trial)?;
-            }
-            return Ok(candidate);
-        }
-        Err(failure) => failure,
-    };
     let Some((&first, &last)) = span.points.first().zip(span.points.last()) else {
         return Err(failure);
     };
-    if minimum_body > 0.0 || enclosed || distance(first, last) > 3.0 * planner.radius {
+    if enclosed || distance(first, last) > 3.0 * planner.radius {
         return Err(failure);
     }
     let trace = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();

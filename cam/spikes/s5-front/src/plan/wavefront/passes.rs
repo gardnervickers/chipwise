@@ -155,6 +155,19 @@ pub(super) fn certify_prefix(
 }
 
 pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) -> Option<usize> {
+    certify_travel_with(planner, trial, None)
+}
+
+pub(super) fn certify_open_travel(planner: &mut Planner<'_>, trial: &mut Trial) {
+    let travel = super::arrival::unposted_travel(planner);
+    certify_travel_with(planner, trial, travel);
+}
+
+fn certify_travel_with(
+    planner: &Planner<'_>,
+    trial: &mut Trial,
+    mut section: Option<super::arrival::SectionTravel>,
+) -> Option<usize> {
     // A chord labelled as air must remain clear when sampled in the
     // section chart. Allow for a stock sample moving between two cells
     // as the planning and replay lattices rotate relative to one another.
@@ -184,8 +197,14 @@ pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) -> Option
         let [a, b] = [chord[0], chord[1]];
         // Test against committed stock plus earlier chords of this pass.
         // A cleared chord is travel even when the whole contour is a lap.
-        *clear = material.clear_capsule(a, b, radius);
+        *clear = section.as_ref().map_or_else(
+            || material.clear_capsule(a, b, radius),
+            |section| section.clear(a, b) && material.clear_capsule(a, b, planner.radius),
+        );
         if !*clear {
+            if let Some(section) = &mut section {
+                section.stamp(a, b);
+            }
             let samples = (distance(a, b) / material.pitch).ceil().max(1.0) as usize;
             material.stamp(a);
             for i in 1..=samples {
@@ -338,12 +357,16 @@ fn prepare_open(
                 {
                     continue;
                 }
-                let mut chain = start.route.clone();
-                chain.extend_from_slice(&points[start.trim + 1..points.len() - end.trim - 1]);
-                chain.extend_from_slice(&end.route);
-                match certify(planner, chain, finishing) {
+                match certify(planner, open_chain(&points, start, end), finishing) {
                     Ok(trial) if !finishing || planner.finish_budget(&trial) => {
                         if planner.pocket_link_clear(trial.chain[0], trial.chain[0]) {
+                            if !wall
+                                && let Some(candidate) = alternate_approach(
+                                    planner, &points, &starts, start, end, &trial, finishing,
+                                )
+                            {
+                                return Ok(candidate);
+                            }
                             return Ok(Candidate {
                                 trial,
                                 endings: Some([start.kind, end.kind]),
@@ -357,6 +380,69 @@ fn prepare_open(
         }
     }
     Err(failure)
+}
+
+fn open_chain(points: &[Point], start: &Departure, end: &Departure) -> Vec<Point> {
+    let mut chain = start.route.clone();
+    chain.extend_from_slice(&points[start.trim + 1..points.len() - end.trim - 1]);
+    chain.extend_from_slice(&end.route);
+    chain
+}
+
+fn alternate_approach(
+    planner: &mut Planner<'_>,
+    points: &[Point],
+    starts: &[Departure],
+    start: &Departure,
+    end: &Departure,
+    initial: &Trial,
+    finishing: bool,
+) -> Option<Candidate> {
+    let prior = super::closed::prior_bodies(planner, crate::section::PassFamily::OneWayOffset);
+    let crosses = |planner: &Planner<'_>, chain: &[Point]| {
+        chain
+            .windows(2)
+            .any(|pair| super::crossings::crosses_prior(planner, &prior, pair))
+    };
+    if !crosses(planner, &start.route) {
+        return None;
+    }
+    // Preserve the whole cut. An alternate clears every cell the original
+    // approach and body clear, and reaches the same departure.
+    const APPROACH_TRIALS_PER_KIND: usize = 12;
+    let mut trials = [0; 2];
+    for alternate in starts {
+        let kind = usize::from(alternate.kind == Ending::RollOff);
+        if alternate.kind == Ending::Lift
+            || alternate.trim + end.trim + 1 >= points.len()
+            || trials[kind] == APPROACH_TRIALS_PER_KIND
+        {
+            continue;
+        }
+        let chain = open_chain(points, alternate, end);
+        if crosses(planner, &chain)
+            || !chain
+                .windows(2)
+                .all(|pair| super::wall::field_clear(planner, pair[0], pair[1]))
+        {
+            continue;
+        }
+        trials[kind] += 1;
+        if let Ok(trial) = certify(planner, chain, finishing)
+            && (!finishing || planner.finish_budget(&trial))
+            && planner.pocket_link_clear(trial.chain[0], trial.chain[0])
+            && trial
+                .material
+                .residue_points()
+                .all(|point| initial.material.occupied(point))
+        {
+            return Some(Candidate {
+                trial,
+                endings: Some([alternate.kind, end.kind]),
+            });
+        }
+    }
+    None
 }
 
 struct Departure {

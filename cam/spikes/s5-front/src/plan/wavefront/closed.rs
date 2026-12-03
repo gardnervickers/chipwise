@@ -39,8 +39,11 @@ fn has_pocket_wall(planner: &Planner<'_>) -> bool {
         && 2.0 * area > planner.step * perimeter
 }
 
-pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial, enclosed: bool) {
+pub(super) fn certify_travel(planner: &mut Planner<'_>, trial: &mut Trial, enclosed: bool) {
     passes::certify_travel(planner, trial);
+    if trial.wall_contour_start.is_some() {
+        super::arrival::certify_wall_travel(planner, trial);
+    }
     if !enclosed {
         return;
     }

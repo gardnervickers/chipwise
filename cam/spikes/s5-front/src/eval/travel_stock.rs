@@ -11,6 +11,7 @@ use super::{
     verify::LINK_MARGIN_FRACTION,
 };
 
+#[derive(Clone)]
 pub(crate) struct SectionTravelStock {
     frame: Frame,
     depth: f64,
