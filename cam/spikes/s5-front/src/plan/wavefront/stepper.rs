@@ -691,6 +691,23 @@ impl Search {
             })
     }
 
+    pub(super) fn clear_floor_chord(&self, planner: &Planner<'_>, a: Point, b: Point) -> bool {
+        if self.clear_move(planner, a, b) {
+            return true;
+        }
+        if !Self::legal(planner, a, b)
+            || !planner.material.clear_capsule(a, b, planner.radius)
+            || !self.section.clear_capsule(a, b, self.section.radius)
+        {
+            return false;
+        }
+        self.committed.as_ref().is_none_or(|stock| {
+            let [a, b] = [a, b].map(|p| self.chart.world(p));
+            let depth = self.depth(planner);
+            stock.retraces_cut(a, b, depth) || stock.clear_fed_strip(a, b, depth)
+        })
+    }
+
     pub(super) fn access(
         &self,
         planner: &Planner<'_>,
@@ -859,6 +876,17 @@ impl Search {
         component: &Component,
         counts: &mut Counts,
     ) -> Result<Vec<Point>, Refusal> {
+        self.pass_near(planner, grid, component, &[], counts)
+    }
+
+    pub(super) fn pass_near(
+        &mut self,
+        planner: &mut Planner<'_>,
+        grid: &Grid,
+        component: &Component,
+        leftovers: &[Point],
+        counts: &mut Counts,
+    ) -> Result<Vec<Point>, Refusal> {
         self.sync(planner);
         let gradient = grid.streamline(component);
         let radius = planner.radius;
@@ -880,9 +908,16 @@ impl Search {
             }
         }
         counts.clear_faces += stations.len();
+        let distance_to_leftover = |point: Point| {
+            leftovers
+                .iter()
+                .map(|&q| distance(point, q))
+                .fold(f64::INFINITY, f64::min)
+        };
         stations.sort_by(|(a, _, _), (b, _, _)| {
-            distance(incoming, *a)
-                .total_cmp(&distance(incoming, *b))
+            distance_to_leftover(*a)
+                .total_cmp(&distance_to_leftover(*b))
+                .then_with(|| distance(incoming, *a).total_cmp(&distance(incoming, *b)))
                 .then_with(|| distance(component.seed, *a).total_cmp(&distance(component.seed, *b)))
         });
         let mut access = Vec::new();
@@ -945,9 +980,12 @@ impl Search {
             access.push((0.0, incoming, route, unit(left(slope))));
         }
         access.sort_by(|a, b| {
-            a.0.total_cmp(&b.0).then_with(|| {
-                distance(component.seed, a.1).total_cmp(&distance(component.seed, b.1))
-            })
+            distance_to_leftover(a.1)
+                .total_cmp(&distance_to_leftover(b.1))
+                .then_with(|| a.0.total_cmp(&b.0))
+                .then_with(|| {
+                    distance(component.seed, a.1).total_cmp(&distance(component.seed, b.1))
+                })
         });
         let mut first = None;
         for (_, start, access, heading) in access.into_iter().take(MAX_STATIONS) {

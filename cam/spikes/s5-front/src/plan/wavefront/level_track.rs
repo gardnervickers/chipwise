@@ -42,6 +42,8 @@ pub(super) struct Counts {
     lifts: usize,
     buried_starts: usize,
     bite_handoffs: usize,
+    leftover_stretches: usize,
+    leftover_handoffs: usize,
     pass_log: Vec<PassLog>,
 }
 
@@ -51,6 +53,7 @@ struct PassLog {
     corrections: usize,
     predicted_peak_degrees: f64,
     local_drops: Vec<LevelDrop>,
+    leftovers: Vec<Leftover>,
     end: &'static str,
 }
 
@@ -62,9 +65,26 @@ struct LevelDrop {
     refusal: Refusal,
 }
 
+#[derive(Clone, Copy, Serialize)]
+struct Leftover {
+    from: Point,
+    to: Point,
+}
+
+#[derive(Clone, Copy)]
+struct Chord {
+    end: Point,
+    level: f64,
+    tracking: bool,
+    removing: bool,
+    clear: bool,
+    finishing: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Tracker {
     seam: Option<Seam>,
+    leftovers: Vec<Leftover>,
 }
 
 #[derive(Clone, Copy)]
@@ -219,6 +239,69 @@ fn open_air(
             .any(|&(a, b)| segment_distance(at, a, b) <= nearest + band)
 }
 
+fn open_stock_edges(planner: &Planner<'_>) -> Vec<(Point, Point)> {
+    planner
+        .level
+        .section
+        .edges
+        .iter()
+        .filter(|edge| matches!(edge.kind, EdgeKind::Open))
+        .flat_map(|edge| edge.points.windows(2).map(|pair| (pair[0], pair[1])))
+        .collect()
+}
+
+fn lerp_level(a: f64, b: f64, fraction: f64) -> f64 {
+    a + (b - a) * fraction
+}
+
+#[allow(clippy::too_many_arguments)]
+fn certify_chord<F: Fn(Point) -> Sample>(
+    planner: &Planner<'_>,
+    search: &mut Search,
+    field: &Level<'_, F>,
+    at: Point,
+    mut next: Point,
+    tangent: Point,
+    length: f64,
+    mut level: f64,
+    tracking: bool,
+    counts: &mut Counts,
+) -> Result<Chord, Refusal> {
+    if distance(at, next) > 1.5 * length || dot(sub(next, at), tangent) < 0.5 * length {
+        return Err(Refusal::Geometry);
+    }
+    if !Search::legal(planner, at, next) {
+        let Some((slid, _)) = Search::slide(planner, at, next, tangent, length) else {
+            return Err(Refusal::Geometry);
+        };
+        if tracking {
+            let (value, gradient) = (field.sample)(slid).ok_or(Refusal::Geometry)?;
+            let tolerance = field.tolerance * distance(gradient, [0.0; 2]);
+            if value > level + tolerance {
+                return Err(Refusal::Geometry);
+            }
+            level = value.min(level);
+        }
+        next = slid;
+    }
+    let removing = stepper::removes(&planner.material, at, next);
+    let clear = !removing && search.clear_floor_chord(planner, at, next);
+    let finishing = if clear {
+        false
+    } else {
+        counts.certificates += 1;
+        search.check(planner, at, next, false)?
+    };
+    Ok(Chord {
+        end: next,
+        level,
+        tracking,
+        removing,
+        clear,
+        finishing,
+    })
+}
+
 fn edge_incidence(planner: &Planner<'_>, point: Point, tangent: Point, tolerance: f64) -> f64 {
     let edges = segments(&planner.level.section.stock_polylines);
     let nearest = edges
@@ -284,14 +367,7 @@ fn start<F: Fn(Point) -> Sample>(
     }
 
     let stock = Polygon::new(&planner.level.section.stock_polylines);
-    let open_edges: Vec<_> = planner
-        .level
-        .section
-        .edges
-        .iter()
-        .filter(|edge| matches!(edge.kind, EdgeKind::Open))
-        .flat_map(|edge| edge.points.windows(2).map(|pair| (pair[0], pair[1])))
-        .collect();
+    let open_edges = open_stock_edges(planner);
     let radius = planner.radius;
     let spacing = radius / 4.0;
     let incoming = planner.wavefront_pose();
@@ -379,6 +455,33 @@ impl Tracker {
         })
     }
 
+    pub(super) fn bites(
+        &mut self,
+        planner: &mut Planner<'_>,
+        search: &mut Search,
+        grid: &Grid,
+        component: &Component,
+        counts: &mut Counts,
+        bite_counts: &mut stepper::Counts,
+    ) -> Result<Vec<Point>, Refusal> {
+        let mut stations = Vec::new();
+        self.leftovers.retain(|stretch| {
+            let reach = planner.radius + planner.step;
+            if let Some(&point) = component
+                .points
+                .iter()
+                .find(|&&point| segment_distance(point, stretch.from, stretch.to) <= reach)
+            {
+                stations.push(point);
+                false
+            } else {
+                true
+            }
+        });
+        counts.leftover_handoffs += stations.len();
+        search.pass_near(planner, grid, component, &stations, bite_counts)
+    }
+
     pub(super) fn pass(
         &mut self,
         planner: &mut Planner<'_>,
@@ -411,6 +514,7 @@ impl Tracker {
             corrections,
             predicted_peak_degrees,
             local_drops: Vec::new(),
+            leftovers: Vec::new(),
             end: "no exterior start",
         };
         let Some(start) = start(planner, search, grid, &field, &faces, target, continuation) else {
@@ -433,108 +537,136 @@ impl Tracker {
         let mut seam = None;
         let mut closed = false;
         let mut removed = false;
-        let mut unloaded = 0.0;
         let mut first_chord = planner.path.len();
         let mut tangent_only = !start.blend;
         let mut on_level = false;
-        // A lap can traverse unloaded geometry. Bound that traversal by
-        // arclength (and the entire trace by the field size).
+        let mut leftover = None;
+        let stock = Polygon::new(&planner.level.section.stock_polylines);
+        let open_edges = open_stock_edges(planner);
         let limit = 8 * component.points.len().max(1);
         let mut reason = Refusal::Geometry;
+        let mut at_open_edge = false;
         for _ in 0..limit {
             let mut accepted = None;
             for division in 0..=CHORD_DIVISIONS {
                 let length = chord / f64::from(1_u32 << division);
                 let predicted = add(at, scale(tangent, length));
                 let nominal = (local + slope * length).min(target);
-                let lowered = (local - slope * length).min(target);
-                let levels = [nominal, local.min(target), lowered];
-                let mut load_refused = None;
-                for (attempt, level) in levels.into_iter().enumerate() {
-                    if attempt > 0 && load_refused.is_none() {
-                        break;
-                    }
-                    if attempt > 0 && level >= nominal {
-                        continue;
-                    }
-                    let projected = (!tangent_only || attempt > 0)
-                        .then(|| field.project(predicted, level))
-                        .flatten();
-                    let mut next = match projected {
-                        Some(point) => point,
-                        None if !on_level && attempt == 0 => predicted,
-                        None => continue,
-                    };
-                    if distance(at, next) > 1.5 * length
-                        || dot(sub(next, at), tangent) < 0.5 * length
-                    {
-                        continue;
-                    }
-                    if !Search::legal(planner, at, next) {
-                        let Some((slid, _)) = Search::slide(planner, at, next, tangent, length)
-                        else {
-                            continue;
-                        };
-                        if sample(slid).is_none_or(|(value, gradient)| {
-                            let tolerance = field.tolerance * distance(gradient, [0.0; 2]);
-                            value > target + tolerance
-                                || (on_level && (value - local).abs() > slope * length + tolerance)
-                        }) {
-                            continue;
-                        }
-                        next = slid;
-                    }
-                    if let Some(mark) = seam {
-                        let mark: Seam = mark;
-                        if travel > 2.0 * planner.radius
-                            && distance(at, mark.point) <= 2.0 * chord
-                            && dot(sub(at, mark.point), mark.tangent) < 0.0
-                            && dot(sub(next, mark.point), mark.tangent) >= 0.0
-                            && dot(tangent, mark.tangent) > 0.5
-                        {
-                            closed = true;
+                let projected = (!tangent_only)
+                    .then(|| field.project(predicted, nominal))
+                    .flatten();
+                let next = projected.or_else(|| (!on_level).then_some(predicted));
+                if let Some(next) = next {
+                    match certify_chord(
+                        planner,
+                        search,
+                        &field,
+                        at,
+                        next,
+                        tangent,
+                        length,
+                        nominal,
+                        projected.is_some(),
+                        counts,
+                    ) {
+                        Ok(chord) => {
+                            accepted = Some(chord);
                             break;
                         }
+                        Err(error) => reason = error,
                     }
-                    let removing = stepper::removes(&planner.material, at, next);
-                    let clear = !removing && search.clear_move(planner, at, next);
-                    let finish = if clear {
-                        false
-                    } else {
-                        counts.certificates += 1;
-                        match search.check(planner, at, next, false) {
-                            Ok(finish) => finish,
-                            Err(error) => {
-                                reason = error;
-                                if matches!(error, Refusal::Load | Refusal::ScheduledLoad) {
-                                    load_refused = Some(error);
-                                    continue;
-                                }
+                }
+                if tangent_only {
+                    continue;
+                }
+
+                // Keep forward progress while looking down the bank. Zero
+                // is the cleared face in the field. The actual clear-chord
+                // proof below also covers interpolation error at that face.
+                let floor = nominal.min(0.0);
+                let near = (local - slope * length).clamp(floor, nominal);
+                let levels = [
+                    near,
+                    lerp_level(near, floor, 0.25),
+                    lerp_level(near, floor, 0.5),
+                    lerp_level(near, floor, 0.75),
+                    floor,
+                ];
+                let refusal = reason;
+                for level in levels {
+                    if level >= nominal - EPS {
+                        continue;
+                    }
+                    let Some(next) = field.project(predicted, level) else {
+                        continue;
+                    };
+                    match certify_chord(
+                        planner, search, &field, at, next, tangent, length, level, true, counts,
+                    ) {
+                        Ok(chord) => {
+                            accepted = Some(chord);
+                            break;
+                        }
+                        Err(error) => reason = error,
+                    }
+                }
+                // In a shallow gradient the zero projection can be farther
+                // than one chord. Retreat along its direction in smaller
+                // increments until reaching a certified lane or clear strip.
+                if accepted.is_none() {
+                    for lateral in [-0.125, -0.25, -0.5, -0.75, -1.0, 0.125, 0.25] {
+                        let next = add(predicted, scale(left(tangent), -lateral * length));
+                        let Some((level, gradient)) = sample(next) else {
+                            continue;
+                        };
+                        let tolerance = field.tolerance * distance(gradient, [0.0; 2]);
+                        if level > nominal + tolerance {
+                            continue;
+                        }
+                        match certify_chord(
+                            planner,
+                            search,
+                            &field,
+                            at,
+                            next,
+                            tangent,
+                            length,
+                            level.min(nominal),
+                            true,
+                            counts,
+                        ) {
+                            Ok(chord) => {
+                                accepted = Some(chord);
                                 break;
                             }
+                            Err(error) => reason = error,
                         }
-                    };
-                    if let Some(refusal) = load_refused {
+                    }
+                }
+                if let Some(chord) = accepted {
+                    if chord.level < nominal - EPS {
                         log.local_drops.push(LevelDrop {
                             chord: chain.len(),
                             from: nominal,
-                            to: level,
+                            to: chord.level,
                             refusal,
                         });
                     }
-                    accepted = Some((next, level, projected.is_some(), removing, clear, finish));
-                    break;
-                }
-                if accepted.is_some() || closed {
                     break;
                 }
             }
-            if closed {
-                break;
-            }
-            let Some((next, level, tracking, removing, clear, finish)) = accepted else {
+            let Some(chord_step) = accepted else {
+                at_open_edge = open_air(planner, &stock, &open_edges, at);
                 break;
             };
+            let Chord {
+                end: next,
+                level,
+                tracking,
+                removing,
+                clear,
+                finishing,
+            } = chord_step;
             if let Some(route) = access.take() {
                 search.emit_access(planner, route, start.point);
                 first_chord = planner.path.len();
@@ -542,15 +674,32 @@ impl Tracker {
             if clear {
                 planner.emit(next, planner.level.depth, MoveKind::Link);
             } else {
-                Search::emit_cut(planner, at, next, finish);
+                Search::emit_cut(planner, at, next, finishing);
                 counts.emitted_chords += 1;
             }
             chain.push(next);
-            let length = distance(at, next);
-            travel += length;
+            if on_level && (level < target - EPS || (!removing && removed)) {
+                leftover.get_or_insert(at);
+            } else if let Some(from) = leftover.take() {
+                if distance(from, at) > planner.material.pitch {
+                    log.leftovers.push(Leftover { from, to: at });
+                }
+            }
+            travel += distance(at, next);
             removed |= removing;
-            unloaded = if removing { 0.0 } else { unloaded + length };
             let heading = unit(sub(next, at));
+            if let Some(mark) = seam {
+                let mark: Seam = mark;
+                let offset = sub(mark.point, at);
+                if travel > 2.0 * planner.radius
+                    && distance(at, mark.point) <= planner.step + 2.0 * chord
+                    && dot(offset, mark.tangent) > 0.0
+                    && dot(sub(next, mark.point), mark.tangent) >= 0.0
+                    && dot(tangent, mark.tangent) > 0.5
+                {
+                    closed = true;
+                }
+            }
             at = next;
             local = level;
             if tangent_only
@@ -566,18 +715,27 @@ impl Tracker {
             if tracking {
                 tangent_only = false;
                 on_level = true;
-                tangent = field.tangent(at).unwrap_or(heading);
-                if seam.is_none() && (local - target).abs() <= EPS {
+                tangent = field
+                    .tangent(at)
+                    .filter(|&aim| dot(aim, heading) > 0.25)
+                    .unwrap_or(heading);
+                if seam.is_none() && removed && (local - target).abs() <= EPS {
                     seam = Some(Seam { point: at, tangent });
                 }
             } else {
                 tangent = heading;
             }
-            if unloaded > 2.0 * planner.radius {
-                reason = Refusal::NoRemoval;
+            if closed {
                 break;
             }
         }
+        if let Some(from) = leftover
+            && distance(from, at) > planner.material.pitch
+        {
+            log.leftovers.push(Leftover { from, to: at });
+        }
+        counts.leftover_stretches += log.leftovers.len();
+        self.leftovers.extend_from_slice(&log.leftovers);
         planner.field.update();
         if closed {
             self.seam = Some(Seam { point: at, tangent });
@@ -585,7 +743,11 @@ impl Tracker {
             counts.laps += 1;
             log.end = "lap";
         } else {
-            log.end = reason.description();
+            log.end = if at_open_edge {
+                "open stock edge"
+            } else {
+                reason.description()
+            };
             let (exited, departure_removed) = if access.is_none() {
                 self.tangent_exit(planner, search, &mut chain, tangent, counts)
             } else {

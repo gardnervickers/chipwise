@@ -314,10 +314,19 @@ impl Planner<'_> {
                 let solved = component.touches_clear && grid.solve(&component);
                 stats.solves += usize::from(component.touches_clear);
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
-                let result = if solved {
+                let result = if solved && visits <= COMPONENT_ITERATION_LIMIT {
                     tracker
                         .pass(self, search, &grid, &component, track_counts)
-                        .or_else(|_| search.pass(self, &grid, &component, bite_counts))
+                        .or_else(|_| {
+                            tracker.bites(
+                                self,
+                                search,
+                                &grid,
+                                &component,
+                                track_counts,
+                                bite_counts,
+                            )
+                        })
                 } else {
                     Err(stepper::Refusal::Field)
                 };
