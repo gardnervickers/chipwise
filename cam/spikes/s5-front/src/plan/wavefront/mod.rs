@@ -2,6 +2,8 @@
 //! the existing cutter certificate decides which motion can be committed.
 
 mod chart;
+mod closed;
+mod closed_corner;
 mod entry_seed;
 mod frame;
 mod passes;
@@ -177,14 +179,15 @@ impl Planner<'_> {
                 stats.solves += 1;
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 if solved {
-                    self.next_wavefront(&grid, &component, &mut levels, &mut stats, remaining)
+                    closed::next(self, &component, grid.frame, remaining)
+                        .unwrap_or_else(|| self.next_wavefront(&grid, &component, &mut levels, &mut stats, remaining))
                         .and_then(|(candidate, family)| {
                             if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
                                 return Ok((candidate, family));
                             }
                             // The closed-front certificate already joined this lap
                             // tangentially to the preceding cut.
-                            if candidate.trial.spiral {
+                            if candidate.trial.spiral || closed::has_certified_arrival(self, &component, &candidate) {
                                 return Ok((candidate, family));
                             }
                             if let Some(tip) = passes::merge_tip(self, &candidate)
@@ -221,6 +224,7 @@ impl Planner<'_> {
                     let sweep = trial.chain.clone();
                     if family != PassFamily::WallOffset
                         && !trial.spiral
+                        && !closed::owns(self, &component)
                         && !matches!(trial.join, super::Join::Continue)
                         && trial.length < SHORT_FRONT_DIAMETERS * 2.0 * self.radius
                     {
@@ -269,6 +273,7 @@ impl Planner<'_> {
                 }
             }
         }
+        closed::finish_walls(self, grid.frame);
         stats
     }
 
@@ -408,7 +413,7 @@ impl Planner<'_> {
             .iter()
             .flat_map(|contour| passes::clip(self, contour))
             .collect();
-        if grid.enclosed {
+        if grid.enclosed && !closed::owns(self, component) {
             contours.retain(|contour| contour.closed);
         }
         if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
@@ -429,7 +434,7 @@ impl Planner<'_> {
             } else {
                 PassFamily::OneWayOffset
             };
-            match passes::prepare(self, &contour, finishing, false, grid.frame) {
+            match closed::prepare(self, &contour, finishing, grid.frame, component, remaining) {
                 Ok(candidate)
                     if remaining_after_pass(remaining, &candidate.trial.material).is_some() =>
                 {

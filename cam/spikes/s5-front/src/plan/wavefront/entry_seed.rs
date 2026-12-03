@@ -37,10 +37,7 @@ pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
         let radial = sub(start, centre);
         let radius = distance(start, centre);
         if radius <= planner.material.pitch
-            || wall - radius <= planner.step
-            || planner
-                .material
-                .clear_capsule(centre, centre, planner.radius + resolved_radius)
+            || super::closed::entry_resolved(planner, centre, radius, wall, resolved_radius)
         {
             return;
         }
