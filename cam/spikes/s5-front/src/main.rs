@@ -262,7 +262,6 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
                 link_checks,
                 replay_source_entries: model.is_some(),
                 swept_link_certificate_required: model.is_some(),
-                enforce_kernel_rapid_time: model.is_some(),
                 incoming,
                 unswept_entry_cavities,
                 open_floor_stock_admitted,
@@ -286,8 +285,6 @@ struct PlanArtifact {
     replay_source_entries: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     swept_link_certificate_required: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    enforce_kernel_rapid_time: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     incoming: Option<serde_json::Value>,
     unswept_entry_cavities: usize,

@@ -1,0 +1,53 @@
+{
+  "level": 12,
+  "attribution": "After reconstructing canonical collinear merges and 4-decimal NC quantization, recalculate exact-stop timing with and without untagged arrival chords within each merged block. Attribute the marginal difference to added arrivals. This reconstructs production CycleSplit within 1 ns per run.",
+  "runs": [
+    {
+      "run": "14b",
+      "directory": "cam/spikes/s5-front/out/run14b/mold",
+      "posted_cutting_s": 587.7353226764096,
+      "source_cutting_s": 585.1042940515691,
+      "added_arrival_cutting_s": 2.6310286250412673,
+      "sampled_machined_area_mm2": 2834.875,
+      "posted_cut_length_mm": 6386.181255215226,
+      "open_floor_stock_admitted": true,
+      "omitted_cut_chords": 8,
+      "open_edge_leads": 26,
+      "staged_edge_leads": 0
+    },
+    {
+      "run": "15b route v3",
+      "directory": "/private/tmp/s5-15b-route-v3/mold",
+      "posted_cutting_s": 588.1847092439448,
+      "source_cutting_s": 585.5210291821147,
+      "added_arrival_cutting_s": 2.6636800620183294,
+      "sampled_machined_area_mm2": 2834.875,
+      "posted_cut_length_mm": 6391.640536142451,
+      "open_floor_stock_admitted": true,
+      "omitted_cut_chords": 0,
+      "open_edge_leads": 26,
+      "staged_edge_leads": 0
+    },
+    {
+      "run": "15b",
+      "directory": "cam/spikes/s5-front/out/run15b/mold",
+      "posted_cutting_s": 843.9410370683879,
+      "source_cutting_s": 832.2704698258157,
+      "added_arrival_cutting_s": 11.670567243076334,
+      "sampled_machined_area_mm2": 3522.25,
+      "posted_cut_length_mm": 9654.799910132184,
+      "open_floor_stock_admitted": false,
+      "omitted_cut_chords": 0,
+      "open_edge_leads": 123,
+      "staged_edge_leads": 1
+    }
+  ],
+  "run15b_staged_arrival": {
+    "posted_cutting_s": 0.37525984062256657,
+    "destination_chords": [
+      4,
+      8
+    ],
+    "cut_length_mm": 17.993370230413877
+  }
+}

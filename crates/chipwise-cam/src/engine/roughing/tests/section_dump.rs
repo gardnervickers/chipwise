@@ -1206,6 +1206,19 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
             "kernel_rapid_s": kernel_rapid_s,
             "passed": rapid_gate,
         });
+        // CycleSplit already allocates retracts to fed links or rapids
+        // according to the posted command.
+        let non_cutting_seconds = |cycle: &Value| {
+            cycle["fed_links_s"].as_f64().unwrap() + cycle["rapid_s"].as_f64().unwrap()
+        };
+        let candidate_non_cutting_s = non_cutting_seconds(&result["cycle_split"]);
+        let kernel_non_cutting_s = non_cutting_seconds(&baseline["cycle_split"]);
+        let non_cutting_gate = candidate_non_cutting_s <= kernel_non_cutting_s + 1e-6;
+        result["kernel_non_cutting_comparison"] = json!({
+            "candidate_non_cutting_s": candidate_non_cutting_s,
+            "kernel_non_cutting_s": kernel_non_cutting_s,
+            "passed": non_cutting_gate,
+        });
         write_json(&output, &result);
         eprintln!("S5 {sample} camcheck wrote {}", output.display());
         if result["swept_link_certificate_required"] == true {
@@ -1220,9 +1233,9 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
             if result["entry_violations"] != 0 {
                 failures.push("posted entry violations".to_string());
             }
-            if result["enforce_kernel_rapid_time"] == true && !rapid_gate {
+            if !non_cutting_gate {
                 failures.push(format!(
-                    "posted rapid time {candidate_rapid_s:.3} s exceeded kernel {kernel_rapid_s:.3} s"
+                    "posted non-cutting time {candidate_non_cutting_s:.3} s exceeded kernel {kernel_non_cutting_s:.3} s"
                 ));
             }
             for (level, (before, after)) in result["baseline_levels"]
@@ -1291,6 +1304,23 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
                     failures.push(format!(
                         "L{level} omitted {} planned cut chords",
                         result["omitted_cut_chords"][level]
+                    ));
+                }
+                let missing_posted_cuts = result["cut_chord_coverage"][level]
+                    ["reconstructed_cut_moves_without_posted_motion"]
+                    .as_array()
+                    .unwrap();
+                if !missing_posted_cuts.is_empty() {
+                    let chords: u64 = missing_posted_cuts
+                        .iter()
+                        .map(|range| {
+                            range["last_chord"].as_u64().unwrap()
+                                - range["first_chord"].as_u64().unwrap()
+                                + 1
+                        })
+                        .sum();
+                    failures.push(format!(
+                        "L{level} omitted {chords} exported cut chords from posted motion"
                     ));
                 }
                 if result["omitted_entry_chords"][level].as_u64().unwrap_or(0) > 0 {
@@ -1602,8 +1632,6 @@ struct AfterFile {
     incoming: Option<AfterTransfer>,
     #[serde(default)]
     swept_link_certificate_required: bool,
-    #[serde(default)]
-    enforce_kernel_rapid_time: bool,
     #[serde(default)]
     replay_source_entries: bool,
     #[serde(default)]
@@ -1999,12 +2027,7 @@ fn replay_after(
             }
         }
     }
-    let enforce_kernel_rapid_time = paths.iter().any(|file| file.enforce_kernel_rapid_time);
-    if enforce_kernel_rapid_time {
-        assert!(require_certificate && paths.iter().all(|file| file.enforce_kernel_rapid_time));
-    }
     result["swept_link_certificate_required"] = json!(require_certificate);
-    result["enforce_kernel_rapid_time"] = json!(enforce_kernel_rapid_time);
     result["chord_contacts"] = json!(contacts);
     let mut link_seconds = BTreeMap::new();
     for (origin, timed) in replay

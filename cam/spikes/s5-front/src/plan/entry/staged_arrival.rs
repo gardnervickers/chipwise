@@ -82,12 +82,20 @@ impl LeadCheck<'_> {
                                     z_chart_depth: self.depth,
                                     kind,
                                 };
-                                let mut trial = self.stock.clone();
-                                trial.stamp(
-                                    at(start, MoveKind::Rapid),
-                                    at(prepass_end, MoveKind::Cut),
-                                );
-                                if trial.clear_arrival(station, self.depth) {
+                                let from = at(start, MoveKind::Rapid);
+                                let to = at(prepass_end, MoveKind::Cut);
+                                // The provisional straight, full-height sweep
+                                // itself proves a station on its centreline.
+                                // A shorter flute still needs the column check.
+                                if self
+                                    .stock
+                                    .station_on_full_sweep(from, to, station, self.depth)
+                                    || {
+                                        let mut trial = self.stock.clone();
+                                        trial.stamp(from, to);
+                                        trial.clear_arrival(station, self.depth)
+                                    }
+                                {
                                     return Some(StagedArrival {
                                         start,
                                         prepass_end,
@@ -112,7 +120,10 @@ impl LeadCheck<'_> {
         let heading = unit(sub(end, start));
         let inner_radius = self.radius - POST_TOLERANCE;
         let mut engaged = false;
-        let climb = (1..=count).all(|i| {
+        // The test at each station depends only on the previous cutter disc
+        // and the provisional prepass. Start at the more deeply loaded end
+        // so rejected candidates do not scan every exterior air station.
+        let climb = (1..=count).rev().all(|i| {
             let previous = lerp(start, end, (i - 1) as f64 / count as f64);
             let centre = lerp(start, end, i as f64 / count as f64);
             let sides = forward_engagement(

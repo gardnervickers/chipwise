@@ -1,6 +1,9 @@
 //! Deterministic any-angle A* over the committed swept-stock columns.
 
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+};
 
 use crate::{clearance::ClearedColumns, eval::TravelDomain, section::Point};
 
@@ -12,6 +15,23 @@ const PER_LEVEL: usize = 40_000;
 #[derive(Default)]
 pub(in crate::plan) struct Router {
     expansions: usize,
+    grid: Option<Grid>,
+}
+
+struct Grid {
+    origin: Point,
+    pitch: f64,
+    width: usize,
+    height: usize,
+    stations: BTreeMap<u64, Vec<Station>>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Station {
+    #[default]
+    Unknown,
+    Clear,
+    BlockedAt(usize),
 }
 
 pub(in crate::plan) enum Search {
@@ -116,14 +136,28 @@ impl Router {
         if budget == 0 {
             return Search::Budget;
         }
-        let pitch = radius / 4.0;
-        let origin: Point = std::array::from_fn(|i| {
-            stock.model.blank_min[i].min(from[i]).min(to[i]) - 2.0 * radius
+        let grid = self.grid.get_or_insert_with(|| {
+            let pitch = radius * 0.5;
+            let origin = std::array::from_fn(|i| stock.model.blank_min[i] - 3.0 * radius);
+            let [width, height] = std::array::from_fn(|i| {
+                ((stock.model.blank_max[i] + 3.0 * radius - origin[i]) / pitch).ceil() as usize + 1
+            });
+            Grid {
+                origin,
+                pitch,
+                width,
+                height,
+                stations: BTreeMap::new(),
+            }
         });
-        let [width, height]: [usize; 2] = std::array::from_fn(|i| {
-            let end = stock.model.blank_max[i].max(from[i]).max(to[i]) + 2.0 * radius;
-            ((end - origin[i]) / pitch).ceil() as usize + 1
-        });
+        let Grid {
+            origin,
+            pitch,
+            width,
+            height,
+            stations,
+        } = grid;
+        let (origin, pitch, width, height) = (*origin, *pitch, *width, *height);
         let goal = width.saturating_mul(height);
         if goal > 300_000 {
             return Search::Budget;
@@ -148,7 +182,10 @@ impl Router {
         let mut open = BinaryHeap::from([Reverse((h(from), 0, start))]);
         let mut best = vec![u64::MAX; goal + 2];
         let mut parent = vec![start; goal + 2];
-        let mut stations = vec![None; goal];
+        let stations = stations
+            .entry(depth.to_bits())
+            .or_insert_with(|| vec![Station::Unknown; goal]);
+        let generation = stock.sweep_count();
         best[start] = 0;
 
         for _ in 0..budget {
@@ -169,7 +206,7 @@ impl Router {
                 route.reverse();
                 // Shortcutting smooths grid corners without introducing
                 // extra exact-stop blocks for a sampled fillet.
-                return Search::Found(shortcut(from, &route, clear));
+                return shortcut(from, &route, clear).map_or(Search::Disconnected, Search::Found);
             }
             let a = point(i);
             let [x, y] = if i == start {
@@ -192,23 +229,31 @@ impl Router {
             ];
             for j in neighbors.into_iter().flatten() {
                 let b = point(j);
-                if j != goal && !*stations[j].get_or_insert_with(|| clear(b, b)) {
+                let next = g + cost(a, b);
+                if next >= best[j] {
                     continue;
                 }
-                let prior = parent[i];
-                let p = point(prior);
-                let straight = best[prior] + cost(p, b);
-                let (next, prev) = if prior != i && straight < best[j] && clear(p, b) {
-                    (straight, prior)
-                } else {
-                    let next = g + cost(a, b);
-                    if next >= best[j] || !clear(a, b) {
+                if j != goal {
+                    let station = &mut stations[j];
+                    match *station {
+                        Station::Clear => {}
+                        Station::BlockedAt(stamped) if stamped == generation => continue,
+                        _ if clear(b, b) => *station = Station::Clear,
+                        _ => {
+                            *station = Station::BlockedAt(generation);
+                            continue;
+                        }
+                    }
+                }
+                // Use station occupancy for interior grid edges. Only the
+                // reconstructed route receives an exact swept-edge check.
+                if i == start || j == goal {
+                    if !clear(a, b) {
                         continue;
                     }
-                    (next, i)
-                };
+                }
                 best[j] = next;
-                parent[j] = prev;
+                parent[j] = i;
                 open.push(Reverse((next + h(b), next, j)));
             }
         }
@@ -264,18 +309,15 @@ fn shortcut(
     mut from: Point,
     mut route: &[Point],
     clear: impl Fn(Point, Point) -> bool,
-) -> Vec<Point> {
+) -> Option<Vec<Point>> {
     let mut result = Vec::new();
     while !route.is_empty() {
-        let i = (1..route.len())
-            .rev()
-            .find(|&i| clear(from, route[i]))
-            .unwrap_or(0);
+        let i = (0..route.len()).rev().find(|&i| clear(from, route[i]))?;
         from = route[i];
         result.push(from);
         route = &route[i + 1..];
     }
-    result
+    Some(result)
 }
 
 /// A precise witness on a blocked straight attempt. A failed prefix is

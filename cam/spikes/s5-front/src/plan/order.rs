@@ -11,6 +11,8 @@ use crate::{
 
 use super::{Planner, Stage, Work, geometry::distance, link::legacy_links};
 
+pub(super) mod family;
+
 const EXACT_REGIONS: usize = 12;
 const ORDER_CHECKS: usize = 200_000;
 const HISTORY_CHORDS: usize = 32;

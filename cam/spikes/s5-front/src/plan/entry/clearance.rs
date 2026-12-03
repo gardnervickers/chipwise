@@ -2,7 +2,10 @@
 //! The section's removable mask describes the intended cut, and cannot prove
 //! that a cutter footprint has already been cleared.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +56,53 @@ pub(crate) struct ClearedColumns {
     sweeps: Vec<[PathPoint; 2]>,
     sweep_bins: BTreeMap<[i32; 2], Vec<usize>>,
     station_depths: BTreeMap<[u64; 2], f64>,
+    point_query: RefCell<PointQuery>,
+}
+
+#[derive(Default)]
+struct PointQuery {
+    depth: Option<u64>,
+    bins: BTreeMap<[i32; 2], PointBin>,
+}
+
+impl Clone for PointQuery {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Default)]
+struct PointBin {
+    sweep_count: usize,
+    capsules: Vec<PointCapsule>,
+}
+
+struct PointCapsule {
+    a: Point,
+    b: Point,
+    lo: Point,
+    hi: Point,
+    radius_sq: f64,
+}
+
+impl PointCapsule {
+    fn new([a, b]: [Point; 2], radius: f64) -> Self {
+        Self {
+            a,
+            b,
+            lo: std::array::from_fn(|i| a[i].min(b[i]) - radius),
+            hi: std::array::from_fn(|i| a[i].max(b[i]) + radius),
+            radius_sq: radius * radius,
+        }
+    }
+
+    fn contains(&self, p: Point) -> bool {
+        p[0] >= self.lo[0]
+            && p[0] <= self.hi[0]
+            && p[1] >= self.lo[1]
+            && p[1] <= self.hi[1]
+            && segment_distance_sq(p, self.a, self.b) < self.radius_sq
+    }
 }
 
 impl ClearedColumns {
@@ -74,6 +124,7 @@ impl ClearedColumns {
             sweeps: Vec::new(),
             sweep_bins: BTreeMap::new(),
             station_depths: BTreeMap::new(),
+            point_query: RefCell::default(),
             origin,
             pitch,
             pad: pitch / 2.0_f64.sqrt(),
@@ -92,10 +143,17 @@ impl ClearedColumns {
         let radius = self.radius + margin + self.pad + POST_PAD;
         for (row, lo, hi) in self.slices(a, b, radius) {
             for &z in &self.surface[row + lo..row + hi] {
+                if z == self.model.blank_max[2] {
+                    return z;
+                }
                 height = height.max(z);
             }
         }
         height
+    }
+
+    pub(crate) fn sweep_count(&self) -> usize {
+        self.sweeps.len()
     }
 
     pub(crate) fn clear_link(&self, a: Point, b: Point, depth: f64) -> bool {
@@ -372,14 +430,7 @@ impl ClearedColumns {
         if self.sweep_bins.get(&self.key(p)).is_some_and(|sweeps| {
             sweeps.iter().rev().take(768).any(|&index| {
                 let [a, b] = self.sweeps[index];
-                (b.kind != MoveKind::Ramp || exact_entry_rail(a, b, self.radius))
-                    && clip_sweep(
-                        a,
-                        b,
-                        self.model.blank_max[2] - self.model.flute_length_mm + POST_PAD,
-                        depth,
-                    )
-                    .is_some_and(|[a, b]| segment_distance_sq(p, a, b) <= 1e-24)
+                self.station_on_full_sweep(a, b, p, depth)
             })
         }) {
             return true;
@@ -436,6 +487,23 @@ impl ClearedColumns {
             cells.push((lo, left_hi, split + 1));
         }
         true
+    }
+
+    pub(crate) fn station_on_full_sweep(
+        &self,
+        a: PathPoint,
+        b: PathPoint,
+        station: Point,
+        depth: f64,
+    ) -> bool {
+        (b.kind != MoveKind::Ramp || exact_entry_rail(a, b, self.radius))
+            && clip_sweep(
+                a,
+                b,
+                self.model.blank_max[2] - self.model.flute_length_mm + POST_PAD,
+                depth,
+            )
+            .is_some_and(|[a, b]| segment_distance_sq(station, a, b) <= 1e-24)
     }
 
     fn disc_covered_by_sweeps(&self, centre: Point, depth: f64) -> bool {
@@ -627,15 +695,28 @@ impl ClearedColumns {
         if x < self.width && y < self.height && self.surface[y * self.width + x] <= z - POST_PAD {
             return true;
         }
-        self.sweep_bins.get(&self.key(point)).is_some_and(|sweeps| {
-            sweeps.iter().rev().take(768).any(|&index| {
-                let [a, b] = self.sweeps[index];
-                let pad = sweep_pad(a, b, self.radius);
-                clip_sweep(a, b, z - self.model.flute_length_mm + pad, z - pad).is_some_and(
-                    |[a, b]| segment_distance_sq(point, a, b) < (self.radius - pad).powi(2),
-                )
-            })
-        })
+        let key = self.key(point);
+        let Some(sweeps) = self.sweep_bins.get(&key) else {
+            return false;
+        };
+        let mut cache = self.point_query.borrow_mut();
+        if cache.depth != Some(z.to_bits()) {
+            cache.depth = Some(z.to_bits());
+            cache.bins.clear();
+        }
+        let bin = cache.bins.entry(key).or_default();
+        if bin.sweep_count != sweeps.len() {
+            bin.sweep_count = sweeps.len();
+            bin.capsules.clear();
+            bin.capsules
+                .extend(sweeps.iter().rev().take(768).filter_map(|&index| {
+                    let [a, b] = self.sweeps[index];
+                    let pad = sweep_pad(a, b, self.radius);
+                    let clipped = clip_sweep(a, b, z - self.model.flute_length_mm + pad, z - pad)?;
+                    Some(PointCapsule::new(clipped, self.radius - pad))
+                }));
+        }
+        bin.capsules.iter().any(|capsule| capsule.contains(point))
     }
 
     fn slices(
@@ -833,6 +914,7 @@ mod tests {
             height: 20,
             radius: 1.0,
             surface: vec![0.0; 400],
+            point_query: RefCell::default(),
         };
         let point = |x, y, z| PathPoint {
             x,
