@@ -31,6 +31,7 @@ const NECK_RADIUS_FRACTION: f64 = 1.0 / 8.0;
 pub(super) struct Progress {
     pub(super) advanced: bool,
     pub(super) complete: bool,
+    field_owned: bool,
     phase: f64,
     complement: Option<f64>,
     rungs: usize,
@@ -65,6 +66,7 @@ pub(super) struct SolvedAttempt {
     passes: usize,
     wall_branches: usize,
     complete: bool,
+    field_owned: bool,
     contour_values: usize,
     rung_trials: usize,
     active_nodes: usize,
@@ -112,14 +114,20 @@ impl Neck {
 }
 
 impl RegionGrid {
-    fn new(planner: &Planner<'_>, index: usize, core: Option<Core>, open: bool) -> Option<Self> {
+    fn new(
+        planner: &Planner<'_>,
+        index: usize,
+        core: Option<Core>,
+        open: bool,
+        use_swept_boundary: bool,
+    ) -> Option<Self> {
         let rings = &planner.level.section.centre_domain_polylines;
         let outer = &rings[index];
         let bosses = boss_offsets(rings, index);
         let equation = planner.front_mode.solved?;
         let poisson = matches!(equation, Equation::Poisson);
         let trimmed = !poisson && planner.front_mode.inspect_incomplete;
-        let coarse = planner.radius / 8.0;
+        let coarse = planner.radius / if trimmed && core.is_some() { 16.0 } else { 8.0 };
         // Resolve the narrowest vector neck before tracing. Gaps narrower
         // than the classification threshold become a separate channel.
         // The exact centre domain still owns every cutting certificate.
@@ -173,8 +181,13 @@ impl RegionGrid {
             {
                 Cell::Boundary(0.0)
             } else if core.is_some_and(|entry| distance(entry.seed, p) <= entry.radius)
-                || ((open || core.is_none() || !trimmed)
-                    && planner.field.sample_distance(p) > planner.radius + coarse)
+                || ((open || core.is_none() || !trimmed) && {
+                    let clearance = planner.field.sample_distance(p);
+                    clearance > planner.radius + coarse
+                        || (use_swept_boundary
+                            && clearance > planner.radius - coarse
+                            && planner.material.clear_capsule(p, p, planner.radius))
+                })
             {
                 Cell::Boundary(clear_value)
             } else {
@@ -182,11 +195,11 @@ impl RegionGrid {
             }
         };
         let mut grid = if trimmed && channel.is_some() {
-            Grid::solve_partitioned(outer, coarse, source, mask)
+            Grid::solve_partitioned(outer, coarse, source, neck, mask)
         } else {
             Grid::solve_refined(outer, coarse, source, refined_neck, mask)
         }?;
-        let neck_complement = refined_neck.map(|(p, width)| {
+        let neck_complement = neck.map(|(p, width)| {
             let [x, y] = grid.nearest_station(p);
             let i = y * grid.width + x;
             let values = [i, i - 1, i + 1, i - grid.width, i + grid.width].map(|j| grid.values[j]);
@@ -216,7 +229,7 @@ impl RegionGrid {
         {
             return None;
         }
-        let stretch_neck = !poisson && refined_neck.is_some();
+        let stretch_neck = !poisson && neck.is_some();
         let wall_limit = if stretch_neck {
             neck_search_phase(MIN_COMPLEMENT)
         } else {
@@ -495,6 +508,7 @@ impl Planner<'_> {
             passes: 1,
             wall_branches: 1,
             complete: true,
+            field_owned: true,
             contour_values: 0,
             rung_trials: 0,
             active_nodes: 0,
@@ -546,14 +560,18 @@ impl Planner<'_> {
             let i = indices[j];
             let open = WallRegion::new(self, i).open;
             let result = self.solve_region(i, None, open);
-            if result.complete {
+            if result.complete || result.field_owned {
                 self.solved_complete.push(i);
             }
         }
     }
 
     pub(super) fn solve_pocket_region(&mut self, index: usize, core: Core) -> Progress {
-        self.solve_region(index, Some(core), false)
+        let mut result = self.solve_region(index, Some(core), false);
+        // Entry owns the old fallback dispatch. A field-owned pocket has
+        // already attempted its exact wall and recorded any remaining gaps.
+        result.complete |= result.field_owned;
+        result
     }
 
     fn solve_region(&mut self, index: usize, core: Option<Core>, open: bool) -> Progress {
@@ -581,6 +599,7 @@ impl Planner<'_> {
             passes: result.passes,
             wall_branches: result.wall_branches,
             complete: result.complete,
+            field_owned: result.field_owned,
             contour_values: result.contour_values,
             rung_trials: result.rung_trials,
             active_nodes: result.active_nodes,
@@ -643,7 +662,7 @@ impl Planner<'_> {
         let started = Instant::now();
         let field = {
             let _timer = self.profile.measure(Stage::Fields);
-            RegionGrid::new(self, index, core, open)
+            RegionGrid::new(self, index, core, open, false)
         };
         let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
         let Some(field) = field else {
@@ -1247,7 +1266,7 @@ mod tests {
     #[test]
     fn a_dirichlet_neck_cut_solves_disconnected_stencils_independently() {
         let ring = [[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]];
-        let grid = Grid::solve_partitioned(&ring, 0.5, 0.0, |[x, y]| {
+        let grid = Grid::solve_partitioned(&ring, 0.5, 0.0, None, |[x, y]| {
             if x.abs() < 3.0 && y.abs() < 3.0 && x.abs() > 0.1 {
                 Cell::Unknown
             } else {

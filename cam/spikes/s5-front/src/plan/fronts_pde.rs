@@ -59,9 +59,10 @@ impl Grid {
         ring: &[Point],
         pitch: f64,
         source: f64,
+        neck: Option<(Point, f64)>,
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
-        Self::solve_mask(ring, pitch, source, None, true, mask)
+        Self::solve_mask(ring, pitch, source, neck, true, mask)
     }
 
     fn solve_mask(
@@ -77,7 +78,7 @@ impl Grid {
             let origin = lo[axis] - 2.0 * pitch;
             let count = ((hi[axis] - origin) / pitch).ceil() as usize + 3;
             let uniform: Vec<_> = (0..count).map(|i| origin + i as f64 * pitch).collect();
-            let Some((p, gap)) = neck else {
+            let Some((p, gap)) = neck.filter(|_| !separate_components) else {
                 return uniform;
             };
             let fine = gap / (2.0 * std::f64::consts::SQRT_2);
@@ -223,6 +224,25 @@ impl Grid {
     }
 
     pub(super) fn gradient(&self, p: Point) -> Point {
+        let (x, y, sx, sy) = self.cell_coordinates(p);
+        let dx = self.axes[0][x + 1] - self.axes[0][x];
+        let dy = self.axes[1][y + 1] - self.axes[1][y];
+        let i = y * self.width + x;
+        let [a, b, c, d] = [i, i + 1, i + self.width, i + self.width + 1].map(|j| self.values[j]);
+        [
+            ((b - a) * (1.0 - sy) + (d - c) * sy) / dx,
+            ((c - a) * (1.0 - sx) + (d - b) * sx) / dy,
+        ]
+    }
+
+    pub(super) fn sample_value(&self, p: Point) -> f64 {
+        let (x, y, sx, sy) = self.cell_coordinates(p);
+        let i = y * self.width + x;
+        let [a, b, c, d] = [i, i + 1, i + self.width, i + self.width + 1].map(|j| self.values[j]);
+        (a * (1.0 - sx) + b * sx) * (1.0 - sy) + (c * (1.0 - sx) + d * sx) * sy
+    }
+
+    fn cell_coordinates(&self, p: Point) -> (usize, usize, f64, f64) {
         let [x, y] = [0, 1].map(|axis| {
             let stations = &self.axes[axis];
             stations
@@ -235,12 +255,7 @@ impl Grid {
         let [dx, dy] = sub(hi, lo);
         let sx = ((p[0] - lo[0]) / dx).clamp(0.0, 1.0);
         let sy = ((p[1] - lo[1]) / dy).clamp(0.0, 1.0);
-        let i = y * self.width + x;
-        let [a, b, c, d] = [i, i + 1, i + self.width, i + self.width + 1].map(|j| self.values[j]);
-        [
-            ((b - a) * (1.0 - sy) + (d - c) * sy) / dx,
-            ((c - a) * (1.0 - sx) + (d - b) * sx) / dy,
-        ]
+        (x, y, sx, sy)
     }
 
     pub(super) fn nearest_station(&self, p: Point) -> [usize; 2] {

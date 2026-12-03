@@ -45,6 +45,14 @@ impl Planner<'_> {
     }
 
     pub(super) fn finish_wall_distance_residue(&mut self) {
+        if self.front_mode.inspect_incomplete
+            && matches!(self.front_mode.solved, Some(super::Equation::Laplace))
+            && !self.wall_regions.iter().any(|region| region.open)
+        {
+            // Field-owned exterior regions report their remaining stock
+            // directly. There is no distance-ladder exterior to clean up.
+            return;
+        }
         if self.level.section.local_refinement
             || (!self.wall_regions.iter().any(|r| r.open)
                 && !self
