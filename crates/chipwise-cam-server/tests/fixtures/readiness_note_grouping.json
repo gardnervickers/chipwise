@@ -1,0 +1,1262 @@
+{
+  "left": [
+    [
+      [
+        "left: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 left notes",
+        "left: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 left notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 left notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "switchedOff": [
+    [
+      [
+        "1 operation switched off: switchedOff: no operation cuts it, so the edge stays sharp",
+        "switchedOff: no operation cuts it, so the edge stays sharp",
+        1
+      ]
+    ],
+    [
+      [
+        "2 operations switched off: ",
+        "switchedOff: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 operations switched off: ",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 operations switched off: ",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "vise": [
+    [
+      [
+        "vise: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 vise notes",
+        "vise: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 vise notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 vise notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "plan": [
+    [
+      [
+        "plan: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 plan notes",
+        "plan: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 plan notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 plan notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "facing": [
+    [
+      [
+        "facing: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 facing notes",
+        "facing: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 facing notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 facing notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "face": [
+    [
+      [
+        "face: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 face notes",
+        "face: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 face notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 face notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "rough3d": [
+    [
+      [
+        "rough3d: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 rough3d notes",
+        "rough3d: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 rough3d notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 rough3d notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "adaptive": [
+    [
+      [
+        "adaptive: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 adaptive notes",
+        "adaptive: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 adaptive notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 adaptive notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "pocket": [
+    [
+      [
+        "pocket: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 pocket notes",
+        "pocket: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 pocket notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 pocket notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "pocket_roughing": [
+    [
+      [
+        "pocket_roughing: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 pocket roughing notes",
+        "pocket_roughing: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 pocket roughing notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 pocket roughing notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "parallel": [
+    [
+      [
+        "parallel: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 parallel notes",
+        "parallel: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 parallel notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 parallel notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "finish_3d": [
+    [
+      [
+        "finish_3d: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 finish 3d notes",
+        "finish_3d: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 finish 3d notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 finish 3d notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "waterline": [
+    [
+      [
+        "waterline: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 waterline notes",
+        "waterline: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 waterline notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 waterline notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "swarf": [
+    [
+      [
+        "swarf: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 swarf notes",
+        "swarf: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 swarf notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 swarf notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "scallop": [
+    [
+      [
+        "scallop: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 scallop notes",
+        "scallop: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 scallop notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 scallop notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "flatFinish": [
+    [
+      [
+        "flatFinish: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 flatFinish notes",
+        "flatFinish: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 flatFinish notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 flatFinish notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "floor_finish": [
+    [
+      [
+        "floor_finish: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 floor finish notes",
+        "floor_finish: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 floor finish notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 floor finish notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "finish": [
+    [
+      [
+        "finish: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 finish notes",
+        "finish: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 finish notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 finish notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "contour": [
+    [
+      [
+        "contour: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 contour notes",
+        "contour: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 contour notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 contour notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "profile": [
+    [
+      [
+        "profile: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 profile notes",
+        "profile: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 profile notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 profile notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "spot": [
+    [
+      [
+        "spot: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 spot notes",
+        "spot: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 spot notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 spot notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "spot_drill": [
+    [
+      [
+        "spot_drill: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 spot drill notes",
+        "spot_drill: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 spot drill notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 spot drill notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "tap": [
+    [
+      [
+        "tap: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 tap notes",
+        "tap: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 tap notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 tap notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "tapping": [
+    [
+      [
+        "tapping: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 tapping notes",
+        "tapping: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 tapping notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 tapping notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "drilling": [
+    [
+      [
+        "drilling: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 drilling notes",
+        "drilling: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 drilling notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 drilling notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "reaming": [
+    [
+      [
+        "reaming: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 reaming notes",
+        "reaming: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 reaming notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 reaming notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "holes": [
+    [
+      [
+        "holes: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 holes notes",
+        "holes: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 holes notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 holes notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "drill": [
+    [
+      [
+        "drill: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 drill notes",
+        "drill: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 drill notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 drill notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "peck": [
+    [
+      [
+        "peck: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 peck notes",
+        "peck: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 peck notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 peck notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "bore": [
+    [
+      [
+        "bore: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 bore notes",
+        "bore: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 bore notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 bore notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "counterbore": [
+    [
+      [
+        "counterbore: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 counterbore notes",
+        "counterbore: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 counterbore notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 counterbore notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "slot": [
+    [
+      [
+        "slot: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 slot notes",
+        "slot: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 slot notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 slot notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "threadMill": [
+    [
+      [
+        "threadMill: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 threadMill notes",
+        "threadMill: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 threadMill notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 threadMill notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "thread_mill": [
+    [
+      [
+        "thread_mill: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 thread mill notes",
+        "thread_mill: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 thread mill notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 thread mill notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "wallFinish": [
+    [
+      [
+        "wallFinish: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 wallFinish notes",
+        "wallFinish: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 wallFinish notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 wallFinish notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "chamfer": [
+    [
+      [
+        "1 chamfer target left sharp for hand deburring",
+        "chamfer: no operation cuts it, so the edge stays sharp",
+        1
+      ]
+    ],
+    [
+      [
+        "2 chamfer targets left sharp for hand deburring",
+        "chamfer: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 chamfer notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 chamfer notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "deburr": [
+    [
+      [
+        "deburr: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 deburr notes",
+        "deburr: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 deburr notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 deburr notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "rest": [
+    [
+      [
+        "rest: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 rest notes",
+        "rest: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 rest notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 rest notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "rest_pocket": [
+    [
+      [
+        "rest_pocket: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 rest pocket notes",
+        "rest_pocket: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 rest pocket notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 rest pocket notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "restRough": [
+    [
+      [
+        "restRough: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 restRough notes",
+        "restRough: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 restRough notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 restRough notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "rest-rough": [
+    [
+      [
+        "rest-rough: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 rest-rough notes",
+        "rest-rough: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 rest-rough notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 rest-rough notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "pencil": [
+    [
+      [
+        "pencil: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 pencil notes",
+        "pencil: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 pencil notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 pencil notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ]
+}

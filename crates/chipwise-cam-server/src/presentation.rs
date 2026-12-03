@@ -2357,6 +2357,58 @@ mod tests {
         }
     }
 
+    /// Pins how every client kind's coverage notes group and read, before
+    /// the hand-work rule moves onto the strategy specs.
+    #[test]
+    fn readiness_note_grouping_capture() {
+        let mut kinds = vec!["left", "switchedOff", "vise", "plan"];
+        for strategy in chipwise_cam::spec::specs() {
+            kinds.extend(strategy.client_kinds.iter().map(|client| client.id));
+        }
+        let mut captured = serde_json::Map::new();
+        for kind in kinds {
+            let sharp = format!("{kind}: no operation cuts it, so the edge stays sharp");
+            let feature = |id: u32| json!({"feature": format!("features:{id}")});
+            let cases = [
+                vec![issue(kind, &sharp, feature(1))],
+                vec![
+                    issue(kind, &sharp, feature(1)),
+                    issue(kind, &sharp, feature(2)),
+                ],
+                vec![
+                    issue(kind, &sharp, feature(1)),
+                    issue(kind, "A different reason", feature(2)),
+                ],
+                vec![
+                    issue(kind, "Same reason", feature(1)),
+                    issue(kind, "Same reason", feature(2)),
+                ],
+            ];
+            let grouped = cases
+                .into_iter()
+                .map(|notes| {
+                    group_notes(notes)
+                        .into_iter()
+                        .map(|note| json!([note["text"], note["detail"], note["count"]]))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            captured.insert(kind.to_owned(), json!(grouped));
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/readiness_note_grouping.json");
+        let actual = serde_json::to_string_pretty(&captured).unwrap() + "\n";
+        if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
+            std::fs::write(&path, &actual).unwrap();
+        }
+        let expected = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            actual == expected,
+            "note grouping changed; diff against {}",
+            path.display()
+        );
+    }
+
     #[test]
     fn readiness_keeps_each_named_wall_leftover() {
         let notes = [
