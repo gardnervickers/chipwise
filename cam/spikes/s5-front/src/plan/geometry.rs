@@ -1,7 +1,7 @@
 use crate::section::Point;
 use std::collections::HashMap;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct CutChords {
     chords: Vec<[Point; 2]>,
     bins: HashMap<(i64, i64), Vec<usize>>,

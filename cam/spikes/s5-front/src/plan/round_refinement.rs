@@ -9,7 +9,12 @@ use super::{
 };
 
 impl Planner<'_> {
-    pub(super) fn round_refinement(&mut self, seed: Point, entry_radius: f64) -> bool {
+    pub(super) fn round_refinement(
+        &mut self,
+        seed: Point,
+        entry_radius: f64,
+        wall_margin: f64,
+    ) -> bool {
         let Some(index) = self.pocket_domain(seed) else {
             return false;
         };
@@ -20,13 +25,18 @@ impl Planner<'_> {
             .fold((f64::INFINITY, 0.0_f64), |(lo, hi), r| {
                 (lo.min(r), hi.max(r))
             });
-        if far - near > 2.0 * self.material.pitch || entry_radius >= near {
+        if far - near > 2.0 * self.material.pitch || entry_radius >= near - wall_margin {
             return false;
         }
         let current = self.current().unwrap_or(seed);
-        let Some(wall) = align_at_seam(ring, seed, unit(sub(current, seed))) else {
+        let Some(mut wall) = align_at_seam(ring, seed, unit(sub(current, seed))) else {
             return false;
         };
+        if wall_margin > 0.0 {
+            for point in &mut wall {
+                *point = add(*point, scale(unit(sub(seed, *point)), wall_margin));
+            }
+        }
         let stations = ArcLength::new(&wall);
         let n = ((std::f64::consts::TAU * far) / (0.5 * self.spacing)).ceil() as usize;
         let n = n.clamp(32, super::MAX_VERTICES);

@@ -1,5 +1,57 @@
 # S5 front-following spike
 
+## Run 9
+
+The default traces successive distances from the protected-side cutter-centre
+boundary. The field uses nearest wall segments at the planner pitch of
+`min(R / 16, stepover / 3)`. An interior nearest-wall segment stays inside
+the component because the entire pocket boundary faces protected geometry.
+The exterior cases use a convex stock envelope, which clips the emitted
+paths but supplies no distance seeds. The vector evaluator handles offsets
+below a raster cell. The established vector parallel sets handle a single
+exterior wall when their geometry and chord checks admit it, including the
+documented Bracket notch cleanup.
+
+A region divides its measured reach into equal nominal steps no greater
+than 0.85 times the configured stepover. Fronts run in descending distance.
+Live stock clips cutting to loaded intervals. The planner rounds the
+concave junctions of the traced fronts at 0.55 tool radii and records the
+fillet locations. When a full exterior rung fails a load check, up to three
+levels of checked bisection insert intermediate contours of the same field.
+The pending rung's cuts and stock updates roll back before its intermediate
+rung. Run 9 keeps the ordinary and finishing engagement guards and
+independent replay. Tangent rolls and any route within the cut plane are
+checked before emission.
+
+The pocket core tries to blend the reused entry to the first full contour
+that can contain its entry orbit. A blocked handoff or a resolved pocket
+patch can invoke the existing checked pocket cleanup. A large resolved
+exterior patch can invoke the bounded residual-stock fallback. The failed
+Mold L11 combined-wall trial and the remaining gate misses are documented
+in the [run 9 report](out/run9/report.md). Explicit `--fronts distance`,
+`poisson`, `harmonic` and `field` retain the run 8 replay modes.
+
+Run from the workspace root with the existing release section dumps.
+
+```sh
+export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
+export RAYON_NUM_THREADS=1 RUST_TEST_THREADS=1
+manifest=cam/spikes/s5-front/Cargo.toml
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" plan::
+nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" eval::
+nix develop --offline -c cargo build --release --offline -j 6 --manifest-path "$manifest"
+s5=cam/spikes/s5-front/target/release/s5
+out=cam/spikes/s5-front/out/run9
+for sample in bracket manifold mold; do
+  "$s5" plan "target/s5/$sample" "$out/$sample"
+done
+"$s5" compare target/s5/bracket "$out/bracket"
+"$s5" compare target/s5/manifold "$out/manifold" --levels 5
+"$s5" compare target/s5/mold "$out/mold" --levels 11
+nix develop --offline -c python "$out/report.py" "$out" bracket manifold mold \
+  --notes "$out/diagnosis.md" > "$out/report.md"
+```
+
 ## Run 8
 
 The release planner retains the run 7 distance fronts and tests the solved

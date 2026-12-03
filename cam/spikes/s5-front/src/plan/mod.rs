@@ -16,6 +16,7 @@ mod ring;
 mod round_refinement;
 #[cfg(test)]
 mod tests;
+mod wall_distance;
 
 use std::{collections::HashMap, rc::Rc, time::Instant};
 
@@ -60,23 +61,33 @@ pub(crate) struct Planned {
     stage_ms: profile::StageMs,
     counters: profile::Counters,
     pocket_checks: Vec<TipCheck>,
+    wall_regions: Vec<WallStats>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct RingStats {
     open_strip_passes: usize,
     open_strip_down_returns: usize,
     notch_cleanup_passes: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
+struct WallStats {
+    region: usize,
+    open: bool,
+    width_mm: f64,
+    stepover_mm: f64,
+    rungs: usize,
+}
+
+#[derive(Clone, Serialize)]
 struct TipCheck {
     tip: Point,
     reachable_samples: usize,
     last_rejection: Option<profile::GuardCheck>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Notice {
     kind: &'static str,
     location: Point,
@@ -104,6 +115,7 @@ struct Block {
     reason: &'static str,
 }
 
+#[derive(Clone)]
 struct Planner<'a> {
     level: &'a Level,
     profile: Rc<Profile>,
@@ -132,6 +144,7 @@ struct Planner<'a> {
     ring_stats: RingStats,
     cut_chords: geometry::CutChords,
     pocket_checks: Vec<TipCheck>,
+    wall_regions: Vec<WallStats>,
     front_mode: FrontMode,
 }
 
@@ -139,6 +152,7 @@ struct Planner<'a> {
 pub(crate) struct FrontMode {
     pub(crate) poisson: bool,
     pub(crate) harmonic: bool,
+    pub(crate) legacy: bool,
 }
 
 #[cfg(test)]
@@ -192,11 +206,69 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         ring_stats: RingStats::default(),
         cut_chords: geometry::CutChords::default(),
         pocket_checks: Vec::new(),
+        wall_regions: Vec::new(),
         front_mode,
     };
     drop(fields);
     planner.reuse_entries();
-    if level.section.local_refinement || !planner.clear_ring() {
+    if !front_mode.legacy && !front_mode.harmonic && !front_mode.poisson {
+        if level.section.wall_offset_polylines.is_empty()
+            && level.section.protected_polylines.is_empty()
+            && !level.section.centre_domain_polylines.is_empty()
+        {
+            planner.fallbacks.push(Notice {
+                kind: "wall_distance_no_wall_fallback",
+                location: planner.field.origin,
+                reason: "no protected centre boundary defines a distance ladder",
+            });
+            planner.clear();
+        } else {
+            let simple = planner.path.is_empty()
+                && level.section.centre_domain_polylines.len() == 2
+                && level.section.wall_offset_polylines.len() == 1;
+            let original = simple.then(|| planner.clone());
+            let exact = simple
+                && planner.clear_wall_offsets()
+                && !planner
+                    .fallbacks
+                    .iter()
+                    .any(|notice| notice.kind == "wall_pass_blocked");
+            if exact {
+                planner.fallbacks.push(Notice {
+                    kind:"wall_distance_exact_band",
+                    location:planner.path[0].xy(),
+                    reason:"vector parallel sets evaluate the single exterior wall-distance family",
+                });
+            } else {
+                if let Some(original) = &original {
+                    planner = original.clone();
+                }
+                planner.clear_remaining_wall_regions();
+                let mut alternate_selected = false;
+                if let Some(mut alternate) = original
+                    && planner
+                        .wall_regions
+                        .iter()
+                        .any(|r| r.open && r.width_mm < 2.0 * planner.step)
+                    && planner.wall_distance_needs_exterior_fallback()
+                    && alternate.clear_exterior_wall()
+                    && alternate.reachable_planning_cells() <= planner.reachable_planning_cells()
+                {
+                    alternate.wall_regions = planner.wall_regions;
+                    alternate.fallbacks.push(Notice {
+                        kind:"wall_distance_exterior_fallback",
+                        location:alternate.field.origin,
+                        reason:"the analytic finishing pass covered the fragmented thin exterior fronts",
+                    });
+                    planner = alternate;
+                    alternate_selected = true;
+                }
+                if !alternate_selected {
+                    planner.finish_wall_distance_residue();
+                }
+            }
+        }
+    } else if level.section.local_refinement || !planner.clear_ring() {
         let exterior_finished = !level.section.local_refinement && planner.clear_exterior_wall();
         if front_mode.harmonic {
             planner.try_harmonic_fronts();
@@ -237,6 +309,7 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         stage_ms: profile.report(),
         counters: profile.counters(),
         pocket_checks: planner.pocket_checks,
+        wall_regions: planner.wall_regions,
     })
 }
 
@@ -279,6 +352,7 @@ struct Trial {
     shape: Shape,
     peak: f64,
     front: bool,
+    wall_front_lead: Option<usize>,
 }
 
 struct Candidate {
@@ -348,10 +422,14 @@ impl Planner<'_> {
     }
 
     fn clear_component(&mut self, component: usize) {
+        self.clear_component_with_budget(component, MAX_PASSES, MAX_STARTS);
+    }
+
+    fn clear_component_with_budget(&mut self, component: usize, passes: usize, starts: usize) {
         let mut last_failure = None;
         let mut finish_corner = false;
         let strong = (0.5 * self.radius * self.step / self.field.pitch.powi(2)).ceil() as usize;
-        for _ in 0..MAX_PASSES {
+        for _ in 0..passes {
             if !self.has_remaining(component) {
                 return;
             }
@@ -373,7 +451,7 @@ impl Planner<'_> {
             }
             for (fraction, kind) in attempts {
                 let candidates = self.candidates(component, fraction, kind == "open_edge_rail");
-                for candidate in candidates.iter().take(MAX_STARTS) {
+                for candidate in candidates.iter().take(starts) {
                     match self.try_candidate(candidate, false) {
                         Ok(trial) => {
                             if let Some(block) = trial.blocked {
@@ -702,8 +780,13 @@ impl Planner<'_> {
                 let end = first + len;
                 let down = first == 0
                     || end + 1 == points.len()
-                    || !link::legacy_links()
-                    || self.contour_link_cheaper(points, first, end);
+                    || (trial.wall_front_lead.is_none() && !link::legacy_links())
+                    || self.contour_link_cheaper(
+                        points,
+                        first,
+                        end,
+                        self.wall_front_link_kind(points, first, end),
+                    );
                 spans.push((first, end, down));
                 first = end;
             }
@@ -730,13 +813,31 @@ impl Planner<'_> {
                 && points[first..=i]
                     .windows(2)
                     .all(|w| !self.crosses_link(w[0], w[1]))
-                && self.contour_link_cheaper(points, first, i);
+                && self.contour_link_cheaper(points, first, i, MoveKind::Link);
             gaps.push((first, i, down));
         }
         gaps
     }
 
-    fn contour_link_cheaper(&self, points: &[Point], first: usize, last: usize) -> bool {
+    fn wall_front_link_kind(&self, points: &[Point], first: usize, last: usize) -> MoveKind {
+        let length = points[first..=last]
+            .windows(2)
+            .map(|w| distance(w[0], w[1]))
+            .sum::<f64>();
+        if length >= 2.0 * self.radius {
+            MoveKind::Rapid
+        } else {
+            MoveKind::Link
+        }
+    }
+
+    fn contour_link_cheaper(
+        &self,
+        points: &[Point],
+        first: usize,
+        last: usize,
+        kind: MoveKind,
+    ) -> bool {
         let depth = self.level.depth;
         let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
             x,
@@ -749,11 +850,7 @@ impl Planner<'_> {
             at(points[first], depth, MoveKind::Cut),
         ];
         let mut lift = down.clone();
-        down.extend(
-            points[first + 1..=last]
-                .iter()
-                .map(|&p| at(p, depth, MoveKind::Link)),
-        );
+        down.extend(points[first + 1..=last].iter().map(|&p| at(p, depth, kind)));
         lift.extend([
             at(points[first], self.safe_z, MoveKind::Retract),
             at(points[last], self.safe_z, MoveKind::Rapid),
@@ -912,6 +1009,12 @@ impl Planner<'_> {
                     last_chord: end - 1,
                 });
             }
+        }
+        if let Some(n) = trial.wall_front_lead.filter(|&n| n >= 2) {
+            self.lead_tags.push(LeadTag {
+                first_chord: first_chain_chord,
+                last_chord: first_chain_chord + n - 1,
+            });
         }
         self.tag_passes_from(first, family);
     }

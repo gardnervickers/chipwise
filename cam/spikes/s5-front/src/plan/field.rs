@@ -11,6 +11,7 @@ pub(super) struct Component {
     pub(super) cells: Vec<usize>,
 }
 
+#[derive(Clone)]
 pub(super) struct Field {
     /// Cell-centre coordinates, with x varying fastest in the flat arrays.
     pub(super) origin: Point,
@@ -499,6 +500,11 @@ impl Field {
         }
     }
 
+    pub(super) fn wall_mask(&self, rings: &[&[Point]]) -> Vec<bool> {
+        let rings = rings.iter().map(|ring| ring.to_vec()).collect::<Vec<_>>();
+        self.rasterize(&Polygon::new(&rings))
+    }
+
     fn rasterize(&self, polygon: &Polygon) -> Vec<bool> {
         let mut result = vec![false; self.width * self.height];
         let mut crossings = Vec::new();
@@ -654,6 +660,7 @@ fn transform(mask: &[bool], stride: usize, rect: Rect, site_value: bool) -> (Vec
     (cost, owner)
 }
 
+#[derive(Clone)]
 struct Polygon {
     edges: Vec<(Point, Point)>,
     bounds: Option<(Point, Point)>,

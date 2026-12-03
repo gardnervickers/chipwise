@@ -313,6 +313,7 @@ impl Planner<'_> {
             shape,
             peak: 0.0,
             front: false,
+            wall_front_lead: None,
         };
         let prior = if matches!(join, Join::Continue) {
             self.path

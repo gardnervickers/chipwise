@@ -81,6 +81,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 input,
                 out,
                 plan::FrontMode {
+                    legacy: true,
                     poisson: matches!(name, "poisson" | "field"),
                     harmonic: matches!(name, "harmonic" | "field"),
                 },

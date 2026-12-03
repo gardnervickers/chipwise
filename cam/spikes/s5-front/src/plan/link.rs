@@ -46,7 +46,7 @@ impl Planner<'_> {
                 Work::LatticeLinks,
             )
         };
-        if self.down_is_faster(&route, next) {
+        if self.down_is_faster(&route, next, MoveKind::Link) {
             self.profile.count(work);
             Some(route)
         } else {
@@ -95,6 +95,12 @@ impl Planner<'_> {
             return;
         };
         route = self.round_link(from, &route);
+        if trial.wall_front_lead.is_some()
+            && !self.down_is_faster(&route, trial.chain.get(1).copied(), MoveKind::Rapid)
+        {
+            self.profile.count(Work::SlowerLinks);
+            return;
+        }
         route.pop();
         trial.return_link = route;
         // The independent replay certifies same-depth Rapid with the same
@@ -103,7 +109,7 @@ impl Planner<'_> {
         self.profile.count(work);
     }
 
-    fn down_is_faster(&self, route: &[Point], next: Option<Point>) -> bool {
+    fn down_is_faster(&self, route: &[Point], next: Option<Point>, kind: MoveKind) -> bool {
         let p = |[x, y]: Point, z_chart_depth, kind| PathPoint {
             x,
             y,
@@ -119,7 +125,7 @@ impl Planner<'_> {
         let current = *self.path.last().unwrap();
         down.push(current);
         let mut above = down.clone();
-        down.extend(route.iter().map(|&at| p(at, depth, MoveKind::Link)));
+        down.extend(route.iter().map(|&at| p(at, depth, kind)));
         above.extend([
             p(current.xy(), self.safe_z, MoveKind::Retract),
             p(to, self.safe_z, MoveKind::Rapid),

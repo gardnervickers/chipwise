@@ -27,7 +27,7 @@ struct OffsetTrial {
 }
 
 impl Planner<'_> {
-    pub(super) fn clear_wall_offsets(&mut self) -> bool {
+    pub(in crate::plan) fn clear_wall_offsets(&mut self) -> bool {
         let Some((blank_lo, blank_hi)) = self.rectangular_blank() else {
             return false;
         };

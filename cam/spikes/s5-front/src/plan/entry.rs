@@ -14,8 +14,16 @@ use super::{
 const FLOOR_TOL: f64 = 1e-3;
 const MAX_ENTRY_LAPS: usize = 24;
 
+struct EntryFloor {
+    core: Option<super::wall_distance::Core>,
+    rail: Option<[Point; 2]>,
+    first_chord: usize,
+}
+
 impl Planner<'_> {
     pub(super) fn reuse_entries(&mut self) {
+        let unified =
+            !self.front_mode.legacy && !self.front_mode.harmonic && !self.front_mode.poisson;
         let before = &self.level.before_path;
         let mut regions = Vec::<(Option<usize>, Vec<_>)>::new();
         let mut i = 1;
@@ -46,23 +54,76 @@ impl Planner<'_> {
         for i in self.region_order(&poses) {
             let (region, entries) = &mut regions[i];
             let reused_before = self.reused_entry_chords;
+            let mut floor = None;
             for range in std::mem::take(entries) {
-                self.reuse_entry(&before[range]);
+                floor = self.reuse_entry(&before[range], unified).or(floor);
             }
             if let Some(index) = *region
                 && reused_before < self.reused_entry_chords
             {
-                self.finish_entry_pocket(index);
+                if unified {
+                    self.clear_entered_wall_region(index, floor.unwrap());
+                } else {
+                    self.finish_entry_pocket(index);
+                }
             }
         }
     }
 
-    fn reuse_entry(&mut self, entry: &[PathPoint]) {
+    fn clear_entered_wall_region(&mut self, index: usize, floor: EntryFloor) {
+        let checkpoint = super::wall_distance::RungCheckpoint::save(self);
+        let core = floor.core;
+        self.clear_wall_distance(index, core);
+        // A few cells can survive tessellation and wall clearance. A
+        // resolved patch beyond that scale warrants the existing cleanup.
+        let threshold = 4;
+        if self.pocket_residue_samples(index, threshold) < threshold {
+            return;
+        }
+        let at = self.current().unwrap();
+        if floor.rail.is_some() || (self.level.section.local_refinement && core.is_some()) {
+            checkpoint.restore(self);
+            self.fallbacks.push(Notice {
+                kind: "wall_distance_entry_fallback",
+                location: at,
+                reason: "reachable stock remained after the wall-distance pocket passes",
+            });
+            if let Some(rail) = floor.rail {
+                self.widen_slot(rail, floor.first_chord);
+            } else if let Some(core) = core {
+                // The analytic centre-wall clearance test admits a small
+                // tangency tolerance. Leave a micrometre at the circular
+                // guide so the stricter sampled replay stays on the air side.
+                self.round_refinement(core.seed, core.radius, 0.001);
+            }
+            return;
+        }
+        if self.level.section.local_refinement {
+            return;
+        }
+        if let Some(core) = core {
+            checkpoint.restore(self);
+            self.fallbacks.push(Notice { kind:"wall_distance_entry_fallback", location:at,
+                reason:"the entry could not complete enough wall-distance fronts to cover the pocket"});
+            if !self.morph_pocket(core.seed, core.radius) {
+                self.grow_entry_spiral(core.seed);
+            }
+        } else {
+            self.fallbacks.push(Notice {
+                kind: "wall_distance_entry_fallback",
+                location: at,
+                reason: "the wall-distance pocket left a resolved patch after its reused entry",
+            });
+        }
+        self.finish_entry_pocket(index);
+    }
+
+    fn reuse_entry(&mut self, entry: &[PathPoint], unified: bool) -> Option<EntryFloor> {
         let start = entry[0];
         if self.field.stock_clear(start.xy(), start.xy(), self.radius)
             || self.field.near_open(start.xy(), self.radius)
         {
-            return;
+            return None;
         }
         let end = *entry.last().unwrap();
         if end.z_chart_depth > self.level.depth + FLOOR_TOL {
@@ -71,7 +132,7 @@ impl Planner<'_> {
                 location: end.xy(),
                 reason: "production entry ends above this dumped level",
             });
-            return;
+            return None;
         }
         let sweeps = match self.entry_sweeps(entry) {
             Ok(sweeps) => sweeps,
@@ -82,7 +143,7 @@ impl Planner<'_> {
                     location: block.at,
                     reason: block.reason,
                 });
-                return;
+                return None;
             }
         };
         self.travel_above(start.xy(), start.z_chart_depth);
@@ -104,16 +165,33 @@ impl Planner<'_> {
             location: end.xy(),
             reason: "source descent and its floor footprint passed the geometry checks",
         });
+        if unified {
+            let core =
+                floor_circle(&sweeps, self.material.pitch).map(|seed| super::wall_distance::Core {
+                    seed,
+                    radius: distance(seed, end.xy()),
+                });
+            let rail = sweeps
+                .iter()
+                .copied()
+                .max_by(|a, b| distance(a[0], a[1]).total_cmp(&distance(b[0], b[1])))
+                .filter(|p| distance(p[0], p[1]) > 2.0 * self.radius);
+            return Some(EntryFloor {
+                core,
+                rail,
+                first_chord: first_entry_chord,
+            });
+        }
         if let Some(seed) = floor_circle(&sweeps, self.material.pitch) {
             let radius = distance(seed, end.xy());
             if self.front_mode.poisson && self.try_poisson_front(seed, radius) {
-                return;
+                return None;
             }
-            if self.level.section.local_refinement && self.round_refinement(seed, radius) {
-                return;
+            if self.level.section.local_refinement && self.round_refinement(seed, radius, 0.0) {
+                return None;
             }
             if self.morph_pocket(seed, radius) {
-                return;
+                return None;
             }
             let laps = self.spiral_revolutions;
             self.grow_entry_spiral(seed);
@@ -130,6 +208,7 @@ impl Planner<'_> {
         {
             self.widen_slot(rail, first_entry_chord);
         }
+        None
     }
 
     fn entry_sweeps(&self, entry: &[PathPoint]) -> Result<Vec<[Point; 2]>, Block> {

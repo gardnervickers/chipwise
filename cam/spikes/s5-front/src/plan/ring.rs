@@ -1033,7 +1033,8 @@ fn exterior_top(wall: &[Point], x: f64) -> Option<f64> {
 
 /// Offset both flanks into free space by the fillet radius. Their intersection
 /// is the centre of a circle tangent to both flanks of a reentrant wall join.
-fn round_wall_notches(points: &mut Vec<Point>, radius: f64, spacing: f64) {
+pub(super) fn round_wall_notches(points: &mut Vec<Point>, radius: f64, spacing: f64) -> Vec<Point> {
+    let mut fillets = Vec::new();
     let scale_limit = (radius * 3.0 / spacing).ceil() as usize;
     let mut i = 2;
     while i + 2 < points.len() {
@@ -1079,6 +1080,7 @@ fn round_wall_notches(points: &mut Vec<Point>, radius: f64, spacing: f64) {
             i += 1;
             continue;
         }
+        fillets.push(points[i]);
         points.splice(
             a + 1..=b,
             (0..=count).map(|j| {
@@ -1088,6 +1090,7 @@ fn round_wall_notches(points: &mut Vec<Point>, radius: f64, spacing: f64) {
         );
         i = a + count + 2;
     }
+    fillets
 }
 
 /// Corresponding straight and circular segments are parameterized together.
