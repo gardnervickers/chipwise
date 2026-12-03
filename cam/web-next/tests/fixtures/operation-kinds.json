@@ -3863,7 +3863,7 @@
       "stickout",
       "toolId",
       "spot_diameter_mm",
-      "dwell_s",
+      "dwell",
       "depthZ",
       "clearance"
     ],
@@ -4033,7 +4033,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -4041,7 +4041,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "essential",
-          "editable": false
+          "editable": true
         },
         {
           "key": "depth",
@@ -4614,7 +4614,7 @@
       "cycle",
       "peck",
       "chip_break_mm",
-      "dwell_s",
+      "dwell",
       "depthZ",
       "pilot_diameter_mm",
       "clearance"
@@ -4785,7 +4785,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -4793,7 +4793,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": true
         },
         {
           "key": "toolId",
@@ -4886,7 +4886,7 @@
       "stickout",
       "toolId",
       "cycle",
-      "dwell_s",
+      "dwell",
       "floorZ",
       "clearance"
     ],
@@ -5056,7 +5056,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -5064,7 +5064,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": true
         },
         {
           "key": "toolId",
@@ -5123,7 +5123,7 @@
       "cycle",
       "peck",
       "chip_break_mm",
-      "dwell_s",
+      "dwell",
       "depthZ",
       "plunge",
       "stepdown",
@@ -5299,7 +5299,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -5307,7 +5307,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": true
         },
         {
           "key": "depth",
@@ -5570,7 +5570,7 @@
       "cycle",
       "peck",
       "chip_break_mm",
-      "dwell_s",
+      "dwell",
       "depthZ",
       "plunge",
       "stepdown",
@@ -5746,7 +5746,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -5754,7 +5754,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": true
         },
         {
           "key": "depth",
@@ -6017,7 +6017,7 @@
       "cycle",
       "peck",
       "chip_break_mm",
-      "dwell_s",
+      "dwell",
       "depthZ",
       "plunge",
       "stepdown",
@@ -6272,7 +6272,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -6280,7 +6280,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "hidden",
-          "editable": false
+          "editable": true
         },
         {
           "key": "depthZ",
@@ -6342,7 +6342,7 @@
       "boreFinishAllowance",
       "leaveWalls",
       "leaveFloors",
-      "dwell_s",
+      "dwell",
       "floorZ",
       "clearance"
     ],
@@ -6555,7 +6555,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -6563,7 +6563,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "hidden",
-          "editable": false
+          "editable": true
         },
         {
           "key": "floorZ",

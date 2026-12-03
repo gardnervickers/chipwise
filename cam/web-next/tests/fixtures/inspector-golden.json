@@ -3059,6 +3059,15 @@
       "placeholder": "Unset"
     },
     {
+      "section": "Cutting parameters",
+      "key": "dwell",
+      "label": "Dwell",
+      "unit": "s",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
       "section": "Feeds & speeds",
       "key": "rpm",
       "label": "Spindle",
