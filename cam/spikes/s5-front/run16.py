@@ -55,8 +55,8 @@ def setups(include_real):
             source = ROOT / "target/s5" / sample / f"level-{level}.json"
             shutil.copyfile(source, dest / source.name)
             cases.append((name, level, dest))
-    if len(cases) != 13 + (len(SAMPLES) if include_real else 0):
-        raise RuntimeError("Expected thirteen coupon fixtures")
+    if len(cases) != 14 + (len(SAMPLES) if include_real else 0):
+        raise RuntimeError("Expected fourteen coupon fixtures")
     return cases
 
 
