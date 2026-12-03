@@ -326,3 +326,60 @@ The four conflict files were resolved in the index and the owner concluded the m
 `S5_FRONT_INVENTORY=1` prints counts to stderr, one row per planner invocation. Restoring the old scalar retry history for an attribution replay was done in scratch only. Production crates and the independent replay's acceptance margin required no edits. The added-source grep for fixture literals `114`, `84`, `104`, `74`, `8.4`, and `16.8` returned zero matches. The companion scan found zero numeric depth or level gates and zero fixed XY pairs. The new logger prints the level label so retries can be identified and grouped.
 
 Raw outputs, test logs, exact array hashes and disposable drivers are under [run 27 scratch](/private/tmp/s5-run27). The parent executables are `mac` and `box`, the merged gate executable is `merged`, and the counted replay executable is `counter`.
+
+## Arrival refusals
+
+| Whole schedule and check | (i) Fed contact | (ii) Axial mismatch | (iii) Blocked endpoint | (iv) Axial proof limit | (v) Other | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Manifold wall starts | 0 | 71 | 0 | 1,775 | 0 | 1,846 |
+| Manifold posted passes | 0 | 159 | 103 | 7,333 | 0 | 7,595 |
+| Manifold internal wall transfers | 0 | 0 | 0 | 3 | 0 | 3 |
+| Mold wall starts | 0 | 242 | 0 | 87 | 0 | 329 |
+| Mold posted passes | 0 | 3 | 162 | 505 | 0 | 670 |
+| Mold internal wall transfers | 0 | 0 | 0 | 37 | 0 | 37 |
+| **Total** | **0** | **475** | **265** | **9,740** | **0** | **10,480** |
+
+| Confirmed fed contact histogram | Manifold wall / posted | Mold wall / posted | Engagement and penetration measurements |
+| --- | ---: | ---: | --- |
+| Within one R/64 raster cell or the wall band | 0 / 0 | 0 / 0 | — |
+| Below 5° | 0 / 0 | 0 / 0 | — |
+| 5° through aim | 0 / 0 | 0 / 0 | — |
+| Above aim through normal ceiling | 0 / 0 | 0 / 0 | — |
+| Above the normal ceiling | 0 / 0 | 0 / 0 | — |
+
+Fed contacts are also zero in the separate internal-transfer rows. Conservative forward probes read 2.5° on each of Manifold’s three fed transfers. Mold’s 37 fed transfers read 1.0° once, 7.0° 31 times and 8.5° five times. On the same proposed chords, the sampled nominal sweep found zero axial intrusion and zero radial penetration. The chronological inflated travel test refused the chords and the axial fallbacks exhausted their proof work budget. These are possible narrow-clearance cases whose samples provide no positive stock-contact witness.
+
+| Confirmed chronological Z deficit | Manifold wall starts | Manifold posted | Mold wall starts | Mold posted |
+| --- | ---: | ---: | ---: | ---: |
+| (ii) Section clear at true radius, min / p50 / p95 / max (mm) | 1.800 / 4.200 / 4.200 / 4.200 | 1.600 / 2.600 / 6.800 / 16.800 | 3.400 / 3.400 / 11.800 / 11.800 | 4.200 / 8.400 / 8.400 / 8.400 |
+| (iii) Section and chronological endpoint blocked, min / p50 / p95 / max (mm) | — | 4.200 / 4.200 / 8.400 / 15.800 | — | 0.150 / 4.200 / 8.400 / 12.600 |
+
+| Axial proof limit, with no positive nominal witness in the sampled disc | Manifold wall starts | Manifold posted | Manifold internal transfers | Mold wall starts | Mold posted | Mold internal transfers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 12,000 sweep checks exhausted | 1,759 | 6,849 | 3 | 75 | 381 | 37 |
+| Subdivision depth reached 12 | 16 | 484 | 0 | 12 | 124 | 0 |
+
+### Refusals and final residue
+
+| Whole schedule and check | Refused trials with surviving removal | Unique final residue overlapped, mm² | Unique overlap cleared by kernel, mm² |
+| --- | ---: | ---: | ---: |
+| Manifold wall starts | 1,409 | 22.948 | 13.553 |
+| Manifold posted passes | 3,786 | 67.412 | 54.466 |
+| Manifold internal wall transfers | 0 | 0.000 | 0.000 |
+| **Manifold union** | **5,195** | **68.265** | **55.318** |
+| Mold wall starts | 83 | 0.396 | 0.396 |
+| Mold posted passes | 292 | 14.827 | 13.087 |
+| Mold internal wall transfers | 0 | 0.000 | 0.000 |
+| **Mold union** | **375** | **15.223** | **13.482** |
+
+Each refused trial was compared with the stock immediately before it. A hit requires an independent final R/64 residue cell centre to be occupied before the trial and cleared by its locally simulated material after the trial. The union counts each final cell once across overlapping trial footprints and retries. These areas describe geometric opportunity. A replacement still needs a reachable, legal approach and a chronological certificate.
+
+### Decision and evidence
+
+The axial proof reaches its work or subdivision limit in **9,740 of 10,480 refusals (92.94%)**. The posted-pass gate checks axial access before the scheduler can consider a stay-down connection. A trial cutting lead belongs to the candidate body. The join determines how the tool gets to that lead. Every traced posted refusal happened at this earlier axial predicate. The 265 blocked-disc witnesses also preclude a fully cleared route into that particular endpoint. The stock router does not run in these guards, so its own search budget and candidate count account for zero recorded events.
+
+A true-radius planar disc cleared while the nominal chronological stock remained above the floor in 475 cases. Mold wall starts are the exception by count, with 242 axial mismatches among 329 refusals. Those candidates overlap **0.396 mm²** of final residue. The Manifold axial-mismatch candidates overlap **0 mm²**. The proposed fed-cut rule and entry relocation lack support as the dominant correction, so this continuation stops at arrival classification under the specified branch. Fixed isovalues, the whole-lap attempt and the per-visit retry reset stay in the verified build.
+
+The scratch tracing build starts from `2654977b`. It records each guard outcome and reconciles all 10,480 events with the inventory, including retries. Landing depth is the maximum sampled nominal Z deficit. At the proof witness, disc centre and interior radial probes, reconstruct swept Z intervals from all indexed chronological sweeps at nominal cutter radius and join those intervals from blank top downward. This separates positive depth witnesses from inflated raster bounds. Finite samples can miss a narrow contact, and reaching a proof limit does not establish legal arrival. Manifold and Mold match all 30 serialized paths and motion tags from the baseline. Production gates retain the previous authoritative receipts for those same paths.
+
+The scratch instrumentation and per-event data are in [arrival analysis](/private/tmp/s5-run27/arrival-analysis). [Full histograms](/private/tmp/s5-run27/arrival-analysis/summary-final.md) · [Kernel-cleared opportunity overlap](/private/tmp/s5-run27/arrival-analysis/opportunity-diff-final.txt)
