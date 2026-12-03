@@ -15,22 +15,28 @@ const CERTIFICATE_RADIUS: f64 = 6.0;
 const QUANTUM: f64 = CERTIFICATE_RADIUS / (1_u64 << 32) as f64;
 
 #[derive(Clone, Copy)]
-struct Chart {
+pub(super) struct Chart {
     origin: Point,
     axis: Point,
     units: f64,
 }
 
-pub(in super::super) fn plan_in_chart(level: &Level, mode: FrontMode) -> Result<Planned, String> {
+pub(in super::super) fn plan_in_chart(
+    level: &Level,
+    mode: FrontMode,
+    stock: Option<&crate::clearance::ClearedColumns>,
+) -> Result<Planned, String> {
     level.validate(&level.before_path)?;
     let Some(chart) = Chart::new(level) else {
         // Without a resolved chart the regular planner records a lattice gap
         // if it cannot resolve the centre domain.
-        return plan_section(level, mode);
+        return plan_section(level, mode, None);
     };
     // The chart is free to rotate. Rank its routes with planar costs.
-    let mut plan =
-        crate::eval::with_posted_model(None, || plan_section(&chart.map_level(level), mode))?;
+    let arrivals = stock.map(|stock| super::arrival::Replay::new(level, stock, chart)).transpose()?;
+    let mut plan = crate::eval::with_posted_model(None, || {
+        plan_section(&chart.map_level(level), mode, arrivals)
+    })?;
     for point in &mut plan.after_path {
         [point.x, point.y] = chart.world(point.xy());
         point.z_chart_depth *= chart.units;
@@ -128,6 +134,12 @@ impl Chart {
     fn world(self, p: Point) -> Point {
         let offset = add(scale(self.axis, p[0]), scale(left(self.axis), p[1]));
         add(self.origin, scale(offset, self.units))
+    }
+
+    pub(super) fn world_pose(self, mut p: crate::section::PathPoint) -> crate::section::PathPoint {
+        [p.x, p.y] = self.world(p.xy());
+        p.z_chart_depth *= self.units;
+        p
     }
 
     fn map_level(self, level: &Level) -> Level {

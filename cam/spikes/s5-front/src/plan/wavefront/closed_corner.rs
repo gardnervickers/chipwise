@@ -4,7 +4,7 @@ use crate::section::{MoveKind, PassFamily, Point};
 
 use super::super::{
     Join, Shape, Trial,
-    geometry::{CutChords, dot},
+    geometry::{CutChords, dot, segment_distance},
 };
 use super::closed::{leads, prior_bodies};
 use super::{Block, Planner, add, distance, left, lerp, remaining_after_pass, scale, sub, unit};
@@ -55,7 +55,7 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize)
                         route.reverse();
                         if route
                             .windows(2)
-                            .any(|chord| prior.crosses(chord[0], chord[1], planner.step))
+                            .any(|chord| crosses_prior(planner, &prior, chord))
                         {
                             continue;
                         }
@@ -95,6 +95,10 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize)
         }
         let Some((_, mut trial)) = best else { break };
         super::closed::certify_travel(planner, &mut trial, true);
+        if let Err(block) = super::arrival::check(planner, &trial) {
+            planner.stops.push(block);
+            break;
+        }
         let Some(after) = remaining_after_pass(remaining, &trial.material) else {
             break;
         };
@@ -180,7 +184,7 @@ fn rounded(
             route.extend([departure, tail]);
             if route
                 .windows(2)
-                .any(|chord| prior.crosses(chord[0], chord[1], planner.step))
+                .any(|chord| crosses_prior(planner, prior, chord))
             {
                 continue;
             }
@@ -202,4 +206,21 @@ fn rounded(
         }
     }
     None
+}
+
+fn crosses_prior(planner: &Planner<'_>, prior: &CutChords, chord: &[Point]) -> bool {
+    let [a, b] = [chord[0], chord[1]];
+    let tolerance = planner.radius * 1e-7;
+    let touches_interior = |p, u, v| {
+        distance(p, u) > tolerance
+            && distance(p, v) > tolerance
+            && segment_distance(p, u, v) <= tolerance
+    };
+    // An endpoint on another pass's interior can become a proper crossing
+    // after serializing and reprojecting the two different chord spans.
+    prior.crosses(a, b, planner.step)
+        || prior.near(b, distance(a, b) + tolerance, planner.step).any(|[c, d]| {
+            [c, d].into_iter().any(|p| touches_interior(p, a, b))
+                || [a, b].into_iter().any(|p| touches_interior(p, c, d))
+        })
 }

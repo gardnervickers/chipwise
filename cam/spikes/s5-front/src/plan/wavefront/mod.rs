@@ -1,9 +1,11 @@
 //! One live-stock front at a time. The Poisson solve is a guide;
 //! the existing cutter certificate decides which motion can be committed.
 
+pub(super) mod arrival;
 mod chart;
 mod closed;
 mod closed_corner;
+mod closed_entry;
 mod entry_seed;
 mod frame;
 mod passes;
@@ -11,6 +13,7 @@ mod poisson;
 #[cfg(test)]
 mod tests;
 mod wall;
+pub(super) mod wedge;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -35,6 +38,8 @@ pub(super) use chart::plan_in_chart;
 
 #[derive(Default, Serialize)]
 pub(super) struct Stats {
+    #[serde(skip)]
+    pub(super) closed_regions: bool,
     solves: usize,
     solve_ms: f64,
     iterations: usize,
@@ -116,6 +121,7 @@ impl Planner<'_> {
         };
         let mut attempted = HashMap::<_, TrialLevels>::new();
         let mut deferred_tips = HashSet::new();
+        let mut region_entries = closed_entry::Search::default();
         let mut finishing_tips = false;
         let mut remaining = self.material.residue_cells().count();
         loop {
@@ -149,6 +155,17 @@ impl Planner<'_> {
                 break;
             };
             let key = component.membership();
+            stats.closed_regions |= closed::owns(self, &component);
+                match region_entries.activate(self, &component, grid.frame) {
+                    Ok(Some(sweep)) => {
+                        remaining = self.material.residue_cells().count();
+                        grid.update(self, &sweep);
+                        finishing_tips = false;
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(block) => self.stops.push(block),
+                }
             let visits = grid.visit(&component);
             stats.iterations += 1;
             stats.max_component_iterations = stats.max_component_iterations.max(visits);
@@ -212,6 +229,9 @@ impl Planner<'_> {
             };
             let result = result.and_then(|(mut candidate, family)| {
                 closed::certify_travel(self, &mut candidate.trial, closed::owns(self, &component));
+                if closed::owns(self, &component) {
+                    arrival::check(self, &candidate.trial)?;
+                }
                 let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
                     return Err(Block {
                         at: component.seed,
@@ -304,6 +324,7 @@ impl Planner<'_> {
             let reused = self.reused_entry_chords;
             self.replay_entry_only(entry);
             if self.reused_entry_chords > reused {
+                arrival::record_entry(self, self.path.len() - (entry.len() - 1));
                 entry_seed::grow(self, entry);
             }
         }

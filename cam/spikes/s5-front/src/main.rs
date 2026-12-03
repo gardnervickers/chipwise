@@ -182,8 +182,11 @@ fn plan_directory(
             } else {
                 0
             };
-        let plan = |level: &Level, mode| {
-            eval::with_posted_model(model, || plan::plan_with_fronts(level, mode))
+        let plan = |level: &Level, mode, stock: Option<&clearance::ClearedColumns>| {
+            eval::with_posted_model(model, || match stock {
+                Some(stock) => plan::plan_with_stock(level, mode, Some(stock)),
+                None => plan::plan_with_fronts(level, mode),
+            })
                 .map_err(|err| format!("{}: {err}", file.display()))
         };
         let retry_stock = stock
@@ -197,9 +200,9 @@ fn plan_directory(
         let mut planned = if let Some(probes) = env::var_os("S5_ORIENTATION_PROBES") {
             let probes = read_json(Path::new(&probes))?;
             let trace = out.join(format!("level-{index}-orientation.json"));
-            plan::orientation_trace::write(probes, &trace, || plan(&dump.level, mode))??
+            plan::orientation_trace::write(probes, &trace, || plan(&dump.level, mode, stock.as_ref()))??
         } else {
-            plan(&dump.level, mode)?
+            plan(&dump.level, mode, stock.as_ref())?
         };
         let mut link_checks = stock
             .as_mut()
@@ -224,6 +227,7 @@ fn plan_directory(
                     schedule_arrivals: false,
                     ..mode
                 },
+                Some(&prior),
             )?;
             let checks = fallback.certify_links(&dump.level, &mut prior)?;
             discarded_plan_ms += planned.plan_wall_ms();
@@ -251,6 +255,7 @@ fn plan_directory(
                     schedule_arrivals: false,
                     ..mode
                 },
+                Some(&prior_stock),
             )?;
             let alternate_checks = alternate.certify_links(&dump.level, &mut prior_stock)?;
             let retry_ms = retry.elapsed().as_secs_f64() * 1000.0;

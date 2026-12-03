@@ -155,7 +155,7 @@ fn coil(
         .collect()
 }
 
-fn orbit_centre(entry: &[PathPoint], pitch: f64) -> Option<Point> {
+pub(super) fn orbit_centre(entry: &[PathPoint], pitch: f64) -> Option<Point> {
     // Least-squares circle in centred coordinates. Chronological entry order
     // supplies only the incoming tangent, and does not choose a fitted station.
     let count = entry.len() as f64;

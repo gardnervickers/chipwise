@@ -15,7 +15,7 @@ use super::{
     remaining_after_pass,
 };
 
-const START_LIMIT: usize = 16;
+pub(super) const START_LIMIT: usize = 16;
 
 pub(super) fn owns(planner: &Planner<'_>, component: &Component) -> bool {
     planner.reused_entry_chords > 0
@@ -111,7 +111,10 @@ pub(super) fn next(
             } else {
                 PassFamily::OneWayOffset
             };
-            match prepare(planner, &contour, frame, component, remaining) {
+            match prepare(planner, &contour, frame, component, remaining).and_then(|candidate| {
+                super::arrival::check(planner, &candidate.trial)?;
+                Ok(candidate)
+            }) {
                 Ok(candidate) => {
                     let after = candidate.trial.material.residue_cells().count();
                     if best.as_ref().is_none_or(|(prior, _, _)| after < *prior) {
@@ -314,6 +317,10 @@ fn prepare_spans(
             trial.front = true;
             trial.wall_front_lead = (lead_chords > 0).then_some(lead_chords);
             trial.wall_contour_start = wall.then_some(lead_chords);
+            if let Err(block) = super::arrival::check(planner, &trial) {
+                failure = block;
+                continue;
+            }
             let candidate = Candidate {
                 trial,
                 endings: Some([start, end]),
@@ -557,6 +564,33 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
             && let Some(at) = planner.current()
         {
             planner.emit(at, planner.safe_z, crate::section::MoveKind::Retract);
+        }
+    }
+    for span in &spans {
+        let Some(&end) = span.points.last() else { continue };
+        if budget == 0 || !tips.iter().any(|tip| {
+            distance(tip.at, end) <= planner.material.pitch
+                && dot(tip.incoming, tip.outgoing) < 0.0
+        }) {
+            continue;
+        }
+        let prior = prior_bodies(planner, PassFamily::WallOffset);
+        let mut outcome = super::wedge::certify(planner, &span.points, false);
+        if outcome.trial.is_none() {
+            outcome = super::wedge::certify(planner, &span.points, true);
+        }
+        if let Some(gap) = outcome.leftover.filter(|gap| gap.area_mm2 > 0.0) {
+            planner.stops.push(Block { at: gap.location, reason: gap.reason });
+        }
+        if let Some(trial) = outcome.trial
+            && trial.chain.windows(2).all(|chord| !prior.crosses(chord[0], chord[1], planner.step))
+            && let Some(after) = remaining_after_pass(remaining, &trial.material)
+        {
+            let route = trial.chain.clone();
+            planner.commit_as(trial, PassFamily::WallOffset);
+            super::wedge::withdraw(planner, &route);
+            remaining = after;
+            budget -= 1;
         }
     }
     super::closed_corner::finish(planner, &tips, &mut budget);
