@@ -9,7 +9,10 @@ use std::{
 
 use crate::{
     clearance::ClearedColumns,
-    eval::TravelDomain,
+    eval::{
+        TravelDomain,
+        angular::{AngularRefusal, AngularReplay},
+    },
     section::{Level, MoveKind, Point, segments},
     tolerance,
 };
@@ -25,6 +28,7 @@ use super::{bite_mask::Mask, chart::Chart};
 pub(super) struct Stock {
     chart: Chart,
     section: CutReplay,
+    angular: Option<AngularReplay>,
     scheduled: Option<ClearedColumns>,
     world_domain: Option<Rc<TravelDomain>>,
     depth: f64,
@@ -35,6 +39,7 @@ impl Stock {
     pub(super) fn new(
         chart: Chart,
         section: CutReplay,
+        angular: AngularReplay,
         scheduled: Option<ClearedColumns>,
         world_domain: Option<Rc<TravelDomain>>,
         depth: f64,
@@ -42,6 +47,7 @@ impl Stock {
         Self {
             chart,
             section,
+            angular: Some(angular),
             scheduled,
             world_domain,
             depth,
@@ -56,11 +62,16 @@ impl Stock {
     pub(super) fn stamp(&mut self, a: Point, b: Point) {
         let [a, b] = [a, b].map(|p| self.chart.world(p));
         let _ = self.section.sweep(a, b, false, false);
+        let [from, to] = [a, b].map(|p| at(p, self.depth, MoveKind::Cut));
+        if self
+            .angular
+            .as_mut()
+            .is_some_and(|angular| angular.stamp(from, to).is_err())
+        {
+            self.angular = None;
+        }
         if let Some(stock) = &mut self.scheduled {
-            stock.stamp(
-                at(a, self.depth, MoveKind::Cut),
-                at(b, self.depth, MoveKind::Cut),
-            );
+            stock.stamp(from, to);
         }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (self.fingerprint, a.map(f64::to_bits), b.map(f64::to_bits)).hash(&mut hash);
@@ -103,10 +114,12 @@ pub(super) enum Refusal {
     Minimum,
     Budget,
     WorkLimit,
+    Sliver,
+    UnforcedShort,
 }
 
 impl Refusal {
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::NoRemoval,
         Self::Centre,
         Self::Protected,
@@ -116,6 +129,8 @@ impl Refusal {
         Self::Minimum,
         Self::Budget,
         Self::WorkLimit,
+        Self::Sliver,
+        Self::UnforcedShort,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -129,6 +144,8 @@ impl Refusal {
             Self::Minimum => "termination minimum",
             Self::Budget => "finishing length budget",
             Self::WorkLimit => "bite heading search limit",
+            Self::Sliver => "new thin reachable stock",
+            Self::UnforcedShort => "single chord without a load limit",
         }
     }
 }
@@ -140,6 +157,27 @@ pub(super) struct Offer {
     pub peak: f64,
     pub allowance: bool,
     pub slide: bool,
+}
+
+/// The source of a heading prior is immaterial to the chord certificate.
+/// A pass tangent can orient a free start, or a field can supply a directed
+/// prior without putting a station or a route in the stepping interface.
+#[derive(Clone, Copy)]
+pub(super) enum HeadingPrior {
+    Free(Point),
+    Directed(Point),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Request<'a> {
+    pub pose: Point,
+    pub prior: HeadingPrior,
+    pub aim: f64,
+    pub start_ceiling: f64,
+    pub allow_finish: bool,
+    /// Optional removal scoring for a caller's target. The cutter and
+    /// stock certificates are identical with or without this score.
+    pub target: Option<&'a Mask>,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -212,10 +250,21 @@ impl<'a> Search<'a> {
         b: Point,
         allowance: bool,
     ) -> Result<f64, Refusal> {
+        self.probe(stock, Some(mask), a, b, allowance)
+    }
+
+    fn probe(
+        &mut self,
+        stock: &Stock,
+        mask: Option<&Mask>,
+        a: Point,
+        b: Point,
+        allowance: bool,
+    ) -> Result<f64, Refusal> {
         let chord = Chord {
             from: a.map(f64::to_bits),
             to: b.map(f64::to_bits),
-            stock: stock.fingerprint(mask),
+            stock: mask.map_or(stock.fingerprint, |mask| stock.fingerprint(mask)),
             allowance,
         };
         if let Some(result) = self.cache.get(&chord) {
@@ -237,9 +286,16 @@ impl<'a> Search<'a> {
         }
         stock.legal_world(a, b)?;
         let [a, b] = [a, b].map(|p| stock.chart.world(p));
-        let section =
-            super::wedge::certify_floor_chord(&mut stock.section.clone(), a, b, allowance)
-                .map_err(from_cut)?;
+        let section = stock
+            .angular
+            .as_ref()
+            .ok_or(Refusal::WorkLimit)?
+            .certify(a, b, allowance)
+            .map_err(|reason| match reason {
+                AngularRefusal::Direction => Refusal::Direction,
+                AngularRefusal::Load { .. } => Refusal::Load,
+                AngularRefusal::Sampling => Refusal::WorkLimit,
+            })?;
         let scheduled = stock.scheduled.as_ref().map_or(Ok(0.0), |scheduled| {
             stock
                 .section
@@ -314,22 +370,45 @@ impl<'a> Search<'a> {
         result
     }
 
-    pub(super) fn offers(
+    /// Choose one removing chord under the same section, geometry and
+    /// scheduled-stock checks used by the preview. The caller owns stock
+    /// stamping and may supply a field tangent as its heading prior.
+    pub(super) fn certified_step(
         &mut self,
         stock: &Stock,
-        mask: &Mask,
-        a: Point,
-        basis: Point,
-        first: bool,
-        allow_finish: bool,
+        request: Request<'_>,
+    ) -> Result<Offer, Refusal> {
+        self.shortlist(stock, request, 1)?
+            .into_iter()
+            .next()
+            .ok_or(Refusal::NoRemoval)
+    }
+
+    pub(super) fn shortlist(
+        &mut self,
+        stock: &Stock,
+        request: Request<'_>,
         finalists: usize,
     ) -> Result<Vec<Offer>, Refusal> {
-        if self.probes >= self.limit {
+        let Request {
+            pose: a,
+            prior,
+            aim,
+            start_ceiling,
+            allow_finish,
+            target,
+        } = request;
+        let (basis, first) = match prior {
+            HeadingPrior::Free(p) => (p, true),
+            HeadingPrior::Directed(p) => (p, false),
+        };
+        let remaining = self.limit.saturating_sub(self.probes);
+        if remaining == 0 || (first && remaining < 2 * self.headings.len()) {
             return Err(Refusal::WorkLimit);
         }
         let radius = self.level.tool_radius;
-        let aim = self.level.max_engagement_rad.to_degrees();
-        let inward = sub(mask.centroid(), a);
+        let bank = target.map_or_else(|| add(a, scale(basis, radius)), Mask::centroid);
+        let inward = sub(bank, a);
         let across = left(basis);
         let across = if dot(across, inward) < 0.0 {
             scale(across, -1.0)
@@ -338,7 +417,6 @@ impl<'a> Search<'a> {
         };
         let mut best = Vec::new();
         let mut sampled = Vec::new();
-        let bank = mask.centroid();
         let mut failure = (f64::INFINITY, Refusal::NoRemoval);
         'probe: for step in [radius / 16.0, radius / 32.0] {
             let bound = max_turn(step, radius);
@@ -374,7 +452,7 @@ impl<'a> Search<'a> {
                         continue;
                     }
                     sampled.push(b);
-                    let cells = mask.count_cells(a, b);
+                    let cells = target.map_or(0, |mask| mask.count_cells(a, b));
                     let attempt = if cells == 0
                         && !stock
                             .section
@@ -382,12 +460,18 @@ impl<'a> Search<'a> {
                     {
                         Err(Refusal::NoRemoval)
                     } else {
-                        match self.certificate(stock, mask, a, b, false) {
-                            Ok(peak) if first && peak > aim => Err(Refusal::Aim),
+                        match self.probe(stock, target, a, b, false) {
+                            Ok(peak) if first && peak > start_ceiling => Err(Refusal::Aim),
                             Ok(peak) => Ok((peak, false)),
-                            Err(Refusal::Load) if allow_finish && !first => self
-                                .certificate(stock, mask, a, b, true)
-                                .map(|peak| (peak, true)),
+                            Err(Refusal::Load) if allow_finish => {
+                                self.probe(stock, target, a, b, true).and_then(|peak| {
+                                    if first && peak > start_ceiling {
+                                        Err(Refusal::Aim)
+                                    } else {
+                                        Ok((peak, true))
+                                    }
+                                })
+                            }
                             Err(reason) => Err(reason),
                         }
                     };

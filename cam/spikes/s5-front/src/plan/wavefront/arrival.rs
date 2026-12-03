@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use super::inventory::mark;
 use crate::{
     clearance::ClearedColumns,
-    eval::{FinishStretch, SectionTravelStock, TravelDomain},
+    eval::{FinishStretch, SectionTravelStock, TravelDomain, angular::AngularReplay},
     section::{Level, MoveKind, PassFamily, PathPoint, Point},
 };
 
@@ -90,6 +90,7 @@ pub(in super::super) struct Replay {
     consumed: usize,
     entries: Vec<std::ops::Range<usize>>,
     bite_level: Option<Rc<Level>>,
+    bite_angular: Option<(usize, AngularReplay)>,
 }
 
 impl Replay {
@@ -116,6 +117,7 @@ impl Replay {
             consumed: 1,
             entries: Vec::new(),
             bite_level: super::bites::enabled().then(|| Rc::new(level.clone())),
+            bite_angular: None,
         })
     }
 
@@ -145,9 +147,21 @@ impl Replay {
 
     pub(super) fn bite_state(&mut self, path: &[PathPoint]) -> Option<super::bites::Stock> {
         self.sync(path);
+        let level = self.bite_level.as_ref()?;
+        if self.bite_angular.is_none() {
+            let prefix: Vec<_> = path.iter().map(|&p| self.chart.world_pose(p)).collect();
+            self.bite_angular = Some((1, AngularReplay::new(level, &prefix).ok()?));
+        }
+        let (consumed, angular) = self.bite_angular.as_mut()?;
+        for i in *consumed..path.len() {
+            let [a, b] = [path[i - 1], path[i]].map(|p| self.chart.world_pose(p));
+            angular.stamp(a, b).ok()?;
+            *consumed = i + 1;
+        }
         Some(super::bites::Stock::new(
             self.chart,
             self.section.clone()?,
+            angular.clone(),
             self.stock.clone(),
             self.routes.as_ref().map(|routes| routes.domain.clone()),
             self.depth,
@@ -267,6 +281,9 @@ pub(super) fn split_load(planner: &mut Planner<'_>) -> Option<SplitLoad> {
 pub(super) fn rewind_trailing_travel(planner: &mut Planner<'_>) {
     if let Some(replay) = &mut planner.closed_arrivals {
         replay.consumed = replay.consumed.min(planner.path.len());
+        if let Some((consumed, _)) = &mut replay.bite_angular {
+            *consumed = (*consumed).min(planner.path.len().max(1));
+        }
     }
 }
 

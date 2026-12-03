@@ -91,6 +91,86 @@ fn analytic_recent_stamps_preserve_full_slot_and_travel_side() {
 }
 
 #[test]
+fn tentative_floor_chords_match_section_verification_in_rotated_and_mirrored_frames() {
+    use angular::{AngularRefusal, AngularReplay};
+
+    for mirror in [false, true] {
+        let (sin, cos) = 0.61_f64.sin_cos();
+        let transform = |[x, mut y]: Point| {
+            if mirror {
+                y = -y;
+            }
+            [12.1 + cos * x - sin * y, 7.3 + sin * x + cos * y]
+        };
+        let mut level = level(rectangle([-8.0, 8.0], [-2.0, 0.0]));
+        level.max_engagement_rad = 40.0_f64.to_radians();
+        for ring in level
+            .section
+            .stock_polylines
+            .iter_mut()
+            .chain(&mut level.section.removable_polylines)
+            .chain(&mut level.section.centre_domain_polylines)
+        {
+            for point in ring.iter_mut() {
+                *point = transform(*point);
+            }
+            if mirror {
+                ring[1..].reverse();
+            }
+        }
+        let p = |x, y, z, kind| {
+            let [x, y] = transform([x, y]);
+            PathPoint {
+                x,
+                y,
+                z_chart_depth: z,
+                kind,
+            }
+        };
+        let path = [
+            p(-7.0, 0.85, 1.0, MoveKind::Rapid),
+            p(-7.0, 0.85, 0.0, MoveKind::Plunge),
+            p(-5.5, 0.85, 0.0, MoveKind::Cut),
+            p(-2.5, 0.70, 1.0, MoveKind::Rapid),
+            p(-2.0, 0.70, 0.0, MoveKind::Ramp),
+            p(-0.5, 0.70, 0.0, MoveKind::Cut),
+            p(6.0, 0.85, 1.0, MoveKind::Rapid),
+            p(6.0, 0.85, 0.0, MoveKind::Plunge),
+            p(4.5, 0.85, 0.0, MoveKind::Cut),
+        ];
+        let mut replay = AngularReplay::new(&level, &path).unwrap();
+        let checks: Vec<_> = (1..=path.len())
+            .map(|end| evaluate_after(&level, &path[..end], &[], 0.0).unwrap().1)
+            .collect();
+        let mut accepted = 0;
+        let mut refused = 0;
+        for (i, pair) in path.windows(2).enumerate() {
+            let [a, b] = [pair[0], pair[1]];
+            if b.kind == MoveKind::Cut {
+                let [before, after] = [&checks[i], &checks[i + 1]];
+                let result = replay.certify(a.xy(), b.xy(), false);
+                let direction = after.non_climb_mm - before.non_climb_mm > EPS;
+                let load = after.over_normal_unrecorded_mm - before.over_normal_unrecorded_mm > EPS;
+                let actual = if direction && load {
+                    result.is_err()
+                } else if direction {
+                    matches!(result, Err(AngularRefusal::Direction))
+                } else if load {
+                    matches!(result, Err(AngularRefusal::Load { .. }))
+                } else {
+                    result.is_ok()
+                };
+                assert!(actual, "{mirror} {i} {direction} {load} {result:?}");
+                accepted += usize::from(!direction && !load);
+                refused += usize::from(direction || load);
+            }
+            replay.stamp(a, b).unwrap();
+        }
+        assert!(accepted > 0 && refused > 0, "{mirror} {accepted} {refused}");
+    }
+}
+
+#[test]
 fn a_short_planar_link_preserves_reversal_history_and_a_lift_breaks_it() {
     let level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
     let joined = [

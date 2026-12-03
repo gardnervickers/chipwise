@@ -543,6 +543,25 @@ fn thin_floor_pocket() -> Coupon {
     )
 }
 
+fn wall_wedge(name: &'static str, angle_degrees: f64) -> Coupon {
+    // Eroding straight faces by the cutter radius moves the apex but
+    // preserves the included angle. The wide end opens into exterior air.
+    let half_width = 68.0 * (0.5 * angle_degrees).to_radians().tan();
+    external(
+        name,
+        rect(0.0, 0.0, 64.0, 48.0),
+        vec![
+            [-16.0, -18.0],
+            [80.0, -18.0],
+            [80.0, 66.0],
+            [-16.0, 66.0],
+            [-16.0, 24.0 + half_width],
+            [52.0, 24.0],
+            [-16.0, 24.0 - half_width],
+        ],
+    )
+}
+
 /// The corpus built one way. Single-threaded and deterministic: the build
 /// mode only selects construction tolerances.
 fn corpus_built(mode: Build, source: &'static str) -> Vec<Coupon> {
@@ -688,6 +707,8 @@ fn corpus() -> Vec<Coupon> {
         exterior_thin_skin(),
         boss_wall_corner(),
         thin_floor_pocket(),
+        wall_wedge("t-wall-wedge-30", 30.0),
+        wall_wedge("u-wall-wedge-60", 60.0),
     ]
 }
 

@@ -2,7 +2,7 @@
 use crate::section::{LeadTag, PathPoint};
 
 use crate::{
-    eval::engagement_degrees,
+    eval::{angular::AngularReplay, engagement_degrees},
     section::{MoveKind, Point},
 };
 
@@ -1121,6 +1121,7 @@ fn replay_bite_block(
     output: &[PathPoint],
     stock: &crate::clearance::ClearedColumns,
     section: &CutReplay,
+    angular: &AngularReplay,
     domain: &crate::eval::TravelDomain,
     depth: f64,
     finishing: impl Fn(PathPoint, PathPoint) -> bool,
@@ -1157,6 +1158,7 @@ fn replay_bite_block(
         .collect();
     let mut trial_stock = stock.clone();
     let mut trial_section = section.clone();
+    let mut trial_angular = angular.clone();
     for pair in block.windows(2) {
         let [a, b] = [pair[0], pair[1]];
         if !on_floor(a) || !on_floor(b) || !domain.legal(a.xy(), b.xy()) {
@@ -1164,12 +1166,16 @@ fn replay_bite_block(
         }
         if b.kind.is_cut_pass() {
             let finishing = finishing(a, b);
-            trial_section
-                .sweep(a.xy(), b.xy(), true, finishing)
-                .map_err(|_| "bite failed the posted section cut certificate")?;
+            trial_angular
+                .certify(a.xy(), b.xy(), finishing)
+                .map_err(|_| "bite failed the seam-frame section cut certificate")?;
             trial_section
                 .committed_climb(&trial_stock, a.xy(), b.xy(), depth, finishing)
                 .map_err(|_| "bite failed the posted scheduled-stock cut certificate")?;
+            trial_angular
+                .stamp(a, b)
+                .map_err(|_| "bite exceeded the section sampling range")?;
+            let _ = trial_section.sweep(a.xy(), b.xy(), false, finishing);
             trial_stock.stamp(a, b);
             let edge = swept_edge(a, b);
             if needed.contains(&edge) && full_sweep(a, b) {
@@ -1770,6 +1776,12 @@ impl super::Planned {
                     .partition_point(|block| block.landing_chord < index),
             )
         };
+        let mut bite_angular = if self.bite_receipts.is_empty() {
+            None
+        } else {
+            AngularReplay::new(level, &original).ok()
+        };
+        let mut angular_cursor = 1;
         let mut i = 1;
         while i < original.len() {
             if let Some(bite) = next_bite(i).filter(|bite| bite.source_chord < i) {
@@ -1777,16 +1789,27 @@ impl super::Planned {
                 let route = &original[i - 1..=end];
                 let checked = if bite.source_chord != i - 1 || end != bite.landing_chord {
                     Err("bite replay does not cover its whole committed block")
+                } else if let Some(angular) = &mut bite_angular {
+                    let synced = (angular_cursor..output.len()).try_for_each(|j| {
+                        angular.stamp(output[j - 1], output[j])?;
+                        angular_cursor = j + 1;
+                        Ok::<_, String>(())
+                    });
+                    match synced {
+                        Ok(()) => replay_bite_block(
+                            route,
+                            &output,
+                            stock,
+                            &replay,
+                            angular,
+                            &domain,
+                            level.depth,
+                            recheck,
+                        ),
+                        Err(_) => Err("posted prefix exceeded the section sampling range"),
+                    }
                 } else {
-                    replay_bite_block(
-                        route,
-                        &output,
-                        stock,
-                        &replay,
-                        &domain,
-                        level.depth,
-                        recheck,
-                    )
+                    Err("posted section cut replay unavailable")
                 };
                 let mut receipt = PostedBiteBlock {
                     source_chord: bite.source_chord,

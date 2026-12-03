@@ -19,6 +19,8 @@ struct Geometry {
     points: Vec<Point>,
     rows: Vec<Row>,
     disk: DiscSpans,
+    pitch: f64,
+    origin: Point,
 }
 
 struct Row {
@@ -126,6 +128,7 @@ impl Mask {
         points.dedup();
         let mut rows: Vec<Row> = Vec::new();
         let mut sum = [0.0; 2];
+        let mut origin = [f64::INFINITY; 2];
         let mut fingerprint = 0;
         for (index, &point) in points.iter().enumerate() {
             if let Some(row) = rows.last_mut().filter(|row| row.y == point[1]) {
@@ -138,6 +141,8 @@ impl Mask {
             }
             sum[0] += point[0];
             sum[1] += point[1];
+            origin[0] = origin[0].min(point[0]);
+            origin[1] = origin[1].min(point[1]);
             fingerprint ^= cell_key(point);
         }
         let count = points.len();
@@ -152,6 +157,8 @@ impl Mask {
                 points,
                 rows,
                 disk: DiscSpans::new(radius, pitch),
+                pitch,
+                origin,
             }),
             live: Rc::new(live),
             count,
@@ -162,6 +169,54 @@ impl Mask {
 
     pub(super) fn len(&self) -> usize {
         self.count
+    }
+
+    pub(super) fn pitch(&self) -> f64 {
+        self.geometry.pitch
+    }
+
+    pub(super) fn points(&self) -> impl Iterator<Item = Point> + '_ {
+        self.live.iter().enumerate().flat_map(move |(word, &bits)| {
+            let mut bits = bits;
+            std::iter::from_fn(move || {
+                let bit = bits.trailing_zeros() as usize;
+                if bit == 64 {
+                    return None;
+                }
+                bits &= bits - 1;
+                self.geometry.points.get(word * 64 + bit).copied()
+            })
+        })
+    }
+
+    pub(super) fn lattice_point(&self, point: Point) -> [isize; 2] {
+        let [x, y] = sub(point, self.geometry.origin);
+        [
+            (x / self.geometry.pitch).round() as isize,
+            (y / self.geometry.pitch).round() as isize,
+        ]
+    }
+
+    /// Sample the same cell-centred target mask used by the bite score.
+    pub(super) fn occupied(&self, point: Point) -> bool {
+        let half = 0.5 * self.geometry.pitch;
+        let [x, y] = point;
+        let Some(row) = self
+            .geometry
+            .rows
+            .get(self.geometry.rows.partition_point(|row| row.y <= y - half))
+        else {
+            return false;
+        };
+        if row.y > y + half {
+            return false;
+        }
+        let start = row.indices.start;
+        let index =
+            start + self.geometry.points[row.indices.clone()].partition_point(|p| p[0] <= x - half);
+        index < row.indices.end
+            && self.geometry.points[index][0] <= x + half
+            && self.live[index / 64] & (1 << (index % 64)) != 0
     }
 
     /// Only the target stock is represented here. Include the full stock

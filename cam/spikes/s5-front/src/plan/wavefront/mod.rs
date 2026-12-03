@@ -4,6 +4,7 @@
 pub(super) mod arrival;
 mod bite_mask;
 mod bite_routes;
+mod bite_shape;
 mod bite_step;
 pub(super) mod bites;
 mod chart;

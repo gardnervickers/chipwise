@@ -1,5 +1,6 @@
 //! Independent replay of a planar roughing level, shared by both planners.
 
+pub(crate) mod angular;
 pub(crate) mod coupon_reach;
 mod frame;
 mod grid;
@@ -21,10 +22,11 @@ use serde::Serialize;
 use crate::section::{
     LeadTag, Level, MoveKind, PassTag, PathException, PathPoint, Point, bounds, segments,
 };
+use angular::RecentSweeps;
 pub(crate) use frame::Frame;
 pub(crate) use grid::capsule_x_span;
-pub(crate) use leads::cut_chords_cross;
 use grid::{Lattice, Mask};
+pub(crate) use leads::cut_chords_cross;
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
 pub(crate) use motion::{
     posted_block_seconds, posted_model, posted_rapid_seconds, with_posted_model,
@@ -254,57 +256,6 @@ impl CuttingRun {
             metrics.short_run_s += self.time;
         }
         *self = Self::default();
-    }
-}
-
-/// Keep recent discs analytic for angular probes. Rounding these fresh
-/// boundaries to cell centres would bias the engagement down during slow
-/// advancement and can create apparent engagement on a retrace. The residue
-/// oracle still stamps every disc immediately in its own mask.
-struct RecentSweeps {
-    committed: Mask,
-    radius: f64,
-    travelled: f64,
-    pending: VecDeque<(f64, Point)>,
-}
-
-impl RecentSweeps {
-    fn new(original: &Mask, radius: f64) -> Self {
-        Self {
-            committed: original.clone(),
-            radius,
-            travelled: 0.0,
-            pending: VecDeque::new(),
-        }
-    }
-
-    fn stamp(&mut self, point: Point) {
-        if let Some(&(_, last)) = self.pending.back() {
-            let distance = (point[0] - last[0]).hypot(point[1] - last[1]);
-            if distance <= EPS {
-                return;
-            }
-            self.travelled += distance;
-        }
-        self.pending.push_back((self.travelled, point));
-        while self
-            .pending
-            .front()
-            .is_some_and(|(s, _)| self.travelled - s > self.radius / 4.0)
-        {
-            let (_, point) = self.pending.pop_front().unwrap();
-            self.committed.stamp(point, self.radius);
-        }
-    }
-
-    fn occupied(&self, p: Point) -> bool {
-        let radius_squared = self.radius * self.radius;
-        self.committed.occupied(p)
-            && !self.pending.iter().rev().any(|(_, at)| {
-                let dx = p[0] - at[0];
-                let dy = p[1] - at[1];
-                dx * dx + dy * dy <= radius_squared
-            })
     }
 }
 
@@ -583,6 +534,14 @@ pub(crate) fn refined_engagement_deg(
 
 pub(crate) fn near_engagement_limit(binned: f64, limit: f64) -> bool {
     (binned - limit).abs() <= ANGLE_STEP
+}
+
+fn verification_angle(binned: f64, aim: f64, refine: impl FnOnce() -> f64) -> f64 {
+    if near_engagement_limit(binned, 1.10 * aim) || near_engagement_limit(binned, 1.25 * aim) {
+        refine()
+    } else {
+        binned
+    }
 }
 
 fn engagement_interval(a: f64, b: f64, left: bool, right: bool, hit: &impl Fn(f64) -> bool) -> f64 {
@@ -978,9 +937,7 @@ fn replay(
                     loaded_chord |= loaded;
                     radial_width += radius * (1.0 - angle.to_radians().cos());
                     if let Some(verifier) = verifier.as_deref_mut() {
-                        let measured = if near_engagement_limit(angle, 1.10 * aim)
-                            || near_engagement_limit(angle, 1.25 * aim)
-                        {
+                        let measured = verification_angle(angle, aim, || {
                             refined_engagement_deg(
                                 |p| recent.occupied(p),
                                 point,
@@ -988,9 +945,7 @@ fn replay(
                                 radius,
                                 inset,
                             )
-                        } else {
-                            angle
-                        };
+                        });
                         verifier.load(point, left, measured, aim, weight, finishing);
                     }
                     if left > 0 && right > 0 && left.abs_diff(right) <= 4 {
