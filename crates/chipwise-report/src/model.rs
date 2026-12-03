@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use chipwise_gcode::linuxcnc::interpret_with_block_trace;
 use chrono::Local;
 use serde::Serialize;
 use serde_json::Value;
@@ -15,11 +16,9 @@ use crate::input::{
     self, Job, Note, Op, OperationHeights, Origin, Param, PostResult, Problem, ReportInput, Setup,
     Stock, Tool, WorkholdingAdequacy,
 };
+use crate::program_facts::{extract_program_facts, ProgramFacts};
 
-mod program;
 mod readiness;
-
-use program::ProgramZ;
 
 #[derive(Debug, Serialize)]
 pub struct SheetModel {
@@ -54,6 +53,15 @@ pub struct Status {
 }
 
 impl Status {
+    fn draft(reason: &str) -> Self {
+        Self {
+            class: "draft",
+            label: "DRAFT — NOT POSTED",
+            sentences: vec![reason.into()],
+            more: None,
+        }
+    }
+
     /// The posted program passed its checks, whether or not it finishes the part.
     fn runs(&self) -> bool {
         matches!(self.class, "ok" | "partial")
@@ -127,6 +135,11 @@ pub struct SetupPage {
     pub bytes: String,
     pub time: String,
     pub changes: usize,
+    /// Tool numbers programmed for this setup.
+    pub tools: BTreeSet<u32>,
+    /// Work Z of the setup's first positioning traverse after a tool change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approach_z_mm: Option<f64>,
     pub steps_title: String,
     pub steps: Vec<String>,
     pub hold: Vec<Fact>,
@@ -308,22 +321,76 @@ fn op_number(op: &Op, index: usize) -> u32 {
     op.n.unwrap_or(index as u32 + 1)
 }
 
-fn current_post(input: &ReportInput) -> Option<&PostResult> {
+fn job_failed(job: &Job) -> bool {
+    job.verification.error.is_some()
+        || (job.planning == Some(false)
+            && job.plan_revision.is_none()
+            && job.readiness.state == "blocked")
+}
+
+fn checking_reason(job: &Job) -> Option<&'static str> {
+    if job.planning == Some(true) {
+        return Some("Planning is still pending.");
+    }
+    (job.readiness.state == "checking"
+        || (!job.program_empty && !job_failed(job) && job.verification.current == Some(false)))
+    .then_some("Verification is still pending.")
+}
+
+fn revision_post(input: &ReportInput) -> Option<&PostResult> {
     input
         .post
         .as_ref()
         .filter(|post| post.rev.is_some() && post.rev == input.job.rev)
 }
 
+fn current_post(input: &ReportInput) -> Option<&PostResult> {
+    revision_post(input).filter(|post| {
+        !job_failed(&input.job)
+            && checking_reason(&input.job).is_none()
+            && post.export.state != "checking"
+    })
+}
+
 fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     let job = &input.job;
+    if job.readiness.state != "blocked" {
+        if let Some(reason) = checking_reason(job) {
+            return Status::draft(reason);
+        }
+        if revision_post(input).is_some_and(|post| post.export.state == "checking") {
+            return Status::draft("Verification is still pending.");
+        }
+    }
     let verify = input.verify.as_ref();
     let post = current_post(input);
-    let mut blockers = readiness::blockers(job, post, verify);
-    if job.readiness.state == "blocked" && blockers.is_empty() {
-        blockers.push("The job reports that it is blocked.".into());
+    let post_state = post.map_or("", |p| p.export.state.as_str());
+    let state = if job.readiness.state == "blocked" {
+        "blocked"
+    } else {
+        first(post_state, &job.readiness.state)
+    };
+    // Old post results without an export state still get the existing checks
+    // on their posting evidence.
+    let legacy_post = post_state.is_empty();
+    let legacy_input = legacy_post && (post.is_some() || job.readiness.unfinished.is_none());
+    let mut blockers = if state == "blocked" || legacy_input {
+        readiness::blockers(job, post, verify)
+    } else {
+        Vec::new()
+    };
+    if state == "blocked" && blockers.is_empty() {
+        let text = if job.readiness.state == "blocked" {
+            "The job reports that it is blocked."
+        } else if post.is_some_and(|p| p.export.eligible == Some(false)) {
+            "The post result is ineligible for export."
+        } else {
+            "The post reports that it is blocked."
+        };
+        blockers.push(text.into());
     }
-    if blockers.is_empty() && post.is_some_and(|p| p.export.eligible == Some(false)) {
+    if blockers.is_empty() && legacy_post && post.is_some_and(|p| p.export.eligible == Some(false))
+    {
         blockers.push("The post result is ineligible for export.".into());
     }
     let older_post = matches!(
@@ -336,23 +403,20 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         } else {
             "No posted program is available."
         };
-        return Status {
-            class: "draft",
-            label: "DRAFT — NOT POSTED",
-            sentences: vec![text.into()],
-            more: None,
-        };
+        return Status::draft(text);
     }
     let verify_current = verify.is_none_or(|verify| {
         verify.current == Some(true) && verify.rev.is_none_or(|rev| job.rev == Some(rev))
     });
     if blockers.is_empty() {
-        if job.readiness.state != "ready" {
+        if !matches!(state, "ready" | "incomplete") {
             blockers.push("The job has no current ready state.".into());
+        } else if legacy_post && job.readiness.unfinished.is_none() {
+            blockers.push("The job has no machining coverage for this revision.".into());
         }
         if post.is_none() {
             blockers.push("The post revision could not be matched to the job revision.".into());
-        } else if post.is_some_and(|p| p.export.eligible != Some(true)) {
+        } else if legacy_post && post.is_some_and(|p| p.export.eligible != Some(true)) {
             blockers.push("The post result has no eligible export.".into());
         }
         if !verify_current {
@@ -373,6 +437,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         } else {
             None
         };
+        blockers.extend_from_slice(&job.readiness.blocked_coverage);
         return Status {
             class: "bad",
             label: "NOT READY — DO NOT RUN",
@@ -387,7 +452,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         post.and_then(|p| p.checks.iter().find(|c| c.status == "pass"))
             .map_or("", |c| &c.text),
     );
-    let unfinished = readiness::unfinished(job);
+    let incomplete = state == "incomplete";
     let notes = checks.iter().filter(|check| check.tag == "Note").count();
     let accepted = checks
         .iter()
@@ -397,27 +462,29 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         summary,
         "Current posted program is eligible for export",
     ));
+    let summary = if incomplete {
+        let unfinished = job.readiness.unfinished.as_deref().unwrap_or_default();
+        if unfinished.is_empty() {
+            format!("The program leaves part of the job undone. {summary}")
+        } else {
+            format!(
+                "The program leaves part of the job undone: {}. {summary}",
+                unfinished.join(", ")
+            )
+        }
+    } else {
+        summary
+    };
     Status {
-        class: if unfinished.is_empty() {
-            "ok"
-        } else {
-            "partial"
-        },
-        label: if unfinished.is_empty() {
-            "READY TO RUN"
-        } else {
+        class: if incomplete { "partial" } else { "ok" },
+        label: if incomplete {
             "POSTED — PART INCOMPLETE"
+        } else {
+            "READY TO RUN"
         },
         more: None,
         sentences: vec![
-            if unfinished.is_empty() {
-                summary
-            } else {
-                format!(
-                    "The program leaves part of the job undone: {}. {summary}",
-                    unfinished.join(", ")
-                )
-            },
+            summary,
             format!(
                 "{notes} {} and {accepted} accepted {} {}.",
                 if notes == 1 { "note" } else { "notes" },
@@ -471,15 +538,6 @@ fn tool_key(input: &ReportInput, op: &Op) -> Option<ToolKey> {
 enum ToolKey {
     Number(u32),
     Id(String),
-}
-
-impl ToolKey {
-    fn label(&self) -> String {
-        match self {
-            Self::Number(number) => format!("T{number}"),
-            Self::Id(_) => "Unlisted cutter".into(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -552,24 +610,50 @@ fn op_section<'a>(
     })
 }
 
-fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
-    let mut tools = BTreeMap::<ToolKey, ToolUse>::new();
+fn op_tool_numbers(
+    section: Option<&input::Section>,
+    primary: Option<&ToolKey>,
+    setup_tools: &BTreeSet<u32>,
+) -> Vec<u32> {
+    let Some(section) = section else {
+        return Vec::new();
+    };
+    let fallback = match primary {
+        Some(ToolKey::Number(number)) => std::slice::from_ref(number),
+        _ => &[],
+    };
+    section
+        .tool_numbers
+        .as_deref()
+        .unwrap_or(fallback)
+        .iter()
+        .copied()
+        .filter(|number| setup_tools.contains(number))
+        .collect()
+}
+
+fn tool_rows(input: &ReportInput, pages: &[SetupPage]) -> Vec<ToolRow> {
+    let mut tools = BTreeMap::<u32, ToolUse>::new();
     let post = current_post(input);
     let posted_tools = post.and_then(|post| post.setup_tools.as_ref());
     let cutter_wear = post.and_then(|post| post.cutter_wear.as_ref());
-    if let Some(wear) = cutter_wear {
+    for &number in pages.iter().flat_map(|page| &page.tools) {
+        tools.entry(number).or_default().item = tool_by_number(input, number);
+    }
+    // Legacy posts can supply only a cutter-wear register for a preloaded tool.
+    if let Some(wear) = cutter_wear.filter(|_| tools.is_empty() && !post_files(input).is_empty()) {
         for &number in &wear.registers {
-            tools.entry(ToolKey::Number(number)).or_default().item = tool_by_number(input, number);
+            tools.entry(number).or_default().item = tool_by_number(input, number);
         }
     }
     if let Some(setups) = posted_tools {
         for tool in setups.iter().flat_map(|setup| &setup.assignments) {
-            let row = tools.entry(ToolKey::Number(tool.number)).or_default();
-            row.item = tool_by_number(input, tool.number);
-            row.length_registers.insert(tool.length_register);
+            if let Some(row) = tools.get_mut(&tool.number) {
+                row.length_registers.insert(tool.length_register);
+            }
         }
     }
-    for (i, setup) in input.job.setups.iter().enumerate() {
+    for (i, (setup, page)) in input.job.setups.iter().zip(pages).enumerate() {
         for (j, op) in setup
             .ops
             .iter()
@@ -577,19 +661,14 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
             .filter(|(_, op)| op.enabled && op.status != "skipped")
         {
             let primary = tool_key(input, op);
-            let keys = match posted_tools {
-                Some(_) => op_section(input, setup, i, op)
-                    .and_then(|section| section.tool_numbers.as_deref())
-                    .unwrap_or_default()
-                    .iter()
-                    .copied()
-                    .map(ToolKey::Number)
-                    .collect(),
-                None => primary.iter().cloned().collect::<Vec<_>>(),
-            };
-            for key in keys {
-                let describes_tool = primary.as_ref() == Some(&key);
-                let entry = tools.entry(key).or_default();
+            let numbers = op_tool_numbers(
+                op_section(input, setup, i, op),
+                primary.as_ref(),
+                &page.tools,
+            );
+            for number in numbers {
+                let describes_tool = primary == Some(ToolKey::Number(number));
+                let entry = tools.entry(number).or_default();
                 if describes_tool {
                     entry.item = entry.item.or_else(|| tool_for(input, op));
                     entry.description = first(entry.description, &op.tool_description);
@@ -609,9 +688,9 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
     }
     tools
         .into_iter()
-        .map(|(key, usage)| {
-            let wear_note = match (&key, cutter_wear) {
-                (ToolKey::Number(number), Some(wear)) if wear.registers.contains(number) => {
+        .map(|(number, usage)| {
+            let wear_note = match cutter_wear {
+                Some(wear) if wear.registers.contains(&number) => {
                     format!(
                         "For D{number} wear, set the tool-table diameter to twice the signed radial correction (mm), within ±{} mm. Enter 0 for the nominal path.",
                         compact(wear.max_diameter_mm),
@@ -624,7 +703,7 @@ fn tool_rows(input: &ReportInput) -> Vec<ToolRow> {
                 .stickout
                 .or_else(|| usage.item.and_then(|t| t.stickout));
             ToolRow {
-                tool: key.label(),
+                tool: format!("T{number}"),
                 description: shown(first(
                     usage.description,
                     usage.item.map_or("", |t| &t.description),
@@ -785,13 +864,14 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
 
 fn op_row(
     input: &ReportInput,
-    setup: &Setup,
     i: usize,
     op: &Op,
     j: usize,
     lines: Option<(u64, u64)>,
     z: Cell,
+    setup_tools: &BTreeSet<u32>,
 ) -> OpRow {
+    let setup = &input.job.setups[i];
     let p = &op.params;
     let mut notes = Vec::new();
     let rotary_index = &op.readouts.rotary_index;
@@ -922,22 +1002,19 @@ fn op_row(
         } else {
             cell(p.get(P::Rpm), None, integer)
         };
-    let tool = section
-        .and_then(|section| section.tool_numbers.as_deref())
-        .filter(|numbers| !numbers.is_empty())
-        .map(|numbers| {
-            numbers
-                .iter()
-                .map(|number| format!("T{number}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_else(|| tool_key(input, op).map_or_else(|| MISSING.into(), |key| key.label()));
+    let tool = op_tool_numbers(section, tool_key(input, op).as_ref(), setup_tools)
+        .iter()
+        .map(|number| format!("T{number}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tool = shown(&tool).to_owned();
     if let Some(reduction) = op.readouts.feed_reduction_pct.filter(|_| !has_reach_note) {
         let item = tool_for(input, op);
-        let prefix = long_reach_ratio(item, stickout(op, item)).map_or_else(String::new, |r| {
-            format!("Long reach {tool} (L/D {}), ", length(r))
-        });
+        let prefix = long_reach_ratio(item, stickout(op, item))
+            .filter(|_| tool != MISSING)
+            .map_or_else(String::new, |r| {
+                format!("Long reach {tool} (L/D {}), ", length(r))
+            });
         notes.push(Tagged::new(
             "Note",
             format!("{prefix}feeds reduced {} %", compact(reduction)),
@@ -1469,30 +1546,70 @@ fn post_ext(input: &ReportInput) -> String {
     }
 }
 
+fn setup_file<'a>(
+    input: &'a ReportInput,
+    setup: &Setup,
+    index: usize,
+) -> Option<&'a input::ProgramFile> {
+    let files = post_files(input);
+    files
+        .iter()
+        .find(|file| matching(&file.setup, setup, index))
+        .or_else(|| {
+            let index = if post_split(input) == "single" {
+                0
+            } else {
+                index
+            };
+            files.get(index).filter(|file| file.setup.is_empty())
+        })
+}
+
+fn unposted_reason<'a>(input: &'a ReportInput, setup: &Setup, index: usize) -> &'a str {
+    if let Some(reason) = input
+        .skipped_setups
+        .get(&setup.id)
+        .or_else(|| current_post(input)?.skipped_setups.get(&setup.id))
+    {
+        return reason;
+    }
+    if let Some(check) = current_post(input).and_then(|post| {
+        post.checks.iter().find(|check| {
+            check.status == "fail"
+                && matching(&check.setup, setup, index)
+                && !check.text.trim().is_empty()
+        })
+    }) {
+        return &check.text;
+    }
+    if let Some(note) = input.job.readiness.blockers.iter().find(|note| {
+        matches!(note, Note::Details(detail) if detail.targets().iter().any(|target| matching(&target.setup, setup, index)))
+            && !note.text().trim().is_empty()
+    }) {
+        return note.text();
+    }
+    if current_post(input).is_some() {
+        "No program was generated for this setup."
+    } else {
+        "No current post is available."
+    }
+}
+
 fn setup_program(
     input: &ReportInput,
-    setup: &Setup,
+    file: Option<&input::ProgramFile>,
     index: usize,
     stem: &str,
 ) -> (String, String, String, String) {
     let config = input.job.settings.post.details();
     let single = post_split(input) == "single";
-    let files = post_files(input);
-    let file = if single {
-        files.first()
-    } else {
-        files
-            .iter()
-            .find(|file| matching(&file.setup, setup, index))
-            .or_else(|| files.get(index).filter(|file| file.setup.is_empty()))
-    };
     let extension = post_ext(input);
     let name = file
         .map(|f| f.name.as_str())
         .filter(|name| !name.is_empty())
         .map_or_else(
             || {
-                if !stem.is_empty() {
+                if current_post(input).is_none() && !stem.is_empty() {
                     format!("{stem}_setup{}{extension}", index + 1)
                 } else {
                     MISSING.into()
@@ -1611,7 +1728,7 @@ fn sentence_run(program: &str, coolant_step: &str, safe: bool) -> String {
 
 fn setup_page(
     input: &ReportInput,
-    programs: &BTreeMap<&str, ProgramZ>,
+    programs: &BTreeMap<&str, ProgramFacts>,
     index: usize,
     stem: &str,
     safe: bool,
@@ -1681,10 +1798,11 @@ fn setup_page(
         index > 0,
         native_frame,
     );
-    if let Some([x, y, z]) = &setup.touch_off_labels {
-        origin.xy = format!("{x} and {y}");
+    if let Some([_, _, z]) = &setup.touch_off_labels {
         origin.z.clone_from(z);
-        origin.short = format!("X0 {x}\nY0 {y}\nZ0 {z}");
+    }
+    if let Some(summary) = &setup.touch_off_summary {
+        origin.short.clone_from(summary);
     } else if generated_vise && !setup.touch_off.is_empty() {
         origin.short = setup.touch_off.replace(", ", "\n");
     }
@@ -1700,12 +1818,42 @@ fn setup_page(
             .filter(|((_, grip), size)| *grip > 0.0 && *grip <= size[2])
             .map(|((bottom, grip), _)| bottom + grip)
     });
-    let (file, program, lines, bytes) = setup_program(input, setup, index, stem);
+    let posted_file = setup_file(input, setup, index);
+    let (file, program, lines, bytes) = setup_program(input, posted_file, index, stem);
+    let posted_tools = current_post(input).and_then(|post| post.setup_tools.as_ref());
+    let assignments = posted_tools
+        .filter(|_| posted_file.is_some() || post_files(input).is_empty())
+        .and_then(|setups| {
+            setups
+                .iter()
+                .find(|posted| matching(&posted.setup, setup, index))
+        });
+    let setup_nc = posted_file
+        .filter(|file| {
+            !file.setup.is_empty() || post_split(input) != "single" || job.setups.len() == 1
+        })
+        .and_then(|file| programs.get(file.name.as_str()));
+    let tools = if let Some(numbers) = posted_file.and_then(|file| file.tool_numbers.as_ref()) {
+        numbers.iter().copied().collect()
+    } else if let Some(program) = setup_nc {
+        program.tool_numbers.clone()
+    } else if let Some(posted) = assignments {
+        posted.assignments.iter().map(|tool| tool.number).collect()
+    } else if posted_file.is_some() {
+        setup
+            .ops
+            .iter()
+            .filter_map(|op| op_section(input, setup, index, op)?.tool_numbers.as_ref())
+            .flatten()
+            .copied()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut cut = None::<(f64, u32, &Op, String)>;
     let mut posted_cut = None;
     let mut changes = 0;
     let mut last = None;
-    let mut tools = BTreeSet::new();
     let mut total = 0.0;
     let mut all_timed = true;
     let mut ops = Vec::new();
@@ -1718,18 +1866,17 @@ fn setup_page(
         if op.status == "skipped" {
             ops.push(op_row(
                 input,
-                setup,
                 index,
                 op,
                 j,
                 None,
                 cell(None, None, length),
+                &tools,
             ));
             continue;
         }
         if let Some(key) = tool_key(input, op) {
             changes += usize::from(last.as_ref() != Some(&key));
-            tools.insert(key.clone());
             last = Some(key);
         }
         if let Some(seconds) = op_time(op) {
@@ -1739,29 +1886,35 @@ fn setup_page(
         }
         let section = op_section(input, setup, index, op);
         let lines = section.and_then(|s| s.start_line.zip(s.end_line));
-        let posted_z = section
-            .zip(lines)
-            .and_then(|(section, (start, end))| {
-                let program = programs.get(first(&section.file, &file))?;
-                Some(program.section(start, end))
-            })
-            .unwrap_or_default();
-        let z_param = op.z_bottom_param().filter(|_| posted_z.bottom.is_none());
-        let z = posted_z
-            .bottom
+        let raw_heights = section.zip(lines).and_then(|(section, (start, end))| {
+            let program = programs.get(first(&section.file, &file))?;
+            Some((
+                program,
+                usize::try_from(start).ok()?,
+                usize::try_from(end).ok()?,
+            ))
+        });
+        let bottom = section.and_then(|section| section.bottom_z_mm).or_else(|| {
+            raw_heights.and_then(|(program, start, end)| program.bottom_z_mm(start, end))
+        });
+        let z_param = op.z_bottom_param().filter(|_| bottom.is_none());
+        let z = bottom
             .or_else(|| z_param.and_then(|p| input::number(p.value())))
             .or_else(|| op.snapshot_z_bottom());
-        let z_cell = posted_z.bottom.map_or_else(
+        let z_cell = bottom.map_or_else(
             || cell(z_param, z, length),
             |bottom| Cell {
-                text: posted_length(bottom, posted_z.bottom_decimals),
+                text: posted_length(bottom, 10),
                 overridden: false,
                 invalid: false,
             },
         );
-        let mut row = op_row(input, setup, index, op, j, lines, z_cell);
+        let mut row = op_row(input, index, op, j, lines, z_cell, &tools);
         if let Some(section) = section {
             row.heights = section.heights;
+            row.heights.highest_rapid_z_mm = row.heights.highest_rapid_z_mm.or_else(|| {
+                raw_heights.and_then(|(program, start, end)| program.highest_rapid_z_mm(start, end))
+            });
             let heights = join(
                 [
                     (
@@ -1770,6 +1923,7 @@ fn setup_page(
                     ),
                     ("Highest clearance Z", row.heights.clearance_z_mm),
                     ("Highest retract Z", row.heights.retract_z_mm),
+                    ("Highest rapid Z (program)", row.heights.highest_rapid_z_mm),
                 ]
                 .into_iter()
                 .filter_map(|(label, z)| z.map(|z| format!("{label} {z} mm"))),
@@ -1779,15 +1933,8 @@ fn setup_page(
                 row.notes.insert(0, Tagged::new("Work Z", heights));
             }
         }
-        if let Some(numbers) = section.and_then(|section| section.tool_numbers.as_ref()) {
-            row.tool = numbers
-                .iter()
-                .map(|number| format!("T{number}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-        }
         if let Some(z) = z.filter(|_| !row.z.invalid) {
-            let lowest_cut = if posted_z.bottom.is_some() {
+            let lowest_cut = if bottom.is_some() {
                 &mut posted_cut
             } else {
                 &mut cut
@@ -1814,7 +1961,7 @@ fn setup_page(
                     "drill" | "drilling" | "peck" | "holes" | "tap" | "tapping"
                 )
             })
-            .zip(posted_z.bottom.or_else(|| op.snapshot_z_bottom()))
+            .zip(bottom.or_else(|| op.snapshot_z_bottom()))
             .map(|(bottom, tip)| bottom - tip)
             .filter(|depth| *depth > 1e-6);
         if let Some(breakthrough) = breakthrough {
@@ -1831,19 +1978,14 @@ fn setup_page(
         }
         ops.push(row);
     }
-    let posted_tools = current_post(input).and_then(|post| post.setup_tools.as_ref());
-    if let Some(posted) = posted_tools {
-        tools.clear();
-        changes = 0;
-        if let Some(setup) = posted
-            .iter()
-            .find(|post| matching(&post.setup, setup, index))
-        {
-            for tool in &setup.assignments {
-                tools.insert(ToolKey::Number(tool.number));
-                changes += usize::from(tool.changes_tool);
-            }
-        }
+    if posted_tools.is_some() {
+        changes = assignments.map_or(0, |setup| {
+            setup
+                .assignments
+                .iter()
+                .filter(|tool| tool.changes_tool)
+                .count()
+        });
     }
     let change_time = changes as f64 * tool_change_seconds(input).unwrap_or(0.);
     let total = setup
@@ -1977,6 +2119,26 @@ fn setup_page(
         Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
         Fact::new("Deepest cut", deepest, ""),
     ];
+    let approach_z_mm = posted_file
+        .and_then(|file| file.approach_z_mm)
+        .or_else(|| setup_nc.and_then(|program| program.approach_z_mm));
+    if let Some(z) = approach_z_mm {
+        hold.push(Fact::new(
+            "Approach Z",
+            format!("{z} mm"),
+            "First positioning traverse after the tool change.",
+        ));
+    }
+    if posted_file.is_none() && assignments.is_none() {
+        hold.push(Fact::new(
+            "Program",
+            format!(
+                "Not posted: {}",
+                sentence(unposted_reason(input, setup, index))
+            ),
+            "",
+        ));
+    }
     if setup.fixture == "plate" {
         hold.extend(
             setup
@@ -1996,21 +2158,21 @@ fn setup_page(
     }
 
     let mut steps = Vec::new();
+    if !tools.is_empty() {
+        steps.push(format!(
+            "Load {} at the stickouts on page 1.",
+            tools
+                .iter()
+                .map(|number| format!("T{number}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
     let side_word = side.map_or_else(|| shown(&setup.side), |side| side.name());
     let parallels_words = if parallels { ", on parallels" } else { "" };
     let steps_title;
     if index == 0 {
         steps_title = "Before you start".into();
-        if !tools.is_empty() {
-            steps.push(format!(
-                "Load {} at the stickouts on page 1.",
-                tools
-                    .iter()
-                    .map(ToolKey::label)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ));
-        }
         if let Some(grip) = grip.filter(|_| side.is_some()) {
             steps.push(format!(
                 "Clamp the blank {side_word} up, bottom {} mm in the jaws{parallels_words}.",
@@ -2085,7 +2247,7 @@ fn setup_page(
         steps.push(sentence_run(
             &program,
             coolant(&job.settings.coolant).1,
-            safe,
+            safe && posted_file.is_some(),
         ));
     } else {
         if let Some(h) = grip_limit.map(|limit| -limit) {
@@ -2165,6 +2327,8 @@ fn setup_page(
         } else {
             &origin.custom
         },
+        flip_touch_off: (generated_vise && !setup.touch_off.is_empty())
+            .then_some(setup.touch_off.as_str()),
         fixtures: geom_fixtures,
         features: geom_features,
         lowest_side_cut: grip_limit,
@@ -2186,6 +2350,8 @@ fn setup_page(
             bytes,
             time: opt(total, time),
             changes,
+            tools,
+            approach_z_mm,
             steps_title,
             steps,
             hold,
@@ -2351,7 +2517,10 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
     let programs = input
         .programs
         .iter()
-        .map(|(name, text)| (name.as_str(), ProgramZ::scan(text)))
+        .map(|(name, text)| {
+            let readback = interpret_with_block_trace(text, &Default::default());
+            (name.as_str(), extract_program_facts(text, &readback))
+        })
         .collect();
     let (setups, times): (Vec<_>, Vec<_>) = (0..job.setups.len())
         .map(|i| setup_page(input, &programs, i, stem, status.runs()))
@@ -2364,7 +2533,7 @@ pub fn build_model(input: &ReportInput) -> SheetModel {
     );
     let total_changes = setups.iter().map(|s| s.changes).sum();
     let total_ops = setups.iter().map(|s| s.ops.len()).sum();
-    let tools = tool_rows(input);
+    let tools = tool_rows(input, &setups);
     let mut program_list = Vec::new();
     for program in setups.iter().map(|s| &s.program).filter(|p| *p != MISSING) {
         if !program_list.contains(&program) {

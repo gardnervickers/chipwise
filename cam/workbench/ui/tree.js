@@ -3,7 +3,7 @@
 import { $, clock, h } from '../format.js';
 
 export class Tree {
-  constructor(pane, {onSelect, onSetup, onReorder}) {
+  constructor(pane, {onSelect, onSetup, onReorder, onAdd}) {
     this.pane = pane;
     this.list = $('#tree', pane);
     this.shut = new Set();
@@ -35,6 +35,9 @@ export class Tree {
       if (setup && order.join() !== this.orders.get(setup)?.join()) onReorder?.(setup, order);
     });
     this.list.addEventListener('click', (e) => {
+      // "Add toolpath" opens the add pane for that setup.
+      const add = e.target.closest('[data-addop]');
+      if (add) { onAdd?.(add.dataset.addop); return; }
       // The chevron folds a setup; the rest of its row opens the setup itself.
       const setup = e.target.closest('.setup');
       if (setup) {
@@ -58,7 +61,8 @@ export class Tree {
     });
   }
 
-  render(doc, {selected, current, done, total}) {
+  render(doc, opts) {
+    const {selected, current, done, total, planning = null} = opts;
     const ent = (e, amber) => `<button class="ent${selected === e.id ? ' on' : ''}" data-select="${h(e.id)}" data-type="${h(e.type)}">
       <i${amber ? ' class="amber"' : ''}></i><span class="fade"><b>${h(e.label)}</b><small>${h(e.summary || '')}</small></span></button>`;
     let out = ent(doc.stock, true) + ent(doc.machine);
@@ -69,22 +73,23 @@ export class Tree {
         <span class="sq">S${setup.index+1}</span><span class="label t fade">Setup ${setup.index+1} · ${h(setup.name)}</span>
         <span class="num fade">${clock(setup.time)}</span>
         <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
-        <div class="kids${shut ? ' shut' : ''}"><div>${ent(setup.fixture)}${setup.ops.map((op) => opRow(op, {selected, current, done})).join('')}</div></div>`;
+        <div class="kids${shut ? ' shut' : ''}"><div>${ent(setup.fixture)}${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
     }
     this.list.innerHTML = out;
     $('#total').textContent = total ? clock(total) : '';
     // Follow the playhead only when the current row changes, so a re-render
     // never pulls the job rows out of view under the reader.
-    const on = current ?? selected;
+    const on = planning?.current ?? current ?? selected;
     if (on !== this.followed) {
       this.followed = on;
-      this.list.querySelector('.op.on')?.scrollIntoView({block:'nearest'});
+      this.list.querySelector(planning?.current ? '.op.plan-calc' : '.op.on')?.scrollIntoView({block:'nearest'});
     }
   }
 }
 
-function opRow(op, {selected, current, done}) {
+function opRow(op, {selected, current, done, plan}) {
   const off = op.enabled === false;
+  if (plan && !off) return planRow(op, plan, selected === op.id);
   const refused = !off && (op.refusal || op.status === 'refused' || op.status === 'unavailable');
   const cls = ['op', current === op.id || selected === op.id ? 'on' : '', done.has(op.id) ? 'done' : '', off ? 'off' : '', refused ? 'warn' : ''];
   const time = op.playbackTime ?? (op.time > 0 ? op.time : null);
@@ -93,4 +98,19 @@ function opRow(op, {selected, current, done}) {
   return `<button class="${cls.filter(Boolean).join(' ')}" data-select="${h(op.id)}" data-type="toolpath" aria-current="${current === op.id}" draggable="true" title="Drag to change the order">
     <span class="n">${h(op.n)}</span><span class="fade" style="min-width:0"><b>${h(op.name)}${op.isNew ? '<span class="new">NEW</span>' : ''}</b>${sub}</span>
     <span class="num fade">${off ? 'off' : time ? clock(time) : ''}</span></button>`;
+}
+
+// The last row of a setup: add a toolpath to this setup.
+function addRow(setup, on) {
+  return `<button class="addop${on ? ' on' : ''}" data-addop="${h(setup.id)}" title="Add a toolpath to Setup ${setup.index+1}">
+    <span class="plus"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg></span><span class="fade">Add toolpath to Setup ${setup.index+1}</span></button>`;
+}
+
+// A toolpath while the plan is being made: a spinning ring on the one being
+// calculated, a check on the ones finished, the rest waiting their turn.
+function planRow(op, plan, on) {
+  const label = {calc:'Calculating…', built:'Calculated', queued:'Waiting'}[plan];
+  return `<button class="op plan-${plan}${on ? ' on' : ''}" data-select="${h(op.id)}" data-type="toolpath" draggable="true">
+    <span class="n">${plan === 'built' ? '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.4 5 8.8l4.5-5.3"/></svg>' : h(op.n)}</span>
+    <span class="fade" style="min-width:0"><b>${h(op.name)}</b><small>${label}</small></span><span class="num fade"></span></button>`;
 }

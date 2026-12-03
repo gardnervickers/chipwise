@@ -1,10 +1,171 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use chipwise_cam::{Operation, Planner, analyse_step, engine::NextRegistry, spec::targets};
 use chipwise_sim::stock::RegionKind;
+use serde_json::{Value, json};
 
-use super::{BRACKET, bottom_roughing::posted_evidence};
+use super::{
+    App, BRACKET, bottom_roughing::posted_evidence, submit_step, wait_for_plan_with_deadline,
+};
 use crate::draft::{Draft, OpEdit};
+
+#[test]
+fn smoke_wb1_challenge_restores_enabled_floors_and_walls() {
+    assert_smoke_wb1_finishes(
+        "challenge-16653068502039449290.step",
+        include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step"),
+        include_str!("../../../tests/fixtures/smoke-wb1-challenge-download-v3.chipwise.json"),
+    );
+}
+
+#[test]
+fn smoke_wb1_bracket_restores_enabled_floors_and_walls() {
+    assert_smoke_wb1_finishes(
+        "bracket.step",
+        BRACKET,
+        include_str!("../../../tests/fixtures/smoke-wb1-bracket-post-v2.chipwise.json"),
+    );
+}
+
+#[test]
+fn smoke_wb1_manifold_restores_enabled_floors_and_walls() {
+    assert_smoke_wb1_finishes(
+        "manifold.step",
+        include_bytes!("../../../../../cam/samples/manifold.step"),
+        include_str!("../../../tests/fixtures/smoke-wb1-manifold-finishes-v3.chipwise.json"),
+    );
+}
+
+fn assert_smoke_wb1_finishes(filename: &str, step: &[u8], saved: &str) {
+    // The fixtures retain the persona draft inputs and omit planner output.
+    let draft: Value = serde_json::from_str(saved).unwrap();
+    let requested: Vec<_> = draft["engine"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| {
+            op["enabled"] == true
+                && matches!(
+                    op["kind"].as_str(),
+                    Some(targets::FLAT_FINISH | targets::WALL_FINISH)
+                )
+        })
+        .collect();
+    assert!(!requested.is_empty(), "{filename}");
+    // Import and plan the saved job synchronously so this checks stock
+    // preparation without a deadline on the server's background worker.
+    let part = analyse_step(step).unwrap();
+    let job = crate::read_job_file(&part, saved.as_bytes()).unwrap();
+    let planned = crate::plan_for_part(&part, filename, job).unwrap();
+    for finish in requested {
+        let operation = planned
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == finish["id"])
+            .unwrap_or_else(|| panic!("{filename}: missing {}", finish["name"]));
+        assert_eq!(
+            operation["status"], "planned",
+            "{filename}: {}: {}",
+            operation["name"], operation["reason"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() {
+    let saved: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/smoke-s1-bracket-blocked.chipwise.json"
+    ))
+    .unwrap();
+    let app = App::open_with_registry(None, None).unwrap();
+    let router = super::super::super::router_for(app.clone());
+    let route = submit_step(&router, "bracket.step", BRACKET, Some(&saved["job"])).await;
+    let snapshot = wait_for_plan_with_deadline(&router, &route, Duration::from_secs(300)).await;
+    let setups = snapshot["setups"].as_array().unwrap();
+    let [top, flip] = setups.as_slice() else {
+        panic!("expected two setups: {}", snapshot["readiness"]);
+    };
+    assert_eq!(top["wcs"], "G54");
+    assert_eq!(flip["wcs"], "G55");
+    let top_ops = top["ops"].as_array().unwrap();
+    let rough = top_ops
+        .iter()
+        .find(|op| op["name"] == "Rough open pocket 31 x 12")
+        .expect("restored picked roughing");
+    let finish = top_ops
+        .iter()
+        .find(|op| op["name"] == "Finish open pocket floor Z-11")
+        .expect("restored open-pocket finish");
+    assert_eq!(rough["targets"]["features"], json!(["pockets:4.8"]));
+    assert_eq!(rough["params"]["leaveWalls"]["value"].as_f64(), Some(0.0));
+    assert_eq!(rough["params"]["leaveFloors"]["value"], 0.1);
+    assert_eq!(rough["status"], "generated", "{}", rough["refusal"]);
+    assert!(rough["n"].as_u64().unwrap() < finish["n"].as_u64().unwrap());
+    assert_eq!(finish["status"], "generated", "{}", finish["refusal"]);
+    assert!(finish["refusal"].is_null(), "{finish}");
+    for name in ["Face stock", "Mill outside profile"] {
+        let op = flip["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["name"] == name)
+            .unwrap_or_else(|| panic!("missing flip operation {name}"));
+        assert_eq!(op["status"], "generated", "{name}: {}", op["refusal"]);
+    }
+
+    let session = app.find(route.rsplit('/').next().unwrap()).unwrap();
+    let (part, planned) = {
+        let state = session.lock().unwrap();
+        (state.part.clone().unwrap(), state.require_plan().unwrap())
+    };
+    assert!(
+        planned.export.eligible,
+        "{:?}",
+        planned.export.blocking_reasons
+    );
+    assert_eq!(planned.programs.len(), 2);
+    let mut previous_stock = None;
+    for program in &planned.programs {
+        let (case, evidence) = posted_evidence(&part, &planned, program);
+        let decoded = evidence.decode(0.25).unwrap();
+        let replay = match previous_stock.take() {
+            Some(stock) => decoded.simulate_from_stock(&case, stock),
+            None => decoded.simulate(&case),
+        }
+        .unwrap();
+        let wcs = &program.work_offset;
+        assert!(
+            replay.fidelity_gates.iter().all(|gate| gate.pass),
+            "{wcs}: {:?}",
+            replay.fidelity_gates
+        );
+        let sweep = replay.sweep;
+        assert!(
+            sweep.machine_collision.is_none(),
+            "{wcs}: {:?}",
+            sweep.machine_collision
+        );
+        assert!(
+            sweep.fixture_collisions.is_empty(),
+            "{wcs}: {:?}",
+            sweep.fixture_collisions.first()
+        );
+        assert!(
+            sweep.part_collisions.is_empty(),
+            "{wcs}: {:?}",
+            sweep.part_collisions.first()
+        );
+        let stock = sweep.simulation;
+        assert!(
+            stock.collisions.is_empty(),
+            "{wcs}: {:?}",
+            stock.collisions.first()
+        );
+        assert_eq!(stock.summary.gouge_max_mm, 0.0, "{wcs}");
+        eprintln!("Smoke s1 bracket {wcs}: clean posted replay");
+        previous_stock = Some(stock);
+    }
+}
 
 #[test]
 fn default_finishing_after_roughing() {

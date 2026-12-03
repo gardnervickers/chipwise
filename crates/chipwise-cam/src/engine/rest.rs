@@ -25,6 +25,11 @@ use chipwise_ops_surface::{
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
+use super::spec::params::{
+    CLEARANCE, FEED, FINISH_STRATEGY, FLOOR_Z, MIN_REST_VOLUME, OFFSET_PASSES, PASS_ANGLE, PLUNGE,
+    Param, REFERENCE_ALLOWANCE, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_OVERLAP,
+    REST_SLOPE, REST_SOURCE, REST_TOLERANCE, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
+};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
@@ -53,33 +58,32 @@ impl NextPlanner for RestPlanner {
                         .into(),
                 )
             })?;
-        let number = |key: &str| {
+        let number = |param: &Param<f64>| {
             op.overrides
-                .get(key)
-                .filter(|v| !v.is_null())
-                .map(|v| {
-                    v.as_f64()
-                        .filter(|v| v.is_finite())
-                        .ok_or_else(|| invalid(format!("{key} must be a finite number")))
+                .get(param.key())
+                .filter(|value| !value.is_null())
+                .map(|value| {
+                    param
+                        .decode(Some(value))
+                        .ok_or_else(|| invalid(format!("{} must be a finite number", param.key())))
                 })
                 .transpose()
         };
-        let size = |key: &str, fallback| -> Result<f64, NextPlanError> {
-            let value = number(key)?
-                .or_else(|| cut[key].as_f64())
+        let size = |param: &Param<f64>, fallback| -> Result<f64, NextPlanError> {
+            let value = number(param)?
+                .or_else(|| param.decode(param.get(cut)))
                 .unwrap_or(fallback);
             if !value.is_finite() || value <= 0.0 {
-                return Err(invalid(format!("{key} must be positive")));
+                return Err(invalid(format!("{} must be positive", param.key())));
             }
             Ok(value)
         };
-        let source = match op.overrides.get("rest_source").and_then(Value::as_str) {
-            None if op.overrides.get("rest_source").is_none_or(Value::is_null) => {
-                RestSource::InProcess
-            }
+        let source_value = op.overrides.get(REST_SOURCE.key());
+        let source = match REST_SOURCE.decode(source_value) {
+            None if source_value.is_none_or(Value::is_null) => RestSource::InProcess,
             Some("in_process") => RestSource::InProcess,
             Some("reference_tool") => {
-                let diameter = number("reference_diameter_mm")?
+                let diameter = number(&REFERENCE_DIAMETER)?
                     .ok_or_else(|| invalid("Enter the previous cutter diameter.".into()))?;
                 if input
                     .tool
@@ -92,8 +96,8 @@ impl NextPlanner for RestPlanner {
                 }
                 RestSource::Reference(ReferenceTool {
                     diameter_mm: diameter,
-                    corner_radius_mm: number("reference_corner_radius_mm")?.unwrap_or(0.0),
-                    allowance_mm: number("reference_allowance_mm")?.unwrap_or(0.0),
+                    corner_radius_mm: number(&REFERENCE_CORNER_RADIUS)?.unwrap_or(0.0),
+                    allowance_mm: number(&REFERENCE_ALLOWANCE)?.unwrap_or(0.0),
                 })
             }
             _ => {
@@ -104,10 +108,10 @@ impl NextPlanner for RestPlanner {
         };
         let settings = RestSettings {
             source,
-            allowance_mm: number("stock_to_leave_mm")?.unwrap_or(0.0),
-            tolerance_mm: number("rest_tolerance_mm")?.unwrap_or(input.job.finish_tolerance_mm),
-            min_volume_mm3: number("minimum_rest_volume_mm3")?.unwrap_or(0.0),
-            overlap_mm: number("rest_overlap_mm")?.unwrap_or(0.0),
+            allowance_mm: number(&STOCK_TO_LEAVE)?.unwrap_or(0.0),
+            tolerance_mm: number(&REST_TOLERANCE)?.unwrap_or(input.job.finish_tolerance_mm),
+            min_volume_mm3: number(&MIN_REST_VOLUME)?.unwrap_or(0.0),
+            overlap_mm: number(&REST_OVERLAP)?.unwrap_or(0.0),
         };
 
         let resolved = input.frame.clone().map_err(invalid)?;
@@ -121,21 +125,21 @@ impl NextPlanner for RestPlanner {
                 max: blank.max.truncate(),
             })
             .map_err(|error| invalid(error.to_string()))?;
-        let depth = cut["params"]["floor_z_mm"]["value"]
-            .as_f64()
-            .or(number("floor_z_mm")?)
+        let depth = FLOOR_Z
+            .decode(FLOOR_Z.get_resolved(&cut["params"]))
+            .or(number(&FLOOR_Z)?)
             .unwrap_or(bounds.min.z);
-        let feed = size("feed_mm_min", f64::NAN).map_err(|error| {
+        let feed = size(&FEED, f64::NAN).map_err(|error| {
             cut["notes"][0]
                 .as_str()
                 .map_or(error, |reason| invalid(reason.into()))
         })?;
-        let plunge = size("plunge_mm_min", feed)?;
+        let plunge = size(&PLUNGE, feed)?;
         let diameter = input
             .tool
             .and_then(|tool| tool["diameter"].as_f64())
             .unwrap_or(1.0);
-        let stepover = size("stepover_mm", diameter * 0.1)?;
+        let stepover = size(&STEPOVER, diameter * 0.1)?;
         let part = input.part_mesh().map_err(invalid)?;
         let bvh = Bvh::new(part)
             .with_simd_candidates(input.contact_backend == chipwise_contact::ContactBackend::Simd);
@@ -144,7 +148,7 @@ impl NextPlanner for RestPlanner {
             "rest_rough" => Box::new(RestRough {
                 part: &bvh,
                 settings,
-                stepdown_mm: size("stepdown_mm", diameter * 0.25)?,
+                stepdown_mm: size(&STEPDOWN, diameter * 0.25)?,
                 stepover_mm: stepover,
                 cut_feed: feed,
                 notes: &notes,
@@ -152,9 +156,9 @@ impl NextPlanner for RestPlanner {
             "rest" => Box::new(RestFinish {
                 part: &bvh,
                 settings,
-                pattern: match op.overrides.get("finish_strategy").and_then(Value::as_str) {
+                pattern: match FINISH_STRATEGY.decode(op.overrides.get(FINISH_STRATEGY.key())) {
                     None | Some("automatic") => FinishPattern::Automatic {
-                        slope: number("rest_slope_deg")?.unwrap_or(45.0).to_radians(),
+                        slope: number(&REST_SLOPE)?.unwrap_or(45.0).to_radians(),
                     },
                     Some("parallel") => FinishPattern::Parallel,
                     Some("waterline") => FinishPattern::Waterline,
@@ -164,20 +168,23 @@ impl NextPlanner for RestPlanner {
                         ));
                     }
                 },
-                stepdown_mm: size("stepdown_mm", stepover)?,
+                stepdown_mm: size(&STEPDOWN, stepover)?,
                 stepover_mm: stepover,
-                angle: number("pass_angle_deg")?.unwrap_or(0.0).to_radians(),
+                angle: number(&PASS_ANGLE)?.unwrap_or(0.0).to_radians(),
                 cut_feed: feed,
                 notes: &notes,
             }),
             "pencil" => Box::new(Pencil {
                 part: &bvh,
                 settings,
-                offset_passes: match op.overrides.get("offset_passes") {
+                offset_passes: match op.overrides.get(OFFSET_PASSES.key()) {
                     None => 0,
-                    Some(value) => value.as_u64().filter(|&v| v <= 64).ok_or_else(|| {
-                        invalid("Choose zero to 64 pencil offsets per side.".into())
-                    })? as u32,
+                    Some(value) => OFFSET_PASSES
+                        .decode(Some(value))
+                        .filter(|&v| v <= 64)
+                        .ok_or_else(|| {
+                            invalid("Choose zero to 64 pencil offsets per side.".into())
+                        })? as u32,
                 },
                 stepover_mm: stepover,
                 cut_feed: feed,
@@ -222,7 +229,7 @@ impl NextPlanner for RestPlanner {
             ],
             ..LinkOptions::default()
         };
-        if let Some(clearance) = number("clearance_z_mm")? {
+        if let Some(clearance) = number(&CLEARANCE)? {
             if clearance < blank.max.z {
                 return Err(invalid(
                     "Clearance height must be at or above the blank.".into(),
@@ -317,3 +324,6 @@ fn rest_notes(notes: &[RestNote]) -> Value {
     }).collect();
     json!({"restNotes": notes})
 }
+
+#[cfg(test)]
+mod params_tests;

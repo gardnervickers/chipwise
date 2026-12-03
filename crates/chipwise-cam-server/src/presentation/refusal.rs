@@ -1,3 +1,4 @@
+use chipwise_cam::spec::{spec_for_client, spec_for_display, targets};
 use serde_json::{Value, json};
 
 use super::DiagnosticLabels;
@@ -131,8 +132,14 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
         }
         "tool_clearance" => {
             actions.push(field("Choose a cutter with more reach…", "toolId"));
-            if matches!(kind, "adaptive" | "pocket") {
-                actions.push(field("Split the floors by depth…", "targets"));
+            if spec_for_client(kind)
+                .or_else(|| spec_for_display(kind))
+                .is_some_and(|strategy| strategy.native_kind == targets::ROUGHING)
+            {
+                detail.push_str(
+                    " Choose a longer-reach assembly and recalculate the cutting data, or limit this cut to shallower pockets. Select a shallower pocket floor in the viewport to add a targeted roughing cut.",
+                );
+                actions.push(field("Select shallower pockets…", "targets"));
             }
             "Tool assembly clearance blocked"
         }
@@ -169,8 +176,10 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     };
     let mut result =
         json!({"code":code,"stage":stage,"title":title,"detail":detail,"actions":actions});
-    if let Some(at) = diagnostic.get("at") {
-        result["at"] = at.clone();
+    for key in ["at", "contactAt", "component", "penetrationMm"] {
+        if let Some(value) = diagnostic.get(key) {
+            result[key] = value.clone();
+        }
     }
     result
 }
@@ -196,9 +205,11 @@ mod tests {
             "code":"tool_clearance", "stage":"Clearance", "at":at,
             "detail":"The tool assembly cannot clear the retained part at this point.",
         }});
-        let info = refusal(&outcome, "adaptive", &DiagnosticLabels::new(None, None));
-        assert_eq!(info["at"], at);
-        assert_eq!(info["actions"][0]["field"], "toolId");
-        assert_eq!(info["actions"][1]["field"], "targets");
+        for kind in ["rough3d", "adaptive", "pocket"] {
+            let info = refusal(&outcome, kind, &DiagnosticLabels::new(None, None));
+            assert_eq!(info["at"], at);
+            assert_eq!(info["actions"][0]["field"], "toolId");
+            assert_eq!(info["actions"][1]["field"], "targets");
+        }
     }
 }

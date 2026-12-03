@@ -6,10 +6,11 @@ import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
+import { adderHtml } from './ui/adder.js';
 import { Scrubber } from './ui/scrubber.js';
 import { Card, OPTION_ICON, optionButton } from './ui/card.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
@@ -31,7 +32,9 @@ const S = {
 
 const viewport = new Viewport($('#gl'), $('#cube'));
 const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
-  enqueue('Reorder toolpaths', (id) => api.reorder(id, {setup, order}))});
+  enqueue('Reorder toolpaths', (id) => api.reorder(id, {setup, order})),
+  onSetup:showSetup,
+  onAdd:openAdder});
 const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => openFeature(featureById(id))});
 const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; closeCard(); viewport.undive(); seek(t); }, onPlay:togglePlay});
 const card = new Card($('#card'), viewport, {onPick:cardPick});
@@ -121,10 +124,43 @@ async function refresh() {
 }
 
 function onEvent(event) {
-  if (event.type === 'phase') { S.phase = event; renderStatus(); }
+  if (event.type === 'phase') { S.phase = event; track(event); renderStatus(); }
   if (event.type === 'verify' && event.pct >= 100) S.issues = null;
   if (event.type === 'rev' || event.type === 'verify' && event.pct >= 100) refreshSoon();
   if (event.type === 'verify') renderStatus();
+}
+
+// ---------- planning progress ----------
+
+// The planner announces each toolpath as it starts it, in cutting order, so
+// the one before it has finished. A new revision or pass starts over.
+function track(event) {
+  if (event.phase !== 'planning' || typeof event.op !== 'string') return;
+  let p = S.progress;
+  if (!p || p.rev !== event.rev || p.pass !== event.pass) p = S.progress = {rev:event.rev, pass:event.pass, done:new Set()};
+  if (p.current && p.current !== event.op) p.done.add(p.current);
+  Object.assign(p, {current:event.op, index:event.done, total:event.total});
+  renderTree();
+  showWorking();
+}
+
+// Where each toolpath is while the plan is being made: done, current or queued.
+function planning() {
+  const job = S.job;
+  if (!job) return null;
+  // Progress for a newer revision than the snapshot means an edit is being planned.
+  const p = S.progress?.rev >= job.rev ? S.progress : null;
+  if (!p && job.planRevision === job.rev && !job.planning) return null;
+  const order = [...S.doc.ops.keys()];
+  const at = p?.current ? order.indexOf(p.current) : -1;
+  const state = new Map();
+  order.forEach((id, i) => state.set(id, p?.done.has(id) || (at >= 0 && i < at) ? 'built' : id === p?.current ? 'calc' : 'queued'));
+  return {state, current:p?.current ?? null, index:p?.index ?? 0, total:p?.total ?? order.length};
+}
+
+function showWorking() {
+  const op = S.doc?.ops.get(planning()?.current);
+  viewport.setWorking(op && S.doc.opSetup.get(op.id) === viewport.active ? targetFaces(op) : []);
 }
 
 // ---------- applying a snapshot ----------
@@ -132,6 +168,7 @@ function onEvent(event) {
 function apply(job) {
   if (!job || (S.job && job.jobId === S.job.jobId && job.rev < S.job.rev)) return;
   S.job = job;
+  if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
   $('#file').textContent = job.file?.name ?? 'Chipwise';
@@ -149,6 +186,7 @@ function apply(job) {
   loadGeometry(job);
   const planned = job.planRevision === job.rev && !job.planning;
   if (planned) loadPlan(job);
+  showWorking();
 }
 
 // Part, fixtures and features only change when setups do.
@@ -264,18 +302,23 @@ function seek(t) {
 
 // Playback speed, a multiple of real machine time: at 1× every move takes as
 // long as it will on the machine, from its feed or rapid. Remembered per browser.
-const SPEEDS = [1, 2, 5, 10, 20, 50, 100];
+const SPEEDS = [.1, .25, .5, 1, 2, 5, 10, 20, 50, 100];
 const SPEED_KEY = 'chipwise.workbench.rate';
+$('#speed').innerHTML = SPEEDS.map((v) => `<option value="${v}">${v}×</option>`).join('');
 function setSpeed(value) {
   S.speed = SPEEDS.includes(value) ? value : 1;
-  $('#speed').textContent = `${S.speed}×`;
+  $('#speed').value = String(S.speed);
+  $('#slower').disabled = S.speed === SPEEDS[0];
+  $('#faster').disabled = S.speed === SPEEDS.at(-1);
   try { localStorage.setItem(SPEED_KEY, String(S.speed)); } catch { /* storage unavailable */ }
 }
 function stepSpeed(dir) {
   const k = SPEEDS.indexOf(S.speed);
   setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length-1, k+dir))]);
 }
-$('#speed').addEventListener('click', (e) => stepSpeed(e.shiftKey ? -1 : 1));
+$('#slower').addEventListener('click', () => stepSpeed(-1));
+$('#faster').addEventListener('click', () => stepSpeed(1));
+$('#speed').addEventListener('change', (e) => { setSpeed(Number(e.target.value)); e.target.blur(); });
 try { setSpeed(Number(localStorage.getItem(SPEED_KEY)) || 1); } catch { setSpeed(1); }
 
 function togglePlay() {
@@ -305,6 +348,8 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
 
 function select(id) {
   closeCard();
+  S.adding = null;
+  if (S.picking !== id) S.picking = null;
   S.selected = id;
   const op = S.doc.ops.get(id);
   if (op) {
@@ -320,12 +365,7 @@ function select(id) {
   } else {
     viewport.undive();
     const entity = findEntity(S.doc, id);
-    if (entity?.type === 'fixture' || entity?.type === 'setup') {
-      const setupId = id.split(':')[1];
-      const span = S.timeline.spans.find((s) => s.setup === setupId);
-      if (span && viewport.active !== setupId) seek(span.t0);
-      else if (viewport.active !== setupId) viewport.activate(setupId, true);
-    }
+    if (entity?.type === 'fixture' || entity?.type === 'setup') showSetup(id.split(':')[1]);
   }
   renderTree();
   renderInspector();
@@ -344,13 +384,98 @@ function renderTree() {
   if (!S.doc) return;
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
-  tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total});
+  tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
+    planning:planning()});
 }
 
+// ---------- adding a toolpath ----------
+
+function leaveAdding() {
+  if (S.picking) { S.picking = null; renderInspector(); return true; }
+  if (!S.adding) return false;
+  S.adding = null;
+  S.selected = null;
+  viewport.setHighlight([]);
+  renderTree();
+  renderInspector();
+  return true;
+}
+
+// "Add a toolpath" takes over the settings pane for one setup.
+function openAdder(setupId) {
+  closeCard();
+  S.picking = null;
+  S.adding = setupId;
+  S.addFilter = '';
+  S.selected = `add:${setupId}`;
+  showSetup(setupId);
+  renderTree();
+  renderInspector();
+  $('#kindfilter')?.focus({preventScroll:true});
+}
+
+function renderAdder() {
+  const setup = S.job.setups.find((x) => x.id === S.adding);
+  if (!setup) { S.adding = null; inspector.close(); return; }
+  const index = S.job.setups.indexOf(setup);
+  inspector.target = {type:'adder', id:S.selected};
+  inspector.title(`Add a toolpath · Setup ${index + 1}`);
+  inspector.render(adderHtml({manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter}));
+  inspector.open();
+}
+
+// Adds a toolpath to the setup: aimed at a feature, or empty, in which case
+// clicks on the part then add what it should cut.
+function addToSetup(setup, kind, feature) {
+  closeCard();
+  S.adding = null;
+  const body = {kind, setup};
+  if (feature) body.targets = featureTargets(S.manifest, feature);
+  enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
+    const result = await api.commands(id, [{action:'add', body}]);
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; S.picking = feature ? null : added; }
+    return result;
+  });
+}
+
+$('#addbtn').addEventListener('click', () => {
+  if (S.job) openAdder(viewport.active ?? S.job.setups[0]?.id);
+});
+
+$('#rbody').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-add-kind]');
+  if (!b || !S.adding || b.disabled) return;
+  const feature = b.dataset.addFeature ? featureById(b.dataset.addFeature) : null;
+  addToSetup(S.adding, b.dataset.addKind, feature);
+});
+$('#rbody').addEventListener('input', (e) => {
+  if (e.target.id !== 'kindfilter' || !S.adding) return;
+  S.addFilter = e.target.value;
+  const at = e.target.selectionStart;
+  renderAdder();
+  const input = $('#kindfilter');
+  input?.focus({preventScroll:true});
+  input?.setSelectionRange(at, at);
+});
+$('#rbody').addEventListener('keydown', (e) => {
+  if (e.target.id !== 'kindfilter') return;
+  if (e.key === 'Enter') $('#rbody .kinds [data-add-kind]:not(:disabled)')?.click();
+  if (e.key === 'Escape') leaveAdding();
+});
+// Pointing at a feature row shows that feature on the part.
+$('#rbody').addEventListener('pointerover', (e) => {
+  if (!S.adding) return;
+  const row = e.target.closest('[data-add-feature]');
+  viewport.setHighlight(row ? featureById(row.dataset.addFeature)?.faces ?? [] : []);
+});
+
 function renderInspector() {
+  if (S.adding && S.doc) return renderAdder();
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
-  const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active)};
+  const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
+    picking:S.picking === S.selected};
   if (op) return inspector.showOp(ctx, op);
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -360,11 +485,13 @@ function renderInspector() {
 // ---------- status ----------
 
 function renderStatus() {
-  const p = pill(S.job, {offline:S.offline});
+  const p = pill(S.job, {offline:S.offline, planning:Boolean(planning())});
   const el = $('#status');
   el.className = p.tone;
   let text = p.text;
-  if (p.tone === 'busy' && S.phase?.rev === S.job?.rev && S.phase.pct != null) text += ` · ${Math.round(S.phase.pct)}%`;
+  const plan = p.tone === 'busy' && planning();
+  if (plan?.current) text = `Planning ${Math.min(plan.index + 1, plan.total)} of ${plan.total} · ${S.doc.ops.get(plan.current)?.name ?? 'toolpath'}`;
+  else if (p.tone === 'busy' && S.phase?.rev === S.job?.rev && S.phase.pct != null) text += ` · ${Math.round(S.phase.pct)}%`;
   el.lastElementChild.textContent = text;
   S.pill = p;
   $('#recheck').hidden = !rechecking(S.job);
@@ -392,6 +519,15 @@ async function loadIssues() {
   if (S.menu === 'issues') renderMenu();
 }
 
+// Turns the view to a setup: the playhead moves to its first toolpath, so
+// playback does not turn the view straight back.
+function showSetup(setupId) {
+  if (viewport.active === setupId) return;
+  const span = S.timeline.spans.find((s) => s.setup === setupId);
+  if (span) seek(span.t0);
+  else viewport.activate(setupId, true);
+}
+
 // Selects what an issue is about and marks where it is on the part.
 function showIssue(issue) {
   closeMenu();
@@ -412,7 +548,15 @@ let queue = Promise.resolve();
 function enqueue(label, run) {
   queue = queue.then(async () => {
     try {
-      const result = await run(S.jobId);
+      // An edit that aims at features needs the last plan; while one is being
+      // made the server says "too early", so wait for it and send again.
+      let result;
+      for (let attempt = 0; ; attempt++) {
+        try { result = await run(S.jobId); break; } catch (error) {
+          if (error.status !== 425 || attempt >= 3) throw error;
+          await planSettled();
+        }
+      }
       if (result?.job) apply(result.job);
       else refreshSoon(0);
       return result;
@@ -423,6 +567,17 @@ function enqueue(label, run) {
     }
   });
   return queue;
+}
+
+// Resolves once the server has published a plan for the job's revision.
+async function planSettled(limit = 180000) {
+  const until = Date.now() + limit;
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const job = await api.job(S.jobId).catch(() => null);
+    if (job) apply(job);
+    if (job && job.planRevision === job.rev && !job.planning) return;
+  }
 }
 
 function edit(target, field, value, reset) {
@@ -456,6 +611,7 @@ function action(target, name, data) {
   if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
   const op = target.op;
+  if (name === 'pick-done') { S.picking = null; renderInspector(); return; }
   if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') enqueue('Duplicate', async (id) => {
     const result = await api.duplicateOp(id, op.id);
@@ -555,9 +711,19 @@ viewport.addEventListener('hover', ({detail}) => {
 viewport.addEventListener('click', ({detail}) => {
   const hit = viewport.pick(detail.x, detail.y);
   const feature = featureAt(hit);
+  const picking = S.picking && S.doc.ops.get(S.picking);
+  if (feature && picking) { aim(picking, feature); return; }
   if (feature) openFeature(feature, hit.point);
   else { closeCard(); viewport.undive(); }
 });
+
+// Pick mode: each feature clicked joins the new toolpath's targets.
+function aim(op, feature) {
+  const targets = withTarget(S.manifest, op.targets, feature);
+  if (JSON.stringify(targets) === JSON.stringify(op.targets ?? {})) return;
+  viewport.dive([...new Set([...targetFaces(op), ...feature.faces ?? []])]);
+  enqueue(`Add to ${op.name}`, (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets}}]));
+}
 
 function featureCentre(feature) {
   const s = viewport.setups.get(viewport.active);
@@ -636,7 +802,9 @@ const avoidField = (op) => S.manifest.fields(op.kind).find((f) => widgetOf(f) ==
 
 function closeCard() {
   S.card?.abort?.abort();
-  if (card.close()) { S.card = null; viewport.setHighlight([]); }
+  const shut = card.close();
+  if (shut) { S.card = null; viewport.setHighlight([]); }
+  return shut;
 }
 
 function cardPick(kind, data) {
@@ -711,12 +879,13 @@ window.addEventListener('keydown', (e) => {
   if (shop?.open) return;
   if (e.target.closest('input,select,textarea,#track')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
+  if (e.key === ']') { stepSpeed(1); return; }
+  if (e.key === '[') { stepSpeed(-1); return; }
+  if (e.key === 'Escape') { if (!closeCard() && !leaveAdding()) closeMenu(); return; }
+  if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { openAdder(viewport.active ?? S.job.setups[0]?.id); return; }
   if (e.target.closest('button')) return;
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
-  else if (e.key === 'Escape') { if (!closeCard()) closeMenu(); }
   else if (e.key === 'f') viewport.fit();
-  else if (e.key === ']') stepSpeed(1);
-  else if (e.key === '[') stepSpeed(-1);
 });
 
 // ---------- the shop ----------

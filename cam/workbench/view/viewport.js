@@ -113,6 +113,11 @@ export class Viewport extends EventTarget {
       side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
     this.hoverMaterial = this.highlight.clone();
     this.hoverMaterial.opacity = .3;
+    // Faces of the toolpath the planner is calculating now; it breathes.
+    this.workingMaterial = this.highlight.clone();
+    this.workingMaterial.color.set(0xffb547);
+    this.working = [];
+    this.lit = [[], []];
     this.grid = new THREE.GridHelper(1200,48,0x9fc4f5,0x9fc4f5);
     this.grid.rotation.x = Math.PI/2;
     this.grid.material.transparent = true;
@@ -306,12 +311,21 @@ export class Viewport extends EventTarget {
   }
 
   setHighlight(faces = [], hover = []) {
+    this.lit = [faces, hover];
     const s = this.setups.get(this.active);
     if (!s) return;
     for (const [id, face] of s.faces) if (face.mesh) face.mesh.visible = false;
+    for (const id of this.working) { const m = this.faceMesh(s,id); if (m) { m.material = this.workingMaterial; m.visible = true; } }
     for (const id of hover) { const m = this.faceMesh(s,id); if (m) { m.material = this.hoverMaterial; m.visible = true; } }
     for (const id of faces) { const m = this.faceMesh(s,id); if (m) { m.material = this.highlight; m.visible = true; } }
     this.dirty();
+  }
+
+  // Marks the faces the planner is working on; an empty list clears them.
+  setWorking(faces = []) {
+    if (faces.join() === this.working.join()) return;
+    this.working = faces;
+    this.setHighlight(...this.lit);
   }
 
   async setFixtures(id, bytes) {
@@ -724,7 +738,9 @@ export class Viewport extends EventTarget {
   // ---------- frame loop ----------
 
   frame(now) {
-    const dt = Math.min(.05,(now-this.lastFrame)/1000);
+    // Playback keeps machine time even at a low frame rate; only a long stall
+    // (a hidden tab, a debugger) is cut short.
+    const dt = Math.min(.25,(now-this.lastFrame)/1000);
     this.lastFrame = now;
     this.dispatchEvent(new CustomEvent('tick',{detail:{dt}}));
     if (this.tween) {
@@ -740,6 +756,7 @@ export class Viewport extends EventTarget {
       this.need = true;
     }
     if (this.transition) { this.stepTransition(now); this.placeTool(); this.need = true; }
+    if (this.working.length) { this.workingMaterial.opacity = .3 + .25*Math.sin(now/260); this.need = true; }
     // The camera follows its lock target smoothly, so switching or moving never jumps.
     const want = this.lock === 'tool' ? this.tool.position : new V3();
     if (this.off.distanceToSquared(want) > 1e-4) { this.off.lerp(want,Math.min(1,dt*9)); this.need = true; }

@@ -34,9 +34,10 @@
         <button class="ico" id="lfold" aria-label="Collapse setups and toolpaths" aria-expanded="true"><svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg></button>
         <h2 class="fade">Setups and toolpaths</h2>
         <span class="num fade" id="total"></span>
+        <button class="btn quiet fade" id="addbtn" title="Add a toolpath to the setup in view (A)"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg>Add</button>
       </div>
       <div id="tree"></div>
-      <div id="hint" class="fade"><span>Click any feature on the part to machine it.</span></div>
+      <div id="hint" class="fade"><span>Add a toolpath with <b>+ Add</b>, or click any feature on the part to machine it.</span></div>
     </div>
   </aside>
 
@@ -71,7 +72,7 @@
 
   <footer id="bar" class="pane">
     <button id="play" aria-label="Play the job"><svg viewBox="0 0 16 16"><path id="playp" d="M4 2.5v11l9-5.5z"/></svg></button>
-    <div id="barhead"><span id="now"></span><span class="num" id="clock"></span><button class="num" id="speed" title="Playback speed. 1× is real machine time. Click for faster, Shift+click for slower ([ and ] keys)" aria-label="Playback speed">1×</button></div>
+    <div id="barhead"><span id="now"></span><span class="num" id="clock"></span><span id="speedctl" role="group" aria-label="Playback speed"><button id="slower" title="Slower ( [ key )" aria-label="Slower">−</button><select class="num" id="speed" title="Playback speed. 1× is real machine time." aria-label="Playback speed"></select><button id="faster" title="Faster ( ] key )" aria-label="Faster">+</button></span></div>
     <div id="track" role="slider" tabindex="0" aria-label="Position in the job" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
       <svg viewBox="0 0 1000 50" preserveAspectRatio="none" aria-hidden="true"><g id="segs"></g><path id="burn" fill="rgba(245,165,36,.30)" stroke="#f5a524" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
       <div id="ticks"></div><div id="head"></div>

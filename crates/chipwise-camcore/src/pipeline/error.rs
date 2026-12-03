@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use chipwise_contact::ContactError;
+use chipwise_contact::{Contact, ContactError};
 use chipwise_geom::Point3;
 use chipwise_toolpath::OpId;
 
@@ -109,6 +109,8 @@ pub struct PlanError {
     pub kind: PlanErrorKind,
     /// Finishing limit involved in a stock refusal, when known.
     pub finish_stock_limit: Option<FinishStockLimit>,
+    /// Contact that proves an assembly clearance violation at this pose.
+    pub assembly_contact: Option<Box<Contact>>,
     /// Explanation suitable for a machinist.
     pub message: String,
 }
@@ -128,6 +130,7 @@ impl PlanError {
             location,
             kind,
             finish_stock_limit: None,
+            assembly_contact: None,
             message: message.into(),
         }
     }

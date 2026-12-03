@@ -114,7 +114,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const page = await context.newPage();
     await page.goto(url);
     await page.getByRole('button',{name:'Try a sample: Bracket'}).click();
-    await page.locator('#readiness[data-state=ready]').waitFor();
+    await page.locator('#readiness:is([data-state=ready], [data-state=incomplete])').waitFor();
     await checkReload(page);
     await checkRestoredFindingJump(page);
     console.log('Workbench session restore and finding jump passed');

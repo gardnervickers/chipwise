@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import tomllib
 from typing import Callable
@@ -25,6 +26,11 @@ class Step:
     name: str
     action: tuple[str, ...] | Callable[[], None]
     reason: str = ""
+    # Steps run in plan order within a lane, and lanes run side by side.
+    # Steps without a lane run first, one at a time.
+    lane: str = ""
+    # Run even after an earlier step in the same lane failed.
+    always: bool = False
 
 
 def check_distributions():
@@ -85,16 +91,14 @@ def workbench_command():
 FETCH = ("python", "cam/scripts/fetch_camlib.py")
 FEEDS_BIN = ("cargo", "build", "--locked", "--release", "-p", FEEDS,
              "--bin", "chipwise-feeds-native")
-RUST_TEST = ("cargo", "test", "--locked", "--profile", "ci")
+RUST_TEST = ("python", "scripts/rust_tests.py")
 PYTEST = ("python", "-m", "pytest", "-q")
 FEEDS_FIXTURES = ("python", "scripts/generate-rust-feeds-fixtures.py", "--check")
 BUILD_DISTRIBUTIONS = ("python", "-m", "build", "--no-isolation")
 
 
-def check_cam_fast():
-    for command in ("run", "diff"):
-        subprocess.run(("python", "scripts/acceptance.py", command, "--tier", "fast"),
-                       cwd=ROOT, check=True)
+CHECK_CAM_FAST = ("sh", "-c", "python scripts/acceptance.py run --tier fast"
+                  " && python scripts/acceptance.py diff --tier fast")
 
 
 CAM_FAST_STEP = "CAM acceptance fast run and baseline diff"
@@ -103,16 +107,21 @@ CAM_FAST_STEP = "CAM acceptance fast run and baseline diff"
 def full_plan():
     return [
         Step("Verify pinned CAM dependencies", FETCH),
-        Step("Build native feeds executable", FEEDS_BIN),
-        Step("Rust tests", (*RUST_TEST, "--workspace")),
-        Step("Python tests", PYTEST),
-        Step("Fusion dashboard tests", dashboard_command()),
-        Step("Workbench unit tests", workbench_command()),
-        Step("Check frozen feeds fixtures", FEEDS_FIXTURES),
-        Step("Build Python distributions", BUILD_DISTRIBUTIONS),
-        Step("Check Python distributions", check_distributions),
-        Step(CAM_FAST_STEP, check_cam_fast),
+        Step("Rust tests", (*RUST_TEST, "--workspace"), lane="rust"),
+        Step("Build native feeds executable", FEEDS_BIN, lane="python"),
+        Step("Python tests", PYTEST, lane="python"),
+        Step("Check frozen feeds fixtures", FEEDS_FIXTURES, lane="python"),
+        Step("Build Python distributions", BUILD_DISTRIBUTIONS, lane="python"),
+        Step("Check Python distributions", check_distributions, lane="python"),
+        Step("Fusion dashboard tests", dashboard_command(), lane="node"),
+        Step("Workbench unit tests", workbench_command(), lane="node"),
+        Step(CAM_FAST_STEP, CHECK_CAM_FAST, lane="cam"),
     ]
+
+
+def slow_plan():
+    return [Step("Rust slow tier", (*RUST_TEST, "--tier", "slow", "--workspace")),
+            Step("Slow plan budgets", ("scripts/timing.sh", "--tier", "slow"), always=True)]
 
 
 def capture(*command):
@@ -274,52 +283,108 @@ def fast_plan(changes, metadata, all_checks=False):
                           *sorted(path for path in files if path.endswith(".rs"))),
                          "changed Rust files; other diffs in changed crates are advisory"))
     if pytest:
-        plan.append(Step("Build native feeds executable", FEEDS_BIN, "required by Python tests"))
+        plan.append(Step("Build native feeds executable", FEEDS_BIN, "required by Python tests", "python"))
     if all_checks:
-        plan.append(Step("Rust tests", (*RUST_TEST, "--workspace"), "workspace-wide"))
+        plan.append(Step("Rust tests", (*RUST_TEST, "--workspace"), "workspace-wide", "rust"))
     elif tests:
         plan.append(Step("Rust tests", (*RUST_TEST, *rust_packages(tests)),
-                         "changed workspace crates and reverse dependents"))
+                         "changed workspace crates and reverse dependents", "rust"))
     if all_checks or camcheck_inputs:
         reason = "all inputs" if all_checks else "changed CAM acceptance inputs " + ", ".join(sorted(camcheck_inputs))
-        plan.append(Step(CAM_FAST_STEP, check_cam_fast, reason))
+        plan.append(Step(CAM_FAST_STEP, CHECK_CAM_FAST, reason, "cam"))
     if pytest:
-        plan.append(Step("Python tests", PYTEST, "Python tests or their inputs changed"))
+        plan.append(Step("Python tests", PYTEST, "Python tests or their inputs changed", "python"))
     if dashboards:
-        plan.append(Step("Fusion dashboard tests", dashboard_command(), "Fusion or dashboard test inputs changed"))
+        plan.append(Step("Fusion dashboard tests", dashboard_command(), "Fusion or dashboard test inputs changed", "node"))
     if all_checks or any(path.startswith(WORKBENCH_DIRS) for path in changes):
-        plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs"))
+        plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs", "node"))
     if fixtures:
-        plan.append(Step("Check frozen feeds fixtures", FEEDS_FIXTURES, "feeds or fixture inputs changed"))
+        plan.append(Step("Check frozen feeds fixtures", FEEDS_FIXTURES, "feeds or fixture inputs changed", "python"))
     if dist:
-        plan.extend([Step("Build Python distributions", BUILD_DISTRIBUTIONS, "distribution inputs changed"),
-                     Step("Check Python distributions", check_distributions, "distribution inputs changed")])
+        plan.extend([Step("Build Python distributions", BUILD_DISTRIBUTIONS, "distribution inputs changed", "python"),
+                     Step("Check Python distributions", check_distributions, "distribution inputs changed",
+                          "python")])
     return plan
 
 
+OUTPUT = threading.Lock()
+
+
+def emit(prefix, text):
+    with OUTPUT:
+        for line in text.splitlines():
+            print(f"{prefix}{line}", flush=True)
+
+
+def run_step(step, prefix):
+    """Run one step, prefixing its output when lanes share the terminal."""
+    emit(prefix, f"== {step.name}")
+    if callable(step.action):
+        step.action()
+        return
+    with subprocess.Popen(step.action, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace", bufsize=1) as process:
+        for line in process.stdout:
+            emit(prefix, line.rstrip("\n"))
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, step.action)
+
+
+def run_lane(steps, prefix, timings, failures):
+    failed = False
+    for step in steps:
+        if failed and not step.always:
+            continue
+        start = time.monotonic()
+        try:
+            run_step(step, prefix)
+        except (OSError, subprocess.CalledProcessError, SystemExit) as error:
+            failures.append((step.name, error))
+            emit(prefix, f"!! {step.name} failed: {error}")
+            failed = True
+        finally:
+            timings.append((step.name, time.monotonic() - start))
+
+
 def execute_plan(plan):
-    timings = []
+    """Run lane-less steps in order, then every lane side by side.
+
+    A failed step stops its own lane; the other lanes finish so one run reports
+    every red area. Raises CalledProcessError when anything failed.
+    """
+    timings, failures = [], []
+    started = time.monotonic()
+    lanes = {}
+    for step in plan:
+        if step.lane:
+            lanes.setdefault(step.lane, []).append(step)
     try:
-        for step in plan:
-            print(f"\n{step.name}", flush=True)
-            start = time.monotonic()
-            try:
-                if callable(step.action):
-                    step.action()
-                else:
-                    subprocess.run(step.action, cwd=ROOT, check=True)
-            finally:
-                timings.append((step.name, time.monotonic() - start))
+        run_lane([step for step in plan if not step.lane], "", timings, failures)
+        if not failures and lanes:
+            width = max(map(len, lanes))
+            threads = [threading.Thread(target=run_lane, args=(steps, f"[{lane:<{width}}] ", timings, failures))
+                       for lane, steps in lanes.items()]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
     finally:
         print("\nCheck timings (seconds)")
         for name, seconds in timings:
             print(f"  {name:<40} {seconds:9.2f}")
-        print(f"  {'Step total':<40} {sum(seconds for _, seconds in timings):9.2f}", flush=True)
+        print(f"  {'Step total':<40} {sum(seconds for _, seconds in timings):9.2f}")
+        print(f"  {'Wall clock':<40} {time.monotonic() - started:9.2f}", flush=True)
+    if failures:
+        for name, error in failures:
+            print(f"Failed: {name}: {error}", file=sys.stderr)
+        raise subprocess.CalledProcessError(1, [name for name, _ in failures])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fast", action="store_true", help="check only affected inputs")
+    parser.add_argument("--slow", action="store_true",
+                        help="run only the slow test tier (scripts/slow-tests.txt), after a batch lands")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--all", action="store_true", help="select every fast-tier check")
     selection.add_argument("--since", metavar="REF", help="compare against REF instead of the origin/main merge base")
@@ -327,6 +392,8 @@ def main():
     args = parser.parse_args()
     if not args.fast and (args.all or args.since):
         parser.error("--all and --since require --fast")
+    if args.fast and args.slow:
+        parser.error("--fast and --slow are separate tiers")
 
     # Several lanes share each host. Cap build and test parallelism at eight
     # unless the caller chose otherwise.
@@ -349,13 +416,16 @@ def main():
             if any(rust_input(path) for path in paths if not docs_file(path)):
                 metadata = json.loads(capture("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
             plan = fast_plan(paths, metadata, args.all)
+        elif args.slow:
+            plan = slow_plan()
         else:
             plan = full_plan()
 
         print("Check plan")
         for step in plan:
             reason = f" ({step.reason})" if step.reason else ""
-            print(f"  {step.name}{reason}")
+            lane = f" [{step.lane}]" if step.lane else ""
+            print(f"  {step.name}{lane}{reason}")
             if not callable(step.action):
                 print(f"    {shlex.join(step.action)}")
         if not args.dry_run:

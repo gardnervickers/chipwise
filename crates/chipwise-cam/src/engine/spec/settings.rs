@@ -1,13 +1,16 @@
 //! Shared workbench setting metadata. The engine adapters still own value parsing.
 
-use super::{DefaultValue, Setting, SettingChoice, Tier, Unit, UnitDisplay, ValueKind};
+use super::{
+    DefaultValue, Setting, SettingChoice, SettingFamily, Tier, Unit, UnitDisplay, ValueKind,
+    VisibleWhen, Widget,
+};
 
 macro_rules! settings {
-    ($visibility:vis const $family:ident; $($name:ident = $definition:tt;)*) => {
-        settings! { $($name = $definition;)* }
-        $visibility const $family: &[&Setting] = &[$(&$name),*];
+    ($visibility:vis const $group:ident: $family:ident; $($name:ident = $definition:tt;)*) => {
+        settings! { $family; $($name = $definition;)* }
+        $visibility const $group: &[&Setting] = &[$(&$name),*];
     };
-    ($(
+    ($family:ident; $(
         $name:ident = ($client:literal, $native:literal, $label:literal, $unit:ident,
             $kind:expr, $default:expr, $tier:ident $(, $field:ident = $value:expr)*);
     )*) => {
@@ -27,8 +30,14 @@ macro_rules! settings {
                 server_validates: true,
                 unit_display: UnitDisplay::Client,
                 choice_error: None,
+                family: SettingFamily::$family,
+                widget: None,
+                visible_when: None,
             }
         };)*
+    };
+    ($($name:ident = $definition:tt;)*) => {
+        settings! { Cut; $($name = $definition;)* }
     };
 }
 
@@ -58,94 +67,111 @@ pub(super) const REST_PATTERNS: &[SettingChoice] =
 const DRILL_CYCLES: &[SettingChoice] =
     options!("G81" => "G81", "G83" => "G83 peck", "G73" => "G73 chipbreak", "G82" => "G82 dwell");
 
+const BOUNDARY_CLEANUP_VISIBLE: VisibleWhen = VisibleWhen::All(&[
+    VisibleWhen::In {
+        key: PATTERN.client,
+        values: &["parallel", "zigzag"],
+    },
+    VisibleWhen::In {
+        key: LINKING.client,
+        values: &["oneWay", "one-way"],
+    },
+]);
+const FINISH_STEPDOWN_VISIBLE: VisibleWhen = VisibleWhen::Equals {
+    key: FINISH_STEPDOWN_MODE.client,
+    value: "value",
+};
+// The workbench uses the presence of this parameter record even when unchecked.
+const CHIP_CLEARANCE_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
+    key: "chipClearance",
+};
+
 settings! {
-    const CATALOG_FIELDS;
-    SPINDLE_RPM = ("rpm", "spindle_rpm", "Spindle", Rpm, Positive, None, Standard);
-    FEED = ("feed", "feed_mm_min", "Feed", MmPerMin, Positive, None, Standard);
-    STICKOUT = ("stickout", "stickout_mm", "Stickout", Mm, Positive, None, Standard);
-    TOOL = ("toolId", "tool", "Tool", None, ValueKind::Text, None, Panel, maps = false);
-    PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard);
-    CLEARANCE = ("clearance", "clearance_z_mm", "Clearance Z", Mm, Signed, None, Standard);
+    const CATALOG_FIELDS: Cut;
+    SPINDLE_RPM = ("rpm", "spindle_rpm", "Spindle", Rpm, Positive, None, Standard, family = SettingFamily::Feeds);
+    FEED = ("feed", "feed_mm_min", "Feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
+    STICKOUT = ("stickout", "stickout_mm", "Stickout", Mm, Positive, None, Standard, family = SettingFamily::Tool);
+    TOOL = ("toolId", "tool", "Tool", None, ValueKind::Text, None, Panel, maps = false, family = SettingFamily::Tool, widget = Some(Widget::Tool));
+    PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
+    CLEARANCE = ("clearance", "clearance_z_mm", "Clearance Z", Mm, Signed, None, Standard, family = SettingFamily::Heights);
 
     STEPDOWN = ("stepdown", "stepdown_mm", "Stepdown", Mm, Positive, None, Essential);
     STEPOVER = ("stepover", "stepover_mm", "Stepover", Mm, Positive, None, Essential);
-    FLOOR_Z = ("floorZ", "floor_z_mm", "Depth limit Z", Mm, Signed, None, Standard, unit_display = ClientAndNative);
-    TOTAL_DEPTH = ("totalDepth", "total_depth_mm", "Total depth", Mm, Positive, None, Essential);
-    LEAVE_WALLS = ("leaveWalls", "radial_allowance_mm", "Leave on walls", Mm, NonNegative, None, Essential);
-    LEAVE_FLOORS = ("leaveFloors", "bottom_allowance_mm", "Leave on floors", Mm, NonNegative, None, Essential);
+    FLOOR_Z = ("floorZ", "floor_z_mm", "Depth limit Z", Mm, Signed, None, Standard, unit_display = ClientAndNative, family = SettingFamily::Heights);
+    TOTAL_DEPTH = ("totalDepth", "total_depth_mm", "Total depth", Mm, Positive, None, Essential, family = SettingFamily::Heights);
+    LEAVE_WALLS = ("leaveWalls", "radial_allowance_mm", "Leave on walls", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
+    LEAVE_FLOORS = ("leaveFloors", "bottom_allowance_mm", "Leave on floors", Mm, NonNegative, None, Essential, family = SettingFamily::Allowances);
     RA = ("ra", "surface_finish_ra", "Surface finish Ra", Um, Positive, None, Essential);
     PATTERN = ("pattern", "pattern", "Pattern", None, Choice(&["parallel", "zigzag", "offset", "offset-outside-in"]), Some(Text("parallel")), Essential, choices = PATTERNS);
-    PASS_ANGLE = ("passAngle", "pass_angle_deg", "Pass angle", Deg, Signed, None, Standard);
-    LINKING = ("linking", "linking", "Linking", None, Choice(&["one-way", "oneWay", "zigzag"]), Some(Text("oneWay")), Standard, choices = options!("oneWay" => "One-way", "zigzag" => "Zig-zag"));
+    PASS_ANGLE = ("passAngle", "pass_angle_deg", "Pass angle", Deg, Signed, None, Standard, family = SettingFamily::Orientation);
+    LINKING = ("linking", "linking", "Linking", None, Choice(&["one-way", "oneWay", "zigzag"]), Some(Text("oneWay")), Standard, choices = options!("oneWay" => "One-way", "zigzag" => "Zig-zag"), family = SettingFamily::Links);
     CUT_DIRECTION = ("cutDirection", "cut_direction", "Cut direction", None, Choice(&["climb", "conventional"]), Some(Text("climb")), Essential, choices = options!("climb" => "Climb", "conventional" => "Conventional"));
     ENGAGEMENT = ("radialEngagementPct", "max_engagement_pct", "Radial engagement", Pct, Percent, None, Standard);
     STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "pocket", "offset", "zigzag", "raster", "automatic", "rest"]), None, Hidden, choice_error = Some("Choose a supported strategy."), choices = options!("adaptive" => "Adaptive", "pocket" => "Pocket", "offset" => "Offset", "zigzag" => "Zig-zag", "raster" => "Raster", "automatic" => "Automatic", "rest" => "Rest"));
-    CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden);
-    BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden);
+    CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
+    BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden, visible_when = Some(BOUNDARY_CLEANUP_VISIBLE));
 
     // Compound panel values are opaque in this scalar metadata.
-    CONTAINMENT = ("containment", "containment", "Containment", None, ValueKind::Containment, None, Panel);
-    BOUNDARY = ("boundary", "boundary", "Boundary", None, ValueKind::Text, None, Panel, compound = true);
-    AVOID = ("avoid", "avoid", "Avoid", None, ValueKind::Text, None, Panel, compound = true);
-    HEIGHT = ("height", "height", "Height", None, ValueKind::Text, None, Panel, compound = true);
-    SLOPE_MIN = ("slopeMin", "slope_from_deg", "Slope limits minimum", Deg, Slope, None, Standard);
-    SLOPE_MAX = ("slopeMax", "slope_to_deg", "Slope limits maximum", Deg, Slope, None, Standard);
+    CONTAINMENT = ("containment", "containment", "Containment", None, ValueKind::Containment, None, Panel, family = SettingFamily::FinishLimits, widget = Some(Widget::Containment));
+    BOUNDARY = ("boundary", "boundary", "Boundary", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Boundary));
+    AVOID = ("avoid", "avoid", "Avoid", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Avoid));
+    HEIGHT = ("height", "height", "Height", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Height));
+    SLOPE_MIN = ("slopeMin", "slope_from_deg", "Slope limits minimum", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
+    SLOPE_MAX = ("slopeMax", "slope_to_deg", "Slope limits maximum", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
 
-    FLOOR_OFFSET = ("floorOffset", "floor_offset_mm", "Floor offset", Mm, NonNegative, None, Standard);
-    MAX_SEGMENT = ("maxSegment", "max_segment_mm", "Max segment", Mm, Positive, None, Standard);
-    MAX_FANNING = ("maxFanning", "max_fanning_deg_per_mm", "Max fanning", DegPerMm, Positive, None, Standard);
-    MAX_TILT = ("maxTilt", "max_tilt_deg", "Max tilt", Deg, NonNegative, None, Standard);
-    NEAR_RULED_TOLERANCE = ("nearRuledTolerance", "near_ruled_tolerance_mm", "Near ruled tolerance", Mm, Positive, None, Standard);
+    FLOOR_OFFSET = ("floorOffset", "floor_offset_mm", "Floor offset", Mm, NonNegative, None, Standard, family = SettingFamily::Swarf);
+    MAX_SEGMENT = ("maxSegment", "max_segment_mm", "Max segment", Mm, Positive, None, Standard, family = SettingFamily::Swarf);
+    MAX_FANNING = ("maxFanning", "max_fanning_deg_per_mm", "Max fanning", DegPerMm, Positive, None, Standard, family = SettingFamily::Swarf);
+    MAX_TILT = ("maxTilt", "max_tilt_deg", "Max tilt", Deg, NonNegative, None, Standard, family = SettingFamily::Swarf);
+    NEAR_RULED_TOLERANCE = ("nearRuledTolerance", "near_ruled_tolerance_mm", "Near ruled tolerance", Mm, Positive, None, Standard, family = SettingFamily::Swarf);
 
     ROUGHING_STEPDOWN = ("roughingStepdown", "roughing_stepdown_mm", "Roughing stepdown limit", Mm, Positive, None, Essential);
     ROUGHING_STEPOVER = ("roughingStepover", "roughing_stepover_mm", "Roughing stepover limit", Mm, Positive, None, Essential);
-    ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard);
-    BREAKTHROUGH = ("breakthrough", "breakthrough_mm", "Breakthrough", Mm, NonNegative, None, Standard);
+    ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
+    BREAKTHROUGH = ("breakthrough", "breakthrough_mm", "Breakthrough", Mm, NonNegative, None, Standard, family = SettingFamily::Heights);
     COMPENSATION = ("compensation", "compensation", "Compensation", None, Choice(&["computer", "wear"]), Some(Text("computer")), Advanced, choices = options!("computer" => "Computer", "wear" => "Wear"));
-    LEAD_IN_TYPE = ("leadInType", "lead_in_type", "Lead in", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS);
-    LEAD_IN_SIZE = ("leadInSize", "lead_in_mm", "Lead-in length or radius", Mm, Positive, None, Advanced);
-    LEAD_OUT_TYPE = ("leadOutType", "lead_out_type", "Lead out", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS);
-    LEAD_OUT_SIZE = ("leadOutSize", "lead_out_mm", "Lead-out length or radius", Mm, Positive, None, Advanced);
-    START_POINT = ("profileStart", "start_point", "Start point (auto or X, Y)", Mm, ValueKind::ProfileStart, None, Advanced);
+    LEAD_IN_TYPE = ("leadInType", "lead_in_type", "Lead in", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS, family = SettingFamily::Leads);
+    LEAD_IN_SIZE = ("leadInSize", "lead_in_mm", "Lead-in length or radius", Mm, Positive, None, Advanced, family = SettingFamily::Leads);
+    LEAD_OUT_TYPE = ("leadOutType", "lead_out_type", "Lead out", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS, family = SettingFamily::Leads);
+    LEAD_OUT_SIZE = ("leadOutSize", "lead_out_mm", "Lead-out length or radius", Mm, Positive, None, Advanced, family = SettingFamily::Leads);
+    START_POINT = ("profileStart", "start_point", "Start point (auto or X, Y)", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
 
     // Native-only scalar overrides can appear in the workbench's extra fields.
-    SPOT_DIAMETER = ("spot_diameter_mm", "spot_diameter_mm", "Spot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden);
-    // Keep dwell_s in the engine catalog. The server validates dwell but has
-    // never mapped it to dwell_s, so nonzero authored dwell remains awaiting.
-    DWELL = ("dwell", "dwell_s", "Dwell", Seconds, NonNegative, Some(Number(0.0)), Essential, maps = false);
-    DEPTH_Z = ("depthZ", "depth_z_mm", "Depth Z", Mm, Signed, None, Standard);
-    TAP_MODE = ("tapMode", "tap_mode", "Mode", None, Choice(&["rigid", "floating", "floating_holder", "threadMill", "manual"]), Some(Text("rigid")), Essential, choices = TAP_MODES);
-    TAP_DRILL = ("tap_drill_mm", "tap_drill_mm", "Tap drill diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden);
-    PITCH = ("pitch", "pitch_mm", "Thread pitch", Mm, Positive, None, Essential, server_validates = false);
-    TAP_LEAD = ("tap_lead_mm", "tap_lead_mm", "Tap lead", Mm, NonNegative, None, Standard, maps = false, server_validates = false, unit_display = Hidden);
-    RADIAL_PASSES = ("radialPasses", "radial_passes", "Radial passes", Passes, Whole { allows_zero: false }, Some(Number(1.0)), Standard);
-    SPRING_PASSES = ("springPasses", "spring_passes", "Spring passes", Passes, Whole { allows_zero: true }, Some(Number(0.0)), Standard);
-    THREAD_DIRECTION = ("threadDirection", "thread_direction", "Milling direction", None, Choice(&["bottom_up", "top_down"]), Some(Text("bottom_up")), Standard, choices = options!("bottom_up" => "Bottom-up", "top_down" => "Top-down"));
-    THREAD_HAND = ("threadHand", "thread_hand", "Thread hand", None, Choice(&["right", "left"]), Some(Text("right")), Standard, choices = options!("right" => "Right-hand", "left" => "Left-hand"));
+    SPOT_DIAMETER = ("spot_diameter_mm", "spot_diameter_mm", "Spot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);
+    DWELL = ("dwell", "dwell_s", "Dwell", Seconds, NonNegative, Some(Number(0.0)), Essential, family = SettingFamily::Holes);
+    DEPTH_Z = ("depthZ", "depth_z_mm", "Depth Z", Mm, Signed, None, Standard, family = SettingFamily::Holes);
+    TAP_MODE = ("tapMode", "tap_mode", "Mode", None, Choice(&["rigid", "floating", "floating_holder", "threadMill", "manual"]), Some(Text("rigid")), Essential, choices = TAP_MODES, family = SettingFamily::Threads);
+    TAP_DRILL = ("tap_drill_mm", "tap_drill_mm", "Tap drill diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Threads);
+    PITCH = ("pitch", "pitch_mm", "Thread pitch", Mm, Positive, None, Essential, server_validates = false, family = SettingFamily::Threads);
+    TAP_LEAD = ("tap_lead_mm", "tap_lead_mm", "Tap lead", Mm, NonNegative, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Threads);
+    RADIAL_PASSES = ("radialPasses", "radial_passes", "Radial passes", Passes, Whole { allows_zero: false }, Some(Number(1.0)), Standard, family = SettingFamily::Threads);
+    SPRING_PASSES = ("springPasses", "spring_passes", "Spring passes", Passes, Whole { allows_zero: true }, Some(Number(0.0)), Standard, family = SettingFamily::Threads);
+    THREAD_DIRECTION = ("threadDirection", "thread_direction", "Milling direction", None, Choice(&["bottom_up", "top_down"]), Some(Text("bottom_up")), Standard, choices = options!("bottom_up" => "Bottom-up", "top_down" => "Top-down"), family = SettingFamily::Threads);
+    THREAD_HAND = ("threadHand", "thread_hand", "Thread hand", None, Choice(&["right", "left"]), Some(Text("right")), Standard, choices = options!("right" => "Right-hand", "left" => "Left-hand"), family = SettingFamily::Threads);
     // The inspector offers cycle choices. The server has no cycle validator.
-    CYCLE = ("cycle", "cycle", "Cycle", None, ValueKind::Text, Some(Text("G81")), Essential, maps = false, choices = DRILL_CYCLES);
-    PECK = ("peck", "peck_mm", "Peck", Mm, NonNegative, None, Essential);
-    CHIP_BREAK = ("chip_break_mm", "chip_break_mm", "Chip break", Mm, NonNegative, None, Standard, maps = false, server_validates = false, unit_display = Hidden);
-    PILOT_DIAMETER = ("pilot_diameter_mm", "pilot_diameter_mm", "Pilot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden);
-    BORE_FINISH_ALLOWANCE = ("boreFinishAllowance", "bore_finish_allowance_mm", "Radial finish allowance", Mm, NonNegative, Some(Number(0.0)), Standard);
+    CYCLE = ("cycle", "cycle", "Cycle", None, ValueKind::Text, Some(Text("G81")), Essential, maps = false, choices = DRILL_CYCLES, family = SettingFamily::Holes);
+    PECK = ("peck", "peck_mm", "Peck", Mm, NonNegative, None, Essential, family = SettingFamily::Holes);
+    CHIP_BREAK = ("chip_break_mm", "chip_break_mm", "Chip break", Mm, NonNegative, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);
+    PILOT_DIAMETER = ("pilot_diameter_mm", "pilot_diameter_mm", "Pilot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);
+    BORE_FINISH_ALLOWANCE = ("boreFinishAllowance", "bore_finish_allowance_mm", "Radial finish allowance", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Allowances);
     CHAMFER_WIDTH = ("chamferWidth", "width_mm", "Chamfer width", Mm, Positive, None, Essential);
     CHAMFER_ANGLE = ("angle", "angle_deg", "Angle", Deg, Positive, None, Essential);
 
-    REST_SOURCE = ("restSource", "rest_source", "Rest source", None, Choice(&["in_process", "reference_tool"]), Some(Text("in_process")), Standard, choices = options!("in_process" => "In-process stock", "reference_tool" => "Reference tool"));
-    REFERENCE_DIAMETER = ("referenceDiameter", "reference_diameter_mm", "Reference diameter", Mm, Positive, None, Standard, unit_display = Hidden);
-    REFERENCE_CORNER_RADIUS = ("referenceCornerRadius", "reference_corner_radius_mm", "Reference corner radius", Mm, NonNegative, None, Standard, unit_display = Hidden);
-    REFERENCE_ALLOWANCE = ("referenceAllowance", "reference_allowance_mm", "Reference allowance", Mm, NonNegative, None, Standard, unit_display = Hidden);
-    REST_TOLERANCE = ("restTolerance", "rest_tolerance_mm", "Rest tolerance", Mm, Positive, None, Standard, unit_display = Hidden);
-    MIN_REST_VOLUME = ("minRestVolume", "minimum_rest_volume_mm3", "Minimum residue volume", Mm3, NonNegative, None, Standard, unit_display = Hidden);
-    REST_OVERLAP = ("restOverlap", "rest_overlap_mm", "Overlap", Mm, NonNegative, None, Standard, unit_display = Hidden);
-    STOCK_TO_LEAVE = ("stockToLeave", "stock_to_leave_mm", "Stock to leave", Mm, NonNegative, None, Standard, unit_display = Hidden);
-    FINISH_STRATEGY = ("finishStrategy", "finish_strategy", "Finishing pattern", None, Choice(&["automatic", "parallel", "waterline", "scallop"]), Some(Text("automatic")), Standard, choices = options!("automatic" => "Automatic", "parallel" => "Parallel", "waterline" => "Waterline", "scallop" => "Scallop"));
-    REST_SLOPE = ("restSlope", "rest_slope_deg", "Steep slope threshold", Deg, Slope, None, Standard, unit_display = Hidden);
-    OFFSET_PASSES = ("offsetPasses", "offset_passes", "Offsets per side", Passes, Whole { allows_zero: true }, None, Standard, unit_display = Hidden);
+    REST_SOURCE = ("restSource", "rest_source", "Rest source", None, Choice(&["in_process", "reference_tool"]), Some(Text("in_process")), Standard, choices = options!("in_process" => "In-process stock", "reference_tool" => "Reference tool"), family = SettingFamily::Rest);
+    REFERENCE_DIAMETER = ("referenceDiameter", "reference_diameter_mm", "Reference diameter", Mm, Positive, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
+    REFERENCE_CORNER_RADIUS = ("referenceCornerRadius", "reference_corner_radius_mm", "Reference corner radius", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
+    REFERENCE_ALLOWANCE = ("referenceAllowance", "reference_allowance_mm", "Reference allowance", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
+    REST_TOLERANCE = ("restTolerance", "rest_tolerance_mm", "Rest tolerance", Mm, Positive, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
+    MIN_REST_VOLUME = ("minRestVolume", "minimum_rest_volume_mm3", "Minimum residue volume", Mm3, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
+    REST_OVERLAP = ("restOverlap", "rest_overlap_mm", "Overlap", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
+    STOCK_TO_LEAVE = ("stockToLeave", "stock_to_leave_mm", "Stock to leave", Mm, NonNegative, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
+    FINISH_STRATEGY = ("finishStrategy", "finish_strategy", "Finishing pattern", None, Choice(&["automatic", "parallel", "waterline", "scallop"]), Some(Text("automatic")), Standard, choices = options!("automatic" => "Automatic", "parallel" => "Parallel", "waterline" => "Waterline", "scallop" => "Scallop"), family = SettingFamily::Rest);
+    REST_SLOPE = ("restSlope", "rest_slope_deg", "Steep slope threshold", Deg, Slope, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
+    OFFSET_PASSES = ("offsetPasses", "offset_passes", "Offsets per side", Passes, Whole { allows_zero: true }, None, Standard, unit_display = Hidden, family = SettingFamily::Rest);
 }
 
 settings! {
-    pub const HOLE_GEOMETRY;
+    pub const HOLE_GEOMETRY: Holes;
     // The server maps and labels these geometry readouts without validating edits.
     HOLE_ENTRY_Z = ("holeEntryZ", "hole_entry_z_mm", "Hole entry Z", Mm, Signed, None, Standard, server_validates = false);
     BORE_ENTRY_Z = ("boreEntryZ", "bore_entry_z_mm", "Bore entry Z", Mm, Signed, None, Standard, server_validates = false);
@@ -161,32 +187,32 @@ settings! {
 }
 
 settings! {
-    pub const HOLDING_TABS;
+    pub const HOLDING_TABS: Tabs;
     // The catalog lists the tabs object. The remaining native keys are members
     // of that object, so none participates in the scalar key mapping.
-    TABS = ("holdingTabs", "tabs", "Holding tabs", None, ValueKind::Bool("Choose whether to leave holding tabs."), Some(Bool(false)), Panel, maps = false);
+    TABS = ("holdingTabs", "tabs", "Holding tabs", None, ValueKind::Bool("Choose whether to leave holding tabs."), Some(Bool(false)), Panel, maps = false, widget = Some(Widget::Tabs));
     TAB_COUNT = ("tabCount", "count", "Count", Tabs, ValueKind::TabCount { max: 256 }, Some(Number(4.0)), Panel, maps = false);
     TAB_WIDTH = ("tabWidth", "width", "Width", Mm, Positive, Some(Number(3.0)), Panel, maps = false);
     TAB_HEIGHT = ("tabHeight", "height", "Height", Mm, Positive, Some(Number(1.0)), Panel, maps = false);
     TAB_PLACEMENT = ("tabPlacement", "placement", "Placement", None, Choice(&["auto", "positions", "pick", "typed"]), Some(Text("auto")), Panel, maps = false, choices = options!("auto" => "Auto evenly", "pick" => "Pick in view", "typed" => "Typed positions table"));
-    TAB_POSITIONS = ("tabPositions", "positions", "Tab positions", None, ValueKind::TabPositions, None, Panel, maps = false);
+    TAB_POSITIONS = ("tabPositions", "positions", "Tab positions", None, ValueKind::TabPositions, None, Panel, maps = false, widget = Some(Widget::TabPositions));
 }
 
 settings! {
-    const LEGACY;
+    const LEGACY: Cut;
     // The server validates or labels these workbench keys without advertising
     // them as catalog settings or mapping them to engine overrides.
-    RETRACT = ("retract", "retract", "Retract Z", Mm, Signed, None, Standard, maps = false);
-    RETRACT_R = ("retractR", "retractR", "Retract R", Mm, Signed, None, Standard, maps = false);
-    LEAD = ("lead", "lead", "Lead in/out", Mm, Positive, None, Standard, maps = false);
-    DEPTH = ("depth", "depth", "Depth", Mm, Positive, None, Standard, maps = false);
+    RETRACT = ("retract", "retract", "Retract Z", Mm, Signed, None, Standard, maps = false, family = SettingFamily::Heights);
+    RETRACT_R = ("retractR", "retractR", "Retract R", Mm, Signed, None, Standard, maps = false, family = SettingFamily::Heights);
+    LEAD = ("lead", "lead", "Lead in/out", Mm, Positive, None, Standard, maps = false, family = SettingFamily::Leads);
+    DEPTH = ("depth", "depth", "Depth", Mm, Positive, None, Standard, maps = false, family = SettingFamily::Heights);
     PASSES = ("passes", "passes", "Passes", Passes, Whole { allows_zero: false }, None, Standard, maps = false);
     FINISH_PASSES = ("finishPasses", "finishPasses", "Finish passes", Passes, Whole { allows_zero: false }, Some(Number(1.0)), Standard, maps = false);
-    FINISH_STEPDOWN = ("finishStepdown", "finishStepdown", "Finish stepdown value", Mm, Positive, None, Standard, maps = false);
+    FINISH_STEPDOWN = ("finishStepdown", "finishStepdown", "Finish stepdown value", Mm, Positive, None, Standard, maps = false, visible_when = Some(FINISH_STEPDOWN_VISIBLE));
     STEPOVER_PCT = ("stepoverPct", "stepoverPct", "Stepover %", Pct, Percent, None, Standard, maps = false);
-    TIP_OFFSET = ("tipOffset", "tipOffset", "Tool tip offset", Mm, Signed, None, Standard, maps = false);
+    TIP_OFFSET = ("tipOffset", "tipOffset", "Tool tip offset", Mm, Signed, None, Standard, maps = false, family = SettingFamily::Tool);
     SCALLOP_HEIGHT = ("scallopHeight", "scallopHeight", "Scallop height", Mm, Positive, None, Standard, maps = false, server_validates = false);
-    LEAVE = ("leave", "leave", "Leave", Mm, NonNegative, None, Standard, maps = false, server_validates = false);
+    LEAVE = ("leave", "leave", "Leave", Mm, NonNegative, None, Standard, maps = false, server_validates = false, family = SettingFamily::Allowances);
 }
 
 // Inspector-only controls and readouts stay outside the lookup tables used
@@ -194,13 +220,13 @@ settings! {
 settings! {
     COOLANT = ("coolant", "", "Coolant", None, ValueKind::Text, Some(Text("job")), Standard, maps = false, server_validates = false, choices = options!(
         "job" => "Job setting", "auto" => "Auto", "flood" => "Flood (M8)", "mist" => "Mist (M7)", "air" => "Air blast (M7)", "off" => "Off",
-    ));
+    ), family = SettingFamily::Coolant);
     SIDE = ("side", "", "Side", None, ValueKind::Text, Some(Text("outside")), Essential, maps = false, server_validates = false, choices = options!("outside" => "Outside", "inside" => "Inside", "on" => "On"));
     FINISH_STEPDOWN_MODE = ("finishStepdownMode", "", "Finish stepdown", None, ValueKind::Text, Some(Text("full")), Standard, maps = false, server_validates = false, choices = options!("full" => "Full depth", "value" => "Value"));
-    ENTRY = ("entry", "", "Entry", None, ValueKind::Text, Some(Text("helix")), Standard, maps = false, server_validates = false, choices = options!("helix" => "Helix", "ramp" => "Ramp", "plunge" => "Plunge"));
-    REST_FROM = ("restFrom", "", "Rest from", None, ValueKind::Text, None, Standard, maps = false, server_validates = false);
-    THREAD = ("thread", "", "Thread", None, ValueKind::Text, None, Standard, maps = false, server_validates = false);
-    MODE = ("mode", "", "Mode", None, ValueKind::Text, Some(Text("rigid")), Essential, maps = false, server_validates = false, choices = TAP_MODES);
+    ENTRY = ("entry", "", "Entry", None, ValueKind::Text, Some(Text("helix")), Standard, maps = false, server_validates = false, choices = options!("helix" => "Helix", "ramp" => "Ramp", "plunge" => "Plunge"), family = SettingFamily::Leads);
+    REST_FROM = ("restFrom", "", "Rest from", None, ValueKind::Text, None, Standard, maps = false, server_validates = false, family = SettingFamily::Rest);
+    THREAD = ("thread", "", "Thread", None, ValueKind::Text, None, Standard, maps = false, server_validates = false, family = SettingFamily::Threads);
+    MODE = ("mode", "", "Mode", None, ValueKind::Text, Some(Text("rigid")), Essential, maps = false, server_validates = false, choices = TAP_MODES, family = SettingFamily::Threads);
 }
 
 const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEGACY];
@@ -292,4 +318,49 @@ const fn same_key(left: &[u8], right: &[u8]) -> bool {
         index += 1;
     }
     true
+}
+
+// Adapter fields and legacy spellings outside the catalog and client mappings.
+settings! {
+    CONTOUR_SIDE = ("side", "side", "Side", None, Choice(&["outside", "inside", "on"]), None, Hidden);
+    CONTOUR_FINISH_PASSES = ("finishPasses", "finish_passes", "Finish passes", Passes, Whole { allows_zero: true }, None, Hidden);
+    CONTOUR_FINISH_STEPDOWN_MODE = ("finishStepdownMode", "finish_stepdown_mode", "Finish stepdown mode", None, ValueKind::Text, None, Hidden);
+    FINISH_STEPOVER = ("finish_stepover_mm", "finish_stepover_mm", "Finish stepover", Mm, Positive, None, Hidden);
+    FULL_DEPTH_FINISH = ("full_depth_finish", "full_depth_finish", "Full depth finish", None, ValueKind::Bool("Choose whether to finish at full depth."), None, Hidden);
+    ROUGHING_SPINDLE_RPM = ("roughing_spindle_rpm", "roughing_spindle_rpm", "Roughing spindle speed", Rpm, Positive, None, Hidden, family = SettingFamily::Feeds);
+    SLOTTING_SPINDLE_RPM = ("slotting_spindle_rpm", "slotting_spindle_rpm", "Slotting spindle speed", Rpm, Positive, None, Hidden, family = SettingFamily::Feeds);
+    SLOTTING_STEPDOWN = ("slotting_stepdown_mm", "slotting_stepdown_mm", "Slotting stepdown", Mm, Positive, None, Hidden);
+    SLOTTING_FEED = ("slotting_feed_mm_min", "slotting_feed_mm_min", "Slotting feed", MmPerMin, Positive, None, Hidden, family = SettingFamily::Feeds);
+    PROFILE_ENTRY = ("profile_entry", "profile_entry", "Profile entry", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
+    PROFILE_ENTRY_START = ("start_xy_mm", "start_xy_mm", "Profile start coordinates", Mm, ValueKind::ProfileStart, None, Hidden, family = SettingFamily::Leads, widget = Some(Widget::Point));
+    PROFILE_ENTRY_LEAD_IN = ("lead_in", "lead_in", "Profile entry lead in", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::Geometry));
+    PROFILE_ENTRY_LEAD_OUT = ("lead_out", "lead_out", "Profile entry lead out", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::Geometry));
+    PROFILE_ENTRY_LEAD_KIND = ("kind", "kind", "Profile entry lead type", None, ValueKind::Text, None, Hidden, family = SettingFamily::Leads);
+    PROFILE_ENTRY_LEAD_SIZE = ("size_mm", "size_mm", "Profile entry lead size", Mm, Signed, None, Hidden, family = SettingFamily::Leads);
+    TAB_SPACING = ("spacing_mm", "spacing_mm", "Tab spacing", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
+    TAB_WIDTH_MM = ("width_mm", "width_mm", "Tab width", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
+    TAB_HEIGHT_MM = ("height_mm", "height_mm", "Tab height", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
+    TAB_SHAPE = ("shape", "shape", "Tab shape", None, Choice(&["rectangle", "trapezoid"]), None, Hidden, family = SettingFamily::Tabs);
+    TAB_RISE = ("rise_per_mm", "rise_per_mm", "Tab ramp rise", None, NonNegative, None, Hidden, family = SettingFamily::Tabs);
+    TAB_CORNER_CLEARANCE = ("corner_clearance_mm", "corner_clearance_mm", "Tab corner clearance", Mm, NonNegative, None, Hidden, family = SettingFamily::Tabs);
+    TAB_ON_FINISHING = ("on_finishing", "on_finishing", "Tabs on finishing passes", None, ValueKind::Bool("Choose whether to keep tabs on finishing passes."), None, Hidden, family = SettingFamily::Tabs);
+    CHAMFER_WIDTH_STEP = ("width_step_mm", "width_step_mm", "Chamfer pass width", Mm, Positive, None, Hidden);
+    CHAMFER_MAX_PASS_WIDTH = ("max_pass_width_mm", "max_pass_width_mm", "Maximum chamfer pass width", Mm, Positive, None, Hidden);
+    CHAMFER_LEAD_RADIUS = ("lead_radius_mm", "lead_radius_mm", "Chamfer lead radius", Mm, NonNegative, None, Hidden, family = SettingFamily::Leads);
+    SELECTION = ("selection", "selection", "Geometry selection", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Geometry, widget = Some(Widget::Geometry));
+}
+
+settings! {
+    LEGACY_DWELL = ("dwell", "dwell", "Dwell", Seconds, NonNegative, None, Hidden, family = SettingFamily::Holes);
+    HELIX_PITCH = ("helix_pitch_mm", "helix_pitch_mm", "Helix pitch", Mm, Positive, None, Hidden, family = SettingFamily::Holes);
+    RETRACT_DISTANCE = ("retract_mm", "retract_mm", "Retract distance", Mm, Positive, None, Hidden, family = SettingFamily::Heights);
+}
+
+settings! {
+    FLOOR_SKIN = ("floor_skin_mm", "floor_skin_mm", "Floor skin", Mm, NonNegative, None, Hidden, family = SettingFamily::Allowances);
+    FINISH_OPERATION_KIND = ("operation_kind", "operation_kind", "Finishing operation kind", None, Choice(&["parallel", "scallop", "waterline"]), None, Hidden);
+    SPLINE_STAY_DOWN = ("spline_stay_down", "spline_stay_down", "Spline stay-down linking", None, ValueKind::Bool("Spline stay-down linking must be true or false."), None, Hidden, family = SettingFamily::Links);
+    MAX_CUSP_HEIGHT = ("max_cusp_height_mm", "max_cusp_height_mm", "Max cusp height", Mm, Positive, None, Hidden);
+    SCALLOP_SEEDS = ("scallop_seeds", "scallop_seeds", "Scallop seed points", None, ValueKind::Text, None, Hidden, compound = true, widget = Some(Widget::Point));
+    SCALLOP_SPIRAL = ("scallop_spiral", "scallop_spiral", "Scallop spiral", None, ValueKind::Bool("Scallop spiral must be true or false."), None, Hidden);
 }

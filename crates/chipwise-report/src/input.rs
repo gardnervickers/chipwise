@@ -10,6 +10,7 @@ use serde_json::Value;
 pub struct ReportInput {
     pub job: Job,
     pub post: Option<PostResult>,
+    pub skipped_setups: BTreeMap<String, String>,
     pub verify: Option<Verification>,
     pub tools: Library<Tool>,
     pub machines: Library<Machine>,
@@ -74,12 +75,23 @@ pub(crate) fn tool_number(id: &str) -> Option<u32> {
 #[serde(default, rename_all = "camelCase")]
 pub struct Job {
     pub rev: Option<u64>,
+    pub planning: Option<bool>,
+    pub plan_revision: Option<u64>,
+    pub program_empty: bool,
+    pub verification: VerificationStatus,
     pub file: PartFile,
     pub settings: Settings,
     pub fixtures: Fixtures,
     pub readiness: Readiness,
     pub setups: Vec<Setup>,
     pub features: Vec<Feature>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct VerificationStatus {
+    pub current: Option<bool>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -256,11 +268,13 @@ pub struct Fixture {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Readiness {
     pub state: String,
     pub blockers: Vec<Note>,
     pub notes: Vec<Note>,
+    pub unfinished: Option<Vec<String>>,
+    pub blocked_coverage: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -344,6 +358,7 @@ pub struct Setup {
     pub(crate) entry_jaw_top: Option<f64>,
     pub touch_off: String,
     pub touch_off_labels: Option<[String; 3]>,
+    pub touch_off_summary: Option<String>,
     pub operator_note: String,
     /// Modeled jaws in work coordinates for a generated flip.
     pub(crate) flip_vise_jaws: Option<[crate::diagram::Bounds; 2]>,
@@ -579,8 +594,8 @@ pub(crate) fn parameter_display(key: &str) -> (&str, NumberStyle) {
         "zBottom" | "bottomZ" | "zMin" | "bottom" => ("Z bottom", Length),
         "depth" => ("depth", Length),
         "stickout" => ("stickout", Length),
-        "clearance" | "clearanceHeight" => ("clearance", Length),
-        "retract" | "retractHeight" => ("retract", Length),
+        "clearance" | "clearanceHeight" => ("planned clearance", Length),
+        "retract" | "retractHeight" => ("planned retract", Length),
         _ => (key, Compact),
     }
 }
@@ -695,6 +710,8 @@ pub struct PostResult {
     pub rev: Option<u64>,
     pub files: Vec<ProgramFile>,
     pub sections: Vec<Section>,
+    #[serde(rename = "skippedSetups")]
+    pub skipped_setups: BTreeMap<String, String>,
     #[serde(rename = "setupTools")]
     pub setup_tools: Option<Vec<SetupTools>>,
     #[serde(rename = "cutterWear")]
@@ -737,6 +754,10 @@ pub struct ProgramFile {
     pub setup: String,
     #[serde(alias = "programNumber")]
     pub program: String,
+    #[serde(rename = "approachZMm")]
+    pub approach_z_mm: Option<f64>,
+    #[serde(rename = "toolNumbers")]
+    pub tool_numbers: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -751,6 +772,7 @@ pub struct Section {
     pub end_line: Option<u64>,
     pub tool_numbers: Option<Vec<u32>>,
     pub spindle_speeds_rpm: Option<Vec<f64>>,
+    pub bottom_z_mm: Option<f64>,
     /// Checked work-coordinate heights from the post for this operation.
     pub heights: OperationHeights,
     pub path_control: Option<PathControl>,
@@ -772,6 +794,8 @@ pub struct OperationHeights {
     pub clearance_z_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retract_z_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highest_rapid_z_mm: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -779,6 +803,8 @@ pub struct OperationHeights {
 pub struct Check {
     #[serde(deserialize_with = "identifier")]
     pub id: String,
+    #[serde(deserialize_with = "identifier")]
+    pub setup: String,
     pub status: String,
     pub text: String,
 }
@@ -786,6 +812,7 @@ pub struct Check {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Export {
+    pub state: String,
     pub eligible: Option<bool>,
     pub blocked_reasons: Vec<Note>,
     pub limitations: Vec<Note>,

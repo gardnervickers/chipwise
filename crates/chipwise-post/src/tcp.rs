@@ -16,6 +16,7 @@ pub use emit::{blend_candidate, blend_tolerance_mm};
 use std::{collections::BTreeMap, fmt};
 
 use chipwise_gcode::contract::MachineConfig;
+use chipwise_gcode::linuxcnc::TracedProgram;
 use chipwise_geom::Point3;
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, MachineModel, Point, Setup, Source, TcpMotion, TcpMove,
@@ -215,6 +216,8 @@ pub struct Posted {
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
     /// Programmed XYZ heights indexed by operation.
     pub operation_heights: Vec<OperationHeights>,
+    /// Interpretation of the NC text used for the mandatory post checks.
+    pub readback: TracedProgram,
     /// Path control used by each canonical operation.
     pub path_control: Vec<OperationPathControl>,
     /// Jerk-limited program estimate with the read-back path tolerances.
@@ -306,6 +309,7 @@ pub fn post(
     plan.posted.decoded_moves = readback.mapping;
     plan.posted.spindle_speeds_rpm = readback.spindle_speeds_rpm;
     plan.posted.operation_heights = readback.operation_heights;
+    plan.posted.readback = readback.decoded;
     let mut timing = vec![(0.0_f64, false); plan.moves.len()];
     for motion in &plan.posted.decoded_moves {
         let entry = &mut timing[motion.move_index];

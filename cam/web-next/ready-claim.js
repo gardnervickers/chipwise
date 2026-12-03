@@ -21,58 +21,38 @@ export function readinessRows(s, issues) {
   });
 }
 
-// Match unfinished() in chipwise-report, including check_tag's default of Note.
-function unfinished(job) {
-  let off = 0, left = 0, vise = 0, features = 0;
-  for (const note of job.readiness?.notes || []) {
-    if (!note || typeof note !== 'object' || ['pass','fail','info'].includes(note.status)) continue;
-    const targets = note.targets?.length ? note.targets : note.target ? [note.target] : [];
-    const count = note.count ?? Math.max(targets.length,1);
-    switch (note.kind) {
-      case 'switchedOff': off += count; break;
-      case 'left': left += count; break;
-      case 'vise': vise += count; break;
-      case 'chamfer': break;
-      default:
-        if (targets.some(({feature}) => typeof feature === 'number' || (typeof feature === 'string' && feature.length > 0))) {
-          features += count;
-        }
-    }
-  }
-  // The server groups one switchedOff note per planner-disabled operation.
-  // Either representation can supply the count when the other is absent.
-  off = Math.max(off,switchedOffOps(job).length);
-  return [
-    off && `${off} operation${off === 1 ? '' : 's'} switched off`,
-    left && `${left} place${left === 1 ? '' : 's'} with material left`,
-    vise && `${vise} operation${vise === 1 ? '' : 's'} stopped above the vise`,
-    features && `${features} ${features === 1 ? 'feature without its own cut' : 'features without their own cut'}`,
-  ].filter(Boolean).join(', ');
-}
+export const hasCurrentVerification = ({job,verification,verified,planning}) => Boolean(
+  job && !planning && !job.planning && job.planRevision !== null && !job.verification?.error &&
+  job.readiness?.state !== 'checking' &&
+  verified && verification && verification.rev === job.rev &&
+  verification.current !== false && job.verification?.current !== false);
+
+const checking = () => ({state:'checking',label:'Re-checking…',detail:''});
 
 export function readyClaim(s) {
   const {job,verification} = s;
-  const failure = job?.verification?.error || (job?.planRevision === null ? 'Planning failed' : '');
-  const current = s.verified && verification && verification.rev === job?.rev &&
-    verification.current !== false && job?.verification?.current !== false;
-  // A terminal failure cannot produce current verification. Pending edits
-  // still take precedence over a failure on the previous snapshot.
-  if (!job || s.offline || s.pending || s.planning || (!current && !failure)) {
-    return {state:'checking',label:'Re-checking…',detail:''};
-  }
+  if (!job || s.offline || s.pending || (s.planning && !job.planning)) return checking();
 
-  const blockers = readinessRows(s,job.readiness?.blockers || []);
-  const post = s.postResult;
-  const denied = post && (post.rev == null || post.rev === job.rev) && post.export?.eligible !== true;
-  if (failure || blockers.length || s.blocked || denied || s.postError) {
-    const count = blockers.length || (denied && post.export?.blockedReasons?.length) || 1;
+  const readiness = job.readiness?.state;
+  const failure = job.verification?.error || (!job.planning && job.planRevision === null ? 'Planning failed' : '');
+  const current = hasCurrentVerification(s);
+  const result = s.postResult;
+  const post = current && result?.rev != null && result.rev === job.rev ? result.export : undefined;
+  const state = readiness === 'blocked' ? readiness : post?.state ?? readiness;
+  if (state === 'checking' || (state !== 'blocked' && !current && !failure)) return checking();
+  if (state === 'blocked' || failure || s.postError) {
+    const blockers = readinessRows(s,job.readiness?.blockers || []);
+    const count = blockers.length || post?.blockedReasons?.length || 1;
     const changed = current && verification.problems?.some((issue) => issue.stockReviewChanged && !issue.accepted);
     const title = changed ? 'Checked stock changed since acceptance' : 'Posting blocked';
     const label = `${title} · ${count} blocker${count === 1 ? '' : 's'}`;
     return {state:'blocked',label,detail:failure || s.postError || ''};
   }
 
-  const detail = unfinished(job);
-  return detail ? {state:'incomplete',label:`Part incomplete · ${detail}`,detail} :
-    {state:'ready',label:'Ready to run',detail:''};
+  if (state === 'incomplete') {
+    const detail = job.readiness?.unfinished?.join(', ') ?? '';
+    return {state,label:detail ? `Part incomplete · ${detail}` : 'Part incomplete',detail};
+  }
+  if (state === 'ready') return {state,label:'Ready to run',detail:''};
+  return checking();
 }

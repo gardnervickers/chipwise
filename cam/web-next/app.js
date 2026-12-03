@@ -11,7 +11,7 @@ import { insertAfter } from './placement.js';
 import { geometryPickMode, updateZone } from './geometry-panels.js';
 import { tangentFaces } from './selection-preview.js';
 import { featuresPanel, isTargetPanel, matchesFilter } from './target-panel.js';
-import { canDownload, dock, postPanel, readiness, readinessDetails, setupInspector, stockCaption, topBar, tree, viewportControls } from './views.js';
+import { canDownload, canReviewPost, dock, postPanel, readiness, readinessDetails, setupInspector, stockCaption, topBar, tree, viewportControls } from './views.js';
 
 const byId = (id) => document.getElementById(id);
 const pickingDialog = (kind) => kind === 'targets';
@@ -409,15 +409,15 @@ function openPost() {
 }
 
 function confirmPost() {
+  if (!canReviewPost(s)) return;
   const reviewed = s.postResult;
   const token = reviewed?.export?.confirmationKey;
-  if (!token || !s.verified || s.pending || s.offline) return;
   const { confirmationText, criticalReviewReasons = [] } = reviewed.export;
   const reasons = reviewed.export.blockedReasons.map((reason) => `<li>${criticalReviewReasons.includes(reason) ? '<strong>Safety-critical</strong> · ' : ''}${h(reason)}</li>`).join('');
   openDialog('Confirm program override',`<p>These findings stay open on the job. The program header records the override.</p><ul>${reasons}</ul>
     ${field('post-confirmation','Type ' + confirmationText,'',{extra:`required autocomplete="off" pattern="${h(confirmationText)}"`})}`,{
     submitText:'Post anyway',submit:(values) => {
-      if (s.postResult !== reviewed || s.pending || !s.verified || s.offline) {
+      if (s.postResult !== reviewed || !canReviewPost(s)) {
         model.report(new Error('The program changed. Review its current export checks.'));
         return;
       }

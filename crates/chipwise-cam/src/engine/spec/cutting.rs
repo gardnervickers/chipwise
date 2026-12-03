@@ -1,0 +1,92 @@
+use crate::cutting::CutKind;
+
+/// Cutting calculation and automatic tool selection for a registry strategy.
+#[derive(Clone, Copy)]
+pub(crate) struct CuttingSpec {
+    pub model: CutModel,
+    /// Automatic candidates in the flat tool catalog's spelling. The model
+    /// decides whether to use list order or compare candidates across shapes.
+    pub tool_preferences: &'static [&'static str],
+}
+
+impl CuttingSpec {
+    const fn new(model: CutModel, tool_preferences: &'static [&'static str]) -> Self {
+        Self {
+            model,
+            tool_preferences,
+        }
+    }
+
+    pub(super) const UNSUPPORTED: Self = Self::new(CutModel::Unsupported, &[]);
+
+    pub(crate) fn for_operation(kind: &str) -> Self {
+        // Match registry kinds, including their native aliases. Client
+        // aliases have already been translated for operations that use them.
+        super::spec(kind).map_or(Self::UNSUPPORTED, |strategy| strategy.cutting)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CutModel {
+    Unsupported,
+    Fixed(CutKind),
+    Facing,
+    Roughing,
+    Smallest(CutKind),
+    Slot,
+    FlatFinish,
+    WallFinish,
+    OutsideProfile,
+    Surface(CutKind),
+    RestFinish,
+    Holes,
+    Drilling,
+    Reaming,
+    Bore,
+    Spot,
+    Chamfer,
+    Tapping,
+    ThreadMill,
+}
+
+const END_MILL: &[&str] = &["end_mill"];
+const FLAT_MILLS: &[&str] = &["end_mill", "bull_mill"];
+const PROFILE_MILLS: &[&str] = &["end_mill", "bull_mill", "ball_mill"];
+const SURFACE_MILLS: &[&str] = &["ball_mill", "bull_mill"];
+
+pub(super) const FACING: CuttingSpec =
+    CuttingSpec::new(CutModel::Facing, &["face_mill", "end_mill"]);
+pub(super) const ROUGHING: CuttingSpec = CuttingSpec::new(CutModel::Roughing, END_MILL);
+pub(super) const PARALLEL: CuttingSpec =
+    CuttingSpec::new(CutModel::Surface(CutKind::Parallel), SURFACE_MILLS);
+pub(super) const WATERLINE: CuttingSpec =
+    CuttingSpec::new(CutModel::Surface(CutKind::Waterline), SURFACE_MILLS);
+pub(super) const SWARF: CuttingSpec =
+    CuttingSpec::new(CutModel::Fixed(CutKind::Swarf), PROFILE_MILLS);
+pub(super) const SCALLOP: CuttingSpec =
+    CuttingSpec::new(CutModel::Surface(CutKind::Scallop), SURFACE_MILLS);
+pub(super) const FLAT: CuttingSpec = CuttingSpec::new(CutModel::FlatFinish, FLAT_MILLS);
+pub(super) const PROFILE: CuttingSpec = CuttingSpec::new(CutModel::OutsideProfile, FLAT_MILLS);
+pub(super) const SPOT: CuttingSpec = CuttingSpec::new(CutModel::Spot, &["spot_drill"]);
+pub(super) const TAP: CuttingSpec = CuttingSpec::new(CutModel::Tapping, &["tap", "thread_mill"]);
+pub(super) const DRILLING: CuttingSpec = CuttingSpec::new(CutModel::Drilling, &["drill"]);
+pub(super) const REAMING: CuttingSpec = CuttingSpec::new(CutModel::Reaming, &["reamer"]);
+pub(super) const HOLES: CuttingSpec = CuttingSpec::new(CutModel::Holes, &["drill", "end_mill"]);
+pub(super) const COUNTERBORE: CuttingSpec =
+    CuttingSpec::new(CutModel::Bore, &["counterbore", "end_mill"]);
+pub(super) const SLOT: CuttingSpec = CuttingSpec::new(CutModel::Slot, END_MILL);
+pub(super) const THREAD: CuttingSpec = CuttingSpec::new(CutModel::ThreadMill, &["thread_mill"]);
+pub(super) const WALL: CuttingSpec = CuttingSpec::new(CutModel::WallFinish, END_MILL);
+pub(super) const CHAMFER: CuttingSpec =
+    CuttingSpec::new(CutModel::Chamfer, &["chamfer_mill", "spot_drill", "drill"]);
+pub(super) const REST: CuttingSpec = CuttingSpec::new(
+    CutModel::RestFinish,
+    &["ball_mill", "bull_mill", "end_mill"],
+);
+pub(super) const REST_ROUGH: CuttingSpec =
+    CuttingSpec::new(CutModel::Smallest(CutKind::Roughing), PROFILE_MILLS);
+pub(super) const PENCIL: CuttingSpec =
+    CuttingSpec::new(CutModel::Smallest(CutKind::Parallel), &["ball_mill"]);
+pub(super) const TRACE: CuttingSpec =
+    CuttingSpec::new(CutModel::Fixed(CutKind::Contour), PROFILE_MILLS);
+pub(super) const BORE: CuttingSpec = CuttingSpec::new(CutModel::Bore, &["boring_bar", "end_mill"]);

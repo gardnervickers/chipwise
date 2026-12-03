@@ -8,8 +8,12 @@ use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, F
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
-use crate::finish_selection::flat_target_faces;
+use crate::{Operation, finish_selection::flat_target_faces};
 
+use super::spec::params::{
+    BOUNDARY_CLEANUP, CUT_DIRECTION, FEED, FLOOR_SKIN, LEAVE_FLOORS, LEAVE_WALLS, LINKING,
+    PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
+};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error, next_surface::selection_for_target,
@@ -48,39 +52,31 @@ impl NextPlanner for Planner {
         {
             return Err(error(note.into()));
         }
-        let parameter = |key: &str| {
-            op.overrides
-                .get(key)
-                .or_else(|| op.params[key].get("value"))
-                .or_else(|| calculated.get(key))
-                .filter(|value| !value.is_null())
-        };
-        let number = |key, default| {
-            parameter(key).map_or(Ok(default), |value| {
-                value
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or_else(|| error(format!("{key} must be a finite number.")))
+        let number = |param: &Param<f64>, default| {
+            parameter(op, param).map_or(Ok(default), |value| {
+                param
+                    .decode(Some(value))
+                    .ok_or_else(|| error(format!("{} must be a finite number.", param.key())))
             })
         };
-        let positive = |key| {
-            let value = number(key, 0.0)?;
+        let positive = |param: &Param<f64>| {
+            let value = number(param, 0.0)?;
             if value <= 0.0 {
-                return Err(error(format!("{key} must be positive.")));
+                return Err(error(format!("{} must be positive.", param.key())));
             }
             Ok(value)
         };
-        let allowance = |key| {
-            let value = number(key, 0.0)?;
+        let allowance = |param: &Param<f64>| {
+            let value = number(param, 0.0)?;
             if value < 0.0 {
-                return Err(error(format!("{key} must be nonnegative.")));
+                return Err(error(format!("{} must be nonnegative.", param.key())));
             }
             Ok(value)
         };
-        let feed = positive("feed_mm_min")?;
-        let plunge = positive("plunge_mm_min")?;
-        let rpm = positive("spindle_rpm")?;
-        let step = positive("stepover_mm")?;
+        let feed = positive(&FEED)?;
+        let plunge = positive(&PLUNGE)?;
+        let rpm = positive(&SPINDLE_RPM)?;
+        let step = positive(&STEPOVER)?;
         if let Some(cap) = crate::cutting::flat_finish_max_stepover_mm(tool)
             && step > cap
         {
@@ -88,9 +84,9 @@ impl NextPlanner for Planner {
                 "The finishing stepover must be greater than zero and at most {cap} mm for the selected cutter."
             )));
         }
-        let wall = allowance("radial_allowance_mm")?;
-        let floor = allowance("bottom_allowance_mm")?;
-        let direction = match parameter("cut_direction").and_then(Value::as_str) {
+        let wall = allowance(&LEAVE_WALLS)?;
+        let floor = allowance(&LEAVE_FLOORS)?;
+        let direction = match CUT_DIRECTION.decode(parameter(op, &CUT_DIRECTION)) {
             None | Some("climb") => FloorDirection::Climb,
             Some("conventional") => FloorDirection::Conventional,
             _ => {
@@ -99,18 +95,18 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let pattern = match parameter("pattern").and_then(Value::as_str) {
+        let pattern = match PATTERN.decode(parameter(op, &PATTERN)) {
             Some("offset") => FloorPattern::Offset { inside_out: true },
             Some("offset-outside-in") => FloorPattern::Offset { inside_out: false },
             name @ (None | Some("parallel" | "zigzag")) => {
-                let zigzag = match parameter("linking").and_then(Value::as_str) {
+                let zigzag = match LINKING.decode(parameter(op, &LINKING)) {
                     None => name == Some("zigzag"),
                     Some("zigzag") => true,
                     Some("one-way" | "oneWay") => false,
                     _ => return Err(error("Floor linking must be one-way or zigzag.".into())),
                 };
                 FloorPattern::Parallel {
-                    angle_rad: number("pass_angle_deg", 0.0)?.to_radians(),
+                    angle_rad: number(&PASS_ANGLE, 0.0)?.to_radians(),
                     zigzag,
                 }
             }
@@ -146,9 +142,9 @@ impl NextPlanner for Planner {
                 "Floor finishing requires a slope range that includes horizontal faces.".into(),
             ));
         }
-        let boundary_cleanup = parameter("boundary_cleanup").map_or(Ok(false), |value| {
-            value
-                .as_bool()
+        let boundary_cleanup = parameter(op, &BOUNDARY_CLEANUP).map_or(Ok(false), |value| {
+            BOUNDARY_CLEANUP
+                .decode(Some(value))
                 .ok_or_else(|| error("Choose whether to include a boundary cleanup pass.".into()))
         })?;
         let pattern = FloorFinish::new(FloorOptions {
@@ -161,14 +157,16 @@ impl NextPlanner for Planner {
             detect_z,
         });
         let nominal_skin = crate::cutting::DEFAULT_FLOOR_SKIN_MM;
-        let max_depth = number("stepdown_mm", nominal_skin)?;
+        let max_depth = number(&STEPDOWN, nominal_skin)?;
         let cap = crate::cutting::FLAT_FINISH_MAX_STEPDOWN_MM;
         if max_depth <= 0.0 || max_depth > cap {
             return Err(error(format!(
                 "The finishing stepdown limit must be greater than zero and at most {cap:.2} mm."
             )));
         }
-        let skin = calculated["floor_skin_mm"].as_f64().unwrap_or(nominal_skin);
+        let skin = FLOOR_SKIN
+            .decode(FLOOR_SKIN.get(calculated))
+            .unwrap_or(nominal_skin);
         let links = pattern.link_options(max_depth, skin.min(max_depth));
         let one_way = links.full_retract_between_pieces;
         let job = OpInput {
@@ -207,6 +205,14 @@ impl NextPlanner for Planner {
         }
         Ok(planned)
     }
+}
+
+fn parameter<'a, T: ?Sized>(op: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
+    op.overrides
+        .get(param.key())
+        .or_else(|| param.get_resolved(&op.params))
+        .or_else(|| param.get(op.calculated.as_ref()?))
+        .filter(|value| !value.is_null())
 }
 
 fn floor_link_error(mut error: NextPlanError, setup: &Value, one_way: bool) -> NextPlanError {

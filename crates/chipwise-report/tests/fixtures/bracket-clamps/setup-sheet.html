@@ -6,7 +6,7 @@
 <title>Setup sheet · bracket</title>
 <style>
 @page {
-  @bottom-left { content:"bracket · O1401 · rev 8"; font:7.5pt var(--mono); color:#6b737d; }
+  @bottom-left { content:"bracket · O1401 · rev 8 · POSTED — PART INCOMPLETE"; font:7.5pt var(--mono); color:#6b737d; }
   @bottom-right { content:"Page " counter(page) " of " counter(pages); font:7.5pt var(--mono); color:#6b737d; }
 }
 /* ---------- tokens (print-first: black ink, one grey, state always as text) ---------- */
@@ -193,9 +193,9 @@ dl.kv dd .big { font:700 11pt var(--mono); }
     </dl>
   </header>
 
-  <div class="status ok" role="status" id="sheet-status">
-    <b>READY TO RUN</b>
-<span>No collisions or gouges. Four holding tabs and two clamp lands remain. 2 notes and 0 accepted items below.</span>
+  <div class="status partial" role="status" id="sheet-status">
+    <b>POSTED — PART INCOMPLETE</b>
+<span>The program leaves part of the job undone: 1 place with material left. No collisions or gouges. Four holding tabs and two clamp lands remain. 2 notes and 0 accepted items below.</span>
   </div>
 
   <dl class="facts" aria-label="Job facts">
@@ -214,7 +214,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
 
     <div><dt>Cycle time</dt><dd class="num">29:44<small>incl. 2 tool changes × 12 s</small></dd></div>
 
-    <div><dt>Tools</dt><dd>2 tools<small>T3 T11</small></dd></div>
+    <div><dt>Tools</dt><dd>0 tools</dd></div>
 
   </dl>
 
@@ -239,13 +239,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
     <table>
       <thead><tr><th class="box-cell" aria-label="Loaded"></th><th>Tool</th><th>Description</th><th class="r">Ø</th><th class="r">Flute len</th><th class="r">Min stickout</th><th>Holder</th><th>Used in</th></tr></thead>
       <tbody>
-
-        <tr class="has-note"><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T3</td><td>3FL variable-helix endmill</td><td class="r n">6.0</td><td class="r n">27.0</td><td class="r n">31.0</td><td>ER16 collet</td><td class="mono">1: 1 2 3</td></tr>
-<tr class="note"><td></td><td colspan="7"><span class="tag note">Note</span> Long reach, L&#x2f;D 5.2.</td></tr>
-
-        <tr><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T11</td><td>4FL carbide endmill</td><td class="r n">10.0</td><td class="r n">26.0</td><td class="r n">31.0</td><td>ER16 collet</td><td class="mono">1: 4</td></tr>
-
-
+<tr><td colspan="8">—</td></tr>
       </tbody>
       <tfoot></tfoot>
     </table>
@@ -262,7 +256,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
 
     </ul>
   </section>
-  <footer class="foot screen-only"><span>bracket · O1401 · rev 8</span><span>Page 1 of 2</span></footer>
+  <footer class="foot screen-only"><span>bracket · O1401 · rev 8 · POSTED — PART INCOMPLETE</span><span>Page 1 of 2</span></footer>
 </article>
 
 
@@ -292,7 +286,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
       <section class="box" aria-labelledby="t-s1-pre">
         <h2 id="t-s1-pre">Before you start</h2>
         <ol class="steps">
-<li><span class="chk" role="img" aria-label="not ticked"></span><span>Load T3 T11 at the stickouts on page 1.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Clamp the blank top up with the 2 clamps shown.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G54: X0 centre of part, Y0 centre of part, Z0 top of part.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Stock top is Z +2.0 mm.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Flood coolant on. Run O1401 with single block for the first tool.</span></li>
+<li><span class="chk" role="img" aria-label="not ticked"></span><span>Clamp the blank top up with the 2 clamps shown.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G54: X0 centre of part, Y0 centre of part, Z0 top of part.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Stock top is Z +2.0 mm.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Flood coolant on. Run O1401 with single block for the first tool.</span></li>
         </ol>
       </section>
       <section class="box" aria-labelledby="t-s1-hold">
@@ -326,20 +320,20 @@ Z0 top of part<br>Stock top is Z +2.0 mm.</dd>
       <thead><tr><th>#</th><th>Operation</th><th>Tool</th><th class="r">S rpm</th><th class="r">F</th><th class="r">ap / ae</th><th class="r">Z bottom</th><th>Lines</th><th class="r">Time</th></tr></thead>
       <tbody>
 
-        <tr><td class="n">1</td><td>Face inboard of clamps <span class="faint">· parallel 0°, one-way, climb</span></td><td class="tn">T3</td><td class="r n"><span>6000</span></td><td class="r n"><span>216</span></td><td class="r n"><span>0.5</span> / <span>2.4</span></td><td class="r n"><span>0.0</span></td><td class="n">7–180</td><td class="r n">5:07</td></tr>
+        <tr><td class="n">1</td><td>Face inboard of clamps <span class="faint">· parallel 0°, one-way, climb</span></td><td class="tn">—</td><td class="r n"><span>6000</span></td><td class="r n"><span>216</span></td><td class="r n"><span>0.5</span> / <span>2.4</span></td><td class="r n"><span>0.0</span></td><td class="n">7–180</td><td class="r n">5:07</td></tr>
 
 
-        <tr class="has-note"><td class="n">2</td><td>Rough round pocket and slot <span class="faint">· 10 % engagement</span></td><td class="tn">T3</td><td class="r n"><span>6000</span></td><td class="r n"><span>180</span></td><td class="r n"><span>3.0</span> / <span>0.6</span></td><td class="r n"><span>−6.0</span></td><td class="n">181–606</td><td class="r n">6:54</td></tr>
+        <tr class="has-note"><td class="n">2</td><td>Rough round pocket and slot <span class="faint">· 10 % engagement</span></td><td class="tn">—</td><td class="r n"><span>6000</span></td><td class="r n"><span>180</span></td><td class="r n"><span>3.0</span> / <span>0.6</span></td><td class="r n"><span>−6.0</span></td><td class="n">181–606</td><td class="r n">6:54</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
 <span class="op-note"><span class="tag note">Note</span> Estimated power is 89 % of the machine limit.</span>
         </td></tr>
 
 
-        <tr><td class="n">3</td><td>Helical bore Ø9 × 2</td><td class="tn">T3</td><td class="r n"><span>6000</span></td><td class="r n"><span>138</span></td><td class="r n"><span>0.3</span> / <span>—</span></td><td class="r n"><span>−25.3</span></td><td class="n">607–799</td><td class="r n">4:35</td></tr>
+        <tr><td class="n">3</td><td>Helical bore Ø9 × 2</td><td class="tn">—</td><td class="r n"><span>6000</span></td><td class="r n"><span>138</span></td><td class="r n"><span>0.3</span> / <span>—</span></td><td class="r n"><span>−25.3</span></td><td class="n">607–799</td><td class="r n">4:35</td></tr>
 
 
-        <tr><td class="n">4</td><td>Contour: accessible outside profile <span class="faint">· 4 tabs 3.0 × 1.0 mm, auto evenly</span></td><td class="tn">T11</td><td class="r n"><span>6000</span></td><td class="r n"><span>190</span></td><td class="r n"><span>2.0</span> / <span>1.0</span></td><td class="r n"><span>−25.2</span></td><td class="n">800–1103</td><td class="r n">12:44</td></tr>
+        <tr><td class="n">4</td><td>Contour: accessible outside profile <span class="faint">· 4 tabs 3.0 × 1.0 mm, auto evenly</span></td><td class="tn">—</td><td class="r n"><span>6000</span></td><td class="r n"><span>190</span></td><td class="r n"><span>2.0</span> / <span>1.0</span></td><td class="r n"><span>−25.2</span></td><td class="n">800–1103</td><td class="r n">12:44</td></tr>
 
 
       </tbody>
@@ -354,7 +348,7 @@ Z0 top of part<br>Stock top is Z +2.0 mm.</dd>
     <div>Programmed by</div><div>Set up by</div><div>First part checked</div><div>Date</div>
   </section>
 
-  <footer class="foot screen-only"><span>bracket · O1401 · rev 8</span><span>Page 2 of 2</span></footer>
+  <footer class="foot screen-only"><span>bracket · O1401 · rev 8 · POSTED — PART INCOMPLETE</span><span>Page 2 of 2</span></footer>
 </article>
 
 </main>

@@ -1,17 +1,21 @@
 //! Workbench finishing selection, expressed using stable STEP picks.
 
-use crate::{Operation, Part, spec::targets};
+use crate::{
+    Operation, Part,
+    spec::{self, FinishClass},
+};
 use chipwise_camcore::select::{Avoid, AvoidGeometry, ToolContainment};
 use chipwise_geom::FaceId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+#[path = "../tests/support/finish_class_capture.rs"]
+mod finish_class_capture;
+
 pub fn supports_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "parallel_finish" | "waterline_finish" | "scallop_finish"
-    )
+    FinishClass::for_native_kind(kind) == FinishClass::Surface
 }
 
 fn regions(geometry: &Value) -> &[Value] {
@@ -49,7 +53,8 @@ pub(crate) fn assign_flat_faces(
         .iter()
         .filter(|(operation, geometry)| {
             operation.enabled
-                && targets::owns_flat_faces(&operation.kind)
+                && spec::native_targets(&operation.kind)
+                    .is_some_and(|targets| targets.owns_flat_faces)
                 && geometry.get("refusal").is_none()
         })
         .filter_map(|(operation, geometry)| {
@@ -149,10 +154,11 @@ const SETTINGS: &[&str] = &[
 
 // Swarf, floor and rest patterns take centre rectangles and selection limits.
 fn supports_setting(kind: &str, key: &str) -> bool {
-    supports_kind(kind)
-        || (matches!(kind, "swarf_finish" | "flat_finish")
-            || crate::operation_targets::rest_kind(kind))
-            && key != "boundary"
+    match FinishClass::for_native_kind(kind) {
+        FinishClass::Surface => true,
+        FinishClass::Rest | FinishClass::LimitedSelection => key != "boundary",
+        FinishClass::None => false,
+    }
 }
 
 /// Check the saved restrictions before generating any cutting motion. Return
@@ -456,10 +462,14 @@ mod tests {
 
     #[test]
     fn only_enabled_flat_faces_in_the_operation_frame_are_assigned() {
+        let owner = spec::specs()
+            .iter()
+            .find(|strategy| strategy.targets.owns_flat_faces)
+            .unwrap();
         let floor = |id, orientation, enabled| {
             (
                 Operation {
-                    kind: targets::FLAT_FACE_OWNERS[0].into(),
+                    kind: owner.native_kind.into(),
                     orientation,
                     enabled,
                     ..Operation::default()

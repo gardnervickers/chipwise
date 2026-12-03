@@ -1,0 +1,30 @@
+{
+  "job": {
+    "readiness": {
+      "state": "checking",
+      "coverage": {
+        "switchedOff": 1,
+        "materialLeft": 0,
+        "viseStopped": 0,
+        "featuresWithoutCut": 0
+      },
+      "unfinished": [
+        "1 operation switched off"
+      ],
+      "blockers": [],
+      "blockerGroups": []
+    },
+    "planFailed": false,
+    "verification": {
+      "current": false,
+      "error": false
+    }
+  },
+  "verification": {
+    "current": false,
+    "verified": false,
+    "stockReviewChanged": false
+  },
+  "post": null,
+  "sheet": null
+}

@@ -153,6 +153,7 @@ mod tests {
                     && operation.name.starts_with("Finish top face")
                     && operation.status.as_deref() == Some("planned")
             }));
+            // Expected (setup, native kind) pairs of the manifold default job.
             for (setup, kind) in [
                 ("top", "roughing"),
                 ("top", "outside_profile"),

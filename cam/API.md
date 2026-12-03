@@ -16,8 +16,13 @@ Enabled operations without a strategy report `no strategy available yet for <kin
 Job editing, tool and cutting-data resolution, and geometry remain available.
 
 The snapshot exposes `programEmpty` and `programMessage` so clients can render
-`no toolpaths yet: no strategies are available`. Use the same empty state in
-Toolpaths, Readiness details, Post and the setup sheet.
+`no toolpaths yet: no strategies are available`. An empty program also carries
+this reason as a job-level readiness blocker.
+
+`readiness.state` is `blocked` when the current revision has any known blockers.
+With no blockers, it is `checking` while planning or verification is pending,
+`incomplete` when both have settled and machining coverage remains unfinished,
+and `ready` when both have settled and the nonempty program has full coverage.
 
 ## Revisions and failures
 
@@ -334,8 +339,14 @@ All job paths below are relative to `/api/jobs/{id}`.
 An empty verification result completes at `pct:100` with `current:true`.
 An empty simulation manifest has no volume. Post creates an artifact only
 when a program contains toolpaths. Download URLs use `/posted/{key}/{name}`.
+Post returns **425** during planning. With a finished plan, post can generate
+a preview during verification. Its `export.state` is `blocked` if the job or
+post has blockers, `checking` if verification is pending, and otherwise matches
+the snapshot. A checking preview is ineligible for export. A confirmed override
+can make a blocked preview eligible.
 The setup sheet formats use the same [report model](report/README.md), so
-stock, workholding and operation details remain available.
+stock, workholding and operation details remain available. A checking snapshot
+keeps the sheet in draft with the pending planning or verification message.
 
 The Toolpaths tree uses `setup.playbackTime` and each generated operation's
 `playbackTime` from the job snapshot, in seconds. They match the manifest's

@@ -15,7 +15,7 @@ use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOption
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Lead, boundaries, lead, profile_start};
+use super::{LEAD_IN, Lead, boundaries, lead, profile_start};
 use crate::{
     Job, OperationPlanningSource, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain,
     effective_tool_library,
@@ -70,16 +70,16 @@ fn bulges_and_explicit_start_are_in_the_setup_chart() {
 fn lead_size_zero_disables_the_legacy_lead() {
     let settings = json!({"lead_in_mm": 0.});
     assert_eq!(
-        lead(&settings, &Value::Null, "lead_in", false).unwrap(),
+        lead(&settings, &Value::Null, LEAD_IN, false).unwrap(),
         Lead::None
     );
     for kind in [json!(true), json!("arc"), json!("line")] {
         let settings = json!({"lead_in_type":kind, "lead_in_mm":0.});
-        assert!(lead(&settings, &Value::Null, "lead_in", false).is_err());
+        assert!(lead(&settings, &Value::Null, LEAD_IN, false).is_err());
     }
     let entry = json!({"lead_in":{"kind":"arc", "size_mm":1.5}});
     assert_eq!(
-        lead(&Value::Null, &entry, "lead_in", false).unwrap(),
+        lead(&Value::Null, &entry, LEAD_IN, false).unwrap(),
         Lead::Arc(1.5)
     );
 }
@@ -910,4 +910,274 @@ fn save_workbench_job(directory: &Path, name: &str, part: &Part, plan: &Planned)
         serde_json::to_vec_pretty(&draft).unwrap(),
     )
     .unwrap();
+}
+
+#[test]
+fn contour_parameter_errors() {
+    super::super::trace::params_tests::assert_param_errors(
+        &super::Planner,
+        &json!({"outer": [[0., 0., 0.], [8., 0., 0.], [8., 5., 0.], [0., 5., 0.]]}),
+        &json!({
+            "params": {"floor_z_mm": {"value": 0.}},
+            "calculated": {
+                "stepdown_mm": 1., "stepover_mm": 1., "feed_mm_min": 100.,
+                "plunge_mm_min": 50., "spindle_rpm": 1000.,
+                "roughing_spindle_rpm": 1000., "slotting_spindle_rpm": 1000.,
+                "roughing_feed_mm_min": 100., "roughing_stepover_mm": 1.,
+                "roughing_stepdown_mm": 1., "slotting_stepdown_mm": 1.,
+                "slotting_feed_mm_min": 100.
+            }
+        }),
+        &[
+            (
+                json!({"params": {"floor_z_mm": {"value": "bad"}}, "overrides": {"floor_z_mm": 0.}}),
+                "test-op (Contour setup): floor_z_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"params": {"floor_z_mm": {"value": -1.}}}),
+                "test-op (Contour setup): The contour floor is below the allowed stock breakthrough at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"breakthrough_mm": "bad"}}),
+                "test-op (Contour setup): breakthrough must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"breakthrough_mm": -1.}}),
+                "test-op (Contour setup): breakthrough must be nonnegative at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"breakthrough_mm": 1., "floor_z_mm": 0.}}),
+                "test-op (Contour setup): Breakthrough requires the part and stock bottoms to match, without a vise depth limit or an explicit floor at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"bottom_allowance_mm": "bad"}}),
+                "test-op (Contour setup): floor stock to leave must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"bottom_allowance_mm": -1.}}),
+                "test-op (Contour setup): floor stock to leave must be nonnegative at [0, 0, 0] mm",
+            ),
+            (
+                json!({
+                    "overrides": {"cut_direction": "bad"},
+                    "params": {"cut_direction": {"value": "climb"}}
+                }),
+                "test-op (Contour setup): Choose climb or conventional for cut direction at [0, 0, 0] mm",
+            ),
+            (
+                json!({"params": {"cut_direction": {"value": "bad"}}}),
+                "test-op (Contour setup): Choose climb or conventional for cut direction at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"compensation": "bad"}}),
+                "test-op (Contour setup): Choose computer or wear compensation at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"containment": false}}),
+                "test-op (Contour setup): Contour containment requires the shared Selection API at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"start_point": "bad"}}),
+                "test-op (Contour setup): Profile start must be auto or a setup XY point at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"profile_entry": {"start_xy_mm": "bad"}}}),
+                "test-op (Contour setup): Profile start must be auto or a setup XY point at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"radial_allowance_mm": "bad", "leave": 0.}}),
+                "test-op (Contour setup): radial stock to leave must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"leave": -1.}}),
+                "test-op (Contour setup): radial stock to leave must be nonnegative at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"finish_passes": "bad"}}),
+                "test-op (Contour setup): finish passes must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"finishPasses": -1.}}),
+                "test-op (Contour setup): finish passes must be a whole number between 0 and 256 at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"finish_passes": 1, "finish_stepdown_mode": "value"}}),
+                "test-op (Contour setup): Radial finishing uses full depth; remove the separate finish stepdown at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"finish_passes": 1, "finishStepdownMode": "value"}}),
+                "test-op (Contour setup): Radial finishing uses full depth; remove the separate finish stepdown at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"finish_passes": 1, "finish_stepover_mm": "bad", "finish_stepdown_mode": "bad"}}),
+                "test-op (Contour setup): finish stepover must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"finish_passes": 1, "stepover_mm": "bad"}}),
+                "test-op (Contour setup): finish stepover must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"spring_passes": "bad"}}),
+                "test-op (Contour setup): spring passes must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"springPasses": 2}}),
+                "test-op (Contour setup): The contour strategy supports one spring pass at [0, 0, 0] mm",
+            ),
+            (
+                json!({"params": {"spring_passes": {"value": -1.}}}),
+                "test-op (Contour setup): spring passes must be a whole number between 0 and 256 at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"side": "bad"}}),
+                "test-op (Contour setup): Choose outside, inside, or on for contour side at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"tabs": "bad"}}),
+                "test-op (Holding tabs): tab width must be a finite number",
+            ),
+            (
+                json!({"overrides": {"tabs": {"placement": "bad"}}}),
+                "test-op (Holding tabs): Choose automatic spacing or setup XY positions for tabs",
+            ),
+            (
+                json!({"overrides": {"tabs": {"placement": "positions", "positions": "bad"}}}),
+                "test-op (Holding tabs): Tab positions must be setup XY coordinates: invalid type: string \"bad\", expected a sequence",
+            ),
+            (
+                json!({"overrides": {"tabs": {"spacing_mm": "bad"}}}),
+                "test-op (Holding tabs): tab spacing must be a finite number",
+            ),
+            (
+                json!({"overrides": {"tabs": {"count": -1.}}}),
+                "test-op (Holding tabs): tab count must be a whole number between 0 and 256",
+            ),
+            (
+                json!({"overrides": {"tabs": {"width_mm": "bad"}}}),
+                "test-op (Holding tabs): tab width must be a finite number",
+            ),
+            (
+                json!({"overrides": {"tabs": {"width": 1., "height_mm": "bad"}}}),
+                "test-op (Holding tabs): tab height must be a finite number",
+            ),
+            (
+                json!({"overrides": {"tabs": {"width": 1., "height": 1., "shape": "bad"}}}),
+                "test-op (Holding tabs): Choose rectangle or trapezoid for tab shape",
+            ),
+            (
+                json!({"overrides": {"tabs": {"width": 1., "height": 1., "shape": "trapezoid", "rise_per_mm": "bad"}}}),
+                "test-op (Holding tabs): tab ramp rise must be a finite number",
+            ),
+            (
+                json!({"overrides": {"tabs": {"width": 1., "height": 1., "shape": "trapezoid", "rise_per_mm": -1.}}}),
+                "test-op (Holding tabs): tab ramp rise must be nonnegative",
+            ),
+            (
+                json!({"overrides": {"tabs": {"width": 1., "height": 1., "corner_clearance_mm": -1.}}}),
+                "test-op (Holding tabs): tab corner clearance must be nonnegative",
+            ),
+            (
+                json!({
+                    "overrides": {"tabs": {"width": 1., "height": 1., "on_finishing": "bad"}},
+                    "calculated": {"full_depth_finish": "bad", "stepdown_mm": "bad"}
+                }),
+                "test-op (Contour setup): stepdown_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"stepdown_mm": "bad"}}),
+                "test-op (Contour setup): stepdown_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({
+                    "overrides": {"stepdown_mm": "bad", "feed_mm_min": "bad"},
+                    "calculated": {"full_depth_finish": true}
+                }),
+                "test-op (Contour setup): feed_mm_min must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"lead_in_type": "bad"}}),
+                "test-op (Contour setup): Choose line, arc, arc with line, or none for the contour lead at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"lead_out_type": false}}),
+                "test-op (Contour setup): Contour lead type must be a string at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"lead_in_mm": "bad"}}),
+                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"lead_out_mm": "bad"}}),
+                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"lead_out_type": "arc", "lead_out_mm": 0.}}),
+                "test-op (Contour setup): Arc and line leads need a positive size at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"profile_entry": {"lead_in": {"size_mm": "bad"}}}}),
+                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"profile_entry": {"lead_out": {"kind": "bad"}}}}),
+                "test-op (Contour setup): Choose line, arc, arc with line, or none for the contour lead at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"clearance_z_mm": "bad"}}),
+                "test-op (Contour setup): clearance height must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"clearance_z_mm": 0.}}),
+                "test-op (Contour setup): Clearance height must be at or above the incoming stock at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad", "spindle_rpm": "bad"}}),
+                "test-op (Contour setup): feed_mm_min must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"plunge_mm_min": "bad"}}),
+                "test-op (Contour setup): plunge_mm_min must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": "bad"}}),
+                "test-op (Contour setup): spindle_rpm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": 0.}}),
+                "test-op (Contour setup): Spindle speed must be positive at [0, 0, 0] mm",
+            ),
+            (
+                json!({"calculated": {"roughing_spindle_rpm": "bad"}}),
+                "test-op (Contour setup): roughing_spindle_rpm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"calculated": {"slotting_spindle_rpm": "bad"}}),
+                "test-op (Contour setup): slotting_spindle_rpm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"roughing_feed_mm_min": "bad"}}),
+                "test-op (Contour setup): roughing_feed_mm_min must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"calculated": {"stepover_mm": "bad"}}),
+                "test-op (Contour setup): stepover_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"roughing_stepover_mm": "bad"}}),
+                "test-op (Contour setup): roughing_stepover_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"roughing_stepdown_mm": "bad"}}),
+                "test-op (Contour setup): roughing_stepdown_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"calculated": {"slotting_stepdown_mm": "bad"}}),
+                "test-op (Contour setup): slotting_stepdown_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"calculated": {"slotting_feed_mm_min": "bad"}}),
+                "test-op (Contour setup): slotting_feed_mm_min must be a finite number at [0, 0, 0] mm",
+            ),
+        ],
+    );
 }
