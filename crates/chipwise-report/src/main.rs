@@ -15,7 +15,7 @@ Usage: chipwise-report setup-sheet --job FILE --out DIR [OPTIONS]
        chipwise-report setup-sheet --server URL --job-id ID --out DIR [OPTIONS]
 
   --post FILE           Saved post result (local mode)
-  --program FILE        Posted NC file for section Z values (repeatable)
+  --program FILE        Posted NC for readback when metadata is missing (repeatable)
   --verify FILE         Saved verification result (local mode)
   --tools FILE          Saved tool library (local mode)
   --machines FILE       Machine library

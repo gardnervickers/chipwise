@@ -219,7 +219,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
 
     <div><dt>Cycle time</dt><dd class="num">—<small>incl. 1 tool change × 8 s</small></dd></div>
 
-    <div><dt>Tools</dt><dd>1 tool<small>T1</small></dd></div>
+    <div><dt>Tools</dt><dd>0 tools</dd></div>
 
   </dl>
 
@@ -231,7 +231,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
 
         <tr><td class="n">1</td><td>Top</td><td>1 clamp</td>
           <td><b class="mono">G54</b> · <span class="muted">stock front-left, Z0 stock top</span></td>
-          <td><span class="mono run-file">not-ready_setup1.ngc</span></td>
+          <td><span class="mono run-file">—</span></td>
           <td class="r n">2</td><td class="r n">—</td></tr>
 
       </tbody>
@@ -244,10 +244,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
     <table>
       <thead><tr><th class="box-cell" aria-label="Loaded"></th><th>Tool</th><th>Description</th><th class="r">Ø</th><th class="r">Flute len</th><th class="r">Min stickout</th><th>Holder</th><th>Used in</th></tr></thead>
       <tbody>
-
-        <tr><td><span class="chk" role="img" aria-label="not ticked"></span></td><td class="tn">T1</td><td>3FL carbide endmill</td><td class="r n">8.0</td><td class="r n">18.0</td><td class="r n">25.0</td><td>ER20 collet</td><td class="mono">1: 1</td></tr>
-
-
+<tr><td colspan="8">—</td></tr>
       </tbody>
       <tfoot></tfoot>
     </table>
@@ -270,7 +267,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
   <header class="setup-bar">
     <div class="no"><small>Setup</small>1/1</div>
     <h1 id="t-s1">Top · clamp</h1>
-    <div class="meta"><b>not-ready_setup1.ngc</b><br>G54 · 2 ops · <b>—</b></div>
+    <div class="meta"><b>—</b><br>G54 · 2 ops · <b>—</b></div>
   </header>
   <div class="twocol">
     <figure aria-labelledby="cap-s1">
@@ -292,7 +289,7 @@ dl.kv dd .big { font:700 11pt var(--mono); }
       <section class="box" aria-labelledby="t-s1-pre">
         <h2 id="t-s1-pre">Before you start</h2>
         <ol class="steps">
-<li><span class="chk" role="img" aria-label="not ticked"></span><span>Load T1 at the stickouts on page 1.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Clamp the blank top up with the 1 clamp shown.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Hold this setup until the job is ready to run.</span></li>
+<li><span class="chk" role="img" aria-label="not ticked"></span><span>Clamp the blank top up with the 1 clamp shown.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.</span></li><li><span class="chk" role="img" aria-label="not ticked"></span><span>Hold this setup until the job is ready to run.</span></li>
         </ol>
       </section>
       <section class="box" aria-labelledby="t-s1-hold">
@@ -315,6 +312,8 @@ Z0 top of stock</dd>
 
           <dt>Deepest cut</dt><dd>Z −6.0 mm (op 2, counterbore)</dd>
 
+          <dt>Program</dt><dd>Not posted: No program was generated for this setup.</dd>
+
         </dl>
       </section>
     </div>
@@ -326,7 +325,7 @@ Z0 top of stock</dd>
       <thead><tr><th>#</th><th>Operation</th><th>Tool</th><th class="r">S rpm</th><th class="r">F</th><th class="r">ap / ae</th><th class="r">Z bottom</th><th>Lines</th><th class="r">Time</th></tr></thead>
       <tbody>
 
-        <tr class="has-note"><td class="n">1</td><td>Face plate</td><td class="tn">T1</td><td class="r n"><span>9000</span></td><td class="r n"><span class="invalid">1400<sup class="m">*</sup></span></td><td class="r n"><span>1.0</span> / <span>4.0</span></td><td class="r n"><span>−1.0</span></td><td class="n">—</td><td class="r n">0:42</td></tr>
+        <tr class="has-note"><td class="n">1</td><td>Face plate</td><td class="tn">—</td><td class="r n"><span>9000</span></td><td class="r n"><span class="invalid">1400<sup class="m">*</sup></span></td><td class="r n"><span>1.0</span> / <span>4.0</span></td><td class="r n"><span>−1.0</span></td><td class="n">—</td><td class="r n">0:42</td></tr>
 
         <tr class="note"><td></td><td colspan="8">
 <span class="op-note"><span class="tag bad">Invalid</span> feed = 1400 mm&#x2f;min: Maximum permitted feed is 1120 mm&#x2f;min.</span>

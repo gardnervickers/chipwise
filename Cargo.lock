@@ -572,10 +572,10 @@ dependencies = [
 name = "chipwise-report"
 version = "0.1.0"
 dependencies = [
+ "chipwise-gcode",
  "chrono",
  "lexopt",
  "minijinja",
- "regex",
  "serde",
  "serde_json",
  "ureq",

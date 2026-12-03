@@ -175,10 +175,12 @@ impl Job {
                 let job = get(&self.route).await;
                 assert_eq!(job["jobId"], self.id);
                 if rev(&job) >= revision
-                    && matches!(
-                        job["readiness"]["state"].as_str(),
-                        Some("ready" | "blocked")
-                    )
+                    && job["planning"] == false
+                    && job["readiness"]["state"] != "checking"
+                    && (job["verification"]["current"] == true
+                        || job["verification"]["error"].is_string()
+                        || job["planRevision"].is_null()
+                        || job["programEmpty"] == true)
                 {
                     return job;
                 }

@@ -336,6 +336,7 @@ function status() {
   const count = groups.length || readiness.blockers.length;
   if (readiness.state === 'ready') return { tone: 'ok', text: 'Ready to post' };
   if (readiness.state === 'blocked') return { tone: groups.some((group) => group.severity === 'error') ? 'bad' : 'warn', text: `${count} ${count === 1 ? 'thing' : 'things'} to review` };
+  if (readiness.state === 'incomplete') return { tone: 'warn', text: 'Part incomplete' };
   return { tone: 'busy', text: 'Working…' };
 }
 

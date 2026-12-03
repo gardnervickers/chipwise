@@ -12,16 +12,16 @@ Coolant     Off (M9)
 Stock       77 x 42 x 14 mm (part +1 sides, +1 top, +1 bottom mm)
 Stock blank - (check: >= 77 x 42 x 14 mm)
 Cycle time  - (incl. 1 tool change x 8 s)
-Tools       1 tool (T1)
+Tools       0 tools
 
 RUN ORDER
   Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
-  1      Top            1 clamp        G54 stock FL, Z0 top      not-ready_setup1.ngc               2        -
+  1      Top            1 clamp        G54 stock FL, Z0 top      -                                  2        -
   Total                                                                                             2        -
 
 TOOLS TO LOAD  (diameter, flute length and stickout in mm)
        Tool  Description                        D   Flute   Stickout  Holder              Used in
-  [ ]  T1    3FL carbide endmill             D8.0    18.0    >= 25.0  ER20 collet         1:1
+  -
   "Used in" lists setup: operation numbers. G43 H = tool number.
 
 CHECKS AND NOTES
@@ -32,13 +32,12 @@ not-ready | - | rev 6 | NOT READY - DO NOT RUN | Page 1 of 2
 
 ==============================================================================================================
 SETUP 1/1 Top | clamp
-  not-ready_setup1.ngc | G54 | 2 ops | -
+  - | G54 | 2 ops | -
 ------------------------------------------------------------------------------------------------------
 BEFORE YOU START
-  1 [ ] Load T1 at the stickouts on page 1.
-  2 [ ] Clamp the blank top up with the 1 clamp shown.
-  3 [ ] Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.
-  4 [ ] Hold this setup until the job is ready to run.
+  1 [ ] Clamp the blank top up with the 1 clamp shown.
+  2 [ ] Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.
+  3 [ ] Hold this setup until the job is ready to run.
 HOLDING AND ORIGIN
   Work offset  G54
   Touch off    X0 left face of stock, Y0 front face of stock, Z0 top of stock
@@ -47,10 +46,11 @@ HOLDING AND ORIGIN
   Clamps       C2 ctr(38.5,42) 25x15 h20 mm
   Keep-outs    None
   Deepest cut  Z -6.0 mm (op 2, counterbore)
+  Program      Not posted: No program was generated for this setup.
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
-    1  Face plate                           T1       9000   1400*    1.0 / 4.0      -1.0  -               0:42
+    1  Face plate                           -        9000   1400*    1.0 / 4.0      -1.0  -               0:42
          INVALID   feed = 1400 mm/min: Maximum permitted feed is 1120 mm/min.
     2  Counterbore D12 x 2                  -           -       -            -      -6.0  -                  -
          FAIL      No tool selected: No counterbore tool in the selected carousel.
