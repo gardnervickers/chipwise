@@ -1051,6 +1051,8 @@ pub(crate) struct LinkChecks {
     lifts: Vec<Lift>,
     pub(crate) boundary_fed_chords: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    link_choices: Vec<LinkChoiceReceipt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     departures: Vec<super::wavefront::departure::Receipt>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     bite_blocks: Vec<PostedBiteBlock>,
@@ -1181,6 +1183,17 @@ struct Lift {
     failing_point: Option<Point>,
     stay_down_s: Option<f64>,
     lift_s: f64,
+}
+
+#[derive(serde::Serialize)]
+struct LinkChoiceReceipt {
+    source_chord: usize,
+    first_chord: usize,
+    last_chord: usize,
+    kind: super::link::choice::Kind,
+    fed_air_mm: f64,
+    previous_seconds: f64,
+    seconds: f64,
 }
 
 pub(super) fn at(xy: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
@@ -1374,11 +1387,24 @@ struct Connections<'a> {
     rapid: usize,
     seconds: f64,
     boundary_fed_chords: Vec<usize>,
+    link_choices: Vec<LinkChoiceReceipt>,
     tangents: Vec<LeadTag>,
     lower_shelves: usize,
     routing_ms: f64,
     return_lanes: Vec<bool>,
     regular_returns: usize,
+}
+
+struct ConnectionCheckpoint {
+    path_len: usize,
+    seconds: f64,
+    fed: usize,
+    rapid: usize,
+    lower_shelves: usize,
+    regular_returns: usize,
+    lifts: usize,
+    boundary: usize,
+    choices: usize,
 }
 
 /// Find a source transfer followed by cutting. A synthetic descent is the
@@ -1409,6 +1435,32 @@ fn transfer_end(path: &[PathPoint], first: usize, depth: f64) -> Option<usize> {
 }
 
 impl Connections<'_> {
+    fn checkpoint(&self, output: &[PathPoint]) -> ConnectionCheckpoint {
+        ConnectionCheckpoint {
+            path_len: output.len(),
+            seconds: self.seconds,
+            fed: self.fed,
+            rapid: self.rapid,
+            lower_shelves: self.lower_shelves,
+            regular_returns: self.regular_returns,
+            lifts: self.lifts.len(),
+            boundary: self.boundary_fed_chords.len(),
+            choices: self.link_choices.len(),
+        }
+    }
+
+    fn restore(&mut self, output: &mut Vec<PathPoint>, saved: &ConnectionCheckpoint) {
+        output.truncate(saved.path_len);
+        self.seconds = saved.seconds;
+        self.fed = saved.fed;
+        self.rapid = saved.rapid;
+        self.lower_shelves = saved.lower_shelves;
+        self.regular_returns = saved.regular_returns;
+        self.lifts.truncate(saved.lifts);
+        self.boundary_fed_chords.truncate(saved.boundary);
+        self.link_choices.truncate(saved.choices);
+    }
+
     fn record_travel_stock(&mut self, output: &[PathPoint]) {
         if let Some(section) = &mut self.travel_stock {
             for chord in output[self.travel_stock_cursor..].windows(2) {
@@ -1432,29 +1484,13 @@ impl Connections<'_> {
         source_chord: usize,
         source_seconds: f64,
     ) -> bool {
-        let start = output.len();
-        let seconds = self.seconds;
-        let (fed, rapid, lower_shelves, regular_returns) = (
-            self.fed,
-            self.rapid,
-            self.lower_shelves,
-            self.regular_returns,
-        );
-        let lifts = self.lifts.len();
-        let boundary = self.boundary_fed_chords.len();
+        let saved = self.checkpoint(output);
         if self.connect(output, target, stock, source_chord)
-            && self.seconds - seconds < source_seconds
+            && self.seconds - saved.seconds < source_seconds
         {
             return true;
         }
-        output.truncate(start);
-        self.seconds = seconds;
-        self.fed = fed;
-        self.rapid = rapid;
-        self.lower_shelves = lower_shelves;
-        self.regular_returns = regular_returns;
-        self.lifts.truncate(lifts);
-        self.boundary_fed_chords.truncate(boundary);
+        self.restore(output, &saved);
         false
     }
 
@@ -1467,9 +1503,93 @@ impl Connections<'_> {
     ) -> bool {
         let started = std::time::Instant::now();
         self.record_travel_stock(output);
+        let saved = super::link::choice::enabled().then(|| self.checkpoint(output));
         let connected = self.choose_connection(output, target, stock, source_chord);
+        if connected && let Some(saved) = saved {
+            self.improve_floor_connection(output, target, stock, source_chord, saved);
+        }
         self.routing_ms += started.elapsed().as_secs_f64() * 1000.0;
         connected
+    }
+
+    fn improve_floor_connection(
+        &mut self,
+        output: &mut Vec<PathPoint>,
+        target: PathPoint,
+        stock: &crate::clearance::ClearedColumns,
+        source_chord: usize,
+        saved: ConnectionCheckpoint,
+    ) {
+        let previous_seconds = self.seconds - saved.seconds;
+        if previous_seconds <= EPS {
+            return;
+        }
+        let from = output[saved.path_len - 1];
+        let Some(section) = &self.travel_stock else {
+            return;
+        };
+        let request = super::link::choice::Request {
+            from,
+            to: target,
+            depth: self.depth,
+            radius: self.radius,
+            stock,
+            section,
+            domain: self.domain,
+        };
+        let Some(choice) = super::link::choice::choose(request, previous_seconds) else {
+            return;
+        };
+        let regular_returns = self.regular_returns;
+        self.restore(output, &saved);
+        self.regular_returns = regular_returns;
+        self.seconds += choice.seconds;
+        self.lower_shelves += usize::from(choice.lower_shelf);
+        let first_chord = output.len();
+        if choice.kind.stays_down() {
+            let mut fed = false;
+            let mut previous = from;
+            for point in choice.points {
+                if point.kind == MoveKind::Link {
+                    fed = true;
+                    if !stock.clear_link(previous.xy(), point.xy(), self.depth) {
+                        self.boundary_fed_chords.push(output.len());
+                    }
+                }
+                output.push(point);
+                previous = point;
+            }
+            self.fed += usize::from(fed);
+            self.rapid += usize::from(!fed);
+        } else {
+            let transit_z = choice
+                .points
+                .iter()
+                .map(|p| p.z_chart_depth)
+                .fold(from.z_chart_depth, f64::max);
+            if transit_z > from.z_chart_depth + EPS {
+                self.lifts.push(Lift {
+                    source_chord,
+                    from,
+                    to: target,
+                    transit_z,
+                    reason: choice.kind.reason(),
+                    failing_point: None,
+                    stay_down_s: None,
+                    lift_s: choice.seconds,
+                });
+            }
+            append(output, choice.points);
+        }
+        self.link_choices.push(LinkChoiceReceipt {
+            source_chord,
+            first_chord,
+            last_chord: output.len() - 1,
+            kind: choice.kind,
+            fed_air_mm: choice.fed_air_mm,
+            previous_seconds,
+            seconds: choice.seconds,
+        });
     }
 
     fn choose_connection(
@@ -1852,6 +1972,7 @@ impl super::Planned {
             rapid: 0,
             seconds: 0.0,
             boundary_fed_chords: Vec::new(),
+            link_choices: Vec::new(),
             tangents: Vec::new(),
             lower_shelves: 0,
             routing_ms: 0.0,
@@ -2713,6 +2834,7 @@ impl super::Planned {
         stats.chosen_connection_s = connections.seconds;
         stats.lifts = connections.lifts;
         stats.boundary_fed_chords = connections.boundary_fed_chords;
+        stats.link_choices = connections.link_choices;
         stats.lower_shelf_lifts = connections.lower_shelves;
         stats.routing_ms = connections.routing_ms;
         stats.regular_returns = connections.regular_returns;

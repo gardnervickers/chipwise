@@ -16,6 +16,7 @@ const MAX_EXPANSIONS: usize = 3_000;
 const ROUTE_EXPANSIONS: usize = 480;
 const CHORD_TOLERANCE: f64 = 0.02;
 
+pub(in crate::plan) mod choice;
 #[path = "stock_route.rs"]
 pub(super) mod stock_route;
 

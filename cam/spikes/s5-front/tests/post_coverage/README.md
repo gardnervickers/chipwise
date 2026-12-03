@@ -24,6 +24,8 @@ python3 cam/spikes/s5-front/run16.py posted-coupon-twins --bin /path/to/frozen/s
   --out /private/tmp/s5-default-posted-coupons
 ```
 
+Add `--link-choice` to audit `S5_LINK_CHOICE=1` with bites still disabled.
+
 For samples, collect both flags with `S5_TRACE_CUT_COVERAGE=1`. Run the cached production camcheck for cut coverage and a measured-only posted trace for any exact removal-free fed replays. Then audit those receipts without planning again.
 
 ```sh
