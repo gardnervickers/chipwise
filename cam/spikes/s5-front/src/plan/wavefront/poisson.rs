@@ -46,6 +46,10 @@ pub(super) struct Component {
 }
 
 impl Grid {
+    pub(super) fn pitch(&self) -> f64 {
+        self.pitch
+    }
+
     pub(super) fn new(planner: &Planner<'_>) -> Option<Self> {
         let coarse = Self::at_pitch(planner, planner.radius * super::FIELD_PITCH_RADIUS)?;
         if coarse.enclosed {

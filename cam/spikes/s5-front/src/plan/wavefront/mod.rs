@@ -380,9 +380,10 @@ impl Planner<'_> {
         });
         let current = self.wavefront_pose();
         candidates.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
-        // The raster resolves a strip width to about half a stock cell.
-        // Replay below still measures the exact wall chord at the ceiling.
-        let strip_width = self.step + 0.5 * self.material.pitch;
+        // The active bank is sampled on the field lattice. Allow half a
+        // stencil interval when screening for a final wall strip. The exact
+        // chord replay still enforces the engagement ceiling.
+        let strip_width = self.step + 0.5 * grid.pitch();
         if !finishing_tip
             && (!component
                 .points

@@ -1,5 +1,34 @@
 # S5 run 18w coupon audit
 
+## Run 19w eight-variant gate
+
+### a-straight-band
+
+Every variant emits three one-way offsets and one wall pass, with zero reachable residue and zero same-family crossings. Normalized cut length is 228.245 mm on the base and 228.409 mm on the production dump. Inverse-transformed fed geometry agrees by pass family within 0.242 mm at a 1.5 mm field pitch. The dump previously took a fourth field pass because the final wall-strip screen used half a stock cell of slack for an active bank detected on the coarser field grid. The screen now uses half a field cell and leaves the wall chord certificate at the normal engagement ceiling. The dump wall peaks at 48.5° in the independent replay.
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.544 | [base](a-straight-band-run19w-base.png) |
+| a-straight-band / wavefront rotate | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.558 | [rotate](a-straight-band-run19w-rotate.png) |
+| a-straight-band / wavefront shift | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.529 | [shift](a-straight-band-run19w-shift.png) |
+| a-straight-band / wavefront mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.686 | [mirror](a-straight-band-run19w-mirror.png) |
+| a-straight-band / wavefront double | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.781 | [double](a-straight-band-run19w-double.png) |
+| a-straight-band / wavefront wall-plus | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 2.081 | [wall-plus](a-straight-band-run19w-wall-plus.png) |
+| a-straight-band / wavefront wall-minus | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 2.178 | [wall-minus](a-straight-band-run19w-wall-minus.png) |
+| a-straight-band / wavefront dump | Match | P P P P — P P P P P | 48.5/48.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.41 | 2.043 | [dump](a-straight-band-run19w-dump.png) |
+| a-straight-band / harmonic-trial base | Fail | P P F P — P F F F P | 46.0/51.0 | 0.000 / 2 | 4 / 0 | 3/3 | 1.3% | 61.594/351.343 | 496.06 | 1.922 | [harmonic](a-straight-band-run19w-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| a-straight-band / base | 3 | 0.128 | 0.043 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / rotate | 3 | 0.134 | 0.045 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / shift | 3 | 0.132 | 0.044 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / mirror | 3 | 0.125 | 0.042 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / double | 3 | 0.120 | 0.040 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / wall-plus | 3 | 0.147 | 0.049 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / wall-minus | 3 | 0.170 | 0.057 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / dump | 3 | 0.130 | 0.043 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+
 ## Dump-wall tolerance
 
 ### a-straight-band
