@@ -10,9 +10,10 @@ use super::super::{
     geometry::{add, distance, left, lerp, scale, segment_distance, sub, unit},
 };
 use super::{
-    contour_edges,
+    closed, contour_edges,
     frame::Frame,
     passes::{self, Candidate, Ending},
+    remaining_after_pass,
 };
 
 pub(super) fn interior_boundary(planner: &Planner<'_>) -> Polylines {
@@ -151,6 +152,147 @@ pub(super) fn field_clear(planner: &Planner<'_>, a: Point, b: Point) -> bool {
 pub(super) struct Run {
     pub(super) cut: Candidate,
     pub(super) exit: Vec<Point>,
+}
+
+pub(super) fn open_lap(wall: &Contour, failure: Block, frame: Frame) -> Contour {
+    let first = contour_edges(wall)
+        .enumerate()
+        .min_by(|(_, (a, b)), (_, (c, d))| {
+            // The certificate reports the destination of a failed chord.
+            // Prefer that chord to the one departing the same vertex.
+            let key = |a, b| {
+                (
+                    (segment_distance(failure.at, a, b) / frame.tolerance()).round() as i64,
+                    (distance(failure.at, b) / frame.tolerance()).round() as i64,
+                    frame.key(b),
+                )
+            };
+            key(*a, *b).cmp(&key(*c, *d))
+        })
+        .map_or(0, |(i, _)| i + 1);
+    Contour {
+        // Retry the failed chord only from its incoming stretch, as the
+        // last chord. A seam or a lead can have caused the original refusal.
+        points: wall
+            .points
+            .iter()
+            .copied()
+            .cycle()
+            .skip(first)
+            .take(wall.points.len() + 1)
+            .collect(),
+        closed: false,
+    }
+}
+
+pub(super) fn recover_span(
+    planner: &mut Planner<'_>,
+    span: &Contour,
+    remaining: usize,
+) -> Result<Run, Block> {
+    let mut failure = Block {
+        at: span.points.first().copied().unwrap_or(planner.field.origin),
+        reason: "wall span has no certified approach from cleared stock",
+    };
+    for (i, chord) in span.points.windows(2).enumerate() {
+        let at = chord[0];
+        let backwards = unit(sub(at, chord[1]));
+        let approaches: Vec<_> =
+            closed::leads(planner, &planner.material, at, backwards, -1.0).collect();
+        for (mut route, start) in approaches {
+            route.reverse();
+            route.dedup_by(|a, b| {
+                distance(*a, *b) <= crate::tolerance::chart_roundoff(planner.radius)
+            });
+            let lead_chords = route.len().saturating_sub(1);
+            route.extend_from_slice(&span.points[i + 1..]);
+            let mut trial = match passes::certify_prefix(planner, route, true, Join::Lift(None)) {
+                Ok(trial) => trial,
+                Err(block) => {
+                    failure = block;
+                    continue;
+                }
+            };
+            if let Some(block) = trial.blocked.take() {
+                failure = block;
+            }
+            if trial.chain.len() <= lead_chords + 1 {
+                continue;
+            }
+            trial.wall_contour_start = Some(lead_chords);
+            trial.wall_front_lead = (lead_chords > 0).then_some(lead_chords);
+            record_finishing_runs(&mut trial, planner.spacing);
+            let over_budget = !planner.finish_budget(&trial);
+            let forbidden = trial.chain.windows(2).enumerate().position(|(i, chord)| {
+                (i < lead_chords || over_budget)
+                    && trial
+                        .finish
+                        .iter()
+                        .any(|finish| chord == [finish.from, finish.to])
+            });
+            if let Some(i) = forbidden {
+                failure = Block {
+                    at: trial.chain[i + 1],
+                    reason: "wall span exceeds the finishing allowance",
+                };
+                if i <= lead_chords {
+                    continue;
+                }
+                let prefix = trial.chain[..=i].to_vec();
+                let Ok(mut prefix) = passes::certify(planner, prefix, false) else {
+                    continue;
+                };
+                prefix.wall_contour_start = trial.wall_contour_start;
+                prefix.wall_front_lead = trial.wall_front_lead;
+                trial = prefix;
+            }
+            if remaining_after_pass(remaining, &trial.material).is_none()
+                || trial.clear_chords[lead_chords..].iter().all(|&clear| clear)
+            {
+                continue;
+            }
+            let before_wall = passes::certify_travel(planner, &mut trial).unwrap_or(remaining);
+            let Some(after_wall) = remaining_after_pass(remaining, &trial.material) else {
+                continue;
+            };
+            if after_wall >= before_wall {
+                continue;
+            }
+            let (ending, exit) = span_exit(planner, &trial);
+            return Ok(Run {
+                cut: Candidate {
+                    trial,
+                    endings: Some([start, ending]),
+                },
+                exit,
+            });
+        }
+    }
+    Err(failure)
+}
+
+pub(super) fn finishing_block(trial: &Trial, at: Point) -> Block {
+    Block {
+        at: trial.finish.first().map_or(at, |stretch| stretch.to),
+        reason: "wall lap exceeds the finishing allowance",
+    }
+}
+
+fn span_exit(planner: &Planner<'_>, trial: &Trial) -> (Ending, Vec<Point>) {
+    let [.., previous, at] = trial.chain.as_slice() else {
+        return (Ending::Lift, Vec::new());
+    };
+    let tangent = unit(sub(*at, *previous));
+    for (route, ending) in closed::leads(planner, &trial.material, *at, tangent, 1.0) {
+        if route.windows(2).all(|chord| {
+            trial
+                .material
+                .clear_capsule(chord[0], chord[1], passes::travel_radius(planner))
+        }) {
+            return (ending, route.into_iter().skip(1).collect());
+        }
+    }
+    (Ending::Lift, Vec::new())
 }
 
 pub(super) fn from_cleared_wall(

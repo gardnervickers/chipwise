@@ -154,7 +154,7 @@ pub(super) fn certify_prefix(
     Ok(trial)
 }
 
-pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
+pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) -> Option<usize> {
     // A chord labelled as air must remain clear when sampled in the
     // section chart. Allow for a stock sample moving between two cells
     // as the planning and replay lattices rotate relative to one another.
@@ -174,7 +174,13 @@ pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
     }
 
     let mut material = planner.material.clone();
-    for (chord, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
+    let mut after_lead = None;
+    for (i, (chord, clear)) in trial
+        .chain
+        .windows(2)
+        .zip(&mut trial.clear_chords)
+        .enumerate()
+    {
         let [a, b] = [chord[0], chord[1]];
         // Test against committed stock plus earlier chords of this pass.
         // A cleared chord is travel even when the whole contour is a lap.
@@ -186,8 +192,12 @@ pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
                 material.stamp(lerp(a, b, i as f64 / samples as f64));
             }
         }
+        if trial.wall_front_lead == Some(i + 1) {
+            after_lead = Some(material.residue_cells().count());
+        }
     }
     trial.material = material;
+    after_lead
 }
 
 pub(super) fn travel_radius(planner: &Planner<'_>) -> f64 {
@@ -789,11 +799,8 @@ fn closed(
                         endings: None,
                     });
                 }
-                Ok(_) => {
-                    failure = Block {
-                        at,
-                        reason: "continuous wall lap exceeds the finishing allowance",
-                    };
+                Ok(trial) => {
+                    failure = super::wall::finishing_block(&trial, at);
                 }
                 Err(block) => {
                     if block.reason == "minimum three-point cutting radius"
@@ -843,6 +850,7 @@ fn closed(
                         endings: None,
                     });
                 }
+                Ok(trial) if wall => failure = super::wall::finishing_block(&trial, at),
                 Ok(_) => {}
                 Err(block) => {
                     failure = block;
