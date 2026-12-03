@@ -1,0 +1,169 @@
+coupon,variant,passed,plan_exit,nc_exit,run22L6_unposted_tagged_passes,scheduled_tagged_passes,planned_cut_chords,zero_length_planned_cut_chords,matched_source_cut_chords,missing_source_cut_chords,certified_removal_free_fed_chords,planner_omitted_cut_chords,planner_omitted_entry_chords,exported_nondegenerate_cut_chords,nc_verified_cut_chords,max_nc_endpoint_error_mm,failure
+a-straight-band,base,True,0,0,4,4,265,0,265,0,2,0,0,263,263,5.88738626e-05,
+a-straight-band,rotate,True,0,0,4,6,26,0,26,0,0,0,0,26,26,5.93901895e-05,
+a-straight-band,shift,True,0,0,4,4,265,0,265,0,2,0,0,263,263,5.88738625e-05,
+a-straight-band,mirror,True,0,0,4,4,265,0,265,0,2,0,0,263,263,5.90198781e-05,
+a-straight-band,double,True,0,0,4,4,265,0,265,0,2,0,0,263,263,6.48125549e-05,
+a-straight-band,wall-plus,True,0,0,4,4,265,0,265,0,2,0,0,263,263,6.5976609e-05,
+a-straight-band,wall-minus,True,0,0,4,4,265,0,265,0,2,0,0,263,263,6.24254156e-05,
+a-straight-band,dump,True,0,0,4,4,265,0,265,0,2,0,0,263,263,6.04286985e-05,
+b-convex-band,base,True,0,0,7,7,2098,0,2098,0,0,0,0,2098,2098,6.97880132e-05,
+b-convex-band,rotate,True,0,0,7,100,463,0,463,0,48,0,0,415,415,6.90161495e-05,
+b-convex-band,shift,True,0,0,7,7,2098,0,2098,0,0,0,0,2098,2098,6.97880132e-05,
+b-convex-band,mirror,True,0,0,9,13,2426,0,2426,0,5,0,0,2421,2421,6.97205922e-05,
+b-convex-band,double,True,0,0,7,7,2102,0,2102,0,0,0,0,2102,2102,7.01240022e-05,
+b-convex-band,wall-plus,True,0,0,9,7,2100,0,2100,0,0,0,0,2100,2100,7.01596912e-05,
+b-convex-band,wall-minus,True,0,0,9,10,2338,0,2338,0,3,0,0,2335,2335,6.88529297e-05,
+b-convex-band,dump,True,0,0,7,7,2074,0,2074,0,0,0,0,2074,2074,7.03300853e-05,
+c-round-pocket,base,True,0,0,16,15,1398,0,1398,0,0,0,0,1398,1398,7.05272592e-05,
+c-round-pocket,rotate,True,0,0,16,15,1398,0,1398,0,0,0,0,1398,1398,6.92941688e-05,
+c-round-pocket,shift,True,0,0,16,15,1398,0,1398,0,0,0,0,1398,1398,7.05272592e-05,
+c-round-pocket,mirror,True,0,0,16,15,1398,0,1398,0,0,0,0,1398,1398,7.05272592e-05,
+c-round-pocket,double,True,0,0,16,15,1398,0,1398,0,0,0,0,1398,1398,6.87042656e-05,
+c-round-pocket,wall-plus,True,0,0,13,14,1429,0,1429,0,0,0,0,1429,1429,7.05272592e-05,
+c-round-pocket,wall-minus,False,0,1,15,15,1162,0,1162,0,0,0,0,1162,,,"Error: Lowering(""Invalid toolpath 0 (Span 1, item 1489: The line is no longer than the continuity limit.)"") [Rapid chord 1489, 1.017e-08 mm]"
+c-round-pocket,dump,True,0,0,14,18,1472,0,1472,0,0,0,0,1472,1472,7.05272592e-05,
+d-off-centre-rectangle,base,True,0,0,16,8,402,0,402,0,0,0,0,402,402,6.73416132e-05,
+d-off-centre-rectangle,rotate,True,0,0,16,8,402,0,402,0,0,0,0,402,402,6.72568143e-05,
+d-off-centre-rectangle,shift,True,0,0,16,8,402,0,402,0,0,0,0,402,402,6.73416132e-05,
+d-off-centre-rectangle,mirror,True,0,0,65,7,355,0,355,0,0,0,0,355,355,6.74971538e-05,
+d-off-centre-rectangle,double,True,0,0,16,8,402,0,402,0,0,0,0,402,402,6.87020563e-05,
+d-off-centre-rectangle,wall-plus,True,0,0,21,9,410,0,410,0,0,0,0,410,410,6.83945897e-05,
+d-off-centre-rectangle,wall-minus,True,0,0,23,8,402,0,402,0,0,0,0,402,402,6.73416132e-05,
+d-off-centre-rectangle,dump,True,0,0,19,9,410,0,410,0,0,0,0,410,410,6.9186241e-05,
+e-one-boss,base,True,0,0,91,54,1099,0,1099,0,0,0,0,1099,1099,7.04322018e-05,
+e-one-boss,rotate,True,0,0,91,57,1164,0,1164,0,0,0,0,1164,1164,7.00216972e-05,
+e-one-boss,shift,True,0,0,91,54,1099,0,1099,0,0,0,0,1099,1099,7.04322018e-05,
+e-one-boss,mirror,True,0,0,53,27,968,0,968,0,0,0,0,968,968,6.93914842e-05,
+e-one-boss,double,True,0,0,91,49,1054,0,1054,0,0,0,0,1054,1054,6.94251109e-05,
+e-one-boss,wall-plus,True,0,0,143,52,1094,0,1094,0,0,0,0,1094,1094,7.04322018e-05,
+e-one-boss,wall-minus,True,0,0,107,45,1101,0,1101,0,0,0,0,1101,1101,7.04322018e-05,
+e-one-boss,dump,True,0,0,86,62,1191,0,1191,0,0,0,0,1191,1191,7.04322018e-05,
+f-two-bosses,base,True,0,0,367,52,1736,0,1736,0,0,0,0,1736,1736,6.99121994e-05,
+f-two-bosses,rotate,True,0,0,367,166,2781,0,2781,0,0,0,0,2781,2781,6.99326258e-05,
+f-two-bosses,shift,True,0,0,367,52,1736,0,1736,0,0,0,0,1736,1736,6.99121994e-05,
+f-two-bosses,mirror,True,0,0,163,80,1895,0,1895,0,0,0,0,1895,1895,6.99121994e-05,
+f-two-bosses,double,True,0,0,367,103,2081,0,2081,0,0,0,0,2081,2081,7.06982178e-05,
+f-two-bosses,wall-plus,True,0,0,414,222,3960,0,3960,0,0,0,0,3960,3960,6.99121994e-05,
+f-two-bosses,wall-minus,True,0,0,144,70,1847,0,1847,0,0,0,0,1847,1847,6.99121994e-05,
+f-two-bosses,dump,True,0,0,262,67,1857,0,1857,0,0,0,0,1857,1857,6.99121994e-05,
+g-narrow-channel,base,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [unreachable_stock (4), uncut_stock (1)]"
+g-narrow-channel,rotate,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [unreachable_stock (4), uncut_stock (1)]"
+g-narrow-channel,shift,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [unreachable_stock (4), uncut_stock (1)]"
+g-narrow-channel,mirror,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [unreachable_stock (4), uncut_stock (1)]"
+g-narrow-channel,double,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [unreachable_stock (4), uncut_stock (1)]"
+g-narrow-channel,wall-plus,True,0,0,2,2,64,0,64,0,0,0,0,64,64,5.3442868e-05,
+g-narrow-channel,wall-minus,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [unreachable_stock (4), uncut_stock (1)]"
+g-narrow-channel,dump,True,0,0,2,2,64,0,64,0,0,0,0,64,64,6.09276472e-05,
+h-bottleneck,base,True,0,0,12,12,396,0,396,0,0,0,0,396,396,6.76533412e-05,
+h-bottleneck,rotate,True,0,0,12,12,396,0,396,0,0,0,0,396,396,6.70562789e-05,
+h-bottleneck,shift,True,0,0,12,12,396,0,396,0,0,0,0,396,396,6.76533412e-05,
+h-bottleneck,mirror,True,0,0,12,12,396,0,396,0,0,0,0,396,396,6.76533412e-05,
+h-bottleneck,double,True,0,0,12,12,396,0,396,0,0,0,0,396,396,6.85446829e-05,
+h-bottleneck,wall-plus,True,0,0,13,13,405,0,405,0,0,0,0,405,405,6.76533412e-05,
+h-bottleneck,wall-minus,True,0,0,12,12,396,0,396,0,0,0,0,396,396,6.76533412e-05,
+h-bottleneck,dump,True,0,0,14,14,445,0,445,0,0,0,0,445,445,6.92058777e-05,
+i-funnel,base,True,0,0,10,10,411,0,411,0,0,0,0,411,411,6.99121995e-05,
+i-funnel,rotate,True,0,0,10,10,411,0,411,0,0,0,0,411,411,6.85979713e-05,
+i-funnel,shift,True,0,0,10,10,411,0,411,0,0,0,0,411,411,6.99121994e-05,
+i-funnel,mirror,True,0,0,10,10,411,0,411,0,0,0,0,411,411,6.99121995e-05,
+i-funnel,double,True,0,0,10,10,411,0,411,0,0,0,0,411,411,6.80526768e-05,
+i-funnel,wall-plus,True,0,0,11,11,420,0,420,0,0,0,0,420,420,6.99121995e-05,
+i-funnel,wall-minus,True,0,0,17,8,397,0,397,0,0,0,0,397,397,6.99121995e-05,
+i-funnel,dump,True,0,0,11,11,420,0,420,0,0,0,0,420,420,6.99121995e-05,
+j-reserved-bore,base,True,0,0,54,145,1572,0,1572,0,0,0,0,1572,1572,6.93914842e-05,
+j-reserved-bore,rotate,True,0,0,54,33,604,0,604,0,0,0,0,604,604,6.93180958e-05,
+j-reserved-bore,shift,True,0,0,54,143,1573,0,1573,0,0,0,0,1573,1573,6.93914842e-05,
+j-reserved-bore,mirror,True,0,0,160,33,683,0,683,0,0,0,0,683,683,7.04322018e-05,
+j-reserved-bore,double,True,0,0,54,40,649,0,649,0,0,0,0,649,649,6.91833817e-05,
+j-reserved-bore,wall-plus,True,0,0,53,44,687,0,687,0,0,0,0,687,687,6.93914842e-05,
+j-reserved-bore,wall-minus,True,0,0,97,127,1312,0,1312,0,0,0,0,1312,1312,6.98454494e-05,
+j-reserved-bore,dump,True,0,0,114,110,1515,0,1515,0,0,0,0,1515,1515,6.93914842e-05,
+k-one-pass-skin,base,True,0,0,1,2,722,0,722,0,0,0,0,722,722,6.72833951e-05,
+k-one-pass-skin,rotate,True,0,0,1,6,716,0,716,0,1,0,0,715,715,6.75383567e-05,
+k-one-pass-skin,shift,True,0,0,1,2,722,0,722,0,0,0,0,722,722,6.72833951e-05,
+k-one-pass-skin,mirror,True,0,0,1,2,552,0,552,0,0,0,0,552,552,6.52705489e-05,
+k-one-pass-skin,double,True,0,0,1,4,735,0,735,0,0,0,0,735,735,6.85119794e-05,
+k-one-pass-skin,wall-plus,True,0,0,1,2,722,0,722,0,0,0,0,722,722,6.76188954e-05,
+k-one-pass-skin,wall-minus,True,0,0,2,3,554,0,554,0,0,0,0,554,554,6.57667422e-05,
+k-one-pass-skin,dump,True,0,0,1,2,528,0,528,0,0,0,0,528,528,6.90734458e-05,
+l-asymmetric-skin,base,True,0,0,3,40,164,0,164,0,47,0,0,117,117,6.98413702e-05,
+l-asymmetric-skin,rotate,True,0,0,3,22,84,0,84,0,28,0,0,56,56,6.49142385e-05,
+l-asymmetric-skin,shift,True,0,0,3,40,164,0,164,0,47,0,0,117,117,6.98413701e-05,
+l-asymmetric-skin,mirror,True,0,0,3,43,332,0,332,0,48,0,0,284,284,6.98434579e-05,
+l-asymmetric-skin,double,True,0,0,3,40,163,0,163,0,46,0,0,117,117,6.50469923e-05,
+l-asymmetric-skin,wall-plus,True,0,0,3,41,154,0,154,0,48,0,0,106,106,6.85142952e-05,
+l-asymmetric-skin,wall-minus,True,0,0,3,40,165,0,165,0,48,0,0,117,117,6.6569336e-05,
+l-asymmetric-skin,dump,True,0,0,4,47,201,0,201,0,63,0,0,138,138,6.50972228e-05,
+m-tool-diameter,base,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [exact_fit (1)]
+m-tool-diameter,rotate,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [exact_fit (1)]
+m-tool-diameter,shift,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [exact_fit (1)]
+m-tool-diameter,mirror,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [exact_fit (1)]
+m-tool-diameter,double,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [exact_fit (1)]
+m-tool-diameter,wall-plus,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [exact_fit (1)]
+m-tool-diameter,wall-minus,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [exact_fit (1)]
+m-tool-diameter,dump,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [exact_fit (1)]
+n-short-side-band,base,True,0,0,12,12,3265,0,3265,0,18,0,0,3247,3247,6.70433762e-05,
+n-short-side-band,rotate,True,0,0,12,14,48,0,48,0,3,0,0,45,45,6.57987016e-05,
+n-short-side-band,shift,True,0,0,12,12,3265,0,3265,0,18,0,0,3247,3247,6.70433762e-05,
+n-short-side-band,mirror,True,0,0,12,12,3266,0,3266,0,18,0,0,3248,3248,6.7508436e-05,
+n-short-side-band,double,True,0,0,12,12,3264,0,3264,0,18,0,0,3246,3246,6.87318565e-05,
+n-short-side-band,wall-plus,True,0,0,12,12,2052,0,2052,0,18,0,0,2034,2034,6.9461139e-05,
+n-short-side-band,wall-minus,True,0,0,11,13,3288,0,3288,0,19,0,0,3269,3269,6.9405014e-05,
+n-short-side-band,dump,True,0,0,9,12,2710,0,2710,0,17,0,0,2693,2693,6.98989752e-05,
+o-boss-bridge,base,True,0,0,20,20,831,0,831,0,0,0,0,831,831,6.91579323e-05,
+o-boss-bridge,rotate,True,0,0,20,20,831,0,831,0,0,0,0,831,831,6.74348467e-05,
+o-boss-bridge,shift,True,0,0,20,20,831,0,831,0,0,0,0,831,831,6.91579323e-05,
+o-boss-bridge,mirror,True,0,0,18,18,788,0,788,0,0,0,0,788,788,6.76533412e-05,
+o-boss-bridge,double,True,0,0,20,20,831,0,831,0,0,0,0,831,831,6.64383615e-05,
+o-boss-bridge,wall-plus,True,0,0,20,20,854,0,854,0,0,0,0,854,854,6.76533412e-05,
+o-boss-bridge,wall-minus,True,0,0,21,21,794,0,794,0,0,0,0,794,794,6.76533412e-05,
+o-boss-bridge,dump,True,0,0,22,22,840,0,840,0,0,0,0,840,840,6.93757554e-05,
+p-island-funnel,base,False,0,1,479,515,7679,0,7679,0,140,0,0,7544,,,"Error: Lowering(""Invalid toolpath 0 (Span 1, item 7803: The line is no longer than the continuity limit.)"") [Link chord 7803, 7.105e-15 mm]"
+p-island-funnel,rotate,True,0,0,479,82,234,0,234,0,3,0,0,231,231,6.90155801e-05,
+p-island-funnel,shift,True,0,0,479,487,7532,0,7532,0,142,0,0,7392,7392,7.02017675e-05,
+p-island-funnel,mirror,True,0,0,496,441,8714,0,8714,0,167,0,0,8547,8547,7.02961669e-05,
+p-island-funnel,double,False,0,1,479,523,8799,0,8799,0,178,0,0,8621,,,"Error: Lowering(""Invalid toolpath 0 (Span 1, item 10553: The line is no longer than the continuity limit.)"") [Link chord 10553, 3.576e-08 mm]"
+p-island-funnel,wall-plus,False,0,1,430,578,9261,0,9261,0,167,0,0,9094,,,"Error: Lowering(""Invalid toolpath 0 (Span 1, item 7207: The line is no longer than the continuity limit.)"") [Link chord 7207, 7.766e-08 mm]"
+p-island-funnel,wall-minus,True,0,0,499,588,9403,0,9403,0,171,0,0,9232,9232,7.01403479e-05,
+p-island-funnel,dump,True,0,0,468,477,7189,0,7189,0,144,0,0,7045,7045,7.04057838e-05,
+q-exterior-thin-skin,base,True,0,0,1,1,242,0,242,0,0,0,0,242,242,6.62674818e-05,
+q-exterior-thin-skin,rotate,True,0,0,1,2,260,0,260,0,0,0,0,260,260,6.73796988e-05,
+q-exterior-thin-skin,shift,True,0,0,1,1,242,0,242,0,0,0,0,242,242,6.62674818e-05,
+q-exterior-thin-skin,mirror,True,0,0,1,1,242,0,242,0,0,0,0,242,242,6.62674818e-05,
+q-exterior-thin-skin,double,True,0,0,1,1,242,0,242,0,0,0,0,242,242,6.3842749e-05,
+q-exterior-thin-skin,wall-plus,True,0,0,1,1,242,0,242,0,0,0,0,242,242,6.94380125e-05,
+q-exterior-thin-skin,wall-minus,True,0,0,1,1,242,0,242,0,0,0,0,242,242,6.46304446e-05,
+q-exterior-thin-skin,dump,True,0,0,1,1,200,0,200,0,0,0,0,200,200,6.47494115e-05,
+r-boss-wall-corner,base,True,0,0,45,27,509,0,509,0,0,0,0,509,509,6.95224118e-05,
+r-boss-wall-corner,rotate,True,0,0,45,24,499,0,499,0,0,0,0,499,499,6.93066783e-05,
+r-boss-wall-corner,shift,True,0,0,45,27,509,0,509,0,0,0,0,509,509,6.95224118e-05,
+r-boss-wall-corner,mirror,True,0,0,57,36,541,0,541,0,0,0,0,541,541,6.9523102e-05,
+r-boss-wall-corner,double,True,0,0,45,29,514,0,514,0,0,0,0,514,514,6.94259348e-05,
+r-boss-wall-corner,wall-plus,True,0,0,161,22,459,0,459,0,0,0,0,459,459,6.95224118e-05,
+r-boss-wall-corner,wall-minus,True,0,0,139,23,509,0,509,0,0,0,0,509,509,6.95224118e-05,
+r-boss-wall-corner,dump,True,0,0,112,35,483,0,483,0,0,0,0,483,483,6.95224118e-05,
+s-thin-floor-pocket,base,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [uncut_stock (1)]
+s-thin-floor-pocket,rotate,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [uncut_stock (1)]
+s-thin-floor-pocket,shift,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [uncut_stock (1)]
+s-thin-floor-pocket,mirror,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [uncut_stock (1)]
+s-thin-floor-pocket,double,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [uncut_stock (1)]
+s-thin-floor-pocket,wall-plus,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [uncut_stock (1)]
+s-thin-floor-pocket,wall-minus,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [uncut_stock (1)]
+s-thin-floor-pocket,dump,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,no source cut coverage [uncut_stock (1)]
+t-wall-wedge-30,base,False,0,0,5,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (9)]"
+t-wall-wedge-30,rotate,False,0,0,5,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (9)]"
+t-wall-wedge-30,shift,False,0,0,5,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (9)]"
+t-wall-wedge-30,mirror,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (9)]"
+t-wall-wedge-30,double,False,0,0,5,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (9)]"
+t-wall-wedge-30,wall-plus,False,0,0,46,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (11)]"
+t-wall-wedge-30,wall-minus,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (7)]"
+t-wall-wedge-30,dump,False,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (5)]"
+u-wall-wedge-60,base,False,0,1,417,298,3180,0,3180,0,91,0,0,3089,,,"Error: Lowering(""Invalid toolpath 0 (Span 1, item 1755: The line is no longer than the continuity limit.)"") [Link chord 1755, 3.972e-15 mm]"
+u-wall-wedge-60,rotate,False,0,0,417,0,0,0,0,0,0,0,0,0,0,0,"no source cut coverage [uncut_stock (1), unreachable_stock (9)]"
+u-wall-wedge-60,shift,True,0,0,417,316,3660,0,3660,0,106,0,0,3554,3554,7.058578e-05,
+u-wall-wedge-60,mirror,True,0,0,296,329,3227,0,3227,0,133,0,0,3094,3094,6.96602922e-05,
+u-wall-wedge-60,double,True,0,0,417,265,2722,0,2722,0,43,0,0,2679,2679,7.0350825e-05,
+u-wall-wedge-60,wall-plus,True,0,0,448,346,3913,0,3913,0,130,0,0,3783,3783,7.00682841e-05,
+u-wall-wedge-60,wall-minus,False,0,1,415,337,3443,0,3443,0,81,0,0,3362,,,"Error: Lowering(""Invalid toolpath 0 (Span 1, item 2956: The line is no longer than the continuity limit.)"") [Link chord 2956, 1.281e-14 mm]"
+u-wall-wedge-60,dump,True,0,0,399,329,3499,0,3499,0,36,0,0,3463,3463,7.0071113e-05,
