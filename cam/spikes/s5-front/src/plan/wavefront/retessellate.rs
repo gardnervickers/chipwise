@@ -21,6 +21,12 @@ struct Replacement {
 }
 
 pub(super) fn toolpath_tolerance(planner: &Planner<'_>) -> f64 {
+    if super::level_track::enabled() && planner.level.toolpath_tolerance_mm.is_none() {
+        // The tracker runs in the intrinsic chart. Its fallback tolerance is
+        // specified at the chart radius, so doubling the whole operation
+        // preserves every projection and tessellation decision.
+        return DEFAULT_TOOLPATH_TOLERANCE_MM;
+    }
     let mm = planner
         .level
         .toolpath_tolerance_mm

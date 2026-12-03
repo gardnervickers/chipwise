@@ -500,14 +500,16 @@ fn start<F: Fn(Point) -> Sample>(
     }
     offers.sort_by(|a, b| {
         let over = |start: &Start| (start.run_in_peak - 1.10 * planner.aim).max(0.0);
+        let pitch = planner.material.pitch;
+        let incidence_key = |start: &Start| (start.incidence * radius / pitch).round() as i64;
+        let reference = incoming.unwrap_or(grid.frame.centre);
+        let distance_key =
+            |start: &Start| (distance(reference, start.point) / pitch).round() as i64;
         over(a)
             .total_cmp(&over(b))
             .then_with(|| a.blend.cmp(&b.blend))
-            .then_with(|| b.incidence.total_cmp(&a.incidence))
-            .then_with(|| {
-                let reference = incoming.unwrap_or(grid.frame.centre);
-                distance(reference, a.point).total_cmp(&distance(reference, b.point))
-            })
+            .then_with(|| incidence_key(b).cmp(&incidence_key(a)))
+            .then_with(|| distance_key(a).cmp(&distance_key(b)))
             .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
     });
     if !search.has_scheduled_stock() {
