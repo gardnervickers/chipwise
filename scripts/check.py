@@ -118,7 +118,8 @@ def full_plan():
 
 
 def slow_plan():
-    return [Step("Rust slow tier", (*RUST_TEST, "--tier", "slow", "--workspace"))]
+    return [Step("Rust slow tier", (*RUST_TEST, "--tier", "slow", "--workspace")),
+            Step("Slow plan budgets", ("scripts/timing.sh", "--tier", "slow"))]
 
 
 def capture(*command):

@@ -10,3 +10,14 @@ failure-output = "immediate-final"
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# scripts/timing.sh: wall-clock plan budgets, one test at a time.
+[profile.timing]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 10 }
+status-level = "pass"
+final-status-level = "slow"
+failure-output = "immediate-final"
+
+[profile.timing.junit]
+path = "junit.xml"
