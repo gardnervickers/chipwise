@@ -1,5 +1,6 @@
 //! Run 16 synthetic sections and similarity transforms.
 use std::{
+    cell::Cell,
     error::Error,
     f64::consts::TAU,
     fs,
@@ -22,6 +23,53 @@ const DEPTH: f64 = -4.2;
 const PAD: f64 = 9.0; // Exterior centre travel, as in the sample dumps.
 const PRECISION: i32 = 7;
 const ARC_TOL: f64 = 0.0002; // Coupon polygon construction, in millimetres.
+/// Wall jitter twins move the wall and centre-domain boundary this far either
+/// side of exactly R.
+const WALL_JITTER: f64 = 0.001;
+/// Production dump approximation (section `approximation` fields of the
+/// sampled Bracket, Manifold and Mold dumps): part chord error, offset chord
+/// error and coordinate quantisation.
+const DUMP_CHORD: f64 = 0.00140625;
+const DUMP_OFFSET_CHORD: f64 = 0.0009375;
+const DUMP_GRID: f64 = 0.00099609375;
+
+/// How a coupon is constructed. `Corpus` is the run 16 construction: walls
+/// strictly outside R by a construction margin, fixed tessellation.
+#[derive(Clone, Copy, PartialEq)]
+enum Build {
+    Corpus,
+    /// Wall and centre-domain boundary at R + delta.
+    Wall(f64),
+    /// As production dumps come out: chord tessellation and offsets at the
+    /// production tolerances, walls at exactly R, coordinates quantised.
+    Dump,
+}
+
+thread_local! {
+    static BUILD: Cell<Build> = const { Cell::new(Build::Corpus) };
+}
+
+fn build() -> Build {
+    BUILD.with(Cell::get)
+}
+
+/// Segments for a full circle of `radius`: the corpus' fixed count, or the
+/// count that keeps the chord error within the production tolerance.
+fn circle_segments(radius: f64, corpus: usize) -> usize {
+    if build() != Build::Dump || radius <= DUMP_CHORD {
+        return corpus;
+    }
+    let step = 2.0 * (1.0 - DUMP_CHORD / radius).acos();
+    ((TAU / step).ceil() as usize).max(corpus)
+}
+
+fn quantise(rings: &mut Polylines) {
+    for point in rings.iter_mut().flatten() {
+        for value in point.iter_mut() {
+            *value = (*value / DUMP_GRID).round() * DUMP_GRID;
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct Coupon {
@@ -143,8 +191,9 @@ fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, radii: [f64; 4]) -> Vec<Poin
             continue;
         }
         let centre = [x + sx * radius, y + sy * radius];
-        for i in 0..=32 {
-            let (sin, cos) = (TAU * (turn + 0.25 * i as f64 / 32.0)).sin_cos();
+        let steps = circle_segments(radius, 128) / 4;
+        for i in 0..=steps {
+            let (sin, cos) = (TAU * (turn + 0.25 * i as f64 / steps as f64)).sin_cos();
             ring.push([centre[0] + radius * cos, centre[1] + radius * sin]);
         }
     }
@@ -152,9 +201,10 @@ fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, radii: [f64; 4]) -> Vec<Poin
 }
 
 fn circle([x, y]: Point, radius: f64) -> Vec<Point> {
-    (0..128)
+    let count = circle_segments(radius, 128);
+    (0..count)
         .map(|i| {
-            let (sin, cos) = (TAU * i as f64 / 128.0).sin_cos();
+            let (sin, cos) = (TAU * i as f64 / count as f64).sin_cos();
             [x + radius * cos, y + radius * sin]
         })
         .collect()
@@ -184,6 +234,11 @@ fn difference(a: &[Vec<Point>], b: &[Vec<Point>]) -> Polylines {
 }
 
 fn offset(loops: &[Vec<Point>], distance: f64) -> Polylines {
+    let tolerance = if build() == Build::Dump {
+        DUMP_OFFSET_CHORD
+    } else {
+        ARC_TOL
+    };
     polygons(inflate_paths_d(
         &clipper(loops),
         distance,
@@ -191,7 +246,7 @@ fn offset(loops: &[Vec<Point>], distance: f64) -> Polylines {
         EndType::Polygon,
         2.0,
         PRECISION,
-        ARC_TOL,
+        tolerance,
     ))
 }
 
@@ -270,10 +325,26 @@ fn coupon_with_wall(
     exact_centre: Option<Polylines>,
     wall_distance: f64,
 ) -> Coupon {
-    let removable_polylines = difference(&stock, &protected);
-    let wall = offset(&protected, wall_distance);
+    let mut protected = protected;
+    let wall_distance = match build() {
+        Build::Corpus => wall_distance,
+        Build::Wall(delta) => R + delta,
+        Build::Dump => R,
+    };
+    let dump = build() == Build::Dump;
+    if dump {
+        quantise(&mut protected);
+    }
+    let mut removable_polylines = difference(&stock, &protected);
+    let mut wall = offset(&protected, wall_distance);
     let stock_travel = offset(&stock, PAD);
-    let centre_domain_polylines = exact_centre.unwrap_or_else(|| difference(&stock_travel, &wall));
+    let mut centre_domain_polylines =
+        exact_centre.unwrap_or_else(|| difference(&stock_travel, &wall));
+    if dump {
+        quantise(&mut removable_polylines);
+        quantise(&mut wall);
+        quantise(&mut centre_domain_polylines);
+    }
     let mut wall_offset_polylines = wall;
     if !entries.is_empty() {
         // The largest loop is the enclosing keep volume's outside edge.
@@ -342,8 +413,9 @@ fn rounded_box(low: Point, high: Point, radius: f64) -> Vec<Point> {
         .into_iter()
         .enumerate()
         .flat_map(|(corner, [x, y])| {
-            (0..=32).map(move |i| {
-                let (sin, cos) = (TAU * (corner as f64 + i as f64 / 32.0) / 4.0).sin_cos();
+            let steps = circle_segments(radius, 128) / 4;
+            (0..=steps).map(move |i| {
+                let (sin, cos) = (TAU * (corner as f64 + i as f64 / steps as f64) / 4.0).sin_cos();
                 [x + radius * cos, y + radius * sin]
             })
         })
@@ -441,6 +513,18 @@ fn boss_wall_corner() -> Coupon {
         vec![],
         None,
     )
+}
+
+/// The corpus built one way. Single-threaded and deterministic: the build
+/// mode only selects construction tolerances.
+fn corpus_built(mode: Build, source: &'static str) -> Vec<Coupon> {
+    BUILD.with(|cell| cell.set(mode));
+    let mut coupons = corpus();
+    BUILD.with(|cell| cell.set(Build::Corpus));
+    for coupon in &mut coupons {
+        coupon.section_source = source;
+    }
+    coupons
 }
 
 fn corpus() -> Vec<Coupon> {
@@ -750,6 +834,32 @@ pub(super) fn run(args: &[PathBuf]) -> Result<(), Box<dyn Error>> {
                     dump.level.validate(&dump.level.before_path)?;
                     twin.apply(&mut dump);
                     write_json(&dir.join(format!("level-{index}.json")), &dump)?;
+                }
+            }
+            // Construction twins: the same named coupon rebuilt with its wall
+            // and centre-domain boundary 1 um outside and inside exactly R,
+            // and as production dumps come out. Real sections already carry
+            // production tolerances and get none.
+            for (name, mode) in [
+                ("wall-plus", Build::Wall(WALL_JITTER)),
+                ("wall-minus", Build::Wall(-WALL_JITTER)),
+                ("dump", Build::Dump),
+            ] {
+                for (index, file) in &levels {
+                    let dump: TwinDump = read_json(file)?;
+                    let Some(coupon_name) = dump.name else {
+                        continue;
+                    };
+                    let Some(coupon) = corpus_built(mode, name)
+                        .into_iter()
+                        .find(|coupon| coupon.name == coupon_name)
+                    else {
+                        return Err(format!("{coupon_name}: not in the coupon corpus").into());
+                    };
+                    coupon.level.validate(&coupon.level.before_path)?;
+                    let dir = output.join(name);
+                    fs::create_dir_all(&dir)?;
+                    write_json(&dir.join(format!("level-{index}.json")), &coupon)?;
                 }
             }
         }

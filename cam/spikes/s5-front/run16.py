@@ -22,6 +22,9 @@ REPORT = ROOT / "cam/design/multiaxis/s5/iter4/run16"
 RUN15 = REPORT.with_name("run15d")
 SAMPLES = {"bracket-l4": 4, "manifold-l5": 5, "mold-l11": 11}
 TWINS = ("rotate", "shift", "mirror", "double")
+# Construction twins, synthetic coupons only: wall 1 um outside / inside R,
+# and built at production dump tolerances.
+COUPON_TWINS = TWINS + ("wall-plus", "wall-minus", "dump")
 REPEATS = ((1, 1), (1, 2), (1, 3), (4, 1), (4, 2), (4, 3))
 
 
@@ -171,7 +174,7 @@ def audit_corpus(include_twins):
 
 
 def coupon_twins(cases, fronts):
-    """Run all five variants of each synthetic coupon with one process at a time."""
+    """Run all eight variants of each synthetic coupon with one process at a time."""
     OUT.mkdir(parents=True, exist_ok=True)
     for name, level, source in cases:
         dest = OUT / "inputs" / name
@@ -180,7 +183,7 @@ def coupon_twins(cases, fronts):
         try:
             spike(["coupons", "twins", source, dest], log=transform_log)
         except RuntimeError as error:
-            for variant in TWINS:
+            for variant in COUPON_TWINS:
                 out = OUT / "corpus" / name / variant
                 out.mkdir(parents=True, exist_ok=True)
                 state = {"plan": "unavailable", "tagged_replay": "unavailable",
@@ -188,7 +191,7 @@ def coupon_twins(cases, fronts):
                 (out / "state.json").write_text(json.dumps(state, indent=2) + "\n")
             print(f"{name}: twin construction gap ({transform_log})", flush=True)
             continue
-        for variant in TWINS:
+        for variant in COUPON_TWINS:
             audit((name, level, variant, dest / variant), fronts=fronts)
 
 
