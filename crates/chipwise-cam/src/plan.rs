@@ -2519,14 +2519,18 @@ fn plan_impl(
                 || operation_geometry::is_recessed_floor(op)
         }) && !adjacent_bores.is_empty()
         {
-            let (adjacent, remaining): (Vec<_>, Vec<_>) = hole_ops.into_iter().partition(|op| {
-                op["features"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .any(|feature| adjacent_bores.contains(feature))
-            });
+            let (mut adjacent, remaining): (Vec<_>, Vec<_>) =
+                hole_ops.into_iter().partition(|op| {
+                    op["features"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .any(|feature| adjacent_bores.contains(feature))
+                });
+            for operation in &mut adjacent {
+                operation["prepares_recessed_finish"] = json!(true);
+            }
             ops.splice(first_finish..first_finish, adjacent);
             ops.extend(remaining);
         } else {

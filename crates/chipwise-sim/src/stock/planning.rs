@@ -10,7 +10,7 @@ const MAX_PLANNING_RAYS: usize = 2_000_000;
 
 #[inline]
 fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
-    let source = match ray.intervals.as_ref() {
+    let source = match &ray.intervals {
         Archive::Plain(intervals) => match intervals.as_slice() {
             [] => None,
             [interval] => (coordinate >= interval.range.low
@@ -176,8 +176,8 @@ pub fn sweep_with_cutting_inset(
     if !settings.finish_tolerance.is_finite() || settings.finish_tolerance < 0.0 {
         return Err("Finish tolerance must be finite and nonnegative".into());
     }
-    let previous_sweeps = previous.map_or(&[][..], |stock| stock.sweeps.as_slice());
-    let previous_moves = previous.map_or(&[][..], |stock| stock.moves.as_slice());
+    let previous_sweeps = previous.map(|stock| &stock.sweeps);
+    let previous_moves = previous.map(|stock| &stock.moves);
     if let Some(previous) = previous {
         if previous.grid.pitch != grid.pitch
             || previous.grid.dims != grid.dims
@@ -186,7 +186,7 @@ pub fn sweep_with_cutting_inset(
         {
             return Err("Planning continuation requires the same stock grid".into());
         }
-        if let Some((first, last)) = moves.first().zip(previous_moves.last())
+        if let Some((first, last)) = moves.first().zip(previous.moves.last())
             && first.t0 < last.end_time()
         {
             return Err("Planning continuation precedes the previous sweep".into());
@@ -218,10 +218,12 @@ pub fn sweep_with_cutting_inset(
         );
     }
     let uncut_box = starts_as_uncut_box && sweeps.is_empty();
-    if previous_sweeps.len() + sweeps.len() >= UNCUT as usize {
+    let previous_sweep_count = previous_sweeps.map_or(0, ReplayVec::len);
+    let previous_move_count = previous_moves.map_or(0, ReplayVec::len);
+    if previous_sweep_count + sweeps.len() >= UNCUT as usize {
         return Err("Planning history exceeds the sweep index budget".into());
     }
-    let offset = previous_sweeps.len() as u32;
+    let offset = previous_sweep_count as u32;
     // The axes read the same immutable input but own disjoint ray grids.
     // Leave aggregation in axis and ray order to preserve the exact sum,
     // collision tie-breaking, and the first error when several axes fail.
@@ -315,20 +317,24 @@ pub fn sweep_with_cutting_inset(
         collisions: Vec::new(),
         regions: Vec::new(),
         grid,
-        rays,
-        sweeps: previous_sweeps
-            .iter()
-            .copied()
-            .chain(sweeps.into_iter().map(|mut sweep| {
-                sweep.motion += previous_moves.len();
+        rays: {
+            let mut axes = rays.into_iter();
+            std::array::from_fn(|axis| {
+                ReplayVec::share(
+                    axes.next().expect("three ray grids"),
+                    previous.map(|stock| &stock.rays[axis]),
+                    |a, b| Arc::ptr_eq(&a.0, &b.0),
+                )
+            })
+        },
+        sweeps: ReplayVec::append(
+            previous_sweeps,
+            sweeps.into_iter().map(|mut sweep| {
+                sweep.motion += previous_move_count;
                 sweep
-            }))
-            .collect(),
-        moves: previous_moves
-            .iter()
-            .copied()
-            .chain(moves.iter().map(recorded))
-            .collect(),
+            }),
+        ),
+        moves: ReplayVec::append(previous_moves, moves.iter().map(recorded)),
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
         final_deviation: Samples::default(),
@@ -414,7 +420,7 @@ impl PlanningStock {
             u8::from(self.uncut_box),
             u8::from(self.remaining_mm3() == 0.0),
         ]);
-        for ray in sim.rays.iter().flatten() {
+        for ray in sim.rays.iter().flat_map(ReplayVec::iter) {
             if let Some(material) = ray.material {
                 hash.update([1]);
                 hash.update(material.low.to_le_bytes());
@@ -459,21 +465,58 @@ impl PlanningStock {
     /// Approximate bytes owned by the replay grids and flat motion history.
     pub fn estimated_bytes(&self) -> usize {
         let sim = &self.stock;
-        let rays = sim
-            .rays
+        sim.rays
             .iter()
-            .map(|grid| {
-                grid.capacity() * size_of::<Ray>()
-                    + grid
-                        .iter()
-                        // Charge the full capacity to each ray even if
-                        // another ray or snapshot shares its allocation.
-                        .map(|ray| ray.intervals.bytes())
-                        .sum::<usize>()
-            })
-            .sum::<usize>();
-        rays + sim.sweeps.capacity() * size_of::<RecordedSweep>()
-            + sim.moves.capacity() * size_of::<RecordedMove>()
+            .map(|grid| grid.len() * size_of::<Ray>() + grid.iter().map(Ray::bytes).sum::<usize>())
+            .sum::<usize>()
+            + sim.sweeps.len() * size_of::<RecordedSweep>()
+            + sim.moves.len() * size_of::<RecordedMove>()
+    }
+
+    /// Capacity of buffers owned directly by this state.
+    pub fn grid_storage_bytes(&self) -> usize {
+        let sim = &self.stock;
+        sim.rays.iter().map(ReplayVec::private_bytes).sum::<usize>()
+            + sim.sweeps.private_bytes()
+            + sim.moves.private_bytes()
+    }
+
+    /// Visit shared allocations by address and estimated size. A false
+    /// return skips the allocation's children, which are already accounted
+    /// for by another owner.
+    pub fn visit_shared_allocations(&self, visit: &mut impl FnMut(usize, usize) -> bool) {
+        self.stock.sweeps.visit_shared(visit, |_, _| {});
+        self.stock.moves.visit_shared(visit, |_, _| {});
+        for grid in &self.stock.rays {
+            grid.visit_shared(visit, |rays, visit| {
+                let mut previous = None;
+                for ray in rays {
+                    let address = Arc::as_ptr(&ray.0) as usize;
+                    // Long uncut runs use the same archive.
+                    if previous != Some(address) {
+                        visit(address, ray.bytes());
+                        previous = Some(address);
+                    }
+                }
+            });
+        }
+        let mut motion = self.geometry.as_ref();
+        while let Some(block) = motion {
+            let bytes = size_of::<MotionBlock>()
+                + 2 * size_of::<usize>()
+                + block.moves.capacity() * size_of::<PoseMove>()
+                + block
+                    .layers
+                    .values()
+                    .map(|layers| {
+                        size_of::<(u32, Vec<Layer>)>() + layers.capacity() * size_of::<Layer>()
+                    })
+                    .sum::<usize>();
+            if !visit(Arc::as_ptr(block) as usize, bytes) {
+                break;
+            }
+            motion = block.previous.as_ref();
+        }
     }
 
     pub fn sampling_grid(&self) -> SamplingGrid {
@@ -524,7 +567,7 @@ impl PlanningStock {
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
         for (axis, rays) in self.stock.rays.iter().enumerate() {
-            for ray in rays {
+            for ray in rays.iter() {
                 for interval in ray
                     .intervals
                     .iter()

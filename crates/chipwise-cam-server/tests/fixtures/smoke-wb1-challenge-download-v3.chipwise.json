@@ -1,0 +1,426 @@
+{
+  "engine": {
+    "step": {
+      "filename": "challenge-16653068502039449290.step",
+      "sha256": "7bfebc4431209ed037f64c041bac56badf5bcfdc4c50958ef7f2ba9eef8f60fc"
+    },
+    "units": "mm",
+    "material": "aluminum",
+    "machine": "generic-mill",
+    "machine_overrides": {
+      "powerKw": null,
+      "rpmMin": null,
+      "rpmMax": null,
+      "maxFeed": null,
+      "rigidTap": null
+    },
+    "tools": {
+      "restrict": false,
+      "allowed": [
+        "em2",
+        "em3",
+        "em4",
+        "em6",
+        "em8",
+        "em10",
+        "em12",
+        "bm3",
+        "bm6",
+        "bull6r1",
+        "cm6",
+        "cm10",
+        "cm4-long",
+        "spot1",
+        "spot-long",
+        "drill2.5",
+        "drill3.3",
+        "drill4.2",
+        "drill5",
+        "drill5.5",
+        "drill6",
+        "drill6.8",
+        "drill8.5",
+        "drill9",
+        "drill10",
+        "tap-m4",
+        "tap-m5",
+        "tap-m5-long",
+        "tap-m6",
+        "tap-m7",
+        "tap-m8",
+        "tap-m9",
+        "tap-m10",
+        "fm25",
+        "tm3",
+        "tm3-long",
+        "tm6",
+        "em6-2fl"
+      ],
+      "shortestStickout": true,
+      "maxStickout": null
+    },
+    "prefs": {
+      "pocketRoughing": null,
+      "maxEngagementPct": null,
+      "finishAllowance": {
+        "walls": 0.3,
+        "floors": 0.2
+      },
+      "cutDirection": "climb",
+      "autoChamfer": false,
+      "autoFlip": true,
+      "plasticFinish": false,
+      "keepOperationOrder": false
+    },
+    "finish_tolerance_mm": 0.1,
+    "wcs": "G54",
+    "postprocessor": "linuxcnc",
+    "post_options": {
+      "air_via_m7": false,
+      "tool_change_policy": "machine",
+      "g28": true,
+      "units": "mm",
+      "pathMode": "blend",
+      "blendTolerance": 0.01,
+      "naiveCamTolerance": 0.01,
+      "line_numbers": false,
+      "comments": true
+    },
+    "stock": {
+      "kind": "offsets",
+      "min": [
+        2.0,
+        2.0,
+        1.0
+      ],
+      "max": [
+        2.0,
+        2.0,
+        1.0
+      ]
+    },
+    "setups": [
+      {
+        "id": "top",
+        "side": "top",
+        "work_offset": "G54",
+        "origin": {
+          "reference": "stock",
+          "xy": "min_min",
+          "z": "top",
+          "x": "min",
+          "y": "min"
+        },
+        "secondary_roughing": false,
+        "generated": "flip_primary"
+      },
+      {
+        "id": "bottom",
+        "side": "bottom",
+        "fixture": "vise",
+        "work_offset": "G55",
+        "origin": {
+          "reference": "part",
+          "xy": "min_min",
+          "z": "bottom"
+        },
+        "secondary_roughing": false,
+        "generated": "flip"
+      }
+    ],
+    "fixtures": {
+      "vise": null,
+      "items": []
+    },
+    "tool_library": {
+      "tools": [],
+      "only_use_these": false
+    },
+    "operations": [
+      {
+        "id": "top-facing-94b94e787248beee",
+        "setup": "top",
+        "kind": "facing",
+        "name": "Face stock",
+        "enabled": true,
+        "order": 0,
+        "overrides": {}
+      },
+      {
+        "id": "top-roughing-94b94e787248beee",
+        "setup": "top",
+        "kind": "roughing",
+        "name": "Rough stock",
+        "enabled": true,
+        "order": 1,
+        "overrides": {}
+      },
+      {
+        "id": "top-flat_finish-4da169511b221386",
+        "setup": "top",
+        "kind": "flat_finish",
+        "name": "Finish top face Z-1",
+        "enabled": true,
+        "order": 2,
+        "overrides": {}
+      },
+      {
+        "id": "top-slot-3d411bf1429e1652",
+        "setup": "top",
+        "kind": "slot",
+        "name": "Mill 10 mm slot",
+        "enabled": true,
+        "order": 3,
+        "overrides": {}
+      },
+      {
+        "id": "top-flat_finish-7b510eb9549272b9",
+        "setup": "top",
+        "kind": "flat_finish",
+        "name": "Finish floor Z-9",
+        "enabled": true,
+        "order": 4,
+        "overrides": {}
+      },
+      {
+        "id": "top-wall_finish-08fa688ae8b729dd",
+        "setup": "top",
+        "kind": "wall_finish",
+        "name": "Finish pocket wall Z-5",
+        "enabled": true,
+        "order": 5,
+        "overrides": {}
+      },
+      {
+        "id": "top-wall_finish-29536197bf73b05c",
+        "setup": "top",
+        "kind": "wall_finish",
+        "name": "Finish pocket wall Z-9",
+        "enabled": true,
+        "order": 6,
+        "overrides": {}
+      },
+      {
+        "id": "top-spot-cab32b3f37cace22",
+        "setup": "top",
+        "kind": "spot",
+        "name": "Spot drill 1 hole",
+        "enabled": true,
+        "order": 7,
+        "overrides": {}
+      },
+      {
+        "id": "top-spot-74f6546af8cae5da",
+        "setup": "top",
+        "kind": "spot",
+        "name": "Spot drill 1 hole",
+        "enabled": true,
+        "order": 8,
+        "overrides": {}
+      },
+      {
+        "id": "top-holes-cab32b3f37cace22",
+        "setup": "top",
+        "kind": "holes",
+        "name": "Machine 1 \u00d7 \u00d84.2 mm",
+        "enabled": true,
+        "order": 9,
+        "overrides": {}
+      },
+      {
+        "id": "top-holes-74f6546af8cae5da",
+        "setup": "top",
+        "kind": "holes",
+        "name": "Machine 1 \u00d7 \u00d85 mm",
+        "enabled": true,
+        "order": 10,
+        "overrides": {}
+      },
+      {
+        "id": "top-outside_profile-633f373ff560ec4b",
+        "setup": "top",
+        "kind": "outside_profile",
+        "name": "Mill outside profile",
+        "enabled": true,
+        "order": 11,
+        "overrides": {}
+      },
+      {
+        "id": "bottom-facing-94b94e787248beee",
+        "setup": "bottom",
+        "kind": "facing",
+        "name": "Face stock",
+        "enabled": true,
+        "order": 0,
+        "overrides": {}
+      },
+      {
+        "id": "bottom-outside_profile-56cabc99dddb2139",
+        "setup": "bottom",
+        "kind": "outside_profile",
+        "name": "Mill outside profile",
+        "enabled": true,
+        "order": 1,
+        "overrides": {}
+      }
+    ],
+    "coolant": "auto"
+  },
+  "settings": {
+    "material": "aluminum",
+    "machine": {
+      "profileId": "generic-mill"
+    },
+    "post": "linuxcnc",
+    "coolant": "auto",
+    "wcs": "G54",
+    "origin": {
+      "x": "min",
+      "y": "min",
+      "z": "stockTop"
+    },
+    "stock": {
+      "mode": "offset",
+      "sides": 2.0,
+      "top": 1.0,
+      "bottom": 1.0
+    },
+    "prefs": {
+      "cutDirection": "climb",
+      "autoChamfer": false,
+      "autoFlip": true,
+      "plasticFinish": false,
+      "keepOperationOrder": false,
+      "finishAllowance": {
+        "walls": 0.3,
+        "floors": 0.2
+      }
+    },
+    "tools": {
+      "restrict": false,
+      "shortestStickout": true,
+      "allowed": [
+        "em2",
+        "em3",
+        "em4",
+        "em6",
+        "em8",
+        "em10",
+        "em12",
+        "bm3",
+        "bm6",
+        "bull6r1",
+        "cm6",
+        "cm10",
+        "cm4-long",
+        "spot1",
+        "spot-long",
+        "drill2.5",
+        "drill3.3",
+        "drill4.2",
+        "drill5",
+        "drill5.5",
+        "drill6",
+        "drill6.8",
+        "drill8.5",
+        "drill9",
+        "drill10",
+        "tap-m4",
+        "tap-m5",
+        "tap-m5-long",
+        "tap-m6",
+        "tap-m7",
+        "tap-m8",
+        "tap-m9",
+        "tap-m10",
+        "fm25",
+        "tm3",
+        "tm3-long",
+        "tm6",
+        "em6-2fl"
+      ]
+    },
+    "simulation": {
+      "tolerance": 0.1
+    }
+  },
+  "fixtures": {
+    "items": []
+  },
+  "ops": {
+    "top-facing-94b94e787248beee": {
+      "ordered": true
+    },
+    "top-flat_finish-4da169511b221386": {
+      "params": {
+        "stepover": 3,
+        "rpm": 8000,
+        "feed": 950,
+        "plunge": 180
+      },
+      "ordered": true
+    },
+    "top-flat_finish-7b510eb9549272b9": {
+      "params": {
+        "pattern": "offset",
+        "rpm": 8000,
+        "feed": 500,
+        "plunge": 130,
+        "stepover": 0.8
+      },
+      "toolId": "em4",
+      "ordered": true,
+      "enabledEdited": true
+    },
+    "top-holes-74f6546af8cae5da": {
+      "ordered": true
+    },
+    "top-holes-cab32b3f37cace22": {
+      "ordered": true
+    },
+    "top-outside_profile-633f373ff560ec4b": {
+      "ordered": true
+    },
+    "top-roughing-94b94e787248beee": {
+      "params": {
+        "clearance": 22,
+        "rpm": 8000,
+        "feed": 750,
+        "plunge": 150,
+        "stepdown": 2,
+        "stepover": 0.9,
+        "leaveFloors": 0,
+        "leaveWalls": 0.1
+      },
+      "toolId": "em6",
+      "ordered": true
+    },
+    "top-slot-3d411bf1429e1652": {
+      "ordered": true
+    },
+    "top-spot-74f6546af8cae5da": {
+      "ordered": true
+    },
+    "top-spot-cab32b3f37cace22": {
+      "ordered": true
+    },
+    "top-wall_finish-08fa688ae8b729dd": {
+      "ordered": true
+    },
+    "top-wall_finish-29536197bf73b05c": {
+      "params": {
+        "stepdown": 2,
+        "rpm": 8000,
+        "feed": 650,
+        "plunge": 130
+      },
+      "toolId": "em4",
+      "ordered": true,
+      "enabledEdited": true
+    }
+  },
+  "setup_fixtures": {},
+  "deleted": [],
+  "accepted": [],
+  "plastic_finish_edited": false
+}

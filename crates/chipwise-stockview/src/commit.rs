@@ -219,10 +219,32 @@ impl DexelStock {
         self.state.sim.simulation_transfer(new_to_previous)
     }
 
-    /// Approximate resident size of the dexel grids and replay history,
-    /// excluding derived query views.
+    /// Sum the ray and flat replay capacities of this snapshot, counting
+    /// each ray's archive even if that allocation is shared.
     pub fn estimated_bytes(&self) -> usize {
         self.state.sim.estimated_bytes()
+    }
+
+    /// Visit retained replay allocations by address and estimated size,
+    /// excluding derived query views. Return false to stop at an allocation
+    /// whose children are already accounted for through another owner.
+    pub fn visit_replay_allocations(&self, mut visit: impl FnMut(usize, usize) -> bool) {
+        let arc_header = 2 * size_of::<usize>();
+        let state_bytes = size_of::<State>() + arc_header + self.state.sim.grid_storage_bytes();
+        if visit(Arc::as_ptr(&self.state) as usize, state_bytes) {
+            self.state.sim.visit_shared_allocations(&mut visit);
+        }
+        let mut history = self.history.as_ref();
+        while let Some(entry) = history {
+            let bytes = size_of::<History>()
+                + arc_header
+                + entry.record.op.0.capacity()
+                + entry.record.collisions.capacity() * size_of::<Collision>();
+            if !visit(Arc::as_ptr(entry) as usize, bytes) {
+                break;
+            }
+            history = entry.previous.as_ref();
+        }
     }
 
     /// Share the stock and history with a fresh cache for derived queries.
@@ -231,6 +253,18 @@ impl DexelStock {
             cache: Arc::default(),
             ..self.clone()
         }
+    }
+
+    /// Start a fresh query view sharing another view's boundary mesh and scenes.
+    /// Returns `None` if the views belong to different immutable snapshots.
+    pub fn with_clearance_cache_from(&self, other: &Self) -> Option<Self> {
+        Arc::ptr_eq(&self.state, &other.state).then(|| Self {
+            cache: Arc::new(Cache {
+                clearance: other.cache.clearance.clone(),
+                ..Cache::default()
+            }),
+            ..self.clone()
+        })
     }
 
     /// Historical occupancy including initial material and all accepted commits.
@@ -585,6 +619,18 @@ impl Model for DexelStock {
 
     fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    fn owned_occupancy(&self) -> Arc<dyn crate::clearance::Occupied> {
+        // Clearance only queries the final material. Keep the state but no
+        // back-reference to the cache that owns a prepared scene.
+        Arc::new(Self {
+            state: self.state.clone(),
+            cache: Arc::default(),
+            history: None,
+            time: self.time,
+            spindle: self.spindle,
+        })
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {

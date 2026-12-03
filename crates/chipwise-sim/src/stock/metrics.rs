@@ -158,7 +158,7 @@ impl Simulation {
         for (axis, rays) in self.rays.iter().enumerate() {
             let (u, v) = super::axes(axis);
             let area = self.grid.pitch[u] * self.grid.pitch[v] / 3.0;
-            for ray in rays {
+            for ray in rays.iter() {
                 for interval in ray
                     .intervals
                     .iter()
@@ -222,9 +222,9 @@ impl Simulation {
                     .scope
                     .operation
                     .map(|op| {
-                        self.moves
-                            .iter()
-                            .rposition(|m| m.op == Some(op))
+                        (0..self.moves.len())
+                            .rev()
+                            .find(|&index| self.moves[index].op == Some(op))
                             .ok_or_else(|| format!("No stock moves for operation {op}"))
                     })
                     .transpose()?;

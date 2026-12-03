@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -12,7 +12,7 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_stockview::{LocalStockClearance, StockView, swept_stock_clear};
+use chipwise_stockview::{LocalStockClearance, StockScenes, StockView, swept_stock_clear};
 use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -24,7 +24,7 @@ use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     ClearedPlane, LinkOptions,
-    stock::{LocalStock, StockScenes, corners, stock_height},
+    stock::{LocalStock, corners, stock_height},
 };
 
 pub(super) const ANGULAR_EPS: f64 = 1.0e-12;
@@ -152,7 +152,12 @@ impl SupportCache {
     }
 }
 
-type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
+pub(super) type LineKey = ([u64; 3], [u64; 3], [u64; 3]);
+
+pub(super) fn directed_line_key(from: Point3, to: Point3, axis: Unit3) -> LineKey {
+    let key = |point: Point3| point.to_array().map(f64::to_bits);
+    (key(from), key(to), key(axis.get()))
+}
 
 fn line_key(from: Point3, to: Point3, axis: Unit3) -> LineKey {
     let key = |point: Point3| {
@@ -195,33 +200,43 @@ impl LineCertificates {
     }
 }
 
-type StockKey = (LineKey, u64);
+type StockKey = (LineKey, u64, bool);
+const MAX_STOCK_CERTIFICATES: usize = 8192;
 
 /// Results for this one stock snapshot. Sweep subdivision can depend on
 /// direction, so keep the endpoints in execution order.
 #[derive(Default)]
-pub(super) struct StockCertificates(Mutex<BTreeMap<StockKey, bool>>);
+pub(super) struct StockCertificates {
+    entries: Mutex<HashMap<StockKey, bool>>,
+    hits: AtomicUsize,
+}
 
 impl StockCertificates {
+    pub(super) fn hits(&self) -> usize {
+        self.hits.load(Ordering::Relaxed)
+    }
+
     fn query(
         &self,
         from: ToolPose,
         to: ToolPose,
+        cutting: bool,
         margin: f64,
         sweep: impl FnOnce() -> Result<bool, PlanError>,
     ) -> Result<bool, PlanError> {
-        let key = |point: Point3| point.to_array().map(f64::to_bits);
         let key = (
-            (key(from.tip), key(to.tip), key(from.axis.get())),
+            directed_line_key(from.tip, to.tip, from.axis),
             margin.to_bits(),
+            cutting,
         );
-        let cache = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = || self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(&clear) = cache().get(&key) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(clear);
         }
         let clear = sweep()?;
         let mut entries = cache();
-        if entries.len() == 512 {
+        if entries.len() == MAX_STOCK_CERTIFICATES {
             entries.clear();
         }
         entries.insert(key, clear);
@@ -768,6 +783,32 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
+        // Candidate connections often retry the same withdrawal, approach,
+        // or axial rapid suffix. Preserve the directed sweep and its exact
+        // roles and margin. Bulk cutting chords are checked only once here.
+        if self.entry_screen.is_none()
+            && motion.kind != MoveKind::Cut
+            && let Curve3::Line { from, to } = motion.curve
+            && from != to
+        {
+            self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+            return self.stock_certificates.query(
+                motion.start(),
+                motion.end(),
+                cutting,
+                margin,
+                || self.uncached_stock_clear(motion, cutting, margin),
+            );
+        }
+        self.uncached_stock_clear(motion, cutting, margin)
+    }
+
+    fn uncached_stock_clear(
+        &self,
+        motion: Motion,
+        cutting: bool,
+        margin: f64,
+    ) -> Result<bool, PlanError> {
         if self.stock_enclosure_clear(motion, cutting, margin) {
             return Ok(true);
         }
@@ -782,17 +823,6 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(false);
         }
         self.stock_sweep(&motion.path(), cutting, margin)
-    }
-
-    pub(super) fn approach_stock_clear(&self, motion: Motion) -> Result<bool, PlanError> {
-        if self.entry_screen.is_some() {
-            return self.stock_clear(motion, false, 0.0);
-        }
-        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-        self.stock_certificates
-            .query(motion.start(), motion.end(), 0.0, || {
-                self.stock_clear(motion, false, 0.0)
-            })
     }
 
     fn stock_enclosure_clear(&self, motion: Motion, cutting: bool, margin: f64) -> bool {
@@ -978,9 +1008,10 @@ impl<'a> Checks<'a, '_, '_> {
             return self.stock_sweep(&path, false, margin);
         }
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-        self.stock_certificates.query(pose, pose, margin, || {
-            self.stock_sweep(&path, false, margin)
-        })
+        self.stock_certificates
+            .query(pose, pose, false, margin, || {
+                self.stock_sweep(&path, false, margin)
+            })
     }
 
     pub(super) fn checked(
@@ -1963,4 +1994,41 @@ fn blocked_at<R>(path: &dyn PoseCurve, status: SweepStatus<R>) -> Option<Point3>
         SweepStatus::Unknown { s_range: [lo, hi] } => lo.midpoint(hi),
     };
     Some(path.pose(parameter).tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stock_certificate_keeps_direction_roles_and_margin() {
+        let cache = StockCertificates::default();
+        let from = ToolPose {
+            tip: Point3::ZERO,
+            axis: Unit3::Z,
+        };
+        let to = ToolPose {
+            tip: Point3::Z,
+            ..from
+        };
+        assert!(cache.query(from, to, true, 0.0, || Ok(true)).unwrap());
+        for (start, end, cutting, margin) in [
+            (to, from, true, 0.0),
+            (from, to, false, 0.0),
+            (from, to, true, 0.1),
+        ] {
+            assert!(
+                !cache
+                    .query(start, end, cutting, margin, || Ok(false))
+                    .unwrap()
+            );
+            assert!(
+                !cache
+                    .query(start, end, cutting, margin, || unreachable!())
+                    .unwrap()
+            );
+        }
+        assert!(cache.query(from, to, true, 0.0, || unreachable!()).unwrap());
+        assert_eq!(cache.hits(), 4);
+    }
 }

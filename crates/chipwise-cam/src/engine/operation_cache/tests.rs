@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use chipwise_geom::{Curve3, Point3, Unit3};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
@@ -6,7 +9,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    Planned, Planner, analyse_step,
+    OperationPlanningSource, Planned, Planner, analyse_step,
     engine::{NextPlanInput, NextRegistry, PlanChain},
 };
 
@@ -146,6 +149,67 @@ fn operation<'a>(job: &'a mut Job, id: &str) -> &'a mut Operation {
 
 fn bytes(plan: &Planned) -> Vec<u8> {
     serde_json::to_vec(plan).unwrap()
+}
+
+#[test]
+fn unchanged_manifold_reuses_every_operation() {
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
+    assert_unchanged_plan("manifold", &part, &Job::default(), &mut Planner::default());
+}
+
+fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Planner) -> Planned {
+    let start = Instant::now();
+    let cold = planner.plan_preview(part, inputs.clone()).unwrap();
+    let cold_elapsed = start.elapsed();
+    eprintln!(
+        "{name} path cache: {} entries, {} bytes",
+        planner.operations.paths.entries.len(),
+        planner.operations.paths.bytes,
+    );
+    planner.operations.commits.report_storage(name);
+    let commits = &mut planner.operations.commits;
+    let cold_commits =
+        std::mem::take(&mut commits.hits) + std::mem::take(&mut commits.misses).len();
+
+    let start = Instant::now();
+    let restored = serde_json::from_slice(&serde_json::to_vec(inputs).unwrap()).unwrap();
+    let warm = planner.plan_preview(part, restored).unwrap();
+    let warm_elapsed = start.elapsed();
+    let mut path_hits = 0;
+    let path_misses: Vec<_> = warm
+        .operation_outcomes
+        .iter()
+        .filter_map(|outcome| match outcome.planning?.source {
+            OperationPlanningSource::Reused => {
+                path_hits += 1;
+                None
+            }
+            OperationPlanningSource::Planned => outcome["id"].as_str(),
+        })
+        .collect();
+    let commits = &planner.operations.commits;
+    let commit_misses = &commits.misses;
+    eprintln!(
+        "{name}: cold {cold_elapsed:.3?}, unchanged {warm_elapsed:.3?}, {path_hits} path hits, {} path misses, {} commit hits, {} commit misses",
+        path_misses.len(),
+        commits.hits,
+        commit_misses.len(),
+    );
+    assert_eq!(
+        path_hits + path_misses.len(),
+        cold.operation_outcomes
+            .iter()
+            .filter(|op| op.planning.is_some())
+            .count(),
+    );
+    assert!(path_hits > 0 && cold_commits > 0);
+    assert!(
+        path_misses.is_empty() && commit_misses.is_empty(),
+        "path misses: {path_misses:?}, commit misses: {commit_misses:?}"
+    );
+    assert_eq!(commits.hits, cold_commits);
+    assert!(bytes(&cold) == bytes(&warm), "{name}: plan bytes changed");
+    cold
 }
 
 #[test]
@@ -366,6 +430,55 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
             .iter()
             .any(|outcome| { outcome["id"] == third && outcome["status"] == "refused" })
     );
+}
+
+#[test]
+fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
+    let mut planner = Planner::default();
+    let job = Job::default();
+    let cold = assert_unchanged_plan("bracket", &part, &job, &mut planner);
+
+    let mut paths = cold.programs.iter().flat_map(|setup| &setup.toolpaths);
+    let prefix: Vec<_> = paths.clone().take(11).collect();
+    let original = paths.nth(prefix.len()).unwrap();
+    let mut edited_job = job;
+    edited_job.operations.clone_from(&cold.job.operations);
+    let edit = operation(&mut edited_job, &original.op.0);
+    let feed = edit.calculated.as_ref().unwrap()["feed_mm_min"]
+        .as_f64()
+        .unwrap();
+    edit.overrides
+        .insert("feed_mm_min".into(), json!(feed * 0.9));
+
+    let edited = planner.plan_preview(&part, edited_job).unwrap();
+    let edited_paths: Vec<_> = edited
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.toolpaths)
+        .collect();
+    for (before, after) in prefix.iter().zip(&edited_paths[..prefix.len()]) {
+        assert!(before == after, "prefix path {} changed", before.op.0);
+    }
+    let changed = edited_paths
+        .iter()
+        .find(|path| path.op == original.op)
+        .unwrap();
+    assert!(
+        *changed != original,
+        "edited path {} is unchanged",
+        original.op.0
+    );
+    let misses = &planner.operations.commits.misses;
+    assert!(
+        prefix.iter().all(|path| !misses.contains(&path.op.0)),
+        "commits during the edit: {misses:?}"
+    );
+    while let Some((_, entry)) = planner.operations.commits.entries.pop_front() {
+        planner.operations.commits.release(&entry);
+    }
+    assert_eq!(planner.operations.commits.bytes, 0);
+    assert!(planner.operations.commits.allocations.is_empty());
 }
 
 #[test]

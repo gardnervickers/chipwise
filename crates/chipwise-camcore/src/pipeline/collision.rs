@@ -153,13 +153,19 @@ impl PassResolver<'_, '_, '_> {
                 |hit| format!("The tool assembly cannot clear {}.", hit.obstacle_name),
             )
         };
-        Err(PlanError::new(
+        let mut error = PlanError::new(
             &job.op,
             Stage::Clearance,
             Some(sample.tip),
             PlanErrorKind::CollisionUnresolved,
             message,
-        ))
+        );
+        if let Some(hit) = &report.clearance.worst
+            && hit.margin < 0.0
+        {
+            error.assembly_contact = Some(Box::new(hit.clone()));
+        }
+        Err(error)
     }
 
     fn tilt(

@@ -65,6 +65,9 @@ The end-to-end sample tests listed in `scripts/slow-tests.txt` form the slow
 tier. The gate skips them; `scripts/check.sh --slow` runs only them (4 at a
 time, 4 rayon threads each). Run the slow tier on `main` after each batch
 lands and report a red result to the owners of that batch, the same way as a
-red gate. A slow test moves back into the gate, by deleting its line, once it
+red gate. To shorten the slow tier, split it across hosts with nextest partitions:
+`CHIPWISE_TEST_PARTITION=count:1/2 scripts/check.sh --slow` here and
+`CHIPWISE_TEST_PARTITION=count:2/2 scripts/rust_tests.py --tier slow --workspace`
+on the other host (the plan budgets stay on this host). A slow test moves back into the gate, by deleting its line, once it
 takes under about 30 seconds. Add a test to the list only when it is slow for
 a reason the test cannot avoid, and say so in the commit.
