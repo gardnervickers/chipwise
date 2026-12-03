@@ -146,6 +146,13 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
         )
     };
     out.sort_by_key(order);
+    for issue in &mut out {
+        if let Some(fields) = issue.as_object_mut() {
+            for key in ["mergeOp", "generic", "gripFace", "gripDepth"] {
+                fields.remove(key);
+            }
+        }
+    }
     out
 }
 
@@ -238,10 +245,11 @@ fn link_causes(job: &Job, issues: &mut [Value]) {
         });
         if let Some(op) = cause {
             issue["causedBy"] = json!(failed[op.id()]);
-            let detail = issue["detail"].as_str().unwrap_or_default();
             issue["detail"] = json!(format!(
-                "{detail} It's cut by \u{201c}{}\u{201d}, which failed above. Fix that toolpath and this clears.",
-                op.name()
+                "After the flip the vise grips face {face}, but \u{201c}{}\u{201d} failed, so that wall isn't cut to the grip depth{}. \
+                 Fix that toolpath and this clears, or hold the part in soft jaws or on a screwed plate.",
+                op.name(),
+                issue["gripDepth"].as_str().unwrap_or_default(),
             ));
         }
     }
@@ -421,6 +429,9 @@ fn explain(
             issue["gripFace"] = json!(face);
         }
         let depth = number_after(text, " Z").map(|z| format!(" (Z{})", trim_number(z)));
+        if let Some(depth) = &depth {
+            issue["gripDepth"] = json!(depth);
+        }
         let face = face.map_or_else(|| "a face".to_owned(), |f| format!("face {f}"));
         let seating = text.contains("seating cut");
         return (
@@ -901,6 +912,12 @@ mod tests {
         // The flip blocker points at the failed profile.
         assert_eq!(issues[2]["causedBy"], link["id"]);
         assert!(issues[2]["detail"].as_str().unwrap().contains("face 10"));
+        assert!(
+            issues[2]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Mill outside profile")
+        );
         assert!(issues[2]["detail"].as_str().unwrap().contains("(Z-20)"));
         // Collision names the toolpath and offers the 3-axis mill.
         assert_eq!(issues[0]["op"]["id"], "op1");
