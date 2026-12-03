@@ -517,6 +517,9 @@ pub(crate) fn snapshot(
                 }).collect();
                 view["fixtures"] = json!({"vise":native["vise"], "items":items});
             }
+            if let Some(values) = draft.setup_settings.get(&setup.id) {
+                view["setupSettings"] = values.clone();
+            }
             if let Some(limit) = native.get("vise_lowest_side_z") {
                 view["viseLowestSideZ"] = limit.clone();
             }
