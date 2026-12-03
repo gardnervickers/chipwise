@@ -32,6 +32,7 @@ pub(super) struct Grid {
     pub(super) active_nodes: usize,
     pub(super) iterations: usize,
     pub(super) neck_updates: usize,
+    pub(super) active_components: usize,
 }
 
 impl Grid {
@@ -51,12 +52,33 @@ impl Grid {
         neck: Option<(Point, f64)>,
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
+        Self::solve_mask(ring, pitch, source, neck, false, mask)
+    }
+
+    pub(super) fn solve_partitioned(
+        ring: &[Point],
+        pitch: f64,
+        source: f64,
+        neck: Option<(Point, f64)>,
+        mask: impl Fn(Point) -> Cell,
+    ) -> Option<Self> {
+        Self::solve_mask(ring, pitch, source, neck, true, mask)
+    }
+
+    fn solve_mask(
+        ring: &[Point],
+        pitch: f64,
+        source: f64,
+        neck: Option<(Point, f64)>,
+        separate_components: bool,
+        mask: impl Fn(Point) -> Cell,
+    ) -> Option<Self> {
         let (lo, hi) = bounds(&[ring.to_vec()])?;
         let axes = [0, 1].map(|axis| {
             let origin = lo[axis] - 2.0 * pitch;
             let count = ((hi[axis] - origin) / pitch).ceil() as usize + 3;
             let uniform: Vec<_> = (0..count).map(|i| origin + i as f64 * pitch).collect();
-            let Some((p, gap)) = neck else {
+            let Some((p, gap)) = neck.filter(|_| !separate_components) else {
                 return uniform;
             };
             let fine = gap / (2.0 * std::f64::consts::SQRT_2);
@@ -93,6 +115,7 @@ impl Grid {
             active_nodes: 0,
             iterations: 0,
             neck_updates: 0,
+            active_components: 1,
         };
         let mut ids = vec![usize::MAX; size];
         let mut active = Vec::new();
@@ -143,7 +166,13 @@ impl Grid {
             );
             neighbors.push(std::array::from_fn(|j| (ids[adjacent[j]], weights[j])));
         }
-        let (mut values, iterations) = solve(&neighbors, &rhs)?;
+        let (mut values, iterations) = if separate_components {
+            let (values, iterations, components) = solve_components(&neighbors, &rhs)?;
+            grid.active_components = components;
+            (values, iterations)
+        } else {
+            solve(&neighbors, &rhs)?
+        };
         grid.active_nodes = active.len();
         grid.iterations = iterations;
         if source == 0.0
@@ -194,6 +223,41 @@ impl Grid {
         [self.axes[0][x], self.axes[1][y]]
     }
 
+    pub(super) fn gradient(&self, p: Point) -> Point {
+        let (x, y, sx, sy) = self.cell_coordinates(p);
+        let dx = self.axes[0][x + 1] - self.axes[0][x];
+        let dy = self.axes[1][y + 1] - self.axes[1][y];
+        let i = y * self.width + x;
+        let [a, b, c, d] = [i, i + 1, i + self.width, i + self.width + 1].map(|j| self.values[j]);
+        [
+            ((b - a) * (1.0 - sy) + (d - c) * sy) / dx,
+            ((c - a) * (1.0 - sx) + (d - b) * sx) / dy,
+        ]
+    }
+
+    pub(super) fn sample_value(&self, p: Point) -> f64 {
+        let (x, y, sx, sy) = self.cell_coordinates(p);
+        let i = y * self.width + x;
+        let [a, b, c, d] = [i, i + 1, i + self.width, i + self.width + 1].map(|j| self.values[j]);
+        (a * (1.0 - sx) + b * sx) * (1.0 - sy) + (c * (1.0 - sx) + d * sx) * sy
+    }
+
+    fn cell_coordinates(&self, p: Point) -> (usize, usize, f64, f64) {
+        let [x, y] = [0, 1].map(|axis| {
+            let stations = &self.axes[axis];
+            stations
+                .partition_point(|&v| v <= p[axis])
+                .saturating_sub(1)
+                .min(stations.len() - 2)
+        });
+        let lo = self.point(x, y);
+        let hi = self.point(x + 1, y + 1);
+        let [dx, dy] = sub(hi, lo);
+        let sx = ((p[0] - lo[0]) / dx).clamp(0.0, 1.0);
+        let sy = ((p[1] - lo[1]) / dy).clamp(0.0, 1.0);
+        (x, y, sx, sy)
+    }
+
     pub(super) fn nearest_station(&self, p: Point) -> [usize; 2] {
         std::array::from_fn(|axis| {
             self.axes[axis]
@@ -210,6 +274,59 @@ impl Grid {
             self.point(x, y)
         })
     }
+}
+
+/// A Dirichlet neck cut can separate the active stencil into independent
+/// blocks. Relabel each block in original row order before solving it.
+fn solve_components(
+    neighbors: &[[(usize, f64); 4]],
+    rhs: &[f64],
+) -> Option<(Vec<f64>, usize, usize)> {
+    let mut assigned = vec![false; rhs.len()];
+    let mut indices = vec![usize::MAX; rhs.len()];
+    let mut values = vec![0.0; rhs.len()];
+    let mut components = 0;
+    let mut iterations = 0;
+    for first in 0..rhs.len() {
+        if assigned[first] {
+            continue;
+        }
+        let mut nodes = vec![first];
+        assigned[first] = true;
+        let mut front = 0;
+        while front < nodes.len() {
+            for (next, _) in neighbors[nodes[front]] {
+                if next < rhs.len() && !assigned[next] {
+                    nodes.push(next);
+                    assigned[next] = true;
+                }
+            }
+            front += 1;
+        }
+        components += 1;
+        if nodes.len() == rhs.len() {
+            let (values, iterations) = solve(neighbors, rhs)?;
+            return Some((values, iterations, 1));
+        }
+        nodes.sort_unstable();
+        for (local, &original) in nodes.iter().enumerate() {
+            indices[original] = local;
+        }
+        let block = nodes
+            .iter()
+            .map(|&original| {
+                neighbors[original]
+                    .map(|(id, weight)| (indices.get(id).copied().unwrap_or(usize::MAX), weight))
+            })
+            .collect::<Vec<_>>();
+        let block_rhs = nodes.iter().map(|&id| rhs[id]).collect::<Vec<_>>();
+        let (solution, work) = solve(&block, &block_rhs)?;
+        iterations += work;
+        for (&id, value) in nodes.iter().zip(solution) {
+            values[id] = value;
+        }
+    }
+    Some((values, iterations, components))
 }
 
 // Five-point Dirichlet stencil with an IC(0) preconditioner. Off-diagonal

@@ -45,6 +45,14 @@ impl Planner<'_> {
     }
 
     pub(super) fn finish_wall_distance_residue(&mut self) {
+        if self.front_mode.inspect_incomplete
+            && matches!(self.front_mode.solved, Some(super::Equation::Laplace))
+            && !self.wall_regions.iter().any(|region| region.open)
+        {
+            // Field-owned exterior regions report their remaining stock
+            // directly. There is no distance-ladder exterior to clean up.
+            return;
+        }
         if self.level.section.local_refinement
             || (!self.wall_regions.iter().any(|r| r.open)
                 && !self
@@ -579,7 +587,8 @@ impl Planner<'_> {
                 if self.pocket_link_clear(lead[0], lead[0])
                     && lead.windows(2).all(|chord| {
                         self.legal(chord[0], chord[1])
-                            && !self.cut_chords.crosses(chord[0], chord[1], self.step)
+                            && (!self.cut_chords.crosses(chord[0], chord[1], self.step)
+                                || self.pocket_link_clear(chord[0], chord[1]))
                     })
                 {
                     let travel = self.current().map_or(0.0, |q| distance(q, lead[0]));
@@ -783,7 +792,9 @@ impl Planner<'_> {
                 let n = (d / (0.55 * self.spacing)).ceil() as usize;
                 let mut chain = tangent_runup(start, tangent, target, forward, n);
                 if !chain.windows(2).all(|w| {
-                    self.legal(w[0], w[1]) && !self.cut_chords.crosses(w[0], w[1], self.step)
+                    self.legal(w[0], w[1])
+                        && (!self.cut_chords.crosses(w[0], w[1], self.step)
+                            || self.pocket_link_clear(w[0], w[1]))
                 }) {
                     continue;
                 }

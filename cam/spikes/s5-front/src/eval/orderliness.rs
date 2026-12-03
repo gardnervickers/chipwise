@@ -813,7 +813,7 @@ pub(super) fn measure(
     tags: &[PassTag],
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
-    loaded_chords: &mut [(usize, &Motion)],
+    loaded_chords: &mut [&Motion],
     spike: bool,
 ) -> Result<Details, String> {
     let validate_range = |first, last| {
@@ -860,18 +860,13 @@ pub(super) fn measure(
     measure_regions(level, motions, fed, &passes, exceptions, &mut details);
     measure_smoothness(motions, fed, exceptions, &mut details);
     measure_leads(level, motions, fed, lead_tags, exceptions, &mut details);
-    for (owner, chord) in loaded_chords.iter_mut() {
-        *owner = details
-            .passes
-            .partition_point(|pass| pass.last_chord < chord.chord_index);
-    }
-    details.cut_crossings = leads::cut_crossings(loaded_chords);
+    details.cut_crossings = leads::loaded_cut_crossings(loaded_chords);
     let mut geometric_chords: Vec<_> = passes
         .iter()
         .enumerate()
         .flat_map(|(owner, pass)| pass.cuts.iter().map(move |&index| (owner, &motions[index])))
         .collect();
-    details.geometric_cut_crossings = leads::cut_crossings(&mut geometric_chords);
+    details.geometric_cut_crossings = leads::between_pass_cut_crossings(&mut geometric_chords);
     measure_fed(motions, fed, level.tool_radius, exceptions, &mut details);
     details.tiny_move_count = details.tiny_moves.len();
     details.short_family_pass_count = details.short_family_passes.len();
