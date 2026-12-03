@@ -32,7 +32,7 @@ Kernel operation times come from fresh production section dumps. Kernel level ti
 Production camcheck assertions by candidate.
 
 - Patched passed.
-- Wavefront 22 wrote the receipt and exited 101. L6 omitted 2 exported cut chords from posted motion
+- Wavefront 22 wrote the receipt and exited 101. L6 omitted two exported cut chords from posted motion.
 - The independent wavefront 22 replay detected uncleared link chords on L1 (1), L6 (1).
 
 ## Per level
@@ -76,5 +76,10 @@ Each cell lists runs 1 / 2 / 3 in seconds.
 - **L4.** Patched legacy — none. Orderliness — spacing uniformity, order monotonicity, short family passes. Wavefront 22 legacy — plan time. Orderliness — pattern count, neighbour parallelism, spacing uniformity, order monotonicity, untagged passes, cut heading jumps, same-family cut crossings, tiny moves, short family passes, fed air.
 - **L5.** Patched legacy — plan time. Orderliness — spacing uniformity, order monotonicity, short family passes, fed air. Wavefront 22 legacy — plan time. Orderliness — pattern count, neighbour parallelism, spacing uniformity, order monotonicity, untagged passes, cut heading jumps, same-family cut crossings, tiny moves, short family passes, fed air.
 - **L6.** Patched legacy — none. Orderliness — spacing uniformity, order monotonicity. Wavefront 22 legacy — reachable residue, plan time, independent replay. Orderliness — pattern count, neighbour parallelism, spacing uniformity, order monotonicity, untagged passes, cut heading jumps, same-family cut crossings, tiny moves, short family passes, fed air.
+
+## Pictures
+
+- Patched is on the left and wavefront 22 is on the right. [L0 machinist views](bracket-l0-patched-wavefront.png) · [L4 machinist views](bracket-l4-patched-wavefront.png)
+- Kernel is on the left and wavefront 22 is on the right. Both measured 0.000 mm² of reachable residue at L4. The orange overlay marks reachable residue in the independent replay. [L4 residue comparison](bracket-l4-kernel-wavefront-residue.png)
 
 Raw receipts, run logs, metrics and individual views are in `target/run22/bracket/`.
