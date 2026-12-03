@@ -279,6 +279,118 @@ fn signed_area(ring: &[Point]) -> f64 {
         / 2.0
 }
 
+fn rounded_rect(low: Point, high: Point, radius: f64) -> Vec<Point> {
+    let centres = [
+        [high[0] - radius, high[1] - radius],
+        [low[0] + radius, high[1] - radius],
+        [low[0] + radius, low[1] + radius],
+        [high[0] - radius, low[1] + radius],
+    ];
+    centres
+        .into_iter()
+        .enumerate()
+        .flat_map(|(corner, [x, y])| {
+            (0..=32).map(move |i| {
+                let (sin, cos) = (TAU * (corner as f64 + i as f64 / 32.0) / 4.0).sin_cos();
+                [x + radius * cos, y + radius * sin]
+            })
+        })
+        .collect()
+}
+
+fn tool_diameter_coupon() -> Coupon {
+    pocket(
+        "m-tool-diameter",
+        rect(8.0, 18.0, 64.0, 30.0),
+        vec![],
+        vec![Entry::Slot {
+            from: [14.0, 24.0],
+            to: [58.0, 24.0],
+            half_width: 0.0,
+        }],
+        vec![],
+        Some(vec![vec![[14.0, 24.0], [58.0, 24.0], [36.0, 24.0]]]),
+    )
+}
+
+fn boss_bridge() -> Coupon {
+    // Manifold bridge: the wall gaps pass stock but split the centre domain.
+    let [cx, cy] = [6.0 * R, 4.0 * R];
+    let [dx, dy] = [9.22 * R / 2.0, 6.55 * R / 2.0];
+    pocket(
+        "o-boss-bridge",
+        rounded_rect([cx - dx, cy - dy], [cx + dx, cy + dy], 0.45 * R),
+        vec![circle([cx, cy], 1.39 * R)],
+        vec![
+            Entry::helix([cx - 2.75 * R, cy - 1.25 * R]),
+            Entry::helix([cx + 2.75 * R, cy + 1.25 * R]),
+        ],
+        vec![],
+        None,
+    )
+}
+
+fn island_funnel() -> Coupon {
+    // Mold channel: an island against a straight wall leaves a legal neck
+    // just wider than the tool. Both ends of the channel are open.
+    let [cx, cy] = [4.5 * R, 7.0 * R];
+    let island_radius = 2.56 * R;
+    let wall = cx + island_radius + 2.05 * R;
+    let half_wall = 13.33 * R / 2.0;
+    coupon(
+        "p-island-funnel",
+        vec![rect(
+            cx - 4.0 * R,
+            cy - 7.2 * R,
+            wall + 2.0 * R,
+            cy + 7.2 * R,
+        )],
+        vec![
+            circle([cx, cy], island_radius),
+            rect(wall, cy - half_wall, wall + 3.0 * R, cy + half_wall),
+        ],
+        vec![],
+        vec![],
+        None,
+    )
+}
+
+fn exterior_thin_skin() -> Coupon {
+    // Manifold exterior: two perpendicular thin allowances meeting at a corner.
+    let skin = 0.276 * R;
+    let wall_height = 10.33 * R;
+    let wall_length = 16.67 * R;
+    let corner = 0.057 * R;
+    let far = [
+        skin + wall_length + 2.0 * corner,
+        skin + wall_height + 2.0 * corner,
+    ];
+    external(
+        "q-exterior-thin-skin",
+        rect(0.0, 0.0, far[0], far[1]),
+        rounded_rect([skin, skin], [far[0] + R, far[1] + R], corner),
+    )
+}
+
+fn boss_wall_corner() -> Coupon {
+    // Isolate one Manifold lobe and the blind return beside the boss cap.
+    let wall_y = 2.0 * R;
+    let boss_radius = 1.39 * R;
+    let [cx, cy] = [6.0 * R, wall_y + 1.887 * R + boss_radius];
+    let far_x = cx + 1.5 * R;
+    pocket(
+        "r-boss-wall-corner",
+        rounded_rect([cx - 4.61 * R, wall_y], [far_x, cy + 2.0 * R], 0.45 * R),
+        vec![
+            circle([cx, cy], boss_radius),
+            rect(cx, cy - boss_radius, far_x + R, cy + boss_radius),
+        ],
+        vec![Entry::helix([cx - 2.9 * R, cy - 1.1 * R])],
+        vec![],
+        None,
+    )
+}
+
 fn corpus() -> Vec<Coupon> {
     let centre = [36.0, 24.0];
     let asymmetric_stock = circle([39.0, 24.0], 20.0);
@@ -396,18 +508,11 @@ fn corpus() -> Vec<Coupon> {
             circle(centre, 17.0),
         ),
         external("l-asymmetric-skin", asymmetric_stock, circle(centre, 16.0)),
-        pocket(
-            "m-tool-diameter",
-            rect(8.0, 18.0, 64.0, 30.0),
-            vec![],
-            vec![Entry::Slot {
-                from: [14.0, 24.0],
-                to: [58.0, 24.0],
-                half_width: 0.0,
-            }],
-            vec![],
-            Some(vec![vec![[14.0, 24.0], [58.0, 24.0], [36.0, 24.0]]]),
-        ),
+        tool_diameter_coupon(),
+        boss_bridge(),
+        island_funnel(),
+        exterior_thin_skin(),
+        boss_wall_corner(),
     ]
 }
 
@@ -626,7 +731,7 @@ pub(super) fn run(args: &[PathBuf]) -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 pub(crate) fn exact_width_fixture() -> Level {
-    corpus().pop().unwrap().level
+    tool_diameter_coupon().level
 }
 
 #[cfg(test)]

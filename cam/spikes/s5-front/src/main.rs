@@ -23,7 +23,7 @@ use crate::{
     section::{LeadTag, Level, MoveKind, PathPoint},
 };
 
-const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir> [--fronts run9|harmonic|poisson|harmonic-trial|poisson-trial|distance|field]\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>] [--gate]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
+const USAGE: &str = "Usage:\n  s5 plan <dump-dir> <out-dir> [--fronts run9|harmonic|poisson|harmonic-trial|poisson-trial|distance|field|wavefront]\n  s5 compare <dump-dir> <out-dir> [--levels <n[,n,...]>] [--gate] [--residue-data]\n  s5 eval <dump-dir> [out-dir]\n  s5 side-by-side <before.png> <after.png> <comparison.png>";
 
 #[derive(Deserialize)]
 struct LevelDump {
@@ -111,6 +111,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let mut options = options.iter();
             let mut requested = Vec::new();
             let mut gate = false;
+            let mut residue_data = false;
             while let Some(flag) = options.next() {
                 match flag.to_str() {
                     Some("--levels") if requested.is_empty() => {
@@ -128,10 +129,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                             .collect::<Result<_, _>>()?;
                     }
                     Some("--gate") if !gate => gate = true,
+                    Some("--residue-data") if !residue_data => residue_data = true,
                     _ => return Err(USAGE.into()),
                 }
             }
-            compare::run(input, out, &requested, gate)
+            compare::run(input, out, &requested, gate, residue_data)
         }
         [command, before, after, output] if command == Path::new("side-by-side") => {
             render::side_by_side(before, after, output)
