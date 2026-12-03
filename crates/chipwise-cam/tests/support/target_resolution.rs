@@ -1,6 +1,6 @@
 //! Baseline the native geometry resolver, using the templates behind planner outlines.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 use super::*;
 use crate::{Planner, Setup, SetupFixture, analyse_step, engine::NextRegistry, spec::specs};
@@ -17,15 +17,19 @@ const SAMPLES: [(&str, &[u8]); 3] = [
     ("mold", include_bytes!("../../../../cam/samples/mold.step")),
 ];
 
-// Resolved geometry is pinned by the SHA-256 of its JSON; regenerate on the
-// base commit to inspect a changed case in full.
-fn sha256(value: &Value) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(value.to_string())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+#[path = "stable_json.rs"]
+mod stable_json;
+
+/// Cases whose mesh-derived summary sums differ on aarch64 (the mold top
+/// flat finish follows platform-dependent curved-face triangulation; see the
+/// cross-platform triangulation and flat-finish investigation). Only their
+/// summary `sum` and `absSum` are skipped.
+const KNOWN_CROSS_PLATFORM: &[&str] = &[
+    "mold/top/default/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/top/flat_finish/empty",
+    "mold/top/flat_finish/planar-up-faces",
+    "mold/top/flat_finish/retarget/top-flat_finish-c4c5dd7eb1aa8c2b",
+];
 
 #[derive(Default)]
 struct Capture {
@@ -35,37 +39,26 @@ struct Capture {
 impl Capture {
     fn record(&mut self, name: String, input: Value, result: Result<Value, String>) {
         let outcome = match result {
-            Ok(geometry) => json!({"geometrySha256": sha256(&geometry)}),
+            // Small geometry is kept as values, larger geometry as a summary;
+            // both compare within a tolerance.
+            Ok(geometry) => json!({"geometry": stable_json::record(&geometry)}),
             Err(error) => json!({"error": error}),
         };
-        self.cases
-            .push(json!({"case": name, "input": input, "result": outcome}));
+        self.cases.push(json!({
+            "case": name,
+            "input": input,
+            "result": outcome,
+        }));
     }
 
     fn check(self) {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/target_resolution.json");
-        // One record per line lets a diff identify each affected pick.
-        let rows = |values: &[Value]| {
-            values
-                .iter()
-                .map(Value::to_string)
-                .collect::<Vec<_>>()
-                .join(",\n    ")
-        };
-        let actual = format!(
-            "{{\n  \"caseCount\": {},\n  \"cases\": [\n    {}\n  ]\n}}\n",
-            self.cases.len(),
-            rows(&self.cases),
-        );
-        println!("Captured {} target resolution cases", self.cases.len());
-        if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
-            fs::write(&path, &actual).unwrap();
-        }
-        assert!(
-            actual == fs::read_to_string(&path).unwrap(),
-            "target resolution changed; diff against {}",
-            path.display()
+        stable_json::check_golden(
+            &path,
+            "target resolution",
+            &self.cases,
+            KNOWN_CROSS_PLATFORM,
         );
     }
 }
