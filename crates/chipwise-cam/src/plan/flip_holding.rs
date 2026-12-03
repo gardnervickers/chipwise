@@ -4,6 +4,7 @@ use super::{
     FlipCandidate, Frame, LEVEL_EPS, Tri, V3, add, bounds, box_corners, cross, dot, r, rotate,
     scale, v3,
 };
+use crate::spec::targets as strategy_targets;
 use crate::{Bounds, fixtures::JawAxis};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -128,8 +129,8 @@ pub(super) fn resolve(
         .map(Vec::as_slice)
         .unwrap_or_default();
     let profile = operations.iter().find(|op| {
-        op["kind"] == "outside_profile"
-            || op["kind"] == "wall_finish" && op["needs_roughing"] == true
+        op["kind"] == strategy_targets::OUTSIDE_PROFILE
+            || op["kind"] == strategy_targets::WALL_FINISH && op["needs_roughing"] == true
     });
     let Some(profile) = profile else {
         return Err(FlipHoldingRefusal::new(
@@ -231,7 +232,12 @@ pub(super) fn resolve(
     let side_faces = face_ids(profile);
     let seat_faces: BTreeSet<_> = operations
         .iter()
-        .filter(|op| matches!(op["kind"].as_str(), Some("facing" | "flat_finish")))
+        .filter(|op| {
+            matches!(
+                op["kind"].as_str(),
+                Some(strategy_targets::FACING | strategy_targets::FLAT_FINISH)
+            )
+        })
         .filter(|op| {
             op["floor_z"]
                 .as_f64()

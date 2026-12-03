@@ -263,7 +263,7 @@ fn profile(section: &Section<'_>, part: (V3, V3), floor: f64) -> Option<Value> {
         return None;
     }
     Some(json!({
-        "kind": "outside_profile", "target_key": "outside", "outer": outer, "holes": [],
+        "kind": strategy_targets::OUTSIDE_PROFILE, "target_key": "outside", "outer": outer, "holes": [],
         "boundaries": "outer", "top_z": r(part.1[2]), "floor_z":r(floor),
         "full_depth_z": r(stock.0[2]),
         "faces": chain.iter().map(|cut| cut.2).collect::<std::collections::BTreeSet<_>>(),
@@ -381,7 +381,7 @@ fn slot_pocket(
             None => [0, 1].map(|i| json!(if Some(i) == closed { "square" } else { "open" })),
         };
         json!({
-            "kind": "slot",
+            "kind": strategy_targets::SLOT,
             "width": r(width),
             "length": r(length),
             "a": [r(ends[0][0]), r(ends[0][1])],
@@ -510,7 +510,7 @@ pub(super) fn solids(
 
 fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces: &[u64]) -> Value {
     let mut flat = roughing.clone();
-    flat["kind"] = json!("flat_finish");
+    flat["kind"] = json!(strategy_targets::FLAT_FINISH);
     flat["target_key"] = json!(format!("flats-{z}"));
     flat["floor_z"] = json!(r(z - 0.02));
     let triangles_by_face: Vec<_> = faces
@@ -611,7 +611,7 @@ pub(super) fn spots(holes: &[Value]) -> Vec<Value> {
             let diameter = hole["diameter"].as_f64()?;
             let depth = (diameter * 0.1).clamp(0.1, 0.8);
             let mut spot = json!({
-                "kind": "spot", "target_key": format!("spot-{z}-{diameter}"),
+                "kind": strategy_targets::SPOT, "target_key": format!("spot-{z}-{diameter}"),
                 "diameter":diameter, "top_z":z, "depth_z":r(z - depth),
                 "centers":hole["centers"], "features":hole["features"],
             });
@@ -692,7 +692,7 @@ pub(super) fn outer_wall_target(
     };
     Ok(boundary(&outer, faces, frame, &frame.rows)?.map(|outline| {
         let mut geometry = json!({
-            "kind":"wall_finish",
+            "kind":strategy_targets::WALL_FINISH,
             "outer":outline,
             "floor_z":r(floor),
             "profile_stock_mm":(surface_error * 1000.).ceil() / 1000.,

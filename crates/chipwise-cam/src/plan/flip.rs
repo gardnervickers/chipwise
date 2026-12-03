@@ -2,6 +2,7 @@
 
 use super::{FlipDetection, Frame, LEVEL_EPS, Tri, bounds, box_corners, opposite_of, r};
 use crate::Bounds;
+use crate::spec::targets as strategy_targets;
 use chipwise_part_insight::{Direction, DirectionCoverage, sampled_face_access};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -117,8 +118,8 @@ pub(super) fn detect(
 
     let operations = primary["operations"].as_array()?;
     let profile = operations.iter().find(|op| {
-        op["kind"] == "outside_profile"
-            || op["kind"] == "wall_finish" && op["needs_roughing"] == true
+        op["kind"] == strategy_targets::OUTSIDE_PROFILE
+            || op["kind"] == strategy_targets::WALL_FINISH && op["needs_roughing"] == true
     });
     let lower_profile = profile.and_then(|profile| {
         let floor = profile["floor_z"].as_f64()?;
@@ -154,7 +155,11 @@ pub(super) fn detect(
     });
     let exterior = profile.or_else(|| {
         side_stock
-            .then(|| operations.iter().find(|op| op["kind"] == "roughing"))
+            .then(|| {
+                operations
+                    .iter()
+                    .find(|op| op["kind"] == strategy_targets::ROUGHING)
+            })
             .flatten()
     });
     let exterior_floor = exterior.and_then(|op| op["floor_z"].as_f64());

@@ -8,7 +8,7 @@ use std::{
 use chipwise_cam::{
     Coolant, Job, NO_TOOLPATHS, Operation, Part, Planned, cutting,
     engine::NextRegistry,
-    spec::{self, settings as fields},
+    spec::{self, CalculatedParams, ChipLoadUnit, DisplayName, settings as fields},
 };
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use serde::Deserialize;
@@ -1060,9 +1060,14 @@ fn operation_view(
     let edit = draft.ops.get(&op.id);
     let empty = Value::Null;
     let calculated = op.calculated.as_ref().unwrap_or(&empty);
+    let calculated_kind = calculated["operation_kind"].as_str();
     let kind = edit
         .and_then(|edit| edit.kind.as_deref())
         .unwrap_or_else(|| display_kind(op, calculated));
+    let client_display = spec::client_display(kind);
+    let strategy = spec::native_spec(&op.kind);
+    let flat_finish_stock_limits =
+        strategy.is_some_and(|strategy| strategy.display.flat_finish_stock_limits);
     let name = operation_display_name(Some(draft), op, geometry);
     let requested = edit
         .and_then(|edit| edit.targets.clone())
@@ -1124,7 +1129,7 @@ fn operation_view(
             .or_else(|| engine_key.and_then(|key| calculated.get(key)));
         let message = param_error(key, value, &draft.settings)
             .or_else(|| {
-                (op.kind == "flat_finish")
+                flat_finish_stock_limits
                     .then(|| flat_finish_range_error(key, value, Some(tool)))
                     .flatten()
             })
@@ -1174,7 +1179,7 @@ fn operation_view(
         params.insert(key.to_owned(), param);
     }
 
-    if op.kind == "flat_finish" {
+    if flat_finish_stock_limits {
         let refused_field =
             if outcome["status"] == "refused" && outcome["diagnostic"]["code"] == "finish_stock" {
                 match outcome["diagnostic"]["finishStockLimit"].as_str() {
@@ -1205,11 +1210,9 @@ fn operation_view(
     }
 
     let ra_control = if calculated["surface_finish"]["stepover_mm"].is_number() {
-        if calculated["operation_kind"] == "waterline" {
-            "stepdown"
-        } else {
-            "stepover"
-        }
+        calculated_kind.map_or(fields::STEPOVER.client, |kind| {
+            spec::client_display(kind).finish_spacing
+        })
     } else {
         "feed"
     };
@@ -1314,12 +1317,9 @@ fn operation_view(
         }
         blockers.push(blocker);
     }
-    let chip_load_unit = match calculated["operation_kind"].as_str() {
-        Some("thread_mill" | "bore") => "mm/tooth",
-        Some("drilling" | "spot" | "tapping") => "mm/rev",
-        _ if matches!(kind, "drill" | "peck" | "spot" | "tap") => "mm/rev",
-        _ => "mm/tooth",
-    };
+    let chip_load_unit = calculated_kind
+        .and_then(spec::calculated_chip_load_unit)
+        .unwrap_or(client_display.chip_load_unit);
     let mut readouts = if invalid || op.readouts.is_null() {
         readouts(
             profile,
@@ -1347,7 +1347,7 @@ fn operation_view(
     if invalid && let Some(frame) = op.readouts.get("selectionFrame") {
         readouts["selectionFrame"] = frame.clone();
     }
-    if kind == "tap"
+    if client_display.feed_from_pitch
         && params
             .get("tapMode")
             .is_none_or(|tag| tag["value"] != "threadMill")
@@ -1361,10 +1361,14 @@ fn operation_view(
             }
         }
     }
-    readouts["chipLoadUnit"] = json!(chip_load_unit);
+    readouts["chipLoadUnit"] = json!(chip_load_unit.as_str());
     for (key, param) in &mut params {
         let scale = match unit(key) {
-            "mm/min" if kind == "tap" && matches!(key.as_str(), "feed" | "plunge") => 10_000.,
+            "mm/min"
+                if client_display.feed_from_pitch && matches!(key.as_str(), "feed" | "plunge") =>
+            {
+                10_000.
+            }
             "rpm" | "mm/min" => 1.,
             "%" => 10.,
             "mm" | "°" | "µm" => 100.,
@@ -1436,7 +1440,7 @@ fn operation_view(
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome)});
-    let rest = matches!(op.kind.as_str(), "rest_rough" | "rest" | "pencil");
+    let rest = strategy.is_some_and(spec::StrategySpec::displays_rest_contact_faces);
     if (rest || chipwise_cam::finish_selection::supports_kind(&op.kind))
         && geometry.is_object()
         && geometry.get("refusal").is_none()
@@ -1524,55 +1528,53 @@ fn calculated_params(
     if calculated["stickout_mm"].is_null() {
         add("stickout", &tool["stickout"], "auto");
     }
-    if op.kind == "facing" {
-        let effective = &calculated["fixtureParams"]["floor_z_mm"];
-        let floor = effective.get("value").unwrap_or(&geometry["floor_z"]);
-        if let Some(total) = subtract(&setup["stock"]["max"][2], floor) {
+    match spec::native_spec(&op.kind).map_or(CalculatedParams::None, |strategy| {
+        strategy.display.calculated_params
+    }) {
+        CalculatedParams::None => {}
+        CalculatedParams::Facing => {
+            let effective = &calculated["fixtureParams"]["floor_z_mm"];
+            let floor = effective.get("value").unwrap_or(&geometry["floor_z"]);
+            if let Some(total) = subtract(&setup["stock"]["max"][2], floor) {
+                add(
+                    "totalDepth",
+                    &json!(total),
+                    effective["source"].as_str().unwrap_or("calc"),
+                );
+            }
+            if calculated["pattern"].is_null() {
+                add("pattern", &json!("parallel"), "auto");
+            }
+            if calculated["pass_angle_deg"].is_null() {
+                add("passAngle", &json!(0), "auto");
+            }
+            if calculated["linking"].is_null() {
+                add("linking", &json!("zigzag"), "auto");
+            }
+        }
+        CalculatedParams::Roughing => {
+            let strategy = match calculated["effective_strategy"].as_str() {
+                Some("raster") | None => "zigzag",
+                Some(strategy) => strategy,
+            };
+            add("strategy", &json!(strategy), "auto");
+            add("chipClearance", &json!(true), "auto");
+        }
+        CalculatedParams::Chamfer => add("chamferWidth", &geometry["width"], "auto"),
+        CalculatedParams::Depth { top, bottom } => {
+            if let Some(depth) = subtract(&geometry[top], &geometry[bottom]) {
+                add("depth", &json!(depth), "calc");
+            }
+        }
+        CalculatedParams::Thread => {
             add(
-                "totalDepth",
-                &json!(total),
-                effective["source"].as_str().unwrap_or("calc"),
+                "thread",
+                geometry.get("designation").unwrap_or(&geometry["spec"]),
+                "auto",
             );
+            add("pitch", &geometry["pitch"], "auto");
+            add("depth", &geometry["thread_depth_mm"], "auto");
         }
-        if calculated["pattern"].is_null() {
-            add("pattern", &json!("parallel"), "auto");
-        }
-        if calculated["pass_angle_deg"].is_null() {
-            add("passAngle", &json!(0), "auto");
-        }
-        if calculated["linking"].is_null() {
-            add("linking", &json!("zigzag"), "auto");
-        }
-    }
-    if op.kind == "roughing" {
-        let strategy = match calculated["effective_strategy"].as_str() {
-            Some("raster") | None => "zigzag",
-            Some(strategy) => strategy,
-        };
-        add("strategy", &json!(strategy), "auto");
-        add("chipClearance", &json!(true), "auto");
-    }
-    if op.kind == "edge_chamfer" {
-        add("chamferWidth", &geometry["width"], "auto");
-    }
-    if op.kind == "holes" {
-        if let Some(depth) = subtract(&geometry["bore_top_z"], &geometry["bottom_z"]) {
-            add("depth", &json!(depth), "calc");
-        }
-    }
-    if op.kind == "counterbore" {
-        if let Some(depth) = subtract(&geometry["top_z"], &geometry["floor_z"]) {
-            add("depth", &json!(depth), "calc");
-        }
-    }
-    if matches!(op.kind.as_str(), "tap" | "thread") {
-        add(
-            "thread",
-            geometry.get("designation").unwrap_or(&geometry["spec"]),
-            "auto",
-        );
-        add("pitch", &geometry["pitch"], "auto");
-        add("depth", &geometry["thread_depth_mm"], "auto");
     }
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
@@ -1684,7 +1686,7 @@ fn readouts(
     calc: &Value,
     tool: &Value,
     params: &Map<String, Value>,
-    chip_load_unit: &str,
+    chip_load_unit: ChipLoadUnit,
 ) -> Value {
     let number = |key| {
         params.get(key).and_then(|p| {
@@ -1711,7 +1713,7 @@ fn readouts(
         calc["chipload_mm"].as_f64()
     }
     .or_else(|| {
-        let divisor = if chip_load_unit == "mm/rev" {
+        let divisor = if chip_load_unit == ChipLoadUnit::PerRev {
             1.
         } else {
             flutes?
@@ -1930,17 +1932,16 @@ fn geometry_targets(geometry: &Value) -> Value {
 }
 
 fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
-    if op.kind == "holes" {
-        return match calculated["operation_kind"].as_str() {
-            Some("bore") => "bore",
-            Some("tapping") => "tap",
-            Some("drilling") if calculated["peck_mm"].as_f64().is_some_and(|peck| peck > 0.) => {
-                "peck"
-            }
-            _ => "drill",
-        };
-    }
-    display_kind_id(&op.kind)
+    let cycles = spec::native_spec(&op.kind).and_then(|strategy| strategy.display.hole_cycles);
+    cycles.map_or_else(
+        || display_kind_id(&op.kind),
+        |cycles| {
+            cycles.kind(
+                calculated["operation_kind"].as_str(),
+                calculated["peck_mm"].as_f64(),
+            )
+        },
+    )
 }
 
 pub(crate) fn display_kind_id(kind: &str) -> &str {
@@ -1968,33 +1969,18 @@ pub(crate) fn operation_display_name(
 }
 
 pub(crate) fn operation_name(kind: &str, geometry: &Value) -> String {
-    match kind {
-        "facing" => "Face stock".into(),
-        "rough3d" => "3D roughing".into(),
-        "rest" => "Rest finishing".into(),
-        "restRough" => "Rest roughing".into(),
-        "pencil" => "Pencil finishing".into(),
-        "parallel" => "Parallel finish".into(),
-        "waterline" => "Waterline finish".into(),
-        "swarf" => "Swarf flank finish".into(),
-        "scallop" => "Scallop finish".into(),
-        "contour" => "Contour: outside".into(),
-        "wallFinish" => "Finish walls".into(),
-        "flatFinish" => "Flat finish".into(),
-        "threadMill" => "Thread mill".into(),
-        "chamfer" => "Chamfer / deburr".into(),
-        "counterbore" | "bore" | "drill" | "peck" => {
-            let name = match (kind, geometry["kind"].as_str()) {
-                ("counterbore", _) | ("bore", Some("counterbore")) => "Counterbore",
-                ("bore", _) => "Helical bore",
-                _ => "Drill",
-            };
+    match spec::client_display(kind).name {
+        DisplayName::Title => title(kind),
+        DisplayName::Fixed(name) => name.into(),
+        DisplayName::Diameter { name, for_geometry } => {
+            let name = for_geometry
+                .filter(|(kind, _)| geometry["kind"] == *kind)
+                .map_or(name, |(_, name)| name);
             match geometry["diameter"].as_f64() {
                 Some(dia) => format!("{name} Ø{} mm", rounded(dia, 100.)),
                 None => name.into(),
             }
         }
-        _ => title(kind),
     }
 }
 
