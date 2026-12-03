@@ -570,7 +570,7 @@ pub(super) struct CutReplay {
 pub(super) struct CutRejection {
     at: Point,
     right_deg: f64,
-    left_deg: f64,
+    pub(super) left_deg: f64,
     limit_deg: f64,
 }
 
@@ -604,9 +604,19 @@ impl CutReplay {
         check: bool,
         finishing: bool,
     ) -> Result<(), CutRejection> {
+        self.sweep_peak(a, b, check, finishing).map(|_| ())
+    }
+
+    pub(super) fn sweep_peak(
+        &mut self,
+        a: Point,
+        b: Point,
+        check: bool,
+        finishing: bool,
+    ) -> Result<f64, CutRejection> {
         let length = distance(a, b);
         if length <= EPS {
-            return Ok(());
+            return Ok(0.0);
         }
         let pitch = self.material.pitch;
         let radius = self.material.radius;
@@ -618,9 +628,10 @@ impl CutReplay {
             for point in points {
                 self.material.stamp(point);
             }
-            return Ok(());
+            return Ok(0.0);
         }
         let limit = self.aim * if finishing { 1.25 } else { 1.10 };
+        let mut peak = 0.0_f64;
         self.material.try_sweep(a, points, |stock, p| {
             let sides = crate::eval::forward_engagement(
                 |q| stock.occupied(q),
@@ -630,8 +641,10 @@ impl CutReplay {
                 radius,
                 pitch,
             );
+            peak = peak.max(engagement_degrees(sides));
             CutRejection::check(p, sides, limit)
-        })
+        })?;
+        Ok(peak)
     }
 
     pub(super) fn stamp_entry(&mut self, a: PathPoint, b: PathPoint, depth: f64) {
@@ -655,13 +668,25 @@ impl CutReplay {
         depth: f64,
         finishing: bool,
     ) -> Result<bool, CutRejection> {
+        self.committed_peak(stock, from, to, depth, finishing)
+            .map(|peak| peak > 0.0)
+    }
+
+    pub(super) fn committed_peak(
+        &self,
+        stock: &crate::clearance::ClearedColumns,
+        from: Point,
+        to: Point,
+        depth: f64,
+        finishing: bool,
+    ) -> Result<f64, CutRejection> {
         let length = distance(from, to);
         let heading = unit(sub(to, from));
         let radius = self.material.radius;
         let pitch = self.material.pitch;
         let limit = self.aim * if finishing { 1.25 } else { 1.10 };
         let n = (length / pitch).ceil() as usize;
-        let mut engaged = false;
+        let mut peak = 0.0_f64;
         for i in 1..=n {
             let a = lerp(from, to, (i - 1) as f64 / n as f64);
             let b = lerp(from, to, i as f64 / n as f64);
@@ -674,9 +699,17 @@ impl CutReplay {
                 pitch,
             );
             CutRejection::check(b, sides, limit)?;
-            engaged |= sides[0] > 0;
+            peak = peak.max(engagement_degrees(sides));
         }
-        Ok(engaged)
+        Ok(peak)
+    }
+
+    pub(super) fn removes_at_sampled_radius(&self, a: Point, b: Point) -> bool {
+        let count = (distance(a, b) / self.material.pitch).ceil().max(1.0) as usize;
+        (0..=count).any(|i| {
+            let p = lerp(a, b, i as f64 / count as f64);
+            !self.material.clear_capsule(p, p, self.material.radius)
+        })
     }
 }
 
@@ -942,6 +975,8 @@ pub(crate) struct LinkChecks {
     pub(crate) boundary_fed_chords: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     departures: Vec<super::wavefront::departure::Receipt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bite_blocks: Vec<PostedBiteBlock>,
     departure_ms: f64,
     tangent_connections: usize,
     lower_shelf_lifts: usize,
@@ -960,6 +995,14 @@ struct OmittedChord {
     from: PathPoint,
     to: PathPoint,
     reason: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct PostedBiteBlock {
+    source_chord: usize,
+    first_chord: Option<usize>,
+    last_chord: Option<usize>,
+    refusal: Option<&'static str>,
 }
 
 #[derive(serde::Serialize)]
@@ -1060,6 +1103,83 @@ fn cut_lead(
 
 fn same_pose(a: PathPoint, b: PathPoint) -> bool {
     a.xy() == b.xy() && (a.z_chart_depth - b.z_chart_depth).abs() <= EPS
+}
+
+fn swept_edge(a: PathPoint, b: PathPoint) -> [[u64; 3]; 2] {
+    let key = |p: PathPoint| {
+        [p.x, p.y, p.z_chart_depth].map(|axis| if axis == 0.0 { 0 } else { axis.to_bits() })
+    };
+    let mut pair = [key(a), key(b)];
+    pair.sort_unstable();
+    pair
+}
+
+/// Dry-run a closed bite insertion before changing the posted path or stock.
+/// Each nominal-radius link repeats an already emitted complete floor sweep.
+fn replay_bite_block(
+    block: &[PathPoint],
+    output: &[PathPoint],
+    stock: &crate::clearance::ClearedColumns,
+    section: &CutReplay,
+    domain: &crate::eval::TravelDomain,
+    depth: f64,
+    finishing: impl Fn(PathPoint, PathPoint) -> bool,
+) -> Result<(crate::clearance::ClearedColumns, CutReplay), &'static str> {
+    let (Some(&start), Some(&end), Some(&current)) = (block.first(), block.last(), output.last())
+    else {
+        return Err("empty bite replay");
+    };
+    let same_station =
+        |point: PathPoint| point.xy() == start.xy() && point.z_chart_depth == start.z_chart_depth;
+    if !same_station(end) || !same_station(current) {
+        return Err("bite no longer starts and ends at its committed station");
+    }
+    let on_floor = |point: PathPoint| (point.z_chart_depth - depth).abs() <= EPS;
+    let needed: std::collections::HashSet<_> = block
+        .windows(2)
+        .filter(|pair| pair[1].kind == MoveKind::Link)
+        .map(|pair| swept_edge(pair[0], pair[1]))
+        .collect();
+    let full_sweep = |a: PathPoint, b: PathPoint| {
+        on_floor(a)
+            && on_floor(b)
+            && stock.station_on_full_sweep(a, b, a.xy(), depth)
+            && stock.station_on_full_sweep(a, b, b.xy(), depth)
+    };
+    let mut swept: std::collections::HashSet<_> = output
+        .windows(2)
+        .filter(|pair| pair[1].kind.is_cut_pass())
+        .filter_map(|pair| {
+            let [a, b] = [pair[0], pair[1]];
+            let edge = swept_edge(a, b);
+            (needed.contains(&edge) && full_sweep(a, b)).then_some(edge)
+        })
+        .collect();
+    let mut trial_stock = stock.clone();
+    let mut trial_section = section.clone();
+    for pair in block.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        if !on_floor(a) || !on_floor(b) || !domain.legal(a.xy(), b.xy()) {
+            return Err("bite left the posted centre or protected-stock domain");
+        }
+        if b.kind.is_cut_pass() {
+            let finishing = finishing(a, b);
+            trial_section
+                .sweep(a.xy(), b.xy(), true, finishing)
+                .map_err(|_| "bite failed the posted section cut certificate")?;
+            trial_section
+                .committed_climb(&trial_stock, a.xy(), b.xy(), depth, finishing)
+                .map_err(|_| "bite failed the posted scheduled-stock cut certificate")?;
+            trial_stock.stamp(a, b);
+            let edge = swept_edge(a, b);
+            if needed.contains(&edge) && full_sweep(a, b) {
+                swept.insert(edge);
+            }
+        } else if b.kind != MoveKind::Link || !swept.contains(&swept_edge(a, b)) {
+            return Err("bite travel has no previously emitted exact floor sweep");
+        }
+    }
+    Ok((trial_stock, trial_section))
 }
 
 pub(super) fn lifted_path(
@@ -1545,13 +1665,18 @@ impl super::Planned {
             return Ok(stats);
         };
         let order_started = std::time::Instant::now();
-        let schedule = super::order::family::arrange(
-            &source_path,
-            &self.pass_tags,
-            &level.before_path,
-            stock,
-            level.tool_radius,
-        );
+        let schedule = if self.bite_receipts.is_empty() {
+            super::order::family::arrange(
+                &source_path,
+                &self.pass_tags,
+                &level.before_path,
+                stock,
+                level.tool_radius,
+            )
+        } else {
+            // A bite's starts and stock certificate depend on its source pass.
+            None
+        };
         let (original, source_order) = if let Some(schedule) = schedule {
             stats.family_order = schedule.stats;
             (schedule.path, Some(schedule.source))
@@ -1639,8 +1764,86 @@ impl super::Planned {
         let recheck = |a: PathPoint, b: PathPoint| {
             finishes.contains(&(a.xy().map(f64::to_bits), b.xy().map(f64::to_bits)))
         };
+        let next_bite = |index| {
+            self.bite_receipts.get(
+                self.bite_receipts
+                    .partition_point(|block| block.landing_chord < index),
+            )
+        };
         let mut i = 1;
         while i < original.len() {
+            if let Some(bite) = next_bite(i).filter(|bite| bite.source_chord < i) {
+                let end = bite.landing_chord.min(original.len() - 1);
+                let route = &original[i - 1..=end];
+                let checked = if bite.source_chord != i - 1 || end != bite.landing_chord {
+                    Err("bite replay does not cover its whole committed block")
+                } else {
+                    replay_bite_block(
+                        route,
+                        &output,
+                        stock,
+                        &replay,
+                        &domain,
+                        level.depth,
+                        recheck,
+                    )
+                };
+                let mut receipt = PostedBiteBlock {
+                    source_chord: bite.source_chord,
+                    first_chord: None,
+                    last_chord: None,
+                    refusal: None,
+                };
+                match checked {
+                    Ok((trial_stock, trial_section)) => {
+                        *stock = trial_stock;
+                        replay = trial_section;
+                        receipt.first_chord = Some(output.len());
+                        for j in i..=end {
+                            let to = original[j];
+                            remap[j] = output.len();
+                            if to.kind == MoveKind::Link {
+                                let from = original[j - 1];
+                                connections.boundary_fed_chords.push(output.len());
+                                connections.seconds +=
+                                    crate::eval::posted_block_seconds(from, to, stock.model);
+                                connections.fed += usize::from(from.kind != MoveKind::Link);
+                            }
+                            output.push(to);
+                            kept[j] = true;
+                        }
+                        receipt.last_chord = Some(output.len() - 1);
+                    }
+                    Err(reason) => {
+                        receipt.refusal = Some(reason);
+                        remap[i..=end].fill(output.len() - 1);
+                        for j in i..=end {
+                            let [from, to] = [original[j - 1], original[j]];
+                            if to.kind.is_cut_pass() {
+                                stats.omitted_cut_mm += distance(from.xy(), to.xy());
+                                stats.omitted_cut_chords += 1;
+                                stats.rejected_cut_chords += 1;
+                                stats.omitted_chords.push(OmittedChord {
+                                    source_chord: j,
+                                    from,
+                                    to,
+                                    reason,
+                                });
+                            }
+                        }
+                        changed_cut_history = true;
+                    }
+                }
+                stats.bite_blocks.push(receipt);
+                attempted_staged = false;
+                i = end + 1;
+                continue;
+            }
+            // An ordinary recovery or route cannot consume any part of the
+            // next committed bite insertion.
+            let ordinary = &original[..next_bite(i).map_or(original.len(), |bite| {
+                bite.source_chord.saturating_add(1).min(original.len())
+            })];
             let a = original[i - 1];
             let b = original[i];
             let current = *output.last().unwrap();
@@ -1651,7 +1854,7 @@ impl super::Planned {
             if self.wavefront.is_some() && current.kind.is_cut_pass() && !b.kind.is_cut_pass() {
                 let started = std::time::Instant::now();
                 let transfer = super::wavefront::departure::connect(
-                    &original,
+                    ordinary,
                     i,
                     &mut output,
                     stock,
@@ -1697,7 +1900,7 @@ impl super::Planned {
             if b.kind.is_entry()
                 && (!a.kind.is_entry() || (a.kind == MoveKind::Plunge && b.kind == MoveKind::Ramp))
                 && let Some(prefix) =
-                    super::entry::shorten::air_prefix(&original[i - 1..], stock, level.depth)
+                    super::entry::shorten::air_prefix(&ordinary[i - 1..], stock, level.depth)
             {
                 let landing = i - 1 + prefix.landing;
                 if connections.replace_clear_run(
@@ -1719,14 +1922,14 @@ impl super::Planned {
                 }
             }
             if b.kind == MoveKind::Retract
-                && let Some(end) = transfer_end(&original, i, level.depth)
+                && let Some(end) = transfer_end(ordinary, i, level.depth)
                 && end - i > 3
                 && domain.legal(original[end - 1].xy(), original[end - 1].xy())
                 && {
                     let arrival = tangent_arrival(
                         &mut output,
                         original[end - 1],
-                        original.get(end).copied(),
+                        ordinary.get(end).copied(),
                         stock,
                         &mut replay,
                         &mut connections,
@@ -1743,7 +1946,7 @@ impl super::Planned {
                 continue;
             }
             if b.kind == MoveKind::Retract
-                && let Some([across, down]) = original.get(i + 1..i + 3)
+                && let Some([across, down]) = ordinary.get(i + 1..i + 3)
                 && across.kind == MoveKind::Rapid
                 && down.kind == MoveKind::Plunge
                 && b.z_chart_depth == across.z_chart_depth
@@ -1753,7 +1956,7 @@ impl super::Planned {
                 let tangent = tangent_arrival(
                     &mut output,
                     *down,
-                    original.get(i + 3).copied(),
+                    ordinary.get(i + 3).copied(),
                     stock,
                     &mut replay,
                     &mut connections,
@@ -1763,7 +1966,7 @@ impl super::Planned {
                     changed_cut_history |= loaded;
                 } else if connections.connect(&mut output, *down, stock, i + 2) {
                     stats.shortened_descents += 1;
-                } else if let Some(&next) = original.get(i + 3)
+                } else if let Some(&next) = ordinary.get(i + 3)
                     && down.z_chart_depth == level.depth
                     && next.kind.is_cut_pass()
                     && recover_open_lead(
@@ -1798,7 +2001,10 @@ impl super::Planned {
                     // failed retry leaves both cutter stock models untouched.
                     let mut deferred_lead_trials = 0;
                     stats.omitted_chords.retain_mut(|omission| {
-                        if inline_cut(omission.source_chord) {
+                        if inline_cut(omission.source_chord)
+                            || next_bite(omission.source_chord)
+                                .is_some_and(|bite| bite.source_chord < omission.source_chord)
+                        {
                             return true;
                         }
                         let (from, to) = (omission.from, omission.to);
@@ -1912,7 +2118,7 @@ impl super::Planned {
                 }
             } else if planar_link(a, b) {
                 let start = i;
-                while i < original.len() && planar_link(original[i - 1], original[i]) {
+                while i < ordinary.len() && planar_link(original[i - 1], original[i]) {
                     i += 1;
                 }
                 let end = original[i - 1];
@@ -1981,11 +2187,11 @@ impl super::Planned {
                     }
                     continue;
                 }
-                if original.get(i).is_some_and(|p| p.kind == MoveKind::Retract) {
+                if ordinary.get(i).is_some_and(|p| p.kind == MoveKind::Retract) {
                     // Vacate from the actual station.
                 } else if connections.connect(&mut output, end, stock, i - 1) {
                     stats.direct_returns += 1;
-                } else if let Some(&next) = original.get(i)
+                } else if let Some(&next) = ordinary.get(i)
                     && next.kind.is_cut_pass()
                     && recover_open_lead(
                         &mut output,
@@ -2021,7 +2227,7 @@ impl super::Planned {
                     }
                 } else if connections.connect(&mut output, b, stock, i) {
                     stats.shortened_descents += usize::from(b.kind == MoveKind::Plunge);
-                } else if let Some(&next) = original.get(i + 1)
+                } else if let Some(&next) = ordinary.get(i + 1)
                     && on_floor(b)
                     && next.kind.is_cut_pass()
                     && recover_open_lead(

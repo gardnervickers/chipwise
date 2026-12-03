@@ -1,0 +1,858 @@
+//! Finish a refused front from cuts that already border its remaining stock.
+
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
+
+use crate::section::{MoveKind, PassFamily, PassTag, PathPoint, Point};
+
+use super::super::{
+    EPS, Finish, Planner,
+    geometry::{distance, dot, sub, unit},
+};
+use super::{
+    Stats,
+    bite_mask::Mask,
+    bite_routes::Tree,
+    bite_step::{Offer, Refusal, Search},
+};
+
+pub(super) use super::bite_step::Stock;
+
+const MIN_REMOVAL: usize = super::MIN_REMOVED_CELLS;
+// Count geometry offers, including unloaded or illegal ones. This bounds
+// empty station sweeps even when they invoke no stock certificate.
+const HEADING_PROBES_PER_LEVEL: usize = 1 << 18;
+const HEADING_PROBES_PER_COMMIT: usize = 1 << 16;
+
+#[derive(Clone, Default)]
+pub(in crate::plan) struct Context {
+    targets: Vec<Mask>,
+    sweeps: Vec<Vec<Point>>,
+    probes_left: usize,
+}
+
+impl Context {
+    pub(super) fn take_sweeps(&mut self) -> Vec<Vec<Point>> {
+        std::mem::take(&mut self.sweeps)
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(in crate::plan) struct Receipt {
+    pub(in crate::plan) source_chord: usize,
+    pub(in crate::plan) landing_chord: usize,
+    stroke_count: usize,
+    chained_starts: usize,
+    removed_cells: usize,
+    cut_length: f64,
+    fed_travel_length: f64,
+    allowance_length: f64,
+    slide_chords: usize,
+    tiny_before: usize,
+    tiny_after: usize,
+    merged: usize,
+    station_attempts: usize,
+    station_cache_hits: usize,
+    chord_checks: usize,
+    heading_probes: usize,
+    chord_cache_hits: usize,
+    plan_ms: f64,
+    refusals: Vec<(&'static str, usize)>,
+}
+
+pub(super) fn enabled() -> bool {
+    std::env::var_os("S5_BITES").is_some_and(|flag| flag == "1")
+}
+
+pub(super) fn plan(planner: &mut Planner<'_>) -> Stats {
+    // The stock at a commit cannot identify a failed front that will be
+    // reached after it. Discover those gaps with the ordinary planning pass,
+    // then start again from the same stock and certify every inserted cut at
+    // its bordering commit. The scout never contributes emitted motion.
+    let mut scout = planner.clone();
+    let fallback = scout.clear_wavefront_once();
+    let targets = targets(&scout);
+    if targets.is_empty() {
+        *planner = scout;
+        return fallback;
+    }
+    planner.bites.targets = targets;
+    planner.bites.probes_left = HEADING_PROBES_PER_LEVEL;
+    let stats = planner.clear_wavefront_once();
+    if planner.bite_receipts.is_empty() {
+        *planner = scout;
+        return fallback;
+    }
+    let verify = |p: &Planner<'_>| {
+        p.closed_arrivals
+            .as_ref()
+            .and_then(|r| r.bite_verification(p))
+    };
+    let after = verify(planner);
+    let improved = verify(&scout).zip(after).is_some_and(|(before, after)| {
+        let geometry = after.illegal_centre_chords <= before.illegal_centre_chords
+            && after.protected_overlap_chords <= before.protected_overlap_chords;
+        let acceptable = geometry
+            && after.non_climb_mm <= before.non_climb_mm
+            && after.over_normal_unrecorded_mm <= before.over_normal_unrecorded_mm
+            && after.over_finishing_limit_mm <= before.over_finishing_limit_mm
+            && after.unmatched_finish_stretches <= before.unmatched_finish_stretches
+            && (after.finish_budget_ok || !before.finish_budget_ok);
+        if !acceptable && std::env::var_os("S5_TRACE_BITES").is_some() {
+            eprintln!(
+                "s5 bite independent veto: wrong {:.12} → {:.12}, over {:.12} → {:.12}, above allowance {:.12} → {:.12}",
+                before.non_climb_mm, after.non_climb_mm,
+                before.over_normal_unrecorded_mm, after.over_normal_unrecorded_mm,
+                before.over_finishing_limit_mm, after.over_finishing_limit_mm
+            );
+        }
+        acceptable
+    });
+    if !improved {
+        scout.fallbacks.push(super::super::Notice {
+            kind: "bite_independent_veto",
+            location: scout.wavefront_pose().unwrap_or(scout.field.origin),
+            reason: "independent replay rejected a bite schedule",
+        });
+        *planner = scout;
+        return fallback;
+    }
+    stats
+}
+
+fn targets(scout: &Planner<'_>) -> Vec<Mask> {
+    let radius = scout.radius;
+    let reach = radius + scout.field.pitch;
+    let bucket = |[x, y]: Point| [(x / reach).floor() as i64, (y / reach).floor() as i64];
+    let mut failed = HashMap::<[i64; 2], Vec<Point>>::new();
+    for stop in &scout.stops {
+        if stop.reason.contains("approach")
+            || stop.reason.contains("engagement")
+            || stop.reason.contains("climb")
+            || stop.reason.contains("full lap")
+            || stop.reason.contains("certified pocket front")
+        {
+            failed.entry(bucket(stop.at)).or_default().push(stop.at);
+        }
+    }
+    if failed.is_empty() {
+        return Vec::new();
+    }
+    let near_failure = |p: Point| {
+        let [x, y] = bucket(p);
+        (-1..=1).any(|j| {
+            (-1..=1).any(|i| {
+                failed.get(&[x + i, y + j]).is_some_and(|points| {
+                    points.iter().any(|&q| {
+                        let d = sub(p, q);
+                        dot(d, d) <= reach * reach
+                    })
+                })
+            })
+        })
+    };
+    let material = &scout.material;
+    let live: Vec<_> = material.residue_cells().collect();
+    let mut unvisited: HashSet<_> = live.iter().copied().collect();
+    let mut targets = Vec::new();
+    for cell in live {
+        if !unvisited.remove(&cell) {
+            continue;
+        }
+        let mut stack = vec![cell];
+        let mut group = Vec::new();
+        let mut eligible = false;
+        while let Some(cell) = stack.pop() {
+            let p = material.cell_point(cell);
+            eligible |= near_failure(p);
+            group.push(p);
+            stack.extend(
+                material
+                    .cell_neighbors(cell)
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| unvisited.remove(i)),
+            );
+        }
+        if eligible && group.len() >= MIN_REMOVAL {
+            targets.push(Mask::new(group, radius, material.pitch));
+        }
+    }
+    targets
+}
+
+#[derive(Clone)]
+struct Cut {
+    from: Point,
+    offer: Offer,
+}
+
+#[derive(Clone)]
+struct Stroke {
+    access: Vec<Point>,
+    cuts: Vec<Cut>,
+    chained: bool,
+    return_to: usize,
+}
+
+impl Stroke {
+    fn start(&self) -> Point {
+        self.cuts[0].from
+    }
+    fn end(&self) -> Point {
+        self.cuts[self.cuts.len() - 1].offer.point
+    }
+    fn length(&self) -> f64 {
+        self.cuts
+            .iter()
+            .map(|c| distance(c.from, c.offer.point))
+            .sum()
+    }
+    fn backed_length(&self) -> f64 {
+        self.cuts[self.return_to..]
+            .iter()
+            .map(|c| distance(c.from, c.offer.point))
+            .sum()
+    }
+    fn allowance(&self) -> f64 {
+        self.cuts
+            .iter()
+            .filter(|c| c.offer.allowance)
+            .map(|c| distance(c.from, c.offer.point))
+            .sum()
+    }
+}
+
+struct Draft {
+    stock: Stock,
+    mask: Mask,
+    stroke: Stroke,
+    stop: Refusal,
+}
+
+fn extend(
+    search: &mut Search<'_>,
+    stock: &Stock,
+    mask: &Mask,
+    start: Point,
+    first: Offer,
+    allowance: bool,
+    chained: bool,
+) -> Draft {
+    let mut stock = stock.clone();
+    let mut mask = mask.clone();
+    let mut cuts = Vec::new();
+    let mut from = start;
+    let mut offer = first;
+    let stop = loop {
+        if !stock.full_height(from, offer.point) {
+            break Refusal::Centre;
+        }
+        mask.remove(&mask.cells(from, offer.point));
+        stock.stamp(from, offer.point);
+        cuts.push(Cut { from, offer });
+        from = offer.point;
+        if mask.len() == 0 {
+            break Refusal::NoRemoval;
+        }
+        match search.offers(&stock, &mask, from, offer.heading, false, allowance, 1) {
+            Ok(next) => offer = next[0],
+            Err(reason) => break reason,
+        }
+    };
+    Draft {
+        stock,
+        mask,
+        stroke: Stroke {
+            access: Vec::new(),
+            cuts,
+            chained,
+            return_to: 0,
+        },
+        stop,
+    }
+}
+
+fn draft(
+    search: &mut Search<'_>,
+    stock: &Stock,
+    mask: &Mask,
+    start: Point,
+    basis: Point,
+    access: f64,
+    room: f64,
+    chained: bool,
+    cleanup: bool,
+    radius: f64,
+) -> Result<Draft, Refusal> {
+    let offers = search.offers(
+        stock,
+        mask,
+        start,
+        basis,
+        true,
+        false,
+        if cleanup { 3 } else { 1 },
+    )?;
+    let mut best = None;
+    let mut failure = Refusal::NoRemoval;
+    for first in offers {
+        let mut candidate = extend(search, stock, mask, start, first, false, chained);
+        if mask.len() - candidate.mask.len() < MIN_REMOVAL && candidate.stop == Refusal::Load {
+            let finish = extend(search, stock, mask, start, first, true, chained);
+            if finish.mask.len() < candidate.mask.len() {
+                candidate = finish;
+            }
+        }
+        let removed = mask.len() - candidate.mask.len();
+        if removed < MIN_REMOVAL {
+            failure = if removed == 0 {
+                candidate.stop
+            } else {
+                Refusal::Minimum
+            };
+            continue;
+        }
+        if candidate.stroke.allowance() > 0.0
+            && candidate.stroke.allowance() > room + 0.01 * candidate.stroke.length()
+        {
+            failure = Refusal::Budget;
+            continue;
+        }
+        if cleanup {
+            candidate = compact(search, stock, mask, candidate, radius);
+        }
+        // The denominator includes reversing the cut and getting to the station.
+        let length = candidate.stroke.length();
+        let gain = (mask.len() - candidate.mask.len()) as f64 / (access + 2.0 * length);
+        if best.as_ref().is_none_or(|(prior_gain, prior_length, _)| {
+            gain > *prior_gain || (gain == *prior_gain && length > *prior_length)
+        }) {
+            best = Some((gain, length, candidate));
+        }
+    }
+    best.map(|(_, _, draft)| draft).ok_or(failure)
+}
+
+fn compact(
+    search: &mut Search<'_>,
+    initial_stock: &Stock,
+    initial_mask: &Mask,
+    draft: Draft,
+    radius: f64,
+) -> Draft {
+    if draft.stroke.cuts.len() < 2 {
+        return draft;
+    }
+    let mut stock = initial_stock.clone();
+    let mut mask = initial_mask.clone();
+    let mut cuts = Vec::new();
+    let mut index = 0;
+    let original = &draft.stroke.cuts;
+    while index < original.len() {
+        let mut cut = original[index].clone();
+        let a = cut.from;
+        let b = cut.offer.point;
+        let mut advance = 1;
+        if let Some(next) = original.get(index + 1).filter(|_| !cut.offer.allowance) {
+            let c = next.offer.point;
+            let alignment = dot(unit(sub(b, a)), unit(sub(c, b)));
+            if !next.offer.allowance
+                && !cut.offer.slide
+                && !next.offer.slide
+                && alignment >= 5_f64.to_radians().cos()
+                && distance(a, c) <= radius / 8.0 + EPS
+                && stock.full_height(a, c)
+                && let Ok(peak) = search.certificate(&stock, &mask, a, c, false)
+            {
+                cut.offer.point = c;
+                cut.offer.peak = peak;
+                advance = 2;
+            }
+        }
+        if advance == 1
+            && search
+                .certificate(&stock, &mask, a, b, cut.offer.allowance)
+                .is_err()
+        {
+            return draft;
+        }
+        let b = cut.offer.point;
+        mask.remove(&mask.cells(a, b));
+        stock.stamp(a, b);
+        cuts.push(cut);
+        index += advance;
+    }
+    if cuts.len() >= original.len() || !mask.covers(&draft.mask) {
+        return draft;
+    }
+    Draft {
+        stock,
+        mask,
+        stroke: Stroke {
+            cuts,
+            ..draft.stroke
+        },
+        stop: draft.stop,
+    }
+}
+
+struct Sweep {
+    strokes: Vec<Stroke>,
+    return_path: Vec<Point>,
+    stock: Stock,
+    mask: Mask,
+    attempts: usize,
+    station_hits: usize,
+    refusals: [usize; 9],
+    merged: usize,
+}
+
+impl Sweep {
+    fn reject(&mut self, reason: Refusal) {
+        if let Some(index) = Refusal::ALL.iter().position(|&r| r == reason) {
+            self.refusals[index] += 1;
+        }
+    }
+}
+
+fn sweep(
+    search: &mut Search<'_>,
+    planner: &Planner<'_>,
+    stock: Stock,
+    mask: Mask,
+    border: &[Point],
+    cleanup: bool,
+) -> Sweep {
+    let end = border[border.len() - 1];
+    let tangent = unit(sub(end, border[border.len() - 2]));
+    let mut tree = Tree::new(end, tangent);
+    let mut eligible = vec![0];
+    let mut parent = 0;
+    let reach = planner.radius + planner.step;
+    for edge in border.windows(2).rev() {
+        let [a, b] = [edge[0], edge[1]];
+        if !stock.full_height(a, b) || stock.legal_world(a, b).is_err() {
+            break;
+        }
+        parent = tree.push(parent, a, unit(sub(b, a)));
+        if mask.border(a, reach) {
+            eligible.push(parent);
+        }
+    }
+    let original_nodes = tree.len();
+    let mut result = Sweep {
+        strokes: Vec::new(),
+        return_path: Vec::new(),
+        stock,
+        mask,
+        attempts: 0,
+        station_hits: 0,
+        refusals: [0; 9],
+        merged: 0,
+    };
+    let mut current = 0;
+    let mut finishing_room = 0.01 * planner.cut_mm - planner.finish_mm;
+    let mut rejected = HashMap::new();
+    while result.mask.len() >= MIN_REMOVAL && search.probes < search.limit {
+        let before = result.strokes.len();
+        let mut pending = eligible.clone();
+        let mut distances = tree.distances(current);
+        let order = |pending: &mut Vec<usize>, distances: &[f64]| {
+            pending
+                .sort_unstable_by(|&a, &b| distances[b].total_cmp(&distances[a]).then(b.cmp(&a)));
+        };
+        order(&mut pending, &distances);
+        while let Some(station) = pending.pop() {
+            if result.mask.len() < MIN_REMOVAL || search.probes >= search.limit {
+                break;
+            }
+            let key = (station, result.stock.fingerprint(&result.mask));
+            if rejected.contains_key(&key) {
+                result.station_hits += 1;
+                continue;
+            }
+            result.attempts += 1;
+            let offer = draft(
+                search,
+                &result.stock,
+                &result.mask,
+                tree.point(station),
+                tree.tangent(station),
+                distances[station],
+                finishing_room,
+                station >= original_nodes,
+                cleanup,
+                planner.radius,
+            );
+            let mut next = match offer {
+                Ok(next) => next,
+                Err(reason) => {
+                    result.reject(reason);
+                    rejected.insert(key, reason);
+                    continue;
+                }
+            };
+            next.stroke.access = tree.route(current, station);
+            current = station;
+            let mut tail = station;
+            for cut in &next.stroke.cuts {
+                tail = tree.push(tail, cut.offer.point, cut.offer.heading);
+                eligible.push(tail);
+                pending.push(tail);
+            }
+            finishing_room += 0.01 * next.stroke.length() - next.stroke.allowance();
+            result.stock = next.stock;
+            result.mask = next.mask;
+            result.strokes.push(next.stroke);
+            distances = tree.distances(current);
+            order(&mut pending, &distances);
+        }
+        if result.strokes.len() == before {
+            break;
+        }
+    }
+    result.return_path = tree.route(current, 0);
+    result
+}
+
+fn checked_strokes(
+    search: &mut Search<'_>,
+    stock: &mut Stock,
+    mask: &mut Mask,
+    cuts: &[Cut],
+) -> bool {
+    for cut in cuts {
+        let [a, b] = [cut.from, cut.offer.point];
+        if !stock.full_height(a, b)
+            || search
+                .certificate(stock, mask, a, b, cut.offer.allowance)
+                .is_err()
+        {
+            return false;
+        }
+        mask.remove(&mask.cells(a, b));
+        stock.stamp(a, b);
+    }
+    true
+}
+
+fn merge_consecutive(
+    search: &mut Search<'_>,
+    stock: Stock,
+    mask: Mask,
+    mut sweep: Sweep,
+    radius: f64,
+) -> Sweep {
+    if !sweep
+        .strokes
+        .windows(2)
+        .any(|w| distance(w[0].end(), w[1].start()) <= radius / 16.0)
+    {
+        return sweep;
+    }
+    let mut stock = stock;
+    let mut mask = mask;
+    let mut merged = Vec::new();
+    let mut count = 0;
+    let matching = 5_f64.to_radians().cos();
+    let mut index = 0;
+    while index < sweep.strokes.len() {
+        let mut a = sweep.strokes[index].clone();
+        if !checked_strokes(search, &mut stock, &mut mask, &a.cuts) {
+            return sweep;
+        }
+        index += 1;
+        if let Some(b) = sweep.strokes.get(index) {
+            let a_end = a.end();
+            let b_start = b.start();
+            let length = distance(a_end, b_start);
+            if length <= radius / 16.0
+                && let (Some(last), Some(first)) = (a.cuts.last(), b.cuts.first())
+            {
+                let out = unit(sub(last.offer.point, last.from));
+                let next = unit(sub(first.offer.point, first.from));
+                let toward = unit(sub(b_start, a_end));
+                let aligned = dot(out, next) >= matching
+                    && (length <= EPS
+                        || (dot(out, toward) >= matching && dot(toward, next) >= matching));
+                if aligned {
+                    let mut draft_stock = stock.clone();
+                    let mut draft_mask = mask.clone();
+                    let mut connector = None;
+                    if length > EPS
+                        && draft_stock.full_height(a_end, b_start)
+                        && let Ok(peak) =
+                            search.certificate(&draft_stock, &draft_mask, a_end, b_start, false)
+                    {
+                        connector = Some(Cut {
+                            from: a_end,
+                            offer: Offer {
+                                point: b_start,
+                                heading: toward,
+                                peak,
+                                allowance: false,
+                                slide: false,
+                            },
+                        });
+                        draft_mask.remove(&draft_mask.cells(a_end, b_start));
+                        draft_stock.stamp(a_end, b_start);
+                    }
+                    if (a_end == b_start || connector.is_some())
+                        && checked_strokes(search, &mut draft_stock, &mut draft_mask, &b.cuts)
+                    {
+                        a.cuts.extend(connector);
+                        a.return_to = a.cuts.len() + b.return_to;
+                        a.cuts.extend(b.cuts.iter().cloned());
+                        stock = draft_stock;
+                        mask = draft_mask;
+                        count += 1;
+                        index += 1;
+                    }
+                }
+            }
+        }
+        merged.push(a);
+    }
+    if count > 0 && mask.covers(&sweep.mask) {
+        sweep.strokes = merged;
+        sweep.stock = stock;
+        sweep.mask = mask;
+        sweep.merged = count;
+    }
+    sweep
+}
+
+fn tiny_count(sweep: &Sweep, radius: f64) -> usize {
+    sweep
+        .strokes
+        .iter()
+        .filter(|stroke| stroke.length() < 6.0 * radius)
+        .count()
+}
+
+fn same_floor(point: PathPoint, planner: &Planner<'_>) -> bool {
+    (point.z_chart_depth - planner.level.depth).abs() <= EPS
+}
+
+pub(in crate::plan) fn at_commit(planner: &mut Planner<'_>, first: usize) {
+    if planner.bites.targets.is_empty() || planner.bites.probes_left == 0 {
+        return;
+    }
+    let Some(tag) = planner
+        .pass_tags
+        .last()
+        .filter(|tag| {
+            tag.first_chord >= first
+                && tag.first_chord > 0
+                && tag.last_chord + 1 == planner.path.len()
+        })
+        .cloned()
+    else {
+        return;
+    };
+    let path = &planner.path[tag.first_chord - 1..=tag.last_chord];
+    if path.len() < 2 || !path.iter().all(|&p| same_floor(p, planner)) {
+        return;
+    }
+    let border: Vec<_> = path.iter().map(|p| p.xy()).collect();
+    let reach = planner.radius + planner.step;
+    let mut targets = std::mem::take(&mut planner.bites.targets);
+    for mask in &mut targets {
+        if planner.bites.probes_left == 0 {
+            break;
+        }
+        if mask.len() < MIN_REMOVAL || !border.iter().any(|&p| mask.border(p, reach)) {
+            continue;
+        }
+        for edge in border.windows(2) {
+            mask.remove(&mask.cells(edge[0], edge[1]));
+        }
+        if mask.len() < MIN_REMOVAL {
+            continue;
+        }
+        let Some(stock) = planner
+            .closed_arrivals
+            .as_mut()
+            .and_then(|replay| replay.bite_state(&planner.path))
+        else {
+            continue;
+        };
+        let started = Instant::now();
+        let limit = planner.bites.probes_left.min(HEADING_PROBES_PER_COMMIT);
+        let mut search = Search::new(planner.level, 3 * limit / 4);
+        let normal = sweep(
+            &mut search,
+            planner,
+            stock.clone(),
+            mask.clone(),
+            &border,
+            false,
+        );
+        if normal.strokes.is_empty() {
+            planner.bites.probes_left -= search.probes;
+            if std::env::var_os("S5_TRACE_BITES").is_some() {
+                eprintln!(
+                    "s5 bite refused at {:?}: {} stations, {} ms, {:?}",
+                    border.last(),
+                    normal.attempts,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    normal.refusals
+                );
+            }
+            continue;
+        }
+        let tiny_before = tiny_count(&normal, planner.radius);
+        search.limit = limit;
+        let cleaned = sweep(
+            &mut search,
+            planner,
+            stock.clone(),
+            mask.clone(),
+            &border,
+            true,
+        );
+        let cleaned = merge_consecutive(&mut search, stock, mask.clone(), cleaned, planner.radius);
+        let cleaned = if cleaned.mask.covers(&normal.mask)
+            && sweep_cost(&cleaned, &border) <= sweep_cost(&normal, &border)
+        {
+            cleaned
+        } else {
+            normal
+        };
+        planner.bites.probes_left -= search.probes;
+        if search.probes >= limit && cleaned.mask.len() >= MIN_REMOVAL {
+            planner.stops.push(super::Block {
+                at: cleaned.mask.centroid(),
+                reason: "bite heading search reached its work limit",
+            });
+        }
+        let removed = mask.len() - cleaned.mask.len();
+        *mask = cleaned.mask.clone();
+        let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
+        emit(
+            planner,
+            tag.family,
+            cleaned,
+            removed,
+            tiny_before,
+            plan_ms,
+            &search,
+        );
+    }
+    targets.retain(|mask| mask.len() >= MIN_REMOVAL);
+    planner.bites.targets = targets;
+}
+
+fn sweep_cost(sweep: &Sweep, border: &[Point]) -> f64 {
+    let mut pose = border[border.len() - 1];
+    let mut cost = 0.0;
+    for stroke in &sweep.strokes {
+        for &next in &stroke.access {
+            cost += distance(pose, next);
+            pose = next;
+        }
+        cost += stroke.length() + stroke.backed_length();
+        pose = stroke.cuts[stroke.return_to].from;
+    }
+    for &next in &sweep.return_path {
+        cost += distance(pose, next);
+        pose = next;
+    }
+    cost
+}
+
+fn emit(
+    planner: &mut Planner<'_>,
+    family: PassFamily,
+    sweep: Sweep,
+    removed_cells: usize,
+    tiny_before: usize,
+    plan_ms: f64,
+    search: &Search<'_>,
+) {
+    let source_chord = planner.path.len() - 1;
+    let tiny_after = tiny_count(&sweep, planner.radius);
+    let mut cut_length = 0.0;
+    let mut fed_travel_length = 0.0;
+    let mut allowance_length = 0.0;
+    let mut slide_chords = 0;
+    let travel = |planner: &mut Planner<'_>, point, length: &mut f64| {
+        if let Some(from) = planner.current() {
+            *length += distance(from, point);
+        }
+        planner.emit(point, planner.level.depth, MoveKind::Link);
+    };
+    for stroke in &sweep.strokes {
+        for &point in &stroke.access {
+            travel(planner, point, &mut fed_travel_length);
+        }
+        let first_chord = planner.path.len();
+        let mut points = vec![stroke.start()];
+        for cut in &stroke.cuts {
+            let [a, b] = [cut.from, cut.offer.point];
+            let length = distance(a, b);
+            cut_length += length;
+            slide_chords += usize::from(cut.offer.slide);
+            planner.field.stamp(a, b, planner.radius);
+            let count = (length / planner.material.pitch).ceil().max(1.0) as usize;
+            for i in 0..=count {
+                planner
+                    .material
+                    .stamp(super::super::geometry::lerp(a, b, i as f64 / count as f64));
+            }
+            if cut.offer.allowance {
+                allowance_length += length;
+                planner.finish_stretches.push(Finish {
+                    from: a,
+                    to: b,
+                    length_mm: length,
+                });
+            }
+            planner.emit(b, planner.level.depth, MoveKind::Cut);
+            points.push(b);
+        }
+        planner.pass_tags.push(PassTag {
+            first_chord,
+            last_chord: planner.path.len() - 1,
+            family,
+        });
+        for &point in points[stroke.return_to..].iter().rev().skip(1) {
+            travel(planner, point, &mut fed_travel_length);
+        }
+        planner.bites.sweeps.push(points);
+    }
+    for &point in &sweep.return_path {
+        travel(planner, point, &mut fed_travel_length);
+    }
+    planner.field.update();
+    planner.cut_mm += cut_length;
+    planner.finish_mm += allowance_length;
+    planner.bite_receipts.push(Receipt {
+        source_chord,
+        landing_chord: planner.path.len() - 1,
+        stroke_count: sweep.strokes.len(),
+        chained_starts: sweep.strokes.iter().filter(|s| s.chained).count(),
+        removed_cells,
+        cut_length,
+        fed_travel_length,
+        allowance_length,
+        slide_chords,
+        tiny_before,
+        tiny_after,
+        merged: sweep.merged,
+        station_attempts: sweep.attempts,
+        station_cache_hits: sweep.station_hits,
+        chord_checks: search.checks,
+        heading_probes: search.probes,
+        chord_cache_hits: search.hits,
+        plan_ms,
+        refusals: Refusal::ALL
+            .into_iter()
+            .zip(sweep.refusals)
+            .filter_map(|(reason, count)| (count > 0).then_some((reason.label(), count)))
+            .collect(),
+    });
+}

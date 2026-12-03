@@ -89,6 +89,7 @@ pub(in super::super) struct Replay {
     routes: Option<Routes>,
     consumed: usize,
     entries: Vec<std::ops::Range<usize>>,
+    bite_level: Option<Rc<Level>>,
 }
 
 impl Replay {
@@ -103,7 +104,9 @@ impl Replay {
             depth: level.depth,
             wall_retry,
             stock: stock.cloned(),
-            section: stock.map(|_| CutReplay::new(level)).transpose()?,
+            section: (stock.is_some() || super::bites::enabled())
+                .then(|| CutReplay::new(level))
+                .transpose()?,
             travel: SectionTravelStock::new(level, &level.before_path)?,
             routes: stock.map(|_| Routes {
                 domain: Rc::new(TravelDomain::new(&level.section, level.tool_radius)),
@@ -112,6 +115,7 @@ impl Replay {
             }),
             consumed: 1,
             entries: Vec::new(),
+            bite_level: super::bites::enabled().then(|| Rc::new(level.clone())),
         })
     }
 
@@ -137,6 +141,50 @@ impl Replay {
             routes.radius,
             self.chart,
         ))
+    }
+
+    pub(super) fn bite_state(&mut self, path: &[PathPoint]) -> Option<super::bites::Stock> {
+        self.sync(path);
+        Some(super::bites::Stock::new(
+            self.chart,
+            self.section.clone()?,
+            self.stock.clone(),
+            self.routes.as_ref().map(|routes| routes.domain.clone()),
+            self.depth,
+        ))
+    }
+
+    pub(super) fn bite_verification(
+        &self,
+        planner: &Planner<'_>,
+    ) -> Option<crate::eval::Verification> {
+        let level = self.bite_level.as_ref()?;
+        let path: Vec<_> = planner
+            .path
+            .iter()
+            .map(|&p| self.chart.world_pose(p))
+            .collect();
+        let factor = level.tool_radius / planner.radius;
+        let finish: Vec<_> = planner
+            .finish_stretches
+            .iter()
+            .map(|stretch| FinishStretch {
+                from: self.chart.world(stretch.from),
+                to: self.chart.world(stretch.to),
+                length_mm: stretch.length_mm * factor,
+            })
+            .collect();
+        crate::eval::evaluate_tagged_after(
+            level,
+            &path,
+            &finish,
+            planner.finish_mm * factor,
+            &planner.pass_tags,
+            &planner.lead_tags,
+            &planner.path_exceptions,
+        )
+        .ok()
+        .map(|(_, verification)| verification)
     }
 
     fn sync(&mut self, path: &[PathPoint]) {
@@ -504,7 +552,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &mut Trial) -> Result
             .finish
             .iter()
             .any(|span| span.from == chord[0] && span.to == chord[1]);
-        if section.sweep(a, b, true, finishing).is_err() {
+        if super::wedge::certify_floor_chord(&mut section, a, b, finishing).is_err() {
             if section
                 .committed_climb(&stock, a, b, depth, finishing)
                 .is_err()

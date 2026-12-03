@@ -2,6 +2,10 @@
 //! the existing cutter certificate decides which motion can be committed.
 
 pub(super) mod arrival;
+mod bite_mask;
+mod bite_routes;
+mod bite_step;
+pub(super) mod bites;
 mod chart;
 mod closed;
 mod closed_corner;
@@ -119,6 +123,13 @@ impl Planner<'_> {
     }
 
     pub(super) fn clear_wavefront(&mut self) -> Stats {
+        if !bites::enabled() {
+            return self.clear_wavefront_once();
+        }
+        bites::plan(self)
+    }
+
+    fn clear_wavefront_once(&mut self) -> Stats {
         let mut stats = Stats::default();
         self.replay_wavefront_entries();
         let Some(mut grid) = poisson::Grid::new(self) else {
@@ -138,6 +149,14 @@ impl Planner<'_> {
         let mut finishing_tips = false;
         let mut remaining = self.material.residue_cells().count();
         loop {
+            let sweeps = self.bites.take_sweeps();
+            if !sweeps.is_empty() {
+                for sweep in sweeps {
+                    grid.update(self, &sweep);
+                }
+                remaining = self.material.residue_cells().count();
+                finishing_tips = false;
+            }
             let mut components = grid.components();
             if components.is_empty() {
                 // A cutter can remove a strip that has no active field site.

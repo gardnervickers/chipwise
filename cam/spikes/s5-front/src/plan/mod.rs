@@ -58,6 +58,8 @@ pub(crate) struct Planned {
     path_exceptions: Vec<PathException>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inline_transfers: Vec<wavefront::inline_departure::Receipt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bite_receipts: Vec<wavefront::bites::Receipt>,
     fallbacks: Vec<Notice>,
     gaps: Vec<Gap>,
     finish_stretches: Vec<Finish>,
@@ -152,6 +154,8 @@ struct Planner<'a> {
     lead_tags: Vec<LeadTag>,
     path_exceptions: Vec<PathException>,
     inline_transfers: Vec<wavefront::inline_departure::Receipt>,
+    bites: wavefront::bites::Context,
+    bite_receipts: Vec<wavefront::bites::Receipt>,
     pass_family: Option<PassFamily>,
     angles: EngagementAngles,
     aim: f64,
@@ -386,6 +390,8 @@ fn plan_in_chart(
         lead_tags: Vec::new(),
         path_exceptions: Vec::new(),
         inline_transfers: Vec::new(),
+        bites: wavefront::bites::Context::default(),
+        bite_receipts: Vec::new(),
         pass_family: None,
         angles: engagement_angles(),
         aim: level.max_engagement_rad.to_degrees(),
@@ -544,6 +550,7 @@ fn plan_in_chart(
         lead_tags: planner.lead_tags,
         path_exceptions: planner.path_exceptions,
         inline_transfers: planner.inline_transfers,
+        bite_receipts: planner.bite_receipts,
         fallbacks: planner.fallbacks,
         gaps,
         finish_stretches: planner.finish_stretches,
@@ -1311,6 +1318,7 @@ impl Planner<'_> {
             });
         }
         self.tag_passes_from(first, family);
+        wavefront::wedge::continue_from_border(self, first);
     }
 
     fn tag_passes_from(&mut self, first: usize, family: PassFamily) {
