@@ -30,10 +30,15 @@ The script:
 - runs the full `scripts/check.sh` once (`CARGO_BUILD_JOBS=8` and `RUST_TEST_THREADS=8` unless set), with
   logs under `../integration-logs/`, then runs `scripts/timing.sh`, which
   enforces the gate tier of the per-strategy plan budgets one test at a time
-  with `CHIPWISE_ENFORCE_PLAN_BUDGET=1`. It runs at once; only when a budget
-  fails does it wait for the one-minute load average to drop below
-  `TIMING_MAX_LOAD` (12 by default, for up to `TIMING_MAX_WAIT`, 1800 s) and
-  retry, because load only slows a plan down. Branches checked elsewhere still
+  with `CHIPWISE_ENFORCE_PLAN_BUDGET=1`. It runs at once, because load only
+  slows a plan down. When a budget fails at a load of `TIMING_MAX_LOAD` (12)
+  or more, `scripts/paired_timing.py` reruns each failed test alternately
+  from main's saved binary and the candidate under the same load, and passes
+  it when the candidate's median is within `TIMING_TOLERANCE` (15%) of main's.
+  On a quiet host, or without a saved base, it waits for the load to drop
+  (up to `TIMING_MAX_WAIT`, 1800 s) and retries the absolute budget once.
+  After each green landing, run `scripts/timing.sh --save-base` on `main` to
+  save the base binaries. Branches checked elsewhere still
   run `scripts/timing.sh` on this host before landing;
 - on red, splits the set in halves and retries on top of whatever has already
   passed, until each failing branch is isolated;
