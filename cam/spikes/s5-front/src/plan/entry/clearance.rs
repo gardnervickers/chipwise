@@ -71,8 +71,8 @@ pub(crate) enum AxialAccess {
 
 #[derive(Default)]
 struct AxialCache {
-    cleared: BTreeSet<[u64; 3]>,
-    pending: BTreeMap<[u64; 3], AxialAccess>,
+    cleared: BTreeSet<[u64; 4]>,
+    pending: BTreeMap<[u64; 4], AxialAccess>,
     generation: usize,
 }
 
@@ -255,16 +255,44 @@ impl ClearedColumns {
     /// strip by subdivision against prior cylindrical sweeps. This fallback
     /// cannot promote a chord to rapid, which requires the inflated raster.
     pub(crate) fn clear_fed_strip(&self, a: Point, b: Point, depth: f64) -> bool {
+        self.fed_strip(a, b, depth, 0.0)
+    }
+
+    /// Certify the enlarged envelope continuously against earlier sweeps.
+    /// The strip and both end caps must survive independent endpoint rounding.
+    pub(crate) fn clear_fed_with_margin(
+        &self,
+        a: Point,
+        b: Point,
+        depth: f64,
+        margin: f64,
+    ) -> bool {
+        if self.clear_height(a, b, margin) <= depth + 1e-8 {
+            return true;
+        }
+        // On a fixed-axis exterior rail the deepest blank intersection is
+        // the nearest end cap, even with the enlarged envelope.
+        if let Some(near) = self.exterior_near_endpoint(a, b) {
+            return self.clear_fed_station(near, depth, margin);
+        }
+        self.fed_strip(a, b, depth, margin)
+    }
+
+    pub(crate) fn clear_fed_station(&self, p: Point, depth: f64, margin: f64) -> bool {
+        self.padded_axial_access(p, depth, margin) == AxialAccess::Clear
+    }
+
+    fn fed_strip(&self, a: Point, b: Point, depth: f64, margin: f64) -> bool {
         let delta = [b[0] - a[0], b[1] - a[1]];
         let length = delta[0].hypot(delta[1]);
         if length <= 1e-8
             || length > 8.0 * self.radius
-            || !self.clear_arrival(a, depth)
-            || !self.clear_arrival(b, depth)
+            || !self.clear_fed_station(a, depth, margin)
+            || !self.clear_fed_station(b, depth, margin)
         {
             return false;
         }
-        let r = self.radius + POST_PAD;
+        let r = self.radius + POST_PAD + margin;
         let normal = [-delta[1] * r / length, delta[0] * r / length];
         let at = |u: f64, v: f64| std::array::from_fn(|i| a[i] + u * delta[i] + v * normal[i]);
         let mut pending = vec![([0.0_f64, -1.0_f64], [1.0_f64, 1.0_f64])];
@@ -350,12 +378,23 @@ impl ClearedColumns {
     /// only shrink the intersection of the fixed-axis cutter with the blank.
     /// Each inward leg has the corresponding already-cleared endpoint disc.
     pub(crate) fn exterior_leg(&self, a: Point, b: Point, depth: f64) -> bool {
-        (0..2).any(|axis| {
-            a[1 - axis] == b[1 - axis]
-                && ((a[axis].max(b[axis]) < self.model.blank_min[axis] - POST_PAD
-                    && self.clear_arrival(if a[axis] > b[axis] { a } else { b }, depth))
-                    || (a[axis].min(b[axis]) > self.model.blank_max[axis] + POST_PAD
-                        && self.clear_arrival(if a[axis] < b[axis] { a } else { b }, depth)))
+        // A zero-length chord at a corner may border two exterior faces.
+        self.exterior_near_endpoint(a, b)
+            .is_some_and(|near| self.clear_arrival(near, depth))
+    }
+
+    fn exterior_near_endpoint(&self, a: Point, b: Point) -> Option<Point> {
+        (0..2).find_map(|axis| {
+            if a[1 - axis] != b[1 - axis] {
+                return None;
+            }
+            if a[axis].max(b[axis]) < self.model.blank_min[axis] - POST_PAD {
+                Some(if a[axis] > b[axis] { a } else { b })
+            } else if a[axis].min(b[axis]) > self.model.blank_max[axis] + POST_PAD {
+                Some(if a[axis] < b[axis] { a } else { b })
+            } else {
+                None
+            }
         })
     }
 
@@ -445,19 +484,24 @@ impl ClearedColumns {
     /// Any capsule used for a positive certificate covers the entire axial
     /// interval. The arrangement has no search budget.
     pub(crate) fn axial_access(&self, p: Point, depth: f64) -> AxialAccess {
+        self.padded_axial_access(p, depth, 0.0)
+    }
+
+    fn padded_axial_access(&self, p: Point, depth: f64, margin: f64) -> AxialAccess {
         let blank_top = self.model.blank_max[2];
         if depth >= blank_top + POST_PAD
-            || self
-                .station_depths
-                .get(&p.map(f64::to_bits))
-                .is_some_and(|&z| z <= depth)
-            || self.clear_height(p, p, 0.0) <= depth + 1e-8
+            || (margin == 0.0
+                && self
+                    .station_depths
+                    .get(&p.map(f64::to_bits))
+                    .is_some_and(|&z| z <= depth))
+            || self.clear_height(p, p, margin) <= depth + 1e-8
         {
             return AxialAccess::Clear;
         }
 
         let [x, y] = p;
-        let key = [x, y, depth].map(f64::to_bits);
+        let key = [x, y, depth, margin].map(f64::to_bits);
         let mut cache = self.axial_cache.borrow_mut();
         if cache.cleared.contains(&key) {
             return AxialAccess::Clear;
@@ -470,7 +514,7 @@ impl ClearedColumns {
             return known;
         }
 
-        let answer = self.classify_axial_access(p, depth);
+        let answer = self.classify_axial_access(p, depth, margin);
         if answer == AxialAccess::Clear {
             cache.cleared.insert(key);
         } else {
@@ -479,29 +523,33 @@ impl ClearedColumns {
         answer
     }
 
-    fn classify_axial_access(&self, p: Point, depth: f64) -> AxialAccess {
+    fn classify_axial_access(&self, p: Point, depth: f64, margin: f64) -> AxialAccess {
         let top = self.model.blank_max[2];
         let depth = depth.max(self.model.blank_min[2]);
         let flute = self.model.flute_length_mm;
         let blank_lo = [self.model.blank_min[0], self.model.blank_min[1]];
         let blank_hi = [self.model.blank_max[0], self.model.blank_max[1]];
+        let radius = self.radius + margin;
+        let radial_pad = if margin > 0.0 { POST_PAD } else { 0.0 };
         let covers = |sweeps: &[([Point; 2], f64)]| {
-            axial_geometry::covers(p, self.radius, blank_lo, blank_hi, sweeps)
+            axial_geometry::covers(p, radius, blank_lo, blank_hi, sweeps)
         };
 
-        if self.sweep_bins.get(&self.key(p)).is_some_and(|indices| {
-            indices.iter().rev().any(|&index| {
-                let [a, b] = self.sweeps[index];
-                self.station_on_full_sweep(a, b, p, depth)
+        if margin == 0.0
+            && self.sweep_bins.get(&self.key(p)).is_some_and(|indices| {
+                indices.iter().rev().any(|&index| {
+                    let [a, b] = self.sweeps[index];
+                    self.station_on_full_sweep(a, b, p, depth)
+                })
             })
-        }) {
+        {
             return AxialAccess::Clear;
         }
 
         // A point in the landing disk can only be covered by a sweep
         // indexed within the bins touched by that disk. Do not truncate the
         // indexed chronology to its most recent entries.
-        let bound = self.radius + NATIVE_ENTRY_PAD - POST_PAD;
+        let bound = radius + NATIVE_ENTRY_PAD - POST_PAD;
         let lo_bin = self.key(p.map(|axis| axis - bound));
         let hi_bin = self.key(p.map(|axis| axis + bound));
         let mut indices = Vec::new();
@@ -516,7 +564,7 @@ impl ClearedColumns {
         indices.dedup();
 
         let near = |[a, b]: [Point; 2], radius: f64| {
-            segment_distance_sq(p, a, b) <= (self.radius + radius).powi(2)
+            segment_distance_sq(p, a, b) <= (self.radius + margin + radius).powi(2)
         };
         let sweeps: Vec<_> = indices
             .into_iter()
@@ -539,7 +587,7 @@ impl ClearedColumns {
             let Some(outer) = outer else {
                 continue;
             };
-            let inner_radius = self.radius - uncertainty;
+            let inner_radius = self.radius - uncertainty - radial_pad;
             let capsule = clip_sweep(a, b, top - flute + uncertainty, depth - uncertainty)
                 .filter(|&line| inner_radius > 0.0 && near(line, inner_radius));
             if let Some(line) = capsule {
@@ -562,7 +610,7 @@ impl ClearedColumns {
             // outer floor unions already bound every intervening slab.
             AxialAccess::NeedsStackedProof
         } else {
-            self.cover_axial_slabs(depth, top, &sweeps, covers)
+            self.cover_axial_slabs(depth, top, &sweeps, radial_pad, covers)
         }
     }
 
@@ -571,6 +619,7 @@ impl ClearedColumns {
         depth: f64,
         top: f64,
         sweeps: &[([PathPoint; 2], f64)],
+        radial_pad: f64,
         covers: impl Fn(&[([Point; 2], f64)]) -> bool,
     ) -> AxialAccess {
         let flute = self.model.flute_length_mm;
@@ -595,7 +644,7 @@ impl ClearedColumns {
             let [bottom, top] = [slab[0], slab[1]];
             capsules.clear();
             capsules.extend(sweeps.iter().filter_map(|&([a, b], uncertainty)| {
-                let radius = self.radius - uncertainty;
+                let radius = self.radius - uncertainty - radial_pad;
                 (radius > 0.0).then_some(())?;
                 let line = clip_sweep(a, b, top - flute + uncertainty, bottom - uncertainty)?;
                 Some((line, radius))
@@ -940,6 +989,9 @@ mod tests {
         assert!(!stock.exterior_leg(from.xy(), [-1.5, 3.001], -4.0));
         assert!(!stock.exterior_leg(from.xy(), to.xy(), -4.1));
         assert!(!stock.clear_link(from.xy(), to.xy(), -4.0));
+        assert!(!stock.clear_fed_with_margin(from.xy(), to.xy(), -4.0, 0.001));
+        stock.stamp(to, at(-0.7));
+        assert!(stock.clear_fed_with_margin(from.xy(), to.xy(), -4.0, 0.001));
     }
 
     #[test]

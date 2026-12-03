@@ -18,6 +18,9 @@ use super::{
 };
 
 const MAX_FED_AIR_DIAMETERS: f64 = 4.0;
+// The pinned metric LinuxCNC post writes four decimal places on linear axes.
+const POST_LINEAR_QUANTUM_MM: f64 = 0.0001;
+const FED_AIR_POST_MARGIN_MM: f64 = 10.0 * POST_LINEAR_QUANTUM_MM;
 const PORTAL_DIRECTIONS: u32 = 16;
 const PORTAL_LIMIT: usize = 4;
 
@@ -76,12 +79,11 @@ impl Request<'_> {
     }
 
     fn fed_air(&self, a: Point, b: Point) -> bool {
-        self.domain.legal(a, b)
-            && (self.stock.retraces_cut(a, b, self.depth)
-                || (self.section.fed_travel_clear_at_true_radius(a, b)
-                    && (self.stock.clear_link(a, b, self.depth)
-                        || self.stock.exterior_leg(a, b, self.depth)
-                        || self.stock.clear_fed_strip(a, b, self.depth))))
+        self.domain.legal_with_margin(a, b, FED_AIR_POST_MARGIN_MM)
+            && self.section.fed_travel_clear_at_true_radius(a, b)
+            && self
+                .stock
+                .clear_fed_with_margin(a, b, self.depth, FED_AIR_POST_MARGIN_MM)
     }
 
     fn price(&self, kind: Kind, points: Vec<PathPoint>, lower_shelf: bool) -> Choice {
@@ -182,6 +184,12 @@ pub(in crate::plan) fn choose(query: Request<'_>, existing_seconds: f64) -> Opti
     {
         return None;
     }
+    let endpoints_have_margin = posted_rapid_seconds(from, to) < existing_seconds
+        && [a, b].into_iter().all(|p| {
+            domain.legal_with_margin(p, p, FED_AIR_POST_MARGIN_MM)
+                && query.section.fed_travel_clear_at_true_radius(p, p)
+                && stock.clear_fed_station(p, depth, FED_AIR_POST_MARGIN_MM)
+        });
     let max_fed_mm = MAX_FED_AIR_DIAMETERS * 2.0 * radius;
     let mut best: Option<Choice> = None;
     let mut offer = |choice: Option<Choice>| {
@@ -193,7 +201,7 @@ pub(in crate::plan) fn choose(query: Request<'_>, existing_seconds: f64) -> Opti
         }
     };
     let mut router = Router::default();
-    let direct = distance(a, b) <= max_fed_mm && query.fed_air(a, b);
+    let direct = endpoints_have_margin && distance(a, b) <= max_fed_mm && query.fed_air(a, b);
     if direct {
         offer(Some(query.price(
             Kind::DirectFed,
@@ -201,7 +209,7 @@ pub(in crate::plan) fn choose(query: Request<'_>, existing_seconds: f64) -> Opti
             false,
         )));
     }
-    if posted_rapid_seconds(from, to) < existing_seconds {
+    if endpoints_have_margin {
         if !direct {
             if let Search::Found(route) = router.with_retrace(stock, domain, a, b, depth, radius) {
                 offer(query.floor_route(&route));
