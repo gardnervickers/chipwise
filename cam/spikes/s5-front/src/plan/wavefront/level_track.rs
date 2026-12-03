@@ -1,7 +1,7 @@
 //! March a single bracketed level through a frozen Poisson field. The field
 //! proposes geometry. Each accepted chord advances the live stock certificate.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -35,6 +35,7 @@ pub(super) struct Counts {
     passes: usize,
     laps: usize,
     spiral_continuations: usize,
+    boundary_chords: usize,
     cheap_load_samples: usize,
     certificates: usize,
     emitted_chords: usize,
@@ -65,6 +66,8 @@ struct PassLog {
     local_drops: Vec<LevelDrop>,
     leftovers: Vec<Leftover>,
     end: &'static str,
+    removed: bool,
+    end_point: Option<Point>,
 }
 
 #[derive(Serialize)]
@@ -81,6 +84,7 @@ struct LevelDrop {
 struct Leftover {
     from: Point,
     to: Point,
+    boundary_slide: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     trace: Option<CauseTrace>,
 }
@@ -118,14 +122,16 @@ struct CauseTrace {
 
 struct SkippedStretch {
     from: Point,
+    boundary_slide: bool,
     trace: Option<(Cause, HashSet<[u64; 2]>)>,
 }
 
 impl SkippedStretch {
     fn finish(self, to: Point, pitch: f64, radius: f64, ended: bool) -> Option<Leftover> {
-        (distance(self.from, to) > pitch).then(|| Leftover {
+        (self.boundary_slide || distance(self.from, to) > pitch).then(|| Leftover {
             from: self.from,
             to,
+            boundary_slide: self.boundary_slide,
             trace: self.trace.map(|(cause, cells)| CauseTrace {
                 cause: if ended && matches!(cause, Cause::LevelTooShallow) {
                     Cause::PassEnd
@@ -146,6 +152,7 @@ struct Chord {
     removing: bool,
     clear: bool,
     finishing: bool,
+    boundary_heading: Option<Point>,
 }
 
 #[derive(Default)]
@@ -211,6 +218,15 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
     fn tangent(&self, point: Point) -> Option<Point> {
         let (_, gradient) = (self.sample)(point)?;
         (distance(gradient, [0.0; 2]) > EPS).then(|| unit(left(gradient)))
+    }
+
+    fn in_band(&self, a: Point, b: Point, target: f64) -> bool {
+        (0..=4).all(|i| {
+            (self.sample)(lerp(a, b, f64::from(i) / 4.0)).is_some_and(|(value, gradient)| {
+                let margin = self.tolerance * distance(gradient, [0.0; 2]);
+                value >= -margin && value <= target + margin
+            })
+        })
     }
 
     fn meets_boundary(&self, planner: &Planner<'_>, target: f64) -> bool {
@@ -493,7 +509,101 @@ fn certify_chord<F: Fn(Point) -> Sample>(
         removing,
         clear,
         finishing,
+        boundary_heading: None,
     })
+}
+
+// Projection follows the field, which can point out of the domain at an
+// open edge or into a protected corner. Follow the incident domain edges
+// first, then look for a forward connector back into the band.
+#[allow(clippy::too_many_arguments)]
+fn boundary_step<F: Fn(Point) -> Sample>(
+    planner: &Planner<'_>,
+    search: &mut Search,
+    field: &Level<'_, F>,
+    at: Point,
+    heading: Point,
+    length: f64,
+    target: f64,
+    counts: &mut Counts,
+) -> Result<Chord, Refusal> {
+    let minimum = planner.radius / 512.0;
+    let mut try_point = |next: Point, direction: Point| {
+        let advance = sub(next, at);
+        let span = distance(next, at);
+        if span < minimum
+            || span > length + field.tolerance
+            || distance(direction, [0.0; 2]) <= EPS
+            || dot(unit(advance), heading) <= 0.0
+            || !field.in_band(at, next, target)
+            || !Search::legal(planner, at, next)
+        {
+            return Err(Refusal::Geometry);
+        }
+        let (level, _) = (field.sample)(next).ok_or(Refusal::Geometry)?;
+        let mut chord = certify_chord(
+            planner,
+            search,
+            field,
+            at,
+            next,
+            unit(advance),
+            span,
+            level.clamp(0.0, target),
+            true,
+            counts,
+        )?;
+        chord.boundary_heading = Some(direction);
+        Ok(chord)
+    };
+    let mut edges: Vec<_> = segments(&planner.level.section.centre_domain_polylines)
+        .filter_map(|(a, b)| {
+            let edge = unit(sub(b, a));
+            let projection = add(
+                a,
+                scale(edge, dot(sub(at, a), edge).clamp(0.0, distance(a, b))),
+            );
+            (distance(at, projection) <= length).then_some((a, b, projection, edge))
+        })
+        .collect();
+    edges.sort_by(|a, b| {
+        distance(at, a.2)
+            .total_cmp(&distance(at, b.2))
+            .then_with(|| dot(b.3, heading).abs().total_cmp(&dot(a.3, heading).abs()))
+    });
+    let mut refusal = Refusal::Geometry;
+    for (a, b, projection, edge) in edges {
+        let (forward, backward) = if dot(edge, heading) >= 0.0 {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        for end in [forward, backward] {
+            let along = unit(sub(end, projection));
+            let available = distance(end, projection);
+            for fraction in [1.0, 0.5, 0.25, 0.125] {
+                let next = add(projection, scale(along, (length * fraction).min(available)));
+                match try_point(next, along) {
+                    Ok(chord) => return Ok(chord),
+                    Err(error) if !matches!(error, Refusal::Geometry) => refusal = error,
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    for division in 0..=CHORD_DIVISIONS + 1 {
+        let span = length / f64::from(1_u32 << division);
+        for angle in [0.0_f64, 22.5, -22.5, 45.0, -45.0] {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let direction = add(scale(heading, cos), scale(left(heading), sin));
+            match try_point(add(at, scale(direction, span)), direction) {
+                Ok(chord) => return Ok(chord),
+                Err(error) if !matches!(error, Refusal::Geometry) => refusal = error,
+                Err(_) => {}
+            }
+        }
+    }
+    Err(refusal)
 }
 
 fn edge_incidence(planner: &Planner<'_>, point: Point, tangent: Point, tolerance: f64) -> f64 {
@@ -801,6 +911,8 @@ impl Tracker {
             local_drops: Vec::new(),
             leftovers: Vec::new(),
             end: "no exterior start",
+            removed: false,
+            end_point: None,
         };
         let Some(start) = start(planner, search, grid, &field, &faces, target, continuation) else {
             counts.buried_starts += 1;
@@ -864,17 +976,33 @@ impl Tracker {
         let open_edges = open_stock_edges(planner);
         let mut reason = Refusal::Geometry;
         let mut at_open_edge = false;
+        let mut exhausted = true;
+        let mut clear_loop = false;
+        let mut clear_visits = HashMap::new();
+        let mut following_boundary = false;
         for _ in 0..limit {
             let mut accepted = None;
             let mut drop_cause = None;
             for division in 0..=CHORD_DIVISIONS {
                 let length = chord / f64::from(1_u32 << division);
                 let predicted = add(at, scale(tangent, length));
-                let nominal = (local + slope * length).min(target);
+                let ramped = (local + slope * length).min(target);
+                let nominal = if following_boundary
+                    && field.project(predicted, target).is_some_and(|next| {
+                        distance(at, next) <= 1.5 * length
+                            && dot(sub(next, at), tangent) >= 0.5 * length
+                            && field.in_band(at, next, target)
+                            && Search::legal(planner, at, next)
+                    }) {
+                    target
+                } else {
+                    ramped
+                };
                 let projected = (!tangent_only)
                     .then(|| field.project(predicted, nominal))
                     .flatten();
                 let next = projected.or_else(|| (!on_level).then_some(predicted));
+                reason = Refusal::Geometry;
                 if let Some(next) = next {
                     match certify_chord(
                         planner,
@@ -1004,8 +1132,20 @@ impl Tracker {
                     break;
                 }
             }
-            let Some(chord_step) = accepted else {
+            if accepted.is_none() {
                 at_open_edge = open_air(planner, &stock, &open_edges, at);
+            }
+            if accepted.is_none() && on_level && !at_open_edge {
+                match boundary_step(planner, search, &field, at, tangent, chord, target, counts) {
+                    Ok(chord) => {
+                        accepted = Some(chord);
+                        drop_cause = Some(Cause::ConvergingGap);
+                    }
+                    Err(error) => reason = error,
+                }
+            }
+            let Some(chord_step) = accepted else {
+                exhausted = false;
                 break;
             };
             let Chord {
@@ -1015,10 +1155,16 @@ impl Tracker {
                 removing,
                 clear,
                 finishing,
+                boundary_heading,
             } = chord_step;
-            if on_level && (level < target - EPS || (!removing && removed)) {
+            following_boundary = boundary_heading.is_some();
+            counts.boundary_chords += usize::from(boundary_heading.is_some());
+            if on_level
+                && (boundary_heading.is_some() || level < target - EPS || (!removing && removed))
+            {
                 let skipped = leftover.get_or_insert_with(|| SkippedStretch {
                     from: at,
+                    boundary_slide: false,
                     trace: trace_causes.then(|| {
                         (
                             drop_cause.unwrap_or_else(|| Cause::at_chord(removed, None)),
@@ -1026,6 +1172,7 @@ impl Tracker {
                         )
                     }),
                 });
+                skipped.boundary_slide |= following_boundary;
                 if let Some((_, cells)) = &mut skipped.trace {
                     cells.extend(missed_cells(planner, &field, at, next, target));
                 }
@@ -1078,9 +1225,8 @@ impl Tracker {
             if tracking {
                 tangent_only = false;
                 on_level = true;
-                tangent = field
-                    .tangent(at)
-                    .filter(|&aim| dot(aim, heading) > 0.25)
+                tangent = boundary_heading
+                    .or_else(|| field.tangent(at).filter(|&aim| dot(aim, heading) > 0.25))
                     .unwrap_or(heading);
                 if seam.is_none() && removed && (local - target).abs() <= EPS {
                     seam = Some(Seam { point: at, tangent });
@@ -1090,6 +1236,24 @@ impl Tracker {
             }
             if closed {
                 break;
+            }
+            if removing || (!clear && search.has_scheduled_stock()) {
+                clear_visits.clear();
+            } else if on_level {
+                // Ignore adjacent short chords in the same bin. A return
+                // with the same heading after a clear loop has traversed
+                // this stock without finding a removing continuation.
+                let resolution = chord / 16.0;
+                let point_key = at.map(|x| (x / resolution).round() as i64);
+                let heading_key = tangent.map(|x| (8.0 * x).round() as i64);
+                let first = clear_visits
+                    .entry((point_key, heading_key))
+                    .or_insert(travel);
+                if travel - *first >= planner.radius / 2.0 {
+                    clear_loop = true;
+                    exhausted = false;
+                    break;
+                }
             }
         }
         if let Some(skipped) = leftover {
@@ -1105,8 +1269,14 @@ impl Tracker {
             counts.laps += 1;
             log.end = "lap";
         } else {
-            log.end = if at_open_edge {
+            log.end = if exhausted {
+                "march budget"
+            } else if clear_loop {
+                "clear contour loop"
+            } else if at_open_edge {
                 "open stock edge"
+            } else if on_level && matches!(reason, Refusal::Geometry) {
+                "no forward chord in band"
             } else {
                 reason.description()
             };
@@ -1150,6 +1320,8 @@ impl Tracker {
             usize::from(access.is_none() && start.blend && !start.continuation);
         counts.spiral_continuations += usize::from(access.is_none() && start.continuation);
         search.remember(planner, &chain);
+        log.removed = removed;
+        log.end_point = Some(at);
         counts.pass_log.push(log);
         if removed {
             Ok(chain)
