@@ -1,6 +1,6 @@
 //! Contour the final stock without exceeding the planning memory budget.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use rayon::prelude::*;
 
@@ -325,39 +325,10 @@ fn coarse_grids(native: Grid) -> impl Iterator<Item = Grid> {
 fn coarse_classes(sim: &Simulation, coarse: Grid) -> Vec<u8> {
     let native = sim.grid;
     let reach: [f64; 3] = std::array::from_fn(|i| coarse.pitch[i] + native.pitch[i]);
-    let words = |n: usize| n.div_ceil(64);
-    // For each axis: per native ray, the coarse samples along the ray that
-    // lie within reach of uncut material. Then OR native rays into each
-    // coarse transverse sample within reach.
-    let per_axis: Vec<Vec<u64>> = (0..3)
-        .map(|axis| {
-            let (u, v) = axes(axis);
-            let along = coarse.dims[axis];
-            let stride = words(along);
-            let rays: Vec<Vec<u64>> = sim.rays[axis]
-                .par_iter()
-                .map(|ray| {
-                    let mut bits = vec![0u64; stride];
-                    for interval in ray.intervals.iter().filter(|i| i.source == UNCUT) {
-                        let low = interval.range.low - reach[axis];
-                        let high = interval.range.high + reach[axis];
-                        let first = ((low - coarse.min[axis]) / coarse.pitch[axis] - 0.5)
-                            .ceil()
-                            .max(0.0) as usize;
-                        let last = ((high - coarse.min[axis]) / coarse.pitch[axis] - 0.5)
-                            .floor()
-                            .min((along - 1) as f64);
-                        if last < 0.0 {
-                            continue;
-                        }
-                        for index in first..=last as usize {
-                            bits[index / 64] |= 1 << (index % 64);
-                        }
-                    }
-                    bits
-                })
-                .collect();
-            let native_range = |axis: usize, index: usize| {
+    let strides = coarse.dims.map(|n| n.div_ceil(64));
+    let transverse_ranges: [Vec<Option<RangeInclusive<usize>>>; 3] = std::array::from_fn(|axis| {
+        (0..coarse.dims[axis])
+            .map(|index| {
                 let centre = coarse.coordinate(axis, index);
                 let low = ((centre - reach[axis] - native.min[axis]) / native.pitch[axis] - 0.5)
                     .ceil()
@@ -366,41 +337,85 @@ fn coarse_classes(sim: &Simulation, coarse: Grid) -> Vec<u8> {
                     .floor()
                     .min((native.dims[axis] - 1) as f64);
                 (high >= 0.0 && high as usize >= low).then(|| low..=high as usize)
-            };
-            (0..coarse.dims[u] * coarse.dims[v])
-                .into_par_iter()
-                .flat_map_iter(|transverse| {
-                    let (a, b) = (transverse % coarse.dims[u], transverse / coarse.dims[u]);
-                    let mut bits = vec![0u64; stride];
-                    if let (Some(us), Some(vs)) = (native_range(u, a), native_range(v, b)) {
-                        for nv in vs {
-                            for nu in us.clone() {
-                                for (word, ray) in
-                                    bits.iter_mut().zip(&rays[nu + native.dims[u] * nv])
-                                {
-                                    *word |= ray;
-                                }
+            })
+            .collect()
+    });
+    // For each axis: per native ray, the coarse samples along the ray that
+    // lie within reach of uncut material. Then OR native rays into each
+    // coarse transverse sample within reach.
+    let per_axis: [Vec<u64>; 3] = std::array::from_fn(|axis| {
+        let (u, v) = axes(axis);
+        let along = coarse.dims[axis];
+        let stride = strides[axis];
+        let mut rays = vec![0; sim.rays[axis].len() * stride];
+        rays.par_chunks_mut(stride)
+            .zip(&sim.rays[axis])
+            .for_each(|(bits, ray)| {
+                for interval in ray.intervals.iter().filter(|i| i.source == UNCUT) {
+                    let low = interval.range.low - reach[axis];
+                    let high = interval.range.high + reach[axis];
+                    let first = ((low - coarse.min[axis]) / coarse.pitch[axis] - 0.5)
+                        .ceil()
+                        .max(0.0) as usize;
+                    let last = ((high - coarse.min[axis]) / coarse.pitch[axis] - 0.5)
+                        .floor()
+                        .min((along - 1) as f64);
+                    if last < 0.0 || first > last as usize {
+                        continue;
+                    }
+                    set_span(bits, first, last as usize);
+                }
+            });
+        let mut projected = vec![0; coarse.dims[u] * coarse.dims[v] * stride];
+        projected
+            .par_chunks_mut(stride)
+            .enumerate()
+            .for_each(|(transverse, bits)| {
+                let (a, b) = (transverse % coarse.dims[u], transverse / coarse.dims[u]);
+                if let (Some(us), Some(vs)) = (&transverse_ranges[u][a], &transverse_ranges[v][b]) {
+                    for nv in vs.clone() {
+                        for nu in us.clone() {
+                            let start = (nu + native.dims[u] * nv) * stride;
+                            for (word, ray) in bits.iter_mut().zip(&rays[start..start + stride]) {
+                                *word |= ray;
                             }
                         }
                     }
-                    bits
-                })
-                .collect()
-        })
-        .collect();
-    (0..coarse.count())
-        .into_par_iter()
-        .map(|index| {
-            let xyz = coarse.xyz(index);
-            let stock = (0..3).any(|axis| {
-                let (u, v) = axes(axis);
-                let stride = words(coarse.dims[axis]);
-                let ray = xyz[u] + coarse.dims[u] * xyz[v];
-                per_axis[axis][ray * stride + xyz[axis] / 64] >> (xyz[axis] % 64) & 1 == 1
+                }
             });
-            if stock { STOCK } else { AIR }
-        })
-        .collect()
+        projected
+    });
+    let vote = |axis: usize, ray: usize, cell: usize| {
+        per_axis[axis][ray * strides[axis] + cell / 64] & (1 << (cell % 64)) != 0
+    };
+    let [nx, ny, nz] = coarse.dims;
+    let mut classes = vec![AIR; coarse.count()];
+    classes
+        .par_chunks_mut(nx)
+        .enumerate()
+        .for_each(|(row, classes)| {
+            let (y, z) = (row % ny, row / ny);
+            for (x, class) in classes.iter_mut().enumerate() {
+                if vote(0, row, x) || vote(1, z + nz * x, y) || vote(2, x + nx * y, z) {
+                    *class = STOCK;
+                }
+            }
+        });
+    classes
+}
+
+/// Mark an inclusive range of samples on a coarse ray.
+fn set_span(bits: &mut [u64], first: usize, last: usize) {
+    let (start, end) = (first / 64, last / 64);
+    let from = u64::MAX << (first % 64);
+    let through = u64::MAX >> (63 - last % 64);
+    if start == end {
+        bits[start] |= from & through;
+    } else {
+        bits[start] |= from;
+        bits[start + 1..end].fill(u64::MAX);
+        bits[end] |= through;
+    }
 }
 
 /// If all three ray grids agree on one cuboid of uncut sample centres, the
@@ -519,6 +534,20 @@ mod tests {
     use chipwise_kinematics::{Pose, cross, norm, sub};
     use std::collections::BTreeMap;
     use std::sync::Arc;
+
+    #[test]
+    fn coarse_ray_masks_match_individual_sample_writes() {
+        let spans = [(0, 0), (1, 63), (63, 65), (65, 64 * 3), (128, 140)];
+        for (first, last) in spans {
+            let mut words = [0; 4];
+            let mut reference = [0; 4];
+            set_span(&mut words, first, last);
+            for index in first..=last {
+                reference[index / 64] |= 1 << (index % 64);
+            }
+            assert_eq!(words, reference, "samples {first}..={last}");
+        }
+    }
 
     #[test]
     fn sampled_votes_match_ray_queries_at_shared_endpoints_and_word_boundaries() {

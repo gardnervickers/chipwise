@@ -227,6 +227,18 @@ impl DexelStock {
         }
     }
 
+    /// Start a fresh query view sharing another view's boundary mesh and scenes.
+    /// Returns `None` if the views belong to different immutable snapshots.
+    pub fn with_clearance_cache_from(&self, other: &Self) -> Option<Self> {
+        Arc::ptr_eq(&self.state, &other.state).then(|| Self {
+            cache: Arc::new(Cache {
+                clearance: other.cache.clearance.clone(),
+                ..Cache::default()
+            }),
+            ..self.clone()
+        })
+    }
+
     /// Historical occupancy including initial material and all accepted commits.
     pub fn occupied_at(&self, point: Point3, time_s: f64) -> Result<bool> {
         if !point.is_finite() || !time_s.is_finite() || time_s < 0.0 {
@@ -579,6 +591,18 @@ impl Model for DexelStock {
 
     fn cache(&self) -> &Cache {
         &self.cache
+    }
+
+    fn owned_occupancy(&self) -> Arc<dyn crate::clearance::Occupied> {
+        // Clearance only queries the final material. Keep the state but no
+        // back-reference to the cache that owns a prepared scene.
+        Arc::new(Self {
+            state: self.state.clone(),
+            cache: Arc::default(),
+            history: None,
+            time: self.time,
+            spindle: self.spindle,
+        })
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {

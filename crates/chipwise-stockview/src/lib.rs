@@ -19,8 +19,8 @@ mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
-    LocalClearanceStats, LocalStockClearance, StockAbove, StockDistance, swept_stock_above,
-    swept_stock_clear,
+    LocalClearanceStats, LocalStockClearance, StockAbove, StockDistance, StockScenes,
+    swept_stock_above, swept_stock_clear,
 };
 pub use commit::{CommitOptions, CommitRecord, DexelStock, ToolTable};
 pub use engagement::{
@@ -36,6 +36,7 @@ pub use chipwise_cutter::{Assembly, Profile};
 pub use chipwise_sim::stock::Settings as DexelSettings;
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
+use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, Chart, ChartGeometry, Part, Point3, Rigid, TriMesh, Unit3};
 use serde::Serialize;
 use std::{
@@ -227,6 +228,11 @@ pub trait StockView: Send + Sync {
 
     fn distance_source(&self) -> Result<StockDistance<'_>>;
 
+    /// Prepare clearance scenes over this immutable stock snapshot.
+    fn clearance_scenes(&self, backend: ContactBackend) -> Result<Arc<StockScenes<'_>>> {
+        StockScenes::new(self.distance_source()?, backend).map(Arc::new)
+    }
+
     /// Bounds enclosing the current part-frame material, or `None` if empty.
     /// Native snapshots can answer this without constructing a boundary mesh.
     fn clearance_bounds(&self) -> Result<Option<Aabb3>> {
@@ -331,6 +337,8 @@ trait Model: Sync + Sized {
 
     fn cache(&self) -> &Cache;
 
+    fn owned_occupancy(&self) -> Arc<dyn clearance::Occupied>;
+
     fn is_empty(&self) -> bool {
         false
     }
@@ -382,7 +390,14 @@ struct Cache {
     engagement: Cached<engagement::Prepared>,
     cutting_history: OnceLock<chipwise_sim::stock::planning::CuttingReplay>,
     entry_probe_bounds: OnceLock<Option<Aabb3>>,
-    mesh: OnceLock<Result<Option<TriMesh>>>,
+    clearance: Arc<ClearanceCache>,
+}
+
+#[derive(Default)]
+struct ClearanceCache {
+    mesh: OnceLock<Result<Option<Arc<TriMesh>>>>,
+    scalar_clearance: OnceLock<Result<Arc<StockScenes<'static>>>>,
+    simd_clearance: OnceLock<Result<Arc<StockScenes<'static>>>>,
 }
 
 struct Cached<T>(Mutex<BTreeMap<Key, Arc<T>>>);
@@ -562,8 +577,18 @@ impl<M: Model + Send> StockView for M {
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>> {
-        let mesh = self.cache().mesh.get_or_init(|| self.mesh());
-        clearance::source(self, mesh.as_ref().map_err(Clone::clone)?.as_ref())
+        clearance::source(self)
+    }
+
+    fn clearance_scenes(&self, backend: ContactBackend) -> Result<Arc<StockScenes<'_>>> {
+        let cache = &self.cache().clearance;
+        let scenes = match backend {
+            ContactBackend::Scalar => &cache.scalar_clearance,
+            ContactBackend::Simd => &cache.simd_clearance,
+        };
+        scenes
+            .get_or_init(|| StockScenes::new(clearance::owned_source(self)?, backend).map(Arc::new))
+            .clone()
     }
 
     fn clearance_bounds(&self) -> Result<Option<Aabb3>> {

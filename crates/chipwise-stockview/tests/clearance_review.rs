@@ -1,7 +1,8 @@
 mod support;
 
 use chipwise_contact::{
-    ClearanceScene, DistanceSource, LinearMove, ObstacleKind, PoseCurve, ToolPose, clearance_batch,
+    ClearanceScene, ContactBackend, DistanceSource, LinearMove, ObstacleKind, PoseCurve, ToolPose,
+    clearance_batch,
 };
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
@@ -10,12 +11,43 @@ use chipwise_stockview::{
     StockView, swept_stock_above, swept_stock_clear,
 };
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
-use std::f64::consts::TAU;
+use std::{f64::consts::TAU, sync::Arc};
 use support::*;
 
 struct Draw(u64);
 
 struct AboveArc(Curve3);
+
+#[test]
+fn clearance_scenes_are_shared_until_stock_changes() {
+    let blank = DexelStock::new(
+        StockBlank::Box(bounds(Point3::ZERO, p(8.0, 8.0, 4.0))),
+        settings(0.25),
+    )
+    .unwrap();
+    let view = blank.fresh_query_view();
+    let original = view.clearance_scenes(ContactBackend::Simd).unwrap();
+    let another = blank.with_clearance_cache_from(&view).unwrap();
+    assert!(Arc::ptr_eq(
+        &original,
+        &another.clearance_scenes(ContactBackend::Simd).unwrap(),
+    ));
+    let scalar = another.clearance_scenes(ContactBackend::Scalar).unwrap();
+    assert_eq!(scalar.solid.backend(), ContactBackend::Scalar);
+
+    let tools = table(&[("flat", flat(1.0, 3.0))]);
+    let cut = path(
+        "slot",
+        "flat",
+        vec![lines(Unit3::Z, &[p(2.0, 4.0, 2.0), p(6.0, 4.0, 2.0)])],
+    );
+    let changed = commit(&blank, &cut, &tools);
+    assert!(changed.with_clearance_cache_from(&view).is_none());
+    let changed = changed.clearance_scenes(ContactBackend::Simd).unwrap();
+    let point = p(4.0, 4.0, 3.0);
+    assert!(original.source.contains(point));
+    assert!(!changed.source.contains(point));
+}
 
 impl PoseCurve for AboveArc {
     fn pose(&self, fraction: f64) -> ToolPose {

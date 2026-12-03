@@ -12,7 +12,7 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_stockview::{LocalStockClearance, StockView, swept_stock_clear};
+use chipwise_stockview::{LocalStockClearance, StockScenes, StockView, swept_stock_clear};
 use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -24,7 +24,7 @@ use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     ClearedPlane, LinkOptions,
-    stock::{LocalStock, StockScenes, corners, stock_height},
+    stock::{LocalStock, corners, stock_height},
 };
 
 pub(super) const ANGULAR_EPS: f64 = 1.0e-12;

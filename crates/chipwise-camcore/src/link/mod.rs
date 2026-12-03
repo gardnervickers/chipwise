@@ -50,7 +50,7 @@ use self::{
     },
     clearance::{assembly_radius, clearance_surface},
     order::{order, reverse_piece},
-    stock::{LocalStock, StockScenes, corners},
+    stock::{LocalStock, corners},
 };
 
 /// Prefix of the path note emitted when an operation retains partial coverage.
@@ -363,15 +363,21 @@ impl<'a> StandardLinker<'a> {
         });
         let probe_bounds = probe_stock.and_then(StockView::entry_probe_bounds);
         let probe_stock = probe_stock.filter(|_| probe_bounds.is_some());
+        let backend = env.scene.backend();
         let initial = self
             .stock
             .filter(|_| local_incoming.is_none() && !self.local_stock && probe_stock.is_none())
-            .map(StockView::distance_source)
+            .map(|stock| stock.clearance_scenes(backend))
             .transpose()
             .map_err(error)?;
         let stock_support: Vec<_> = match (&local_incoming, &initial) {
             (Some(stock), _) => corners(stock.bounds()).into_iter().collect(),
-            (None, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
+            (None, Some(stock)) => stock
+                .source
+                .bounds()
+                .into_iter()
+                .flat_map(corners)
+                .collect(),
             (None, None) if let Some(stock) = self.stock.filter(|_| self.local_stock) => stock
                 .clearance_bounds()
                 .map_err(error)?
@@ -396,9 +402,9 @@ impl<'a> StandardLinker<'a> {
         } else {
             None
         };
-        let virtual_source = virtual_stock
+        let virtual_scenes = virtual_stock
             .as_ref()
-            .map(StockView::distance_source)
+            .map(|stock| stock.clearance_scenes(backend))
             .transpose()
             .map_err(error)?;
         let fixture_relink = passes.iter().any(ResolvedPass::has_fixture_split);
@@ -505,22 +511,17 @@ impl<'a> StandardLinker<'a> {
                     .filter(|_| self.local_stock || scoped.is_some());
                 let updated = successor
                     .filter(|_| local_view.is_none())
-                    .map(StockView::distance_source)
+                    .map(|stock| stock.clearance_scenes(backend))
                     .transpose()
                     .map_err(error)?;
-                let source = if local_view.is_none() {
+                let stock = if local_view.is_none() {
                     updated
-                        .as_ref()
-                        .or(initial.as_ref())
-                        .or(virtual_source.as_ref())
+                        .as_deref()
+                        .or(initial.as_deref())
+                        .or(virtual_scenes.as_deref())
                 } else {
                     None
                 };
-                let stock = source
-                    .map(|source| StockScenes::new(source, env.scene.backend()))
-                    .transpose()
-                    .map_err(|err| contact_error(job, witness, err))?;
-                let probe_source;
                 let probe_scenes;
                 let local = local_view.map(|stock| {
                     LocalStock::new(stock, self.local_stock, env.scene.backend()).with_scope(scoped)
@@ -542,7 +543,7 @@ impl<'a> StandardLinker<'a> {
                     fixed: &fixed,
                     avoid: avoids.as_ref().map(LinkAvoids::new),
                     stock_bounds,
-                    stock: stock.as_ref(),
+                    stock,
                     local_stock: local,
                     entry_screen: None,
                     incoming_stock: self.stock.filter(|_| !rolling),
@@ -560,9 +561,7 @@ impl<'a> StandardLinker<'a> {
                     }
                     // The screen could not prove a refusal. Use the normal
                     // stock scene and the ordinary ordered linker.
-                    probe_source = view.distance_source().map_err(error)?;
-                    probe_scenes = StockScenes::new(&probe_source, env.scene.backend())
-                        .map_err(|err| contact_error(job, witness, err))?;
+                    probe_scenes = view.clearance_scenes(backend).map_err(error)?;
                     checks.stock = Some(&probe_scenes);
                 }
                 let checked_piece = |item: &order::PieceOrder| {
