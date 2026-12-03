@@ -173,7 +173,12 @@ impl Slot {
         let mut refs: Vec<_> = Slot::ALL
             .into_iter()
             .filter(|other| *other != self)
-            .filter_map(|other| Reference::ALL.iter().copied().find(|r| r.slot() == Some(other)))
+            .filter_map(|other| {
+                Reference::ALL
+                    .iter()
+                    .copied()
+                    .find(|r| r.slot() == Some(other))
+            })
             .collect();
         refs.extend([
             StockTop,
@@ -259,7 +264,8 @@ impl Heights {
     }
 
     pub fn parse(value: &Value) -> Result<Self, String> {
-        let heights = Self::deserialize(value).map_err(|error| format!("Invalid heights: {error}"))?;
+        let heights =
+            Self::deserialize(value).map_err(|error| format!("Invalid heights: {error}"))?;
         heights.check_shape()?;
         Ok(heights)
     }
@@ -296,13 +302,19 @@ impl Heights {
                 return Err(format!("{} cannot refer to itself.", slot.label()));
             }
             if from == Reference::Disabled && slot != Slot::Feed {
-                return Err(format!("Only the feed height can be disabled, not the {}.", slot.label().to_lowercase()));
+                return Err(format!(
+                    "Only the feed height can be disabled, not the {}.",
+                    slot.label().to_lowercase()
+                ));
             }
             if matches!(from, Reference::ChamferWidth | Reference::ChamferDiameter) {
                 if slot != Slot::Bottom {
                     return Err(format!("{} is a bottom height reference.", from.label()));
                 }
-                if !height.value.is_some_and(|value| value.is_finite() && value > 0.0) {
+                if !height
+                    .value
+                    .is_some_and(|value| value.is_finite() && value > 0.0)
+                {
                     return Err(format!("{} needs a positive value in mm.", from.label()));
                 }
             } else if height.value.is_some() {
@@ -310,14 +322,20 @@ impl Heights {
             }
             match (from, height.point) {
                 (Reference::Selection, None) => {
-                    return Err(format!("{} from a selection needs a picked point.", slot.label()));
+                    return Err(format!(
+                        "{} from a selection needs a picked point.",
+                        slot.label()
+                    ));
                 }
                 (Reference::Selection, Some(point)) if point.iter().any(|v| !v.is_finite()) => {
                     return Err("The selected point must have finite coordinates.".into());
                 }
                 (Reference::Selection, Some(_)) | (_, None) => {}
                 (_, Some(_)) => {
-                    return Err(format!("{} takes no point; only a selection does.", from.label()));
+                    return Err(format!(
+                        "{} takes no point; only a selection does.",
+                        from.label()
+                    ));
                 }
             }
         }
@@ -328,7 +346,9 @@ impl Heights {
             return Err("Break-through depth must be zero or more.".into());
         }
         if self.break_through_depth.is_some() && self.drill_tip_through_bottom != Some(true) {
-            return Err("Break-through depth applies only with the drill tip through the bottom.".into());
+            return Err(
+                "Break-through depth applies only with the drill tip through the bottom.".into(),
+            );
         }
         Ok(())
     }
@@ -504,7 +524,11 @@ pub enum Level {
     /// Offset from each hole's own top or bottom.
     Hole { anchor: HoleAnchor, offset: f64 },
     /// Pointed-tool depth that cuts a chamfer or countersink, per hole.
-    Chamfer { diameter: bool, value: f64, offset: f64 },
+    Chamfer {
+        diameter: bool,
+        value: f64,
+        offset: f64,
+    },
     /// Feed height disabled.
     Disabled,
 }
@@ -666,7 +690,9 @@ impl Resolver<'_> {
     /// Fusion's defaults, used only when a set height refers to this one.
     fn default(&mut self, slot: Slot) -> Result<Level, String> {
         Ok(match slot {
-            Slot::Clearance => self.level(Slot::Retract)?.offset(DEFAULT_CLEARANCE_ABOVE_RETRACT),
+            Slot::Clearance => self
+                .level(Slot::Retract)?
+                .offset(DEFAULT_CLEARANCE_ABOVE_RETRACT),
             Slot::Retract => Level::At(self.frame.stock_top + DEFAULT_RETRACT_ABOVE_STOCK),
             Slot::Feed => self.level(Slot::Top)?.offset(DEFAULT_FEED_ABOVE_TOP),
             Slot::Top => Level::At(self.frame.stock_top),
@@ -686,7 +712,10 @@ impl Resolver<'_> {
             Reference::Selection => Level::At(frame.level_of(height.point.expect("checked"))),
             Reference::HoleTop | Reference::HoleBottom => {
                 if !self.support.holes {
-                    return Err(format!("{} is only available for hole operations.", from.label()));
+                    return Err(format!(
+                        "{} is only available for hole operations.",
+                        from.label()
+                    ));
                 }
                 Level::Hole {
                     anchor: if from == Reference::HoleTop {
@@ -699,7 +728,10 @@ impl Resolver<'_> {
             }
             Reference::ChamferWidth | Reference::ChamferDiameter => {
                 if !self.support.chamfer_depth {
-                    return Err(format!("{} is only available for hole operations.", from.label()));
+                    return Err(format!(
+                        "{} is only available for hole operations.",
+                        from.label()
+                    ));
                 }
                 Level::Chamfer {
                     diameter: from == Reference::ChamferDiameter,
@@ -748,7 +780,11 @@ impl Resolved {
             else {
                 continue;
             };
-            let bad = if strict { high <= low + 1e-9 } else { high < low - 1e-9 };
+            let bad = if strict {
+                high <= low + 1e-9
+            } else {
+                high < low - 1e-9
+            };
             if bad {
                 return Err(format!(
                     "{} ({high:.3} mm) must be {} {} ({low:.3} mm).",
@@ -758,8 +794,16 @@ impl Resolved {
                 ));
             }
         }
-        if let (Some(Level::Hole { anchor: a, offset: high }), Some(Level::Hole { anchor: b, offset: low })) =
-            (self.get(Slot::Retract), self.get(Slot::Bottom))
+        if let (
+            Some(Level::Hole {
+                anchor: a,
+                offset: high,
+            }),
+            Some(Level::Hole {
+                anchor: b,
+                offset: low,
+            }),
+        ) = (self.get(Slot::Retract), self.get(Slot::Bottom))
             && a == b
             && high <= low
         {
@@ -771,7 +815,10 @@ impl Resolved {
     /// Heights that a hole cycle needs as one plane.
     fn check_kinds(&self) -> Result<(), String> {
         for slot in [Slot::Clearance, Slot::Feed, Slot::Top] {
-            if matches!(self.get(slot), Some(Level::Hole { .. } | Level::Chamfer { .. })) {
+            if matches!(
+                self.get(slot),
+                Some(Level::Hole { .. } | Level::Chamfer { .. })
+            ) {
                 return Err(format!(
                     "{} must be one plane for all holes. Measure it from the stock, model, a selection or the origin.",
                     slot.label()
@@ -781,7 +828,13 @@ impl Resolved {
         if matches!(self.get(Slot::Retract), Some(Level::Chamfer { .. })) {
             return Err("Retract height cannot be measured from a chamfer depth.".into());
         }
-        if matches!(self.get(Slot::Retract), Some(Level::Hole { anchor: HoleAnchor::Bottom, .. })) {
+        if matches!(
+            self.get(Slot::Retract),
+            Some(Level::Hole {
+                anchor: HoleAnchor::Bottom,
+                ..
+            })
+        ) {
             return Err("Measure the retract height from the hole top, not its bottom.".into());
         }
         if self.drill_tip_through_bottom.is_some()
@@ -808,7 +861,11 @@ pub fn resolve_for(
     let spec = super::spec(kind).ok_or_else(|| format!("{kind} has no heights."))?;
     let frame = HeightFrame::from_setup(setup)?;
     heights
-        .resolve(&frame, HeightSupport::for_spec(spec), spec.ui_kinds[0].label)
+        .resolve(
+            &frame,
+            HeightSupport::for_spec(spec),
+            spec.ui_kinds[0].label,
+        )
         .map(Some)
 }
 

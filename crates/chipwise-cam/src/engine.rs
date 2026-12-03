@@ -510,18 +510,20 @@ pub(crate) fn run(
         stock: &job.stock,
     });
     // Hole cycles read their heights in the hole adapter.
-    let milling_heights = spec::heights::resolve_for(&operation.kind, &operation.overrides, operation_setup)
-        .map_err(|message| input_error(operation, message))?
-        .filter(|_| {
-            strategy.is_some_and(|strategy| !spec::heights::HeightSupport::for_spec(strategy).holes)
-        })
-        .map(|resolved| {
-            frame
-                .as_ref()
-                .map(|frame| heights::MillingHeights::new(resolved, *frame))
-                .map_err(|message| input_error(operation, message.clone()))
-        })
-        .transpose()?;
+    let milling_heights =
+        spec::heights::resolve_for(&operation.kind, &operation.overrides, operation_setup)
+            .map_err(|message| input_error(operation, message))?
+            .filter(|_| {
+                strategy
+                    .is_some_and(|strategy| !spec::heights::HeightSupport::for_spec(strategy).holes)
+            })
+            .map(|resolved| {
+                frame
+                    .as_ref()
+                    .map(|frame| heights::MillingHeights::new(resolved, *frame))
+                    .map_err(|message| input_error(operation, message.clone()))
+            })
+            .transpose()?;
     let input = NextPlanInput {
         job,
         operation,

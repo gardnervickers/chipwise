@@ -82,6 +82,20 @@
           "family": "heights"
         },
         {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
+        },
+        {
           "key": "lead",
           "native": null,
           "label": "Lead in/out",
@@ -392,6 +406,251 @@
         "picksTargetFaces": true,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -478,6 +737,20 @@
           "family": "heights"
         },
         {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
+        },
+        {
           "key": "lead",
           "native": null,
           "label": "Lead in/out",
@@ -748,6 +1021,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -834,6 +1352,20 @@
           "family": "heights"
         },
         {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
+        },
+        {
           "key": "lead",
           "native": null,
           "label": "Lead in/out",
@@ -1143,6 +1675,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -1229,6 +2006,20 @@
           "family": "heights"
         },
         {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
+        },
+        {
           "key": "lead",
           "native": null,
           "label": "Lead in/out",
@@ -1538,6 +2329,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -1622,6 +2658,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -1983,6 +3033,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -2067,6 +3362,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -2428,6 +3737,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -2512,6 +4066,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -2774,6 +4342,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -2858,6 +4671,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -3204,6 +5031,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -3288,6 +5360,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -3626,6 +5712,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": true
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -3710,6 +6041,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "coolant",
@@ -4370,6 +6715,251 @@
           "wall_finish"
         ],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -4454,6 +7044,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -4806,6 +7410,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -4890,6 +7787,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -5228,6 +8139,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -5312,6 +8516,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -5547,6 +8765,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -5631,6 +9142,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -5827,6 +9352,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -5917,6 +9735,20 @@
           "family": "heights"
         },
         {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
+        },
+        {
           "key": "lead",
           "native": null,
           "label": "Lead in/out",
@@ -6347,6 +10179,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -6437,6 +10562,20 @@
           "family": "heights"
         },
         {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
+        },
+        {
           "key": "lead",
           "native": null,
           "label": "Lead in/out",
@@ -6867,6 +11006,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -6955,6 +11387,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -7253,6 +11699,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -7337,6 +12076,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -7581,6 +12334,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -7665,6 +12711,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -7859,6 +12919,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -7943,6 +13248,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -8222,6 +13541,299 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              },
+              {
+                "value": "holeTop",
+                "label": "Hole top"
+              },
+              {
+                "value": "holeBottom",
+                "label": "Hole bottom"
+              },
+              {
+                "value": "chamferWidth",
+                "label": "To chamfer width"
+              },
+              {
+                "value": "chamferDiameter",
+                "label": "To chamfer diameter"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
+        "drillTipThroughBottom": true
       }
     }
   },
@@ -8306,6 +13918,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -8542,6 +14168,251 @@
         "picksTargetFaces": true,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -8626,6 +14497,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -8829,6 +14714,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -8913,6 +15043,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -9350,6 +15494,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -9434,6 +15823,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -9794,6 +16197,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   },
@@ -9878,6 +16526,20 @@
           "tier": "standard",
           "editable": false,
           "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
         },
         {
           "key": "lead",
@@ -10233,6 +16895,251 @@
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              },
+              {
+                "value": "origin",
+                "label": "Origin (absolute)"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
       }
     }
   }

@@ -88,7 +88,9 @@ impl MillingHeights {
         };
         let (start, end) = (self.level(from), self.level(to));
         // Only non-rising rapids that end below the feed height change.
-        if mv.kind != MoveKind::Rapid || end >= feed_z - SPLIT_EPSILON || end > start + SPLIT_EPSILON
+        if mv.kind != MoveKind::Rapid
+            || end >= feed_z - SPLIT_EPSILON
+            || end > start + SPLIT_EPSILON
         {
             out.push(mv);
             return;

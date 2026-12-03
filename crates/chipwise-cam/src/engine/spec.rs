@@ -68,9 +68,13 @@ pub enum ValueKind {
     Positive,
     NonNegative,
     Signed,
-    Whole { allows_zero: bool },
+    Whole {
+        allows_zero: bool,
+    },
     Percent,
-    TabCount { max: u16 },
+    TabCount {
+        max: u16,
+    },
     Slope,
     Choice(&'static [&'static str]),
     Bool(&'static str),

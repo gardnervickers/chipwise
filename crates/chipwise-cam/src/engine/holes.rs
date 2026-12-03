@@ -113,8 +113,9 @@ impl NextPlanner for Planner {
         let mut candidates = Vec::new();
         let mut tap_pilot = None;
         let breakthrough = number(&params::BREAKTHROUGH)?.unwrap_or(1.0);
-        let heights = heights::resolve_for(&operation.kind, &operation.overrides, input.operation_setup)
-            .map_err(invalid)?;
+        let heights =
+            heights::resolve_for(&operation.kind, &operation.overrides, input.operation_setup)
+                .map_err(invalid)?;
         let r_plane = match heights.as_ref().and_then(|h| h.get(Slot::Retract)) {
             Some(Level::At(level)) => Some(RPlane::Level(level)),
             Some(Level::Hole {
@@ -901,7 +902,11 @@ impl Dimensions {
             let angle = point_angle
                 .filter(|_| matches!(kind, HoleKind::SpotDrill | HoleKind::Drilling))
                 .ok_or("A chamfer depth needs a pointed spot drill or drill.")?;
-            let wanted = if by_diameter { value } else { diameter + 2.0 * value };
+            let wanted = if by_diameter {
+                value
+            } else {
+                diameter + 2.0 * value
+            };
             if wanted > tool_diameter + 1e-9 {
                 return Err(format!(
                     "The chamfer needs a {wanted:.3} mm diameter, wider than the {tool_diameter:.3} mm tool."

@@ -65,7 +65,11 @@ fn references_and_offsets_resolve_along_the_operation_axis() {
     assert_eq!(resolved.at(Slot::Clearance), Some(15.0));
     assert_eq!(resolved.at(Slot::Feed), Some(1.0));
     assert_eq!(resolved.at(Slot::Bottom), Some(-12.5));
-    assert_eq!(resolved.get(Slot::Top), None, "unset heights stay automatic");
+    assert_eq!(
+        resolved.get(Slot::Top),
+        None,
+        "unset heights stay automatic"
+    );
 }
 
 #[test]
@@ -75,19 +79,23 @@ fn a_flipped_setup_measures_up_along_its_own_axis() {
         "retract": {"from": "modelTop", "offset": 5},
         "bottom": {"from": "selection", "point": [10.0, 0.0, -20.0], "offset": -0.5},
     });
-    let flipped = resolve(ROUGHING, &flipped(), heights.clone()).unwrap();
+    let down = resolve(ROUGHING, &flipped(), heights.clone()).unwrap();
     // Stock top in the flipped chart is 5; above it is model -Z.
-    assert_eq!(flipped.at(Slot::Clearance), Some(20.0));
-    assert_eq!(flipped.at(Slot::Retract), Some(5.0));
+    assert_eq!(down.at(Slot::Clearance), Some(20.0));
+    assert_eq!(down.at(Slot::Retract), Some(5.0));
     // Model z -20 is 5 mm into the part from the flipped face at model z -25.
-    assert_eq!(flipped.at(Slot::Bottom), Some(-5.5));
+    assert_eq!(down.at(Slot::Bottom), Some(-5.5));
     let upright = resolve(ROUGHING, &upright(), heights).unwrap();
     assert_eq!(upright.at(Slot::Clearance), Some(17.0));
     assert_eq!(upright.at(Slot::Bottom), Some(-20.5));
 
     let frame = HeightFrame::from_setup(&flipped()).unwrap();
     let point = frame.point_at(20.0);
-    assert_eq!(point, [0.0, 0.0, -45.0], "positive levels move along model -Z");
+    assert_eq!(
+        point,
+        [0.0, 0.0, -45.0],
+        "positive levels move along model -Z"
+    );
 }
 
 #[test]
@@ -118,24 +126,53 @@ fn loops_order_and_unused_heights_are_refused() {
         json!({"clearance": {"from": "stockTop", "offset": 1}, "retract": {"from": "stockTop", "offset": 4}}),
     )
     .unwrap_err();
-    assert!(order.starts_with("Clearance height (3.000 mm) must be at or above retract height"), "{order}");
+    assert!(
+        order.starts_with("Clearance height (3.000 mm) must be at or above retract height"),
+        "{order}"
+    );
 
     let top = resolve(ROUGHING, &upright(), json!({"top": {"from": "stockTop"}})).unwrap_err();
     assert_eq!(top, "Top height is not used by 3D roughing yet.");
 
-    let hole = resolve(ROUGHING, &upright(), json!({"bottom": {"from": "holeBottom"}})).unwrap_err();
-    assert!(hole.contains("not used") || hole.contains("hole operations"), "{hole}");
+    let hole = resolve(
+        ROUGHING,
+        &upright(),
+        json!({"bottom": {"from": "holeBottom"}}),
+    )
+    .unwrap_err();
+    assert!(
+        hole.contains("not used") || hole.contains("hole operations"),
+        "{hole}"
+    );
 }
 
 #[test]
 fn shape_errors_name_the_height() {
     for (heights, message) in [
-        (json!({"retract": {"from": "retract"}}), "Retract height cannot refer to itself."),
-        (json!({"top": {"from": "disabled"}}), "Only the feed height can be disabled"),
-        (json!({"bottom": {"from": "selection"}}), "needs a picked point"),
-        (json!({"clearance": {"from": "stockTop", "point": [0, 0, 0]}}), "takes no point"),
-        (json!({"bottom": {"from": "chamferWidth"}}), "needs a positive value"),
-        (json!({"breakThroughDepth": 1.0}), "only with the drill tip through the bottom"),
+        (
+            json!({"retract": {"from": "retract"}}),
+            "Retract height cannot refer to itself.",
+        ),
+        (
+            json!({"top": {"from": "disabled"}}),
+            "Only the feed height can be disabled",
+        ),
+        (
+            json!({"bottom": {"from": "selection"}}),
+            "needs a picked point",
+        ),
+        (
+            json!({"clearance": {"from": "stockTop", "point": [0, 0, 0]}}),
+            "takes no point",
+        ),
+        (
+            json!({"bottom": {"from": "chamferWidth"}}),
+            "needs a positive value",
+        ),
+        (
+            json!({"breakThroughDepth": 1.0}),
+            "only with the drill tip through the bottom",
+        ),
         (json!({"clearance": {"from": "sky"}}), "Invalid heights"),
     ] {
         let error = Heights::parse(&heights).unwrap_err();
@@ -152,7 +189,10 @@ fn apply_writes_the_planner_keys_and_a_readout() {
     let readout = apply(ROUGHING, &mut map, &upright()).unwrap().unwrap();
     assert_eq!(map[settings::CLEARANCE.native], json!(17.0));
     assert_eq!(map[settings::FLOOR_Z.native], json!(-24.0));
-    assert_eq!(readout, json!({"clearance": {"z": 17.0}, "bottom": {"z": -24.0}}));
+    assert_eq!(
+        readout,
+        json!({"clearance": {"z": 17.0}, "bottom": {"z": -24.0}})
+    );
 }
 
 #[test]
@@ -160,7 +200,10 @@ fn surface_finishing_takes_a_top_height_as_its_height_limit() {
     let mut map = overrides(json!({"top": {"from": "modelTop", "offset": -3}}));
     map.insert(settings::HEIGHT.native.into(), json!({"bottom": -20.0}));
     apply(PARALLEL_FINISH, &mut map, &upright()).unwrap();
-    assert_eq!(map[settings::HEIGHT.native], json!({"bottom": -20.0, "top": -3.0}));
+    assert_eq!(
+        map[settings::HEIGHT.native],
+        json!({"bottom": -20.0, "top": -3.0})
+    );
 }
 
 #[test]
@@ -178,18 +221,28 @@ fn holes_take_hole_relative_and_drill_heights() {
     .unwrap();
     assert_eq!(
         resolved.get(Slot::Retract),
-        Some(Level::Hole { anchor: HoleAnchor::Top, offset: 2.0 })
+        Some(Level::Hole {
+            anchor: HoleAnchor::Top,
+            offset: 2.0
+        })
     );
     assert_eq!(
         resolved.get(Slot::Bottom),
-        Some(Level::Hole { anchor: HoleAnchor::Bottom, offset: -0.5 })
+        Some(Level::Hole {
+            anchor: HoleAnchor::Bottom,
+            offset: -0.5
+        })
     );
     let mut map = overrides(json!({"drillTipThroughBottom": true, "breakThroughDepth": 1.5}));
     apply(HOLES, &mut map, &upright()).unwrap();
     assert_eq!(map[settings::BREAKTHROUGH.native], json!(1.5));
 
-    let plane = resolve(HOLES, &upright(), json!({"clearance": {"from": "holeTop", "offset": 5}}))
-        .unwrap_err();
+    let plane = resolve(
+        HOLES,
+        &upright(),
+        json!({"clearance": {"from": "holeTop", "offset": 5}}),
+    )
+    .unwrap_err();
     assert!(plane.contains("one plane"), "{plane}");
     let chamfer = resolve(
         HOLES,
@@ -199,7 +252,11 @@ fn holes_take_hole_relative_and_drill_heights() {
     .unwrap();
     assert_eq!(
         chamfer.get(Slot::Bottom),
-        Some(Level::Chamfer { diameter: false, value: 0.5, offset: 0.0 })
+        Some(Level::Chamfer {
+            diameter: false,
+            value: 0.5,
+            offset: 0.0
+        })
     );
 }
 
@@ -215,5 +272,11 @@ fn support_is_published_per_strategy() {
     let described = holes.describe();
     let bottom = &described["heights"][4];
     assert_eq!(bottom["key"], "bottom");
-    assert!(bottom["references"].as_array().unwrap().iter().any(|r| r["value"] == "chamferDiameter"));
+    assert!(
+        bottom["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["value"] == "chamferDiameter")
+    );
 }
