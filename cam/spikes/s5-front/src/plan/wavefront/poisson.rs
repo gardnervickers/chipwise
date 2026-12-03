@@ -389,6 +389,61 @@ impl Grid {
         false
     }
 
+    pub(super) fn pitch(&self) -> f64 {
+        self.pitch
+    }
+
+    pub(super) fn streamline(&self, component: &Component) -> impl Fn(Point) -> Point {
+        let [x, y] = [
+            unit(sub(self.points[1], self.points[0])),
+            unit(sub(self.points[self.width], self.points[0])),
+        ];
+        let mut gradient = vec![[0.0; 2]; self.points.len()];
+        let mut active = vec![false; self.points.len()];
+        for &i in &component.indices {
+            active[i] = true;
+        }
+        for &i in &component.indices {
+            let slope = |side: usize| {
+                if let Some(fraction) = self.clear_faces[i][side] {
+                    Some(-self.values[i] / fraction)
+                } else if let Some((_, fraction)) = self.wall_faces[i][side] {
+                    Some((WALL_VALUE - self.values[i]) / fraction)
+                } else {
+                    self.neighbors[i][side]
+                        .filter(|&j| active[j])
+                        .map(|j| self.values[j] - self.values[i])
+                }
+            };
+            let derivative = |negative, positive| match (slope(negative), slope(positive)) {
+                (Some(a), Some(b)) => (b - a) * 0.5,
+                (Some(a), None) => -a,
+                (None, Some(b)) => b,
+                (None, None) => 0.0,
+            };
+            gradient[i] = add(scale(x, derivative(0, 1)), scale(y, derivative(2, 3)));
+        }
+        move |p| {
+            let relative = sub(p, self.points[0]);
+            let u = dot(relative, x) / self.pitch;
+            let v = dot(relative, y) / self.pitch;
+            if u < 0.0 || v < 0.0 || u >= (self.width - 1) as f64 || v >= (self.height - 1) as f64 {
+                return [0.0; 2];
+            }
+            let cell = v.floor() as usize * self.width + u.floor() as usize;
+            let [u, v] = [u.fract(), v.fract()];
+            lerp(
+                lerp(gradient[cell], gradient[cell + 1], u),
+                lerp(
+                    gradient[cell + self.width],
+                    gradient[cell + self.width + 1],
+                    u,
+                ),
+                v,
+            )
+        }
+    }
+
     pub(super) fn levels(&self, component: &Component, step: f64) -> (f64, f64) {
         let mut gradient = f64::INFINITY;
         let mut peak = 0.0_f64;

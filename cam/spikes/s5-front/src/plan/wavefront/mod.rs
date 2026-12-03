@@ -13,6 +13,7 @@ mod passes;
 mod poisson;
 #[cfg(test)]
 mod tests;
+mod variable_front;
 mod wall;
 pub(super) mod wedge;
 
@@ -128,6 +129,7 @@ impl Planner<'_> {
         let mut wall_refused_at = None;
         let mut deferred_tips = HashSet::new();
         let mut region_entries = closed_entry::Search::default();
+        let variable = variable_front::enabled();
         let mut finishing_tips = false;
         let mut remaining = self.material.residue_cells().count();
         loop {
@@ -236,35 +238,43 @@ impl Planner<'_> {
                 stats.solves += 1;
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 if solved {
-                    self.next_wavefront(
-                        &grid,
-                        &component,
-                        &interior,
-                        &mut levels,
-                        &mut stats,
-                        remaining,
-                    )
-                    .and_then(|(candidate, family)| {
-                        if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
-                            return Ok((candidate, family));
-                        }
-                        // The closed-front certificate already joined this lap
-                        // tangentially to the preceding cut.
-                        if candidate.trial.spiral {
-                            return Ok((candidate, family));
-                        }
-                        if let Some(tip) = passes::merge_tip(self, &candidate)
-                            && remaining_after_pass(remaining, &tip.trial.material).is_some()
-                            && tip
-                                .trial
-                                .chain
-                                .windows(2)
-                                .all(|chord| wall::field_clear(self, chord[0], chord[1]))
-                        {
-                            return Ok((tip, family));
-                        }
-                        Ok((candidate, family))
-                    })
+                    let proposal = if variable {
+                        variable_front::next(self, &grid, &component, remaining)
+                    } else {
+                        None
+                    };
+                    proposal
+                        .unwrap_or_else(|| {
+                            self.next_wavefront(
+                                &grid,
+                                &component,
+                                &interior,
+                                &mut levels,
+                                &mut stats,
+                                remaining,
+                            )
+                        })
+                        .and_then(|(candidate, family)| {
+                            if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
+                                return Ok((candidate, family));
+                            }
+                            // The closed-front certificate already joined this lap
+                            // tangentially to the preceding cut.
+                            if candidate.trial.spiral {
+                                return Ok((candidate, family));
+                            }
+                            if let Some(tip) = passes::merge_tip(self, &candidate)
+                                && remaining_after_pass(remaining, &tip.trial.material).is_some()
+                                && tip
+                                    .trial
+                                    .chain
+                                    .windows(2)
+                                    .all(|chord| wall::field_clear(self, chord[0], chord[1]))
+                            {
+                                return Ok((tip, family));
+                            }
+                            Ok((candidate, family))
+                        })
                 } else {
                     Err(Block {
                         at: component.seed,
