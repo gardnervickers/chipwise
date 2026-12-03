@@ -56,10 +56,6 @@ impl Component {
 }
 
 impl Grid {
-    pub(super) fn pitch(&self) -> f64 {
-        self.pitch
-    }
-
     pub(super) fn new(planner: &Planner<'_>) -> Option<Self> {
         let coarse = Self::at_pitch(planner, planner.radius * super::FIELD_PITCH_RADIUS)?;
         if coarse.enclosed {
@@ -106,15 +102,13 @@ impl Grid {
             let (sine, cosine) = angle.sin_cos();
             [cosine, sine]
         } else {
-            // With repeated principal moments the actual operation start
-            // can supply a direction. It transforms with the section.
-            let start = planner
-                .current()
-                .or_else(|| planner.level.before_path.first().map(|pose| pose.xy()))?;
-            if distance(start, centre) <= planner.radius * 1e-8 {
-                return None;
-            }
-            unit(sub(start, centre))
+            // With repeated principal moments prefer the operation pose.
+            // Without one, use the same geometry-derived frame as the chart.
+            planner
+                .wavefront_pose()
+                .filter(|&start| distance(start, centre) > planner.radius * 1e-8)
+                .map(|start| unit(sub(start, centre)))
+                .or_else(|| super::chart::intrinsic_axis(planner.level))?
         };
         let axes = [axis, left(axis)];
         let extents = rings.iter().flatten().fold([0.0_f64; 2], |size, &p| {

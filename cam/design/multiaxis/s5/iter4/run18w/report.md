@@ -1,5 +1,85 @@
 # S5 run 18w wavefront proof
 
+## Run 19w stop under the exact wall rule
+
+The first failed gate is protected-stock geometry on **a-straight-band, −1 µm**. All eight variants clear the reachable band with three interior fronts and one exact wall run. The independent replay flags 44 protected-stock chords on the −1 µm twin. Its first witness is at (56.04348, 1.00100) mm. The protected edge is at Y 7 mm, so the cutter intrudes by 1.000002 µm, within the specified 1.2 µm dump band for R = 6 mm. The planner admits that chord under the dump band. The file limits preserve the independent replay, whose protected-stock threshold remains 1 µm. The pass histogram matches across the twins, normalized cut length differs by at most 0.25 mm and the paths match within 0.324 mm against the 1.5 mm field pitch. All eight have zero same-family crossings and zero unexcepted tiny moves.
+
+![The −1 µm straight-band twin, with three interior fronts and the fourth pass on the dumped wall.](run19w-one-wall-a-wall-minus.png)
+
+The candidate removes domain reconciliation, wall displacement and the wall-strip sampling guards. It clips field contours to a 1% stepover inset and checks separation from the wall after smoothing and blending. Wall geometry comes from the dump, with straight chords split where needed to clip or certify them. Chord replay sets how far the cutter may advance on the live strip. A wall prefix can enter along its own cleared approach, then roll off or retrace after the outgoing sweep certifies the return. The mode-specific hook in `plan/front.rs` and `plan/field.rs` uses the dump tolerance in the existing geometric chord check. The link and engagement checks, independent evaluator and posted replay are shared. The wall-only loop still requires at least four newly removed stock cells per pass.
+
+### Eight-variant matrix
+
+All 56 plans and tagged replays returned. The later rows diagnose the specified wall-rule matrix after the first failed gate. The absolute residue limit is the larger of 1 mm² or 0.5% of independently reachable stock. Doubled fixtures are normalized. The production-dump variants of l, n and q also change pass-family counts and exceed the 3% cut-length and 1 mm² residue twin limits.
+
+| Coupon | Reachable residue, mm² | Same-family crossings | Independent gate failures | Plan s | Solves per plan / mean ms |
+| --- | ---: | ---: | --- | ---: | ---: |
+| a straight band | 0 in all eight | 0 | −1 µm protected stock, 44 chords | 0.45–0.58 | 3 / 0.038–0.059 |
+| b convex band | 0 in all eight | 0 | −1 µm and dump protected stock, 642 and 372 chords. Dump has 1.437 mm above the normal ceiling without an allowance record | 1.46–2.01 | 10 / 0.132–0.180 |
+| c round pocket | 0 in all eight | 0 | −1 µm and dump protected stock, 131 and 197 chords. All eight retain the continuous spiral and final wall lap | 0.29–0.32 | 5 / 0.194–0.255 |
+| l asymmetric skin | 0, dump 20.707 vs 2.262 limit | 3, dump 59 | All seven other variants exceed engagement and crossing limits. −1 µm also fails protected-stock geometry. Dump has 26 unexcepted tiny moves | 1.60–2.28 | 10–77 / 0.004–0.028 |
+| n short-side band | 0, dump 142.304 vs 7.643 limit | 3, dump 22 | All eight have crossings and tiny moves. Base, rotate, shift, mirror, double and −1 µm also fail protected-stock geometry | 4.90–6.56 | 8–34 / 0.043–0.234 |
+| q exterior thin skin | 0, dump 38.259 vs 1.392 limit | 0, dump 64 | −1 µm has 281 protected-stock chords. Dump has 68 unexcepted tiny moves. Each other variant emits one wall run | 0.06–2.00 | 0–130 / 0.004 when solved |
+| k one-pass skin | 0 in all eight | 0 | Mirror has three uncleared travel chords. −1 µm and dump have 654 and 355 protected-stock chords | 0.07–0.09 | 0 |
+
+The production-dump coverage failures also occur with the planner's wider tolerance. The dumped chords have protected-stock shortfall witnesses of 1.243 µm on l, 1.322 µm on n and 1.298 µm on q. Those positions are outside 1.2 µm before smoothing or posting. Clipping at inadmissible chords fragments the wall. Traces show the resulting open runs often start in stock, with no swept-clear station on the surviving wall. The field continues and leaves the measured strips. Coupon k's dump stays within the band. The chart now supplies a geometric lattice axis when principal moments tie and there is no operation pose, so k finds and cuts one complete wall lap in each variant with zero Poisson solves.
+
+![The q production dump. Wall fragments have no cleared approach and 50 short field passes leave 38.259 mm² reachable.](run19w-one-wall-q-dump.png)
+
+### Bracket L0–L6
+
+The production `s5_after_camcheck` test passed all seven levels. It reported zero wrong-direction moves, fed-link stock contacts, rapid-stock collisions and cut or entry omissions. L6 posted all 739 reconstructed cut moves. The independent planar checks still report protected-stock chords and uncleared travel. Posted cutting took 1,124.119 s, including 25.052 s of air cutting, against 663.094 s on the prior wavefront and 376.201 s on the patched planner. Total posted cycle was 1,239.950 s. Same-family crossings and tiny moves remain above zero on every level.
+
+| Level | Kernel residue, mm² | Wavefront residue, mm² | Crossings | Tiny moves | Planar fed air | Plan s | Solves / mean ms | Planar protected / uncleared chords |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0 | 17.262 | 91.195 | 49 | 42 | 3.7% | 36.22 | 73 / 0.208 | 0 / 0 |
+| L1 | 14.959 | 87.478 | 29 | 44 | 3.9% | 32.09 | 61 / 0.279 | 0 / 1 |
+| L2 | 13.975 | 22.729 | 18 | 13 | 5.4% | 3.40 | 21 / 0.146 | 40 / 0 |
+| L3 | 0.000 | 115.796 | 15 | 29 | 7.8% | 4.70 | 36 / 0.059 | 0 / 3 |
+| L4 | 0.000 | 0.000 | 2 | 4 | 1.5% | 5.61 | 8 / 0.153 | 327 / 0 |
+| L5 | 0.000 | 0.000 | 10 | 8 | 92.8% | 11.74 | 14 / 0.102 | 320 / 0 |
+| L6 | 0.000 | 147.120 | 52 | 52 | 24.9% | 3.77 | 51 / 0.009 | 0 / 3 |
+
+The left fillet accounts for 24.548, 24.662 and 22.729 mm² on L0–L2. The right-end notch reopens on L0 and L1 at 10.459 mm² each. It remains clear on L2. In the isolated L2 trace the climb advance along the left wall stops at the finishing engagement ceiling. The run fails to find an allowable continuation and return that reaches the kernel's depth into the wedge. No wall dead-end retrace committed in the final Bracket schedule. The last L2 field trial at the surviving tip repeats on unchanged component membership and records a gap near (4.078, 41.766) mm. The loaded kernel centre reaches X −1.612 mm at 46.5°. The candidate reaches X −2.640 mm on the same fillet. The maximum component lineage used 23 visits on the full schedule. [Previous posted-motion and fillet checkpoint](#run-19w-stop-at-the-bracket-left-fillet)
+
+![Bracket L2 kernel and candidate at the left fillet. Orange marks the reachable residue.](run19w-one-wall-bracket-left-fillet.png)
+
+### Reproduction
+
+Use the frozen dumps and the run 15d posted model inside the Nix development shell. The focused spike planner suite passed 35 tests with the existing frozen Bracket/Manifold combined test ignored. The full Bracket schedule was checked independently above.
+
+```sh
+export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=1
+nix develop ~/src/github.com/gardnervickers/chipwise -c bash -eu -c '
+  spike=cam/spikes/s5-front
+  cargo build --release --offline -j 8 --manifest-path "$spike/Cargo.toml"
+  cargo test --release --offline -j 8 --manifest-path "$spike/Cargo.toml" plan::
+  s5="$spike/target/release/s5"
+  out=$(mktemp -d /tmp/s5-one-wall.XXXXXX)
+  unset S5_POST_MODEL
+  for coupon in a-straight-band b-convex-band c-round-pocket l-asymmetric-skin \
+                n-short-side-band q-exterior-thin-skin k-one-pass-skin; do
+    source="$spike/coupons/run16/$coupon"
+    "$s5" coupons twins "$source" "$out/$coupon/input"
+    for variant in base rotate shift mirror double wall-plus wall-minus dump; do
+      fixture="$source"
+      if [[ "$variant" != base ]]; then fixture="$out/$coupon/input/$variant"; fi
+      case_out="$out/$coupon/$variant"
+      "$s5" plan "$fixture" "$case_out" --fronts wavefront
+      "$s5" compare "$fixture" "$case_out" --levels 0 --residue-data
+      "$s5" coupons reach "$fixture" "$case_out"
+    done
+  done
+  model="$PWD/cam/design/multiaxis/s5/iter4/run15d/bracket/after-camcheck.json"
+  S5_POST_MODEL="$model" "$s5" plan target/s5/bracket "$out/bracket" --fronts wavefront
+  S5_POST_MODEL="$model" "$s5" compare target/s5/bracket "$out/bracket" \
+    --levels 0,1,2,3,4,5,6 --residue-data
+  S5_SAMPLE=bracket S5_AFTER_DIR="$out/bracket" cargo test --release --offline -j 8 \
+    -p chipwise-cam --lib s5_after_camcheck -- --ignored --nocapture
+  printf "%s\n" "$out"
+'
+```
+
 ## Run 19w stop at the Bracket left fillet
 
 The posted-motion gate passed. The next gate stopped at the left fillet on Bracket L0–L2. The comparison below uses the full frozen Bracket schedule and the independent replay. L2 isolates the fillet with 23.994 mm² reachable near (3.984, 42.047). The right-end notch stays clear on all three levels.

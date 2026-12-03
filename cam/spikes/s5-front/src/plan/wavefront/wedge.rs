@@ -48,7 +48,7 @@ pub(super) fn certify(planner: &mut Planner<'_>, run: &[Point], finishing: bool)
             at: first,
             reason: "wedge wall run has no cleared start on its climb side",
         })
-        .and_then(|i| closed::certify_span(planner, points[i..].to_vec(), finishing))
+        .and_then(|i| closed::certify_span(planner, points[i..].to_vec(), finishing, true))
         .and_then(|mut trial| {
             if !planner.finish_budget(&trial) {
                 return Err(Block { at: first, reason: "wedge exhausted its finishing length allowance" });

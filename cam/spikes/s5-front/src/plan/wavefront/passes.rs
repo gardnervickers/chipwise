@@ -5,13 +5,19 @@ use crate::section::{MoveKind, Point, segments};
 use super::super::{
     Block, Join, LINK_MARGIN, Planner, Shape, Trial,
     contour::{Contour, signed_curvature, tangent_runup},
-    geometry::{add, distance, dot, intersection, left, lerp, scale, segment_distance, sub, unit},
+    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
 };
 use super::frame::Frame;
 
-pub(super) fn clip(planner: &Planner<'_>, contour: &Contour) -> Vec<Contour> {
+pub(super) fn clip(
+    planner: &Planner<'_>,
+    contour: &Contour,
+    boundary: &crate::section::Polylines,
+    boundary_tolerance: f64,
+    admissible: impl Fn(Point, Point) -> bool,
+) -> Vec<Contour> {
     let points = &contour.points;
-    let edges = segments(&planner.level.section.centre_domain_polylines);
+    let edges = segments(boundary);
     let mut open = Vec::new();
     let mut chain = Vec::new();
     let tolerance = planner.radius * 1e-8;
@@ -31,18 +37,36 @@ pub(super) fn clip(planner: &Planner<'_>, contour: &Contour) -> Vec<Contour> {
         .take(count)
     {
         let mut cuts = vec![0.0, 1.0];
-        cuts.extend(
-            edges
-                .clone()
-                .filter_map(|(c, d)| intersection(a, b, c, d).map(|(t, _)| t)),
-        );
+        let heading = sub(b, a);
+        let length_squared = dot(heading, heading);
+        if length_squared <= tolerance.powi(2) {
+            continue;
+        }
+        if !admissible(a, b) {
+            for (c, d) in edges.clone() {
+                cuts.extend(
+                    super::super::field::intersection_parameters(a, b, c, d)
+                        .into_iter()
+                        .flatten(),
+                );
+                // Clipping must also split at the ends of a boundary
+                // segment if the source is just outside and parallel.
+                cuts.extend([c, d].into_iter().filter_map(|p| {
+                    if boundary_tolerance == 0.0 || segment_distance(p, a, b) > boundary_tolerance {
+                        return None;
+                    }
+                    let t = dot(sub(p, a), heading) / length_squared;
+                    (0.0..1.0).contains(&t).then_some(t)
+                }));
+            }
+        }
         cuts.sort_by(f64::total_cmp);
         for span in cuts.windows(2) {
             let [c, d] = [lerp(a, b, span[0]), lerp(a, b, span[1])];
             if distance(c, d) <= tolerance {
                 continue;
             }
-            if planner.field.legal(c, d) {
+            if admissible(c, d) {
                 if chain.last().is_none_or(|&p| distance(p, c) > tolerance) {
                     chain.push(c);
                 }
@@ -101,6 +125,19 @@ pub(super) fn certify_with_join(
     finishing: bool,
     join: Join,
 ) -> Result<Trial, Block> {
+    let trial = certify_prefix(planner, chain, finishing, join)?;
+    if let Some(block) = trial.blocked {
+        return Err(block);
+    }
+    Ok(trial)
+}
+
+pub(super) fn certify_prefix(
+    planner: &mut Planner<'_>,
+    chain: Vec<Point>,
+    finishing: bool,
+    join: Join,
+) -> Result<Trial, Block> {
     if chain.len() < 2 {
         return Err(Block {
             at: chain.first().copied().unwrap_or(planner.field.origin),
@@ -113,9 +150,6 @@ pub(super) fn certify_with_join(
     let result = planner.try_chain(chain, join, finishing, Shape::Front);
     planner.cut_chords = history;
     let mut trial = result?;
-    if let Some(block) = trial.blocked {
-        return Err(block);
-    }
     trial.front = true;
     Ok(trial)
 }
@@ -165,6 +199,7 @@ pub(super) enum Ending {
     Cleared,
     Tangent,
     RollOff,
+    Retrace,
     Lift,
 }
 
@@ -172,7 +207,7 @@ impl Ending {
     fn rank(self) -> usize {
         match self {
             Self::Cleared | Self::Tangent => 0,
-            Self::RollOff => 1,
+            Self::RollOff | Self::Retrace => 1,
             Self::Lift => 3,
         }
     }
@@ -523,7 +558,28 @@ fn append_breaks(planner: &Planner<'_>, route: &mut Vec<Point>, end: Point, brea
     }
 }
 
+pub(super) fn wall_roll_off(planner: &Planner<'_>, trial: &Trial) -> Option<Vec<Point>> {
+    let [.., previous, at] = trial.chain.as_slice() else {
+        return None;
+    };
+    trace_roll_off(planner, *at, unit(sub(*at, *previous)), 1.0, |p| {
+        trial.material.clear_capsule(p, p, travel_radius(planner))
+    })
+}
+
 fn roll_off(planner: &Planner<'_>, start: Point, tangent: Point, side: f64) -> Option<Vec<Point>> {
+    trace_roll_off(planner, start, tangent, side, |p| {
+        planner.pocket_link_clear(p, p)
+    })
+}
+
+fn trace_roll_off(
+    planner: &Planner<'_>,
+    start: Point,
+    tangent: Point,
+    side: f64,
+    cleared: impl Fn(Point) -> bool,
+) -> Option<Vec<Point>> {
     // Spread the lateral move into the cleared swath over a shallow turn.
     let radius = 2.0 * planner.radius;
     let n = (std::f64::consts::PI * radius / planner.spacing).ceil() as usize;
@@ -544,7 +600,7 @@ fn roll_off(planner: &Planner<'_>, start: Point, tangent: Point, side: f64) -> O
             return None;
         }
         route.push(next);
-        if planner.pocket_link_clear(next, next) {
+        if cleared(next) {
             return Some(route);
         }
         previous = next;

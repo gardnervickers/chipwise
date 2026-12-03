@@ -1,135 +1,161 @@
-//! Reconcile tool-centre wall dumps with the exact protected-stock guard.
+//! Use the dumped cutter offsets for the wall cuts.
 
-use clipper2_rust::{EndType, FillRule, JoinType, PathsD, PointD, difference_d, inflate_paths_d};
+use clipper2_rust::{EndType, JoinType, PointD, inflate_paths_d};
 
-use crate::section::{Point, Polylines, Section, segments};
+use crate::section::{Point, Polylines, segments};
 
 use super::super::{
-    Finish, Planner, Trial,
+    Block, Finish, Join, Planner, Trial,
     contour::Contour,
-    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
+    geometry::{add, distance, left, lerp, scale, segment_distance, sub, unit},
 };
-use super::{contour_edges, frame::Frame, passes};
+use super::{
+    contour_edges,
+    frame::Frame,
+    passes::{self, Candidate, Ending},
+};
 
-pub(super) fn dump_tolerance(radius: f64) -> f64 {
+pub(in crate::plan) fn dump_tolerance(radius: f64) -> f64 {
     radius * 2e-4
 }
 
-pub(super) fn reconcile_domain(section: &mut Section, radius: f64) {
-    if section.wall_offset_polylines.is_empty()
-        || section
-            .centre_domain_polylines
-            .iter()
-            .any(|ring| ring.len() < 3)
-    {
-        return;
-    }
-    let domain = &section.centre_domain_polylines;
-    let paths = |rings: &Polylines| -> PathsD {
-        rings
+pub(super) fn interior_boundary(planner: &Planner<'_>) -> Polylines {
+    let domain = &planner.level.section.centre_domain_polylines;
+    let clearance = planner.step * 0.01;
+    inflate_paths_d(
+        &domain
             .iter()
             .map(|ring| ring.iter().map(|&[x, y]| PointD::new(x, y)).collect())
-            .collect()
-    };
-    let tolerance = dump_tolerance(radius);
-    // Use the same safe side of the tolerance band for every wall dump.
-    // The round-join sagitta is smaller than the nominal clearance margin.
-    let padded = inflate_paths_d(
-        &paths(&section.protected_polylines),
-        radius + tolerance,
+            .collect(),
+        -clearance,
         JoinType::Round,
         EndType::Polygon,
         2.0,
         8,
-        tolerance / 16.0,
-    );
-    let clipped: Polylines = difference_d(&paths(domain), &padded, FillRule::NonZero, 8)
-        .into_iter()
-        .map(|ring| ring.into_iter().map(|p| [p.x, p.y]).collect())
-        .collect();
-    let near = |rings: &Polylines, p: Point, within: f64| {
-        segments(rings).any(|(a, b)| segment_distance(p, a, b) <= within)
-    };
-    let local = |source: &Polylines, target: &Polylines| {
-        segments(source).all(|(a, b)| {
-            [a, lerp(a, b, 0.5), b].into_iter().all(|p| {
-                near(target, p, radius * 1e-8)
-                    || (near(target, p, 2.0 * tolerance)
-                        && near(&section.wall_offset_polylines, p, 2.0 * tolerance))
-            })
-        })
-    };
-    // Only repair a boundary that matches the dumped wall. In particular a
-    // collapsed corridor or a missing offset does not become a valid wall.
-    if !clipped.is_empty() && local(domain, &clipped) && local(&clipped, domain) {
-        section.centre_domain_polylines = clipped;
-    }
+        clearance / 16.0,
+    )
+    .into_iter()
+    .map(|ring| ring.into_iter().map(|p| [p.x, p.y]).collect())
+    .collect()
 }
 
-pub(super) fn certified_offset(planner: &Planner<'_>, contour: Contour) -> Option<Contour> {
-    let legal = |c: &Contour| contour_edges(c).all(|(a, b)| planner.legal(a, b));
-    if legal(&contour) {
-        return Some(contour);
-    }
-    let tolerance = dump_tolerance(planner.radius);
-    if !contour_edges(&contour).all(|(a, b)| {
-        planner.field.legal(a, b)
-            && planner
-                .field
-                .clears_protected(a, b, planner.radius - tolerance)
-    }) {
-        return None;
-    }
+pub(super) fn contours(planner: &Planner<'_>) -> Vec<Contour> {
+    contours_at_spacing(planner, planner.spacing)
+}
 
-    // The dump can undershoot the cutter radius. Parallel-shift the wall
-    // by at most the dump tolerance in the normal direction, keeping the
-    // existing chord certificate and independent replay at full radius.
-    let points = &contour.points;
-    let n = points.len();
-    let mut normals = Vec::with_capacity(n);
-    for (i, &p) in points.iter().enumerate() {
-        let before = (contour.closed || i > 0).then(|| left(unit(sub(p, points[(i + n - 1) % n]))));
-        let after = (contour.closed || i + 1 < n).then(|| left(unit(sub(points[(i + 1) % n], p))));
-        let normal = match (before, after) {
-            (Some(a), Some(b)) => {
-                let sum = add(a, b);
-                let projection = dot(sum, a);
-                if projection <= 1e-8 {
-                    return None;
-                }
-                scale(sum, 1.0 / projection)
+pub(super) fn contours_at_spacing(planner: &Planner<'_>, spacing: f64) -> Vec<Contour> {
+    let section = &planner.level.section;
+    section
+        .wall_offset_polylines
+        .iter()
+        .flat_map(|points| {
+            passes::clip(
+                planner,
+                &Contour {
+                    points: points.clone(),
+                    closed: true,
+                },
+                &section.centre_domain_polylines,
+                dump_tolerance(planner.radius),
+                |a, b| planner.legal(a, b),
+            )
+        })
+        .map(|mut contour| {
+            // The protected side determines climb direction. Integrate along
+            // the full curve so a seam or a tiny chord cannot choose the sense.
+            let offset = planner.step.min(planner.radius) * 0.5;
+            let score: f64 = contour_edges(&contour)
+                .map(|(a, b)| {
+                    let middle = lerp(a, b, 0.5);
+                    let normal = left(unit(sub(b, a)));
+                    let [l, r] = [1.0, -1.0].map(|side| {
+                        let p = add(middle, scale(normal, offset * side));
+                        u8::from(!planner.field.clears_protected(p, p, planner.radius)) as f64
+                    });
+                    (r - l) * distance(a, b)
+                })
+                .sum();
+            if score < 0.0 {
+                contour.points.reverse();
             }
-            (Some(normal), None) | (None, Some(normal)) => normal,
-            (None, None) => return None,
-        };
-        normals.push(normal);
-    }
-    [tolerance, -tolerance].into_iter().find_map(|shift| {
-        let corrected = Contour {
-            points: points
-                .iter()
-                .zip(&normals)
-                .map(|(&p, &normal)| add(p, scale(normal, shift)))
-                .collect(),
-            closed: contour.closed,
-        };
-        legal(&corrected).then_some(corrected)
+            subdivide(&mut contour, spacing);
+            contour
+        })
+        .collect()
+}
+
+pub(super) fn field_clear(planner: &Planner<'_>, a: Point, b: Point) -> bool {
+    // Resampling, smoothing and leads must preserve a positive separation
+    // even when the clipped field contour bends back along a wall.
+    let margin = planner.step * 0.005;
+    !segments(&planner.level.section.wall_offset_polylines).any(|(c, d)| {
+        (0..2).all(|i| {
+            a[i].min(b[i]) - margin <= c[i].max(d[i]) && c[i].min(d[i]) - margin <= a[i].max(b[i])
+        }) && (super::super::geometry::intersection(a, b, c, d).is_some()
+            || segment_distance(a, c, d) < margin
+            || segment_distance(b, c, d) < margin
+            || segment_distance(c, a, b) < margin
+            || segment_distance(d, a, b) < margin)
     })
 }
 
-pub(super) fn covers(planner: &Planner<'_>, wall: &Contour, active: &[Point]) -> bool {
-    // Screen a proposed wall substitution using just the wall sweep. Lead
-    // geometry cannot rescue a tip that the exact wall itself cannot reach.
-    let mut material = planner.material.clone();
-    for (a, b) in contour_edges(wall) {
-        let samples = (distance(a, b) / material.pitch).ceil().max(1.0) as usize;
-        for i in 0..=samples {
-            material.stamp(lerp(a, b, i as f64 / samples as f64));
-        }
+pub(super) struct Run {
+    pub(super) cut: Candidate,
+    pub(super) exit: Vec<Point>,
+}
+
+pub(super) fn from_cleared_wall(
+    planner: &mut Planner<'_>,
+    run: &Contour,
+    finishing: bool,
+) -> Result<Run, Block> {
+    let Some(&start) = run.points.first() else {
+        return Err(Block {
+            at: planner.field.origin,
+            reason: "empty wall run",
+        });
+    };
+    if !planner.pocket_link_clear(start, start) {
+        return Err(Block {
+            at: start,
+            reason: "no swept-clear station on the wall approach",
+        });
     }
-    active
-        .iter()
-        .all(|&p| material.clear_capsule(p, p, planner.radius))
+    let mut trial =
+        passes::certify_prefix(planner, run.points.clone(), finishing, Join::Lift(None))?;
+    let refusal = trial.blocked.take();
+    let end = trial.chain[trial.chain.len() - 1];
+    let cleared = |a, b| {
+        planner.legal(a, b)
+            && trial
+                .material
+                .clear_capsule(a, b, passes::travel_radius(planner))
+    };
+    let backwards = || trial.chain.iter().rev().skip(1).copied().collect();
+    let (ending, exit) = if refusal.is_none() && cleared(end, end) {
+        (Ending::Cleared, Vec::new())
+    } else if let Some(departure) = passes::wall_roll_off(planner, &trial)
+        && departure
+            .windows(2)
+            .all(|chord| cleared(chord[0], chord[1]))
+    {
+        (Ending::RollOff, departure.into_iter().skip(1).collect())
+    } else if trial.chain.windows(2).all(|pair| cleared(pair[1], pair[0])) {
+        (Ending::Retrace, backwards())
+    } else {
+        return Err(refusal.unwrap_or(Block {
+            at: end,
+            reason: "wall run has no certified return through its swept stock",
+        }));
+    };
+    trial.wall_contour_start = Some(0);
+    Ok(Run {
+        cut: Candidate {
+            trial,
+            endings: Some([Ending::Cleared, ending]),
+        },
+        exit,
+    })
 }
 
 pub(super) fn coalesce_trial(
@@ -138,8 +164,8 @@ pub(super) fn coalesce_trial(
     finishing: bool,
     frame: Frame,
 ) {
-    // Polygon clipping can introduce tiny edges where nearly coincident
-    // boundaries intersect. Coalesce only inside the selected wall run,
+    // The dump and clipping can leave nearly coincident vertices.
+    // Coalesce only inside the selected wall run,
     // keeping the approach, departure and live-stock result of the trial.
     let Some(start) = trial.wall_contour_start else {
         return;
@@ -176,7 +202,7 @@ pub(super) fn coalesce_trial(
     }
 }
 
-pub(super) fn subdivide(wall: &mut Contour, spacing: f64) {
+fn subdivide(wall: &mut Contour, spacing: f64) {
     // The dump can encode a whole face as one chord. Subdivide along
     // that exact chord so the stock replay can separate loaded and
     // cleared stretches without rounding the corners of the offset.
@@ -189,24 +215,19 @@ pub(super) fn subdivide(wall: &mut Contour, spacing: f64) {
         .collect();
 }
 
-pub(super) fn loaded_spans(
-    planner: &Planner<'_>,
-    wall: Contour,
-    adjacent: impl Fn(Point, Point) -> bool,
-) -> Vec<Contour> {
+pub(super) fn loaded_spans(planner: &Planner<'_>, wall: &Contour) -> Vec<Contour> {
     let edges: Vec<_> = contour_edges(&wall).collect();
     let clear: Vec<_> = edges
         .iter()
         .map(|&(a, b)| {
-            !adjacent(a, b)
-                || planner
-                    .material
-                    .clear_capsule(a, b, passes::travel_radius(planner))
+            planner
+                .material
+                .clear_capsule(a, b, passes::travel_radius(planner))
         })
         .collect();
     let first_clear = clear.iter().position(|&gap| gap);
     if first_clear.is_none() {
-        return vec![wall];
+        return vec![wall.clone()];
     }
     // Starting in a cleared chord linearizes the closed contour without
     // choosing a seam in any of its loaded spans.
@@ -217,15 +238,18 @@ pub(super) fn loaded_spans(
     };
     let mut spans = Vec::new();
     let mut chain = Vec::new();
+    let mut previous_clear = None;
     for (&(a, b), &gap) in edges
         .iter()
         .zip(&clear)
         .cycle()
         .skip(start)
-        .take(edges.len())
+        .take(edges.len() + usize::from(wall.closed))
     {
         if gap {
+            previous_clear = planner.pocket_link_clear(a, a).then_some(a);
             if !chain.is_empty() {
+                chain.push(b);
                 spans.push(Contour {
                     points: std::mem::take(&mut chain),
                     closed: false,
@@ -233,6 +257,7 @@ pub(super) fn loaded_spans(
             }
         } else {
             if chain.is_empty() {
+                chain.extend(previous_clear.filter(|&p| p != a));
                 chain.push(a);
             }
             chain.push(b);
