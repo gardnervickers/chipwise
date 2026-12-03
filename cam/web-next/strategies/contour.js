@@ -10,10 +10,12 @@ export const contour = {
   reservedExtras:workholdingKeys,
   // Top-edge picks prefer the planned contour rim when the part reports one.
   contourRimEdges:true,
-  field(op, field) {
+  field(op, field, _fields, matchesVisibility) {
+    // Planned pass readouts determine the labels and primary fields.
     if (field.key === 'feed' && !roughs(op)) return {...field, label:'Feed'};
     if (field.key === 'stepdown' && roughs(op)) return {...field, label:'Finish stepdown'};
-    if (field.key === 'finishStepdown' && op.params?.finishStepdownMode?.value !== 'value') return null;
+    if (!matchesVisibility(field.visibleWhen, (key) => op.params?.[key]?.value)) return null;
+    // A saved placement may need a choice the picker no longer offers.
     if (field.key === 'tabPlacement' && op.params?.tabPlacement?.value === 'positions' &&
         !field.choices.some(({value}) => value === 'positions')) {
       return {...field, choices:[...field.choices, {value:'positions', label:'Explicit positions'}]};

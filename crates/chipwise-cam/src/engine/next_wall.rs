@@ -17,10 +17,15 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::spec::params::{
+    CLEARANCE, CUT_DIRECTION, FEED, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM,
+    SPRING_PASSES, STEPDOWN, STEPOVER, STICKOUT,
+};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
 };
+use crate::Operation;
 
 pub(crate) const DEFAULT_FLOOR_CLEARANCE_MM: f64 = 0.05;
 
@@ -68,29 +73,25 @@ impl NextPlanner for Planner {
             .as_str()
             .ok_or_else(|| error("The wall finishing cutter has no catalog ID.".into()))?;
         let cutter_radius =
-            positive_number(&tool["diameter"], "Cutter diameter").map_err(error)? / 2.0;
-        let flute = positive_number(&tool["flute_length"], "Flute length").map_err(error)?;
+            positive_number(tool["diameter"].as_f64(), "Cutter diameter").map_err(error)? / 2.0;
+        let flute =
+            positive_number(tool["flute_length"].as_f64(), "Flute length").map_err(error)?;
         let stickout = positive_number(
-            calculated.get("stickout_mm").unwrap_or(&tool["stickout"]),
+            STICKOUT.decode(STICKOUT.get(calculated).or_else(|| tool.get("stickout"))),
             "Mounted stickout",
         )
         .map_err(error)?;
-        let parameter = |key: &str| {
-            operation
-                .overrides
-                .get(key)
-                .or_else(|| operation.params[key].get("value"))
-                .or_else(|| calculated.get(key))
-                .filter(|value| !value.is_null())
+        let positive = |param: &Param<f64>| {
+            positive_number(param.decode(parameter(operation, param)), param.key()).map_err(error)
         };
-        let positive =
-            |key| positive_number(parameter(key).unwrap_or(&Value::Null), key).map_err(error);
-        let allowance = |key, default| {
-            parameter(key).map_or(Ok(default), |value| {
-                value
-                    .as_f64()
-                    .filter(|n| n.is_finite() && *n >= 0.0)
-                    .ok_or_else(|| error(format!("{key} must be finite and nonnegative.")))
+        let allowance = |param: &Param<f64>, default| {
+            parameter(operation, param).map_or(Ok(default), |value| {
+                param
+                    .decode(Some(value))
+                    .filter(|n| *n >= 0.0)
+                    .ok_or_else(|| {
+                        error(format!("{} must be finite and nonnegative.", param.key()))
+                    })
             })
         };
         let resolved = input.frame.clone().map_err(error)?;
@@ -99,11 +100,10 @@ impl NextPlanner for Planner {
         let tolerance = input.job.finish_tolerance_mm;
         let depth_override = operation
             .overrides
-            .get("floor_z_mm")
+            .get(FLOOR_Z.key())
             .map(|value| {
-                value
-                    .as_f64()
-                    .filter(|z| z.is_finite())
+                FLOOR_Z
+                    .decode(Some(value))
                     .ok_or_else(|| error("Floor depth must be finite.".into()))
             })
             .transpose()?;
@@ -171,7 +171,7 @@ impl NextPlanner for Planner {
             .map(|band| band.floor)
             .reduce(f64::min)
             .ok_or_else(|| error("The wall depth limit leaves no wall band to finish.".into()))?;
-        let direction = match parameter("cut_direction").and_then(Value::as_str) {
+        let direction = match CUT_DIRECTION.decode(parameter(operation, &CUT_DIRECTION)) {
             None | Some("climb") => Direction::Climb,
             Some("conventional") => Direction::Conventional,
             _ => {
@@ -180,10 +180,11 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let spring_pass = match parameter("spring_passes") {
-            Some(value) if value.as_f64() == Some(1.0) => true,
-            None => false,
-            Some(value) if value.as_f64() == Some(0.0) => false,
+        let spring_passes = parameter(operation, &SPRING_PASSES);
+        let spring_pass = match SPRING_PASSES.decode(spring_passes) {
+            Some(1.0) => true,
+            Some(0.0) => false,
+            None if spring_passes.is_none() => false,
             _ => {
                 return Err(error(
                     "Wall finishing supports zero or one spring pass.".into(),
@@ -191,7 +192,7 @@ impl NextPlanner for Planner {
             }
         };
         let wall_stock = input.job.prefs.finish_allowance.values().0;
-        let max_radial = positive("stepover_mm")?
+        let max_radial = positive(&STEPOVER)?
             .min(wall_stock.max(0.01))
             .min((cutter_radius - tolerance) / 2.0);
         if max_radial <= 0.0 {
@@ -200,19 +201,19 @@ impl NextPlanner for Planner {
                     .into(),
             ));
         }
-        let floor_clearance = allowance("bottom_allowance_mm", DEFAULT_FLOOR_CLEARANCE_MM)?;
-        let stepdown = positive("stepdown_mm")?;
+        let floor_clearance = allowance(&LEAVE_FLOORS, DEFAULT_FLOOR_CLEARANCE_MM)?;
+        let stepdown = positive(&STEPDOWN)?;
         let reserve = regions
             .iter()
             .filter_map(|region| region["wall_mesh_reserve_mm"].as_f64())
             .fold(0.0_f64, f64::max);
         let options = WallOptions {
             stepdown_mm: stepdown,
-            radial_allowance_mm: allowance("radial_allowance_mm", wall_stock)?,
+            radial_allowance_mm: allowance(&LEAVE_WALLS, wall_stock)?,
             max_radial_stock_mm: max_radial,
             floor_clearance_mm: floor_clearance,
             flute_length_mm: flute.min(stickout),
-            full_depth: operation.overrides.get("stepdown_mm").is_none()
+            full_depth: !operation.overrides.contains_key(STEPDOWN.key())
                 && input.job.prefs.full_depth_finish(&input.job.material),
             spring_pass,
             direction,
@@ -220,19 +221,18 @@ impl NextPlanner for Planner {
         };
         let pattern = WallFinish::new(bands.clone(), options).with_mesh_reserve(reserve);
         let mut links = pattern.link_options();
-        if let Some(clearance) = operation.overrides.get("clearance_z_mm") {
-            let z = clearance
-                .as_f64()
-                .filter(|z| z.is_finite())
+        if let Some(clearance) = operation.overrides.get(CLEARANCE.key()) {
+            let z = CLEARANCE
+                .decode(Some(clearance))
                 .ok_or_else(|| error("Clearance Z must be finite.".into()))?;
             let top = input.operation_setup["stock"]["max"][2]
                 .as_f64()
                 .ok_or_else(|| error("The setup stock has no top height.".into()))?;
             links.safe_distance = links.safe_distance.max(z - top);
         }
-        let feed = positive("feed_mm_min")?;
-        let plunge = positive("plunge_mm_min")?;
-        let rpm = positive("spindle_rpm")?;
+        let feed = positive(&FEED)?;
+        let plunge = positive(&PLUNGE)?;
+        let rpm = positive(&SPINDLE_RPM)?;
         let clearance_margin = links.safe_distance;
         let job = OpInput {
             op: OpId(operation.id.clone()),
@@ -336,9 +336,17 @@ impl NextPlanner for Planner {
     }
 }
 
-fn positive_number(value: &Value, key: &str) -> Result<f64, String> {
+fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {
+    operation
+        .overrides
+        .get(param.key())
+        .or_else(|| param.get_resolved(&operation.params))
+        .or_else(|| param.get(operation.calculated.as_ref()?))
+        .filter(|value| !value.is_null())
+}
+
+fn positive_number(value: Option<f64>, key: &str) -> Result<f64, String> {
     value
-        .as_f64()
         .filter(|n| n.is_finite() && *n > 0.0)
         .ok_or_else(|| format!("{key} must be positive."))
 }
