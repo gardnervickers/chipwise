@@ -558,6 +558,7 @@ pub(crate) fn snapshot(
                                 "missing_predecessor_stock"
                                     | "flip_workholding_refused"
                                     | "workholding_adequacy_refused"
+                                    | "machine_fit"
                             )
                         )
                     })

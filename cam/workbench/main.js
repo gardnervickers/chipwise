@@ -531,7 +531,9 @@ function showSetup(setupId) {
 // Selects what an issue is about and marks where it is on the part.
 function showIssue(issue) {
   closeMenu();
-  const t = issue.target ?? {};
+  const t = {...(issue.target ?? {})};
+  if (!t.op && issue.op?.id) t.op = issue.op.id;
+  if (!t.setup && issue.setup?.id) t.setup = issue.setup.id;
   if (t.op && S.doc.ops.has(t.op)) select(t.op);
   else if (t.entity) select(t.entity);
   else if (t.setup) select(`setup:${t.setup}`);
@@ -1011,6 +1013,25 @@ $('#menu').addEventListener('click', async (e) => {
   if (!b) return;
   if (b.dataset.menu === 'to-post') { openMenu('post'); return; }
   if (b.dataset.menu === 'issue') { showIssue(S.issues.issues[Number(b.dataset.index)]); return; }
+  if (b.dataset.menu === 'issue-item') {
+    const issue = S.issues.issues[Number(b.dataset.index)];
+    const item = issue.items[Number(b.dataset.item)];
+    showIssue({...issue, target:{...issue.target, ...item.target}, at:item.at ?? null});
+    return;
+  }
+  if (b.dataset.menu === 'fix' || b.dataset.menu === 'item-fix') {
+    const issue = S.issues.issues[Number(b.dataset.index)];
+    const fix = b.dataset.menu === 'fix' ? issue.fixes[Number(b.dataset.fix)] : issue.items[Number(b.dataset.item)].fixes[0];
+    if (fix.commands) { closeMenu(); enqueue(fix.label, (id) => api.commands(id, fix.commands)); return; }
+    showIssue(issue);
+    if (fix.field) setTimeout(() => document.querySelector(`#right [data-field="${CSS.escape(fix.field)}"]`)?.focus(), 60);
+    return;
+  }
+  if (b.dataset.menu === 'item-accept') {
+    const item = S.issues.issues[Number(b.dataset.index)].items[Number(b.dataset.item)];
+    enqueue('Accept finding', (id) => api.accept(id, item.accept));
+    return;
+  }
   if (b.dataset.menu === 'accept') {
     const issue = S.issues.issues[Number(b.dataset.index)];
     enqueue('Accept finding', (id) => api.accept(id, issue.accept));

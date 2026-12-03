@@ -42,9 +42,64 @@ export function downloads(job, posted) {
   return files;
 }
 
-// Everything open on the job, worst first. Rows select what they are about.
+// Everything open on the job, worst first. Only what blocks posting is
+// prominent; things worth a look follow, and notes stay folded. Inside each
+// section issues are grouped by setup, and each names its toolpath. A row
+// selects what it is about; fix buttons apply the server's command batch.
+const SECTIONS = [
+  {severity:'blocks-post', tone:'bad', title:'Fix before posting'},
+  {severity:'warn', tone:'warn', title:'Worth a look'},
+  {severity:'info', tone:'', title:'Notes', folded:true},
+];
+
+function fixButtons(fixes, at) {
+  return (fixes ?? []).map((f, j) =>
+    `<button class="btn small${f.commands ? ' fix' : ''}" data-menu="fix" data-index="${at}" data-fix="${j}"
+      title="${f.commands ? 'Applies this change. Undo reverts it.' : 'Opens the setting'}">${h(f.label)}</button>`).join('');
+}
+
+function issueRow(i, k, all) {
+  const tone = SECTIONS.find((s) => s.severity === i.severity)?.tone ?? '';
+  const cause = i.causedBy ? all.find((o) => o.id === i.causedBy) : null;
+  const where = i.op ? `<span class="where">${h(i.op.name)}</span>` : '';
+  const count = (i.count ?? 1) > 1 && !(i.items?.length) ? ` <span class="count">×${i.count}</span>` : '';
+  const items = (i.items ?? []).map((it, j) =>
+    `<li><button class="link" data-menu="issue-item" data-index="${k}" data-item="${j}">${h(it.text)}</button>${
+      (it.fixes ?? []).length ? ` <button class="btn small fix" data-menu="item-fix" data-index="${k}" data-item="${j}">${h(it.fixes[0].label)}</button>` : ''}${
+      it.accept != null && !i.acceptable ? ` <button class="link" data-menu="item-accept" data-index="${k}" data-item="${j}" title="Mark it reviewed. It stays in the setup sheet.">Accept</button>` : ''}</li>`).join('');
+  const fixes = fixButtons(i.fixes, k);
+  const accept = i.acceptable ? `<button class="link" data-menu="accept" data-index="${k}" title="Mark it reviewed. It stays in the setup sheet.">Accept</button>`
+    : i.accepted ? '<span class="note">accepted</span>' : '';
+  return `<div class="issue ${tone}${i.accepted ? ' accepted' : ''}${cause ? ' caused' : ''}">
+    <button class="row" data-menu="issue" data-index="${k}" title="Show it on the part"><i></i><span><b>${h(i.title ?? i.text)}</b>${count}${where}</span></button>
+    ${i.detail ? `<p class="why">${h(i.detail)}</p>` : ''}
+    ${cause ? `<p class="why cause">Caused by <button class="link" data-menu="issue" data-index="${all.indexOf(cause)}">${h(cause.title)}${cause.op ? ` in ${h(cause.op.name)}` : ''}</button></p>` : ''}
+    ${items ? `<details class="items"${i.severity === 'info' ? '' : ' open'}><summary>${i.items.length} ${i.items.length === 1 ? 'item' : 'items'}</summary><ul>${items}</ul></details>` : ''}
+    ${fixes || accept ? `<div class="acts">${fixes}${accept}</div>` : ''}
+  </div>`;
+}
+
+function section(sec, list, all) {
+  const rows = list.map((i) => [i, all.indexOf(i)]);
+  if (!rows.length) return '';
+  let html = '';
+  let setup;
+  const setups = new Set(rows.map(([i]) => i.setup?.id ?? ''));
+  for (const [i, k] of rows) {
+    const id = i.setup?.id ?? '';
+    if (setups.size > 1 && id !== setup) {
+      setup = id;
+      html += `<div class="sub">${i.setup ? `Setup · ${h(i.setup.name)}` : 'Whole job'}</div>`;
+    }
+    html += issueRow(i, k, all);
+  }
+  const head = `${h(sec.title)} <span class="count">${list.length}</span>`;
+  return sec.folded
+    ? `<details class="sec ${sec.tone}"><summary>${head}</summary><div class="issues">${html}</div></details>`
+    : `<div class="sec ${sec.tone}"><h4>${head}</h4><div class="issues">${html}</div></div>`;
+}
+
 export function issuesMenu({issues, loading, state}) {
-  const tone = {'blocks-post':'bad', warn:'warn', info:''};
   if (loading && !issues) return '<h3>Issues</h3><p class="note">Loading…</p>';
   const list = issues ?? [];
   const post = '<p class="row"><button class="btn primary" data-menu="to-post">Post G-code</button></p>';
@@ -56,9 +111,9 @@ export function issuesMenu({issues, loading, state}) {
     return `<h3>Issues</h3><p class="note">${text}</p>${!state || state === 'ready' ? post : ''}`;
   }
   const open = list.filter((i) => !i.accepted);
-  const blocking = open.some((i) => i.severity === 'blocks-post');
-  return `<h3>${open.length} open issue${open.length === 1 ? '' : 's'}</h3>${blocking ? '' : post}<div class="issues">${list.map((i, k) =>
-    `<div class="issue ${tone[i.severity] ?? ''}${i.accepted ? ' accepted' : ''}">
-      <button class="row" data-menu="issue" data-index="${k}"><i></i><span>${h(i.text)}</span></button>
-      ${i.acceptable ? `<button class="link" data-menu="accept" data-index="${k}" title="Mark it reviewed. It stays in the setup sheet.">Accept</button>` : i.accepted ? '<span class="note">accepted</span>' : ''}</div>`).join('')}</div>`;
+  const blocking = open.filter((i) => i.severity === 'blocks-post').length;
+  const lead = blocking ? `${blocking} to fix before posting` : 'Nothing blocks posting';
+  const checking = state === 'checking' || state === 'working' ? '<p class="note">Still checking. The list updates as it goes.</p>' : '';
+  return `<h3>${lead}</h3>${checking}${blocking ? '' : post}${SECTIONS.map((sec) =>
+    section(sec, list.filter((i) => (SECTIONS.some((s) => s.severity === i.severity) ? i.severity : 'info') === sec.severity), list)).join('')}`;
 }

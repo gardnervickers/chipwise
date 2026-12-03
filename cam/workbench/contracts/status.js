@@ -36,9 +36,11 @@ export function pill(job, {planning, offline, error} = {}) {
 function stated(job, state, planning) {
   const r = job.readiness;
   if (state === 'blocked') {
+    // One blocker reads as itself; several read as the issues list heads them.
     const blocker = r.blockers?.[0];
-    const more = (r.blockers?.length ?? 1) - 1;
-    return {tone:'warn', text:(blocker?.text ?? 'Not ready to post') + (more > 0 ? ` (+${more} more)` : ''), target:blocker?.target};
+    const count = r.blockers?.length ?? 0;
+    const text = count > 1 ? `${count} to fix before posting` : blocker?.text ?? 'Not ready to post';
+    return {tone:'bad', text, target:count > 1 ? undefined : blocker?.target};
   }
   // Until every server reports an empty program as a blocker.
   if (job.programEmpty) return {tone:'warn', text:job.programMessage || 'No toolpaths yet'};

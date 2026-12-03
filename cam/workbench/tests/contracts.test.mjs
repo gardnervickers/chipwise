@@ -110,7 +110,7 @@ test('status pill shows the worst open issue without gating on verification', ()
   assert.equal(pill(job()).text, 'Ready to post');
   assert.equal(pill(job({planRevision:3, readiness:{blockers:[]}})).tone, 'busy');  // a server without readiness.state
   const blocked = job({readiness:{state:'blocked', blockers:[{text:'Stock too small', target:{entity:'stock'}}, {text:'x'}]}});
-  assert.equal(pill(blocked).text, 'Stock too small (+1 more)');
+  assert.equal(pill(blocked).text, '2 to fix before posting');
   assert.equal(pill(job({verification:{error:'boom'}})).retry, true);
   assert.equal(rechecking(job({verification:{pct:40, current:false}})), true);
   assert.equal(rechecking(job()), false);
@@ -125,6 +125,7 @@ test('status pill words the server readiness state and adds no rules of its own'
   assert.equal(at({state:'checking', blockers:[]}, {planning:true}).text, 'Planning toolpaths');
   assert.equal(at({state:'incomplete', blockers:[], unfinished:['2 features have no toolpath.']}).text, '2 features have no toolpath.');
   assert.equal(at({state:'blocked', blockers:[{kind:'noToolpaths', text:'Add a toolpath'}]}).text, 'Add a toolpath');
+  assert.deepEqual(at({state:'blocked', blockers:[{text:'a'}, {text:'b'}, {text:'c'}]}), {tone:'bad', text:'3 to fix before posting', target:undefined});
 });
 
 test('proposals address features the way the manifest says', () => {

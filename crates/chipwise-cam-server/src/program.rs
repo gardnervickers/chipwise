@@ -7,7 +7,7 @@ use chipwise_cam::{
     engine::{
         environment::{
             ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
-            tool_definition,
+            table_fit, tool_definition,
         },
         spec::{settings::CLEARANCE, targets::ROUGHING},
     },
@@ -61,6 +61,17 @@ impl LoweredSetup {
         let library = import_library(&effective_tool_library(&planned.job)?)?;
         let resolved_setup = geometry::display_setup(planned, Some(&program.setup))?;
         let mut setup = setup_mount(resolved_setup)?;
+        // Seat the work on the machine's table bodies. Planning reports a setup
+        // that does not fit, so its replay checks only the part and fixtures.
+        let unseated = match table_fit(&env.machine, resolved_setup)? {
+            Some(Ok(seat)) => {
+                setup.table_from_work = Some(seat.table_from_work);
+                None
+            }
+            Some(Err(_)) => Some(env.machine.without_bodies()),
+            None => None,
+        };
+        let machine = unseated.as_ref().unwrap_or(&env.machine);
         let mut assemblies = BTreeMap::new();
         let mut definitions = BTreeMap::new();
         let mut assignments = BTreeMap::<String, ToolAssignment>::new();
@@ -171,7 +182,7 @@ impl LoweredSetup {
             .collect();
         let input = chain::LowerInput {
             paths: &program.toolpaths,
-            machine: &env.machine,
+            machine,
             setup: &setup,
             tolerance: env.tolerance,
             scene: &scene,

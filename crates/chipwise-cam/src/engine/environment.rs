@@ -7,7 +7,7 @@ use chipwise_geom::{
     Aabb3, Chart, FaceId, FaceInfo, MeshBuildOptions, Part as PartFrame, Point3, PointIn, Rigid,
     SurfaceHint, TriMesh, Unit3, tolerance::ToleranceBudget,
 };
-use chipwise_kinematics::{MachineModel, Setup};
+use chipwise_kinematics::{MachineModel, Setup, TableFitError, TableSeat, check_table_fit};
 use chipwise_stockview::{AnalyticStock, StockBlank};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -93,6 +93,30 @@ pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
         ],
         ..Setup::default()
     })
+}
+
+/// Stock and workholding bounds of a resolved setup, in work coordinates.
+pub fn work_envelope(setup: &Value) -> Result<Aabb3, String> {
+    let Bounds { min, max } = read::<Bounds>(&setup["stock"], "setup stock")?;
+    let mut envelope = Aabb3 {
+        min: Point3::from_array(min),
+        max: Point3::from_array(max),
+    };
+    for item in setup["fixtures"].as_array().into_iter().flatten() {
+        let Bounds { min, max } = read::<Bounds>(item, "fixture bounds")?;
+        envelope.min = envelope.min.min(Point3::from_array(min));
+        envelope.max = envelope.max.max(Point3::from_array(max));
+    }
+    Ok(envelope)
+}
+
+/// Seat the setup's stock and workholding on the machine's table bodies.
+/// `None` when the profile models no table rotary bodies.
+pub fn table_fit(
+    machine: &MachineModel,
+    setup: &Value,
+) -> Result<Option<Result<TableSeat, TableFitError>>, String> {
+    Ok(check_table_fit(machine, work_envelope(setup)?))
 }
 
 /// Planning chart at the resolved operation origin and axes.

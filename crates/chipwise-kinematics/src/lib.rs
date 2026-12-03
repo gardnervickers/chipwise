@@ -11,6 +11,7 @@ pub mod lower;
 mod machine_clearance;
 pub mod profile;
 pub mod profiles;
+pub mod table_seat;
 
 pub use admissible::{Admissible, AzimuthRange, Projection};
 pub use inverse::{OrientationBranch, RotarySolution, Winding};
@@ -24,6 +25,7 @@ pub use profile::{
     BodyMount, BodyProfileError, MachineBody, MachineModel, ProfileError, RotaryProfile,
     RotaryTravel, Setup,
 };
+pub use table_seat::{TableFitError, TableSeat, check_table_fit, lift_to, seat_on_table};
 
 use chipwise_tools::{Machine, RotaryAxis, RotarySide};
 

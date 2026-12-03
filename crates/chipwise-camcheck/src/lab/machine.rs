@@ -175,14 +175,16 @@ fn seated(case: &Case, rigid: Rigid<Part, Part>, z: f64) -> Result<Rigid<Part, P
             .into_iter()
             .flat_map(move |y| [min.z, max.z].into_iter().map(move |z| Vec3::new(x, y, z)))
     });
-    let bottom = std::iter::once(&case.part)
-        .chain(case.fixtures.iter().map(|fixture| &fixture.mesh))
-        .flat_map(|mesh| mesh.vertices())
-        .copied()
-        .chain(stock_corners)
-        .map(|point| map_point(&rigid, point).z)
-        .fold(f64::INFINITY, f64::min);
-    translated(rigid, z - bottom)
+    let lift = chipwise_kinematics::lift_to(
+        std::iter::once(&case.part)
+            .chain(case.fixtures.iter().map(|fixture| &fixture.mesh))
+            .flat_map(|mesh| mesh.vertices())
+            .copied()
+            .chain(stock_corners)
+            .map(|point| map_point(&rigid, point)),
+        z,
+    );
+    translated(rigid, lift)
 }
 
 fn project(

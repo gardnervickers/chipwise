@@ -307,6 +307,14 @@ impl MachineModel {
         &self.body_profile.bodies
     }
 
+    /// The same machine without collision bodies, for checks that must not
+    /// place the work on a table it does not fit.
+    pub fn without_bodies(&self) -> Self {
+        let mut model = self.clone();
+        model.body_profile.bodies = Vec::new().into();
+        model
+    }
+
     /// Whether each of X, Y and Z moves the table side of the machine.
     pub fn table_linear(&self) -> [bool; 3] {
         self.body_profile.table_linear
@@ -355,6 +363,11 @@ pub struct Setup {
     pub gauge_lengths: BTreeMap<String, f64>,
     /// Initial physical rotary angles and TCP program tip coordinates.
     pub start_joints: Option<Joints>,
+    /// Where the work frame sits on the profile's table bodies, as a
+    /// translation into the body datum. It moves the part and workholding for
+    /// machine-body clearance only; program coordinates and kinematics keep
+    /// `work_from_part`. `None` keeps the work frame as the body datum.
+    pub table_from_work: Option<[f64; 3]>,
 }
 
 impl Default for Setup {
@@ -364,6 +377,7 @@ impl Default for Setup {
             work_offset: None,
             gauge_lengths: BTreeMap::new(),
             start_joints: None,
+            table_from_work: None,
         }
     }
 }
