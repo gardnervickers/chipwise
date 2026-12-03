@@ -105,6 +105,7 @@ pub(super) fn front(
     original: &mut Trial,
     family: PassFamily,
     enclosed: bool,
+    wall_lead: bool,
 ) -> Result<(), Block> {
     let travel = |planner: &mut Planner<'_>, trial: &mut Trial| {
         if family == PassFamily::OneWayOffset && !enclosed {
@@ -114,7 +115,9 @@ pub(super) fn front(
         }
     };
     travel(planner, original);
-    if let Some(Replacement { mut trial, curves }) = replacement(planner, original, family) {
+    if !wall_lead
+        && let Some(Replacement { mut trial, curves }) = replacement(planner, original, family)
+    {
         travel(planner, &mut trial);
         let outcome = if !acceptable(planner, original, &trial, family) {
             "pass constraints"

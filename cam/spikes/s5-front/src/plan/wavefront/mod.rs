@@ -17,6 +17,7 @@ mod retessellate;
 mod tests;
 mod variable_front;
 mod wall;
+pub(super) mod wall_lead;
 pub(super) mod wedge;
 
 use std::{
@@ -64,6 +65,12 @@ struct EndingCounts {
     roll_off: usize,
     lift: usize,
     retrace: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    wall_lead: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 const SHORT_FRONT_DIAMETERS: f64 = 3.0;
@@ -109,6 +116,7 @@ impl EndingCounts {
             Ending::RollOff => self.roll_off += 1,
             Ending::Lift => self.lift += 1,
             Ending::Retrace => self.retrace += 1,
+            Ending::WallLead(_) => self.wall_lead += 1,
         }
     }
 }
@@ -281,7 +289,8 @@ impl Planner<'_> {
                             if candidate.trial.spiral {
                                 return Ok((candidate, family));
                             }
-                            if let Some(tip) = passes::merge_tip(self, &candidate)
+                            if !candidate.endings.is_some_and(passes::has_wall_lead)
+                                && let Some(tip) = passes::merge_tip(self, &candidate)
                                 && remaining_after_pass(remaining, &tip.trial.material).is_some()
                                 && tip
                                     .trial
@@ -308,6 +317,7 @@ impl Planner<'_> {
                     &mut candidate.trial,
                     family,
                     enclosed,
+                    candidate.endings.is_some_and(passes::has_wall_lead),
                 )?;
                 let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
                     return Err(Block {
@@ -352,7 +362,11 @@ impl Planner<'_> {
                     if let Some((stock, levels)) = scalar_trial {
                         attempted.insert((key, stock), levels);
                     }
+                    let first = self.path.len();
                     self.commit_as(trial, family);
+                    if let Some(endings) = endings.filter(|&ends| passes::has_wall_lead(ends)) {
+                        passes::tag_wall_leads(self, &sweep, first, endings);
+                    }
                     remaining = after;
                     if lifted_end && let Some(end) = self.current() {
                         self.emit(end, self.safe_z, crate::section::MoveKind::Retract);
@@ -570,11 +584,6 @@ impl Planner<'_> {
             // Marching squares puts low values on the right. Cut with the
             // high-value (stock) side on the right instead.
             contour.points.reverse();
-            let family = if contour.closed {
-                PassFamily::OffsetRing
-            } else {
-                PassFamily::OneWayOffset
-            };
             match passes::prepare(self, &contour, finishing, false, grid.frame) {
                 Ok(candidate)
                     if remaining_after_pass(remaining, &candidate.trial.material).is_some()
@@ -584,6 +593,13 @@ impl Planner<'_> {
                             .windows(2)
                             .all(|chord| wall::field_clear(self, chord[0], chord[1])) =>
                 {
+                    let family = if contour.closed
+                        && !candidate.endings.is_some_and(passes::has_wall_lead)
+                    {
+                        PassFamily::OffsetRing
+                    } else {
+                        PassFamily::OneWayOffset
+                    };
                     return Ok((candidate, family));
                 }
                 Ok(_) => {
