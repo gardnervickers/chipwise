@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use crate::{
-    eval::{engagement_degrees, forward_engagement},
+    eval::{engagement_degrees, forward_engagement, near_engagement_limit, refined_engagement_deg},
     section::Point,
 };
 
@@ -428,14 +428,31 @@ impl Planner<'_> {
         if left.iter().any(hits) {
             return [0, 1];
         }
-        let threshold = (2.0 * limit_deg).floor() as usize + 1;
-        [
-            right
-                .iter()
-                .filter(|angle| hits(angle))
-                .take(threshold)
-                .count(),
-            0,
-        ]
+        let normal = self.aim * 1.10;
+        let stop = (2.0 * limit_deg).floor() as usize + 2;
+        let right = right.iter().filter(|angle| hits(angle)).take(stop).count();
+        let binned = engagement_degrees([right, 0]);
+        if !near_engagement_limit(binned, limit_deg) && !near_engagement_limit(binned, normal) {
+            return [right, 0];
+        }
+        let measured = refined_engagement_deg(
+            |at| material.occupied(at),
+            p,
+            heading,
+            self.radius,
+            material.pitch,
+        );
+        // Keep the existing angular-bin interface for other callers. The
+        // returned bin preserves both the ceiling decision and finish flag.
+        let normal_bin = (2.0 * normal).floor() as usize;
+        let limit_bin = (2.0 * limit_deg).floor() as usize;
+        let resolved = if measured > limit_deg {
+            right.max(limit_bin + 1)
+        } else if measured > normal {
+            right.max(normal_bin + 1).min(limit_bin.max(normal_bin + 1))
+        } else {
+            right.min(normal_bin)
+        };
+        [resolved, 0]
     }
 }

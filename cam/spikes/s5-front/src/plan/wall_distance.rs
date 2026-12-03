@@ -579,7 +579,8 @@ impl Planner<'_> {
                 if self.pocket_link_clear(lead[0], lead[0])
                     && lead.windows(2).all(|chord| {
                         self.legal(chord[0], chord[1])
-                            && !self.cut_chords.crosses(chord[0], chord[1], self.step)
+                            && (!self.cut_chords.crosses(chord[0], chord[1], self.step)
+                                || self.pocket_link_clear(chord[0], chord[1]))
                     })
                 {
                     let travel = self.current().map_or(0.0, |q| distance(q, lead[0]));
@@ -783,7 +784,9 @@ impl Planner<'_> {
                 let n = (d / (0.55 * self.spacing)).ceil() as usize;
                 let mut chain = tangent_runup(start, tangent, target, forward, n);
                 if !chain.windows(2).all(|w| {
-                    self.legal(w[0], w[1]) && !self.cut_chords.crosses(w[0], w[1], self.step)
+                    self.legal(w[0], w[1])
+                        && (!self.cut_chords.crosses(w[0], w[1], self.step)
+                            || self.pocket_link_clear(w[0], w[1]))
                 }) {
                     continue;
                 }

@@ -1,5 +1,8 @@
 //! Live-stock selection of contours from elliptic centre-domain fields.
 use crate::section::{PassFamily, PathPoint, Point};
+
+#[path = "harmonic_front.rs"]
+mod harmonic_front;
 use serde::Serialize;
 use std::{collections::BTreeMap, time::Instant};
 
@@ -22,6 +25,7 @@ const WALL_MARGIN: f64 = 0.025;
 const PHASE_EPS: f64 = 1.0 / 4096.0;
 const LINEAR_COMPLEMENT: f64 = 0.03;
 const MIN_COMPLEMENT: f64 = 1e-26;
+const NECK_RADIUS_FRACTION: f64 = 1.0 / 8.0;
 
 #[derive(Default)]
 pub(super) struct Progress {
@@ -38,9 +42,14 @@ pub(super) struct Progress {
     contour_values: usize,
     rung_trials: usize,
     active_nodes: usize,
+    active_components: usize,
     solve_iterations: usize,
     neck_updates: usize,
     neck_complement: Option<[f64; 5]>,
+    exact_front_trials: usize,
+    harmonic_chord_checks: usize,
+    accepted_front_chains: usize,
+    trimmed_mm: f64,
 }
 
 #[derive(Clone, Serialize)]
@@ -59,9 +68,14 @@ pub(super) struct SolvedAttempt {
     contour_values: usize,
     rung_trials: usize,
     active_nodes: usize,
+    active_components: usize,
     solve_iterations: usize,
     neck_updates: usize,
     neck_complement: Option<[f64; 5]>,
+    exact_front_trials: usize,
+    harmonic_chord_checks: usize,
+    accepted_front_chains: usize,
+    trimmed_mm: f64,
 }
 
 struct RegionGrid {
@@ -74,6 +88,27 @@ struct RegionGrid {
     wall_seeds: Vec<Point>,
     neck: Option<(Point, f64)>,
     neck_complement: Option<[f64; 5]>,
+    channel: Option<Neck>,
+}
+
+#[derive(Clone, Copy)]
+struct Neck {
+    sides: [Point; 2],
+    width: f64,
+}
+
+impl Neck {
+    fn midpoint(self) -> Point {
+        lerp(self.sides[0], self.sides[1], 0.5)
+    }
+
+    fn axis(self) -> Point {
+        left(unit(sub(self.sides[1], self.sides[0])))
+    }
+
+    fn blocks(self, at: Point, collar: f64) -> bool {
+        segment_distance(at, self.sides[0], self.sides[1]) <= collar
+    }
 }
 
 impl RegionGrid {
@@ -83,17 +118,24 @@ impl RegionGrid {
         let bosses = boss_offsets(rings, index);
         let equation = planner.front_mode.solved?;
         let poisson = matches!(equation, Equation::Poisson);
+        let trimmed = !poisson && planner.front_mode.inspect_incomplete;
         let coarse = planner.radius / 8.0;
         // Resolve the narrowest vector neck before tracing. Gaps narrower
-        // than R/32 remain Dirichlet wall in this guide to bound the mesh.
+        // than the classification threshold become a separate channel.
         // The exact centre domain still owns every cutting certificate.
-        let neck = narrowest_neck(&bosses)
-            .filter(|(_, width)| *width < 2.0 * std::f64::consts::SQRT_2 * coarse);
-        let (closed_neck, refined_neck) = if neck.is_some_and(|(_, w)| w < planner.radius / 32.0) {
-            (neck, None)
-        } else {
-            (None, neck)
-        };
+        let classified = narrowest_neck(&bosses)
+            .filter(|neck| neck.width < 2.0 * std::f64::consts::SQRT_2 * coarse);
+        let neck = classified.map(|neck| (neck.midpoint(), neck.width));
+        let channel = classified.filter(|neck| {
+            neck.width
+                < planner.radius
+                    * if trimmed {
+                        NECK_RADIUS_FRACTION
+                    } else {
+                        1.0 / 32.0
+                    }
+        });
+        let refined_neck = if channel.is_none() { neck } else { None };
         let envelope = Polygon::new(std::slice::from_ref(outer));
         let wall_rings = bosses
             .iter()
@@ -109,40 +151,41 @@ impl RegionGrid {
         // Solve the complementary potential for Laplace to retain
         // precision in narrow necks near the u = 1 wall plateau.
         let clear_value = if poisson { 0.0 } else { 1.0 };
-        let mut grid = Grid::solve_refined(
-            outer,
-            coarse,
-            if poisson { 1.0 } else { 0.0 },
-            refined_neck,
-            |p| {
-                let between_walls = || {
-                    neck_walls.as_ref().is_some_and(|walls| {
-                        walls
-                            .iter()
-                            .filter(|wall| wall.near_boundary(p, 2.0 * coarse))
-                            .take(2)
-                            .count()
-                            == 2
-                    })
-                };
-                let guard = 0.55 * coarse;
-                if !envelope.contains(p) {
-                    Cell::Boundary(if open { clear_value } else { 0.0 })
-                } else if walls.contains(p)
-                    || (open && walls.near_boundary(p, guard) && !between_walls())
-                    || (!open && envelope.near_boundary(p, guard))
-                    || closed_neck.is_some_and(|(midpoint, _)| distance(midpoint, p) <= coarse)
-                {
-                    Cell::Boundary(0.0)
-                } else if core.is_some_and(|entry| distance(entry.seed, p) <= entry.radius)
-                    || planner.field.sample_distance(p) > planner.radius + coarse
-                {
-                    Cell::Boundary(clear_value)
-                } else {
-                    Cell::Unknown
-                }
-            },
-        )?;
+        let source = if poisson { 1.0 } else { 0.0 };
+        let mask = |p| {
+            let between_walls = || {
+                neck_walls.as_ref().is_some_and(|walls| {
+                    walls
+                        .iter()
+                        .filter(|wall| wall.near_boundary(p, 2.0 * coarse))
+                        .take(2)
+                        .count()
+                        == 2
+                })
+            };
+            let guard = 0.55 * coarse;
+            if !envelope.contains(p) {
+                Cell::Boundary(if open { clear_value } else { 0.0 })
+            } else if walls.contains(p)
+                || (open && walls.near_boundary(p, guard) && !between_walls())
+                || (!open && envelope.near_boundary(p, guard))
+                || channel.is_some_and(|neck| neck.blocks(p, coarse))
+            {
+                Cell::Boundary(0.0)
+            } else if core.is_some_and(|entry| distance(entry.seed, p) <= entry.radius)
+                || ((open || core.is_none() || !trimmed)
+                    && planner.field.sample_distance(p) > planner.radius + coarse)
+            {
+                Cell::Boundary(clear_value)
+            } else {
+                Cell::Unknown
+            }
+        };
+        let mut grid = if trimmed && channel.is_some() {
+            Grid::solve_partitioned(outer, coarse, source, mask)
+        } else {
+            Grid::solve_refined(outer, coarse, source, refined_neck, mask)
+        }?;
         let neck_complement = refined_neck.map(|(p, width)| {
             let [x, y] = grid.nearest_station(p);
             let i = y * grid.width + x;
@@ -203,6 +246,7 @@ impl RegionGrid {
             wall_seeds,
             neck,
             neck_complement,
+            channel,
         })
     }
 
@@ -273,8 +317,8 @@ fn neck_search_phase(complement: f64) -> f64 {
     }
 }
 
-fn narrowest_neck(walls: &[(&[Point], Point)]) -> Option<(Point, f64)> {
-    let mut closest: Option<(Point, f64)> = None;
+fn narrowest_neck(walls: &[(&[Point], Point)]) -> Option<Neck> {
+    let mut closest: Option<Neck> = None;
     for (i, &(first, _)) in walls.iter().enumerate() {
         for &(second, _) in &walls[i + 1..] {
             for (from, to) in [(first, second), (second, first)] {
@@ -286,17 +330,19 @@ fn narrowest_neck(walls: &[(&[Point], Point)]) -> Option<(Point, f64)> {
                             continue;
                         }
                         let q = lerp(a, b, (dot(sub(p, a), edge) / length2).clamp(0.0, 1.0));
-                        let delta = sub(p, q);
-                        let gap_squared = dot(delta, delta);
-                        if closest.is_none_or(|(_, best)| gap_squared < best) {
-                            closest = Some((lerp(p, q, 0.5), gap_squared));
+                        let width = distance(p, q);
+                        if width > EPS && closest.is_none_or(|best| width < best.width) {
+                            closest = Some(Neck {
+                                sides: [p, q],
+                                width,
+                            });
                         }
                     }
                 }
             }
         }
     }
-    closest.map(|(at, gap_squared)| (at, gap_squared.sqrt()))
+    closest
 }
 
 fn saddles(grid: &Grid, base: f64, scale: f64) -> Vec<(f64, Point)> {
@@ -452,9 +498,14 @@ impl Planner<'_> {
             contour_values: 0,
             rung_trials: 0,
             active_nodes: 0,
+            active_components: 0,
             solve_iterations: 0,
             neck_updates: 0,
             neck_complement: None,
+            exact_front_trials: 0,
+            harmonic_chord_checks: 0,
+            accepted_front_chains: 0,
+            trimmed_mm: 0.0,
         });
         self.field_notice(
             "solved_field_wall",
@@ -533,9 +584,14 @@ impl Planner<'_> {
             contour_values: result.contour_values,
             rung_trials: result.rung_trials,
             active_nodes: result.active_nodes,
+            active_components: result.active_components,
             solve_iterations: result.solve_iterations,
             neck_updates: result.neck_updates,
             neck_complement: result.neck_complement,
+            exact_front_trials: result.exact_front_trials,
+            harmonic_chord_checks: result.harmonic_chord_checks,
+            accepted_front_chains: result.accepted_front_chains,
+            trimmed_mm: result.trimmed_mm,
         });
         if let Some(checkpoint) = checkpoint
             && result.advanced
@@ -601,6 +657,9 @@ impl Planner<'_> {
                 ..Progress::default()
             };
         };
+        if matches!(field.equation, Equation::Laplace) && self.front_mode.inspect_incomplete {
+            return self.follow_harmonic_fronts(index, core, open, at, solve_ms, &field);
+        }
         for &(critical, point) in &field.critical {
             self.field_notice(
                 "solved_field_saddle",
@@ -653,6 +712,7 @@ impl Planner<'_> {
             grid: Some([field.grid.width, field.grid.height]),
             neck: field.neck,
             active_nodes: field.grid.active_nodes,
+            active_components: field.grid.active_components,
             solve_iterations: field.grid.iterations,
             neck_updates: field.grid.neck_updates,
             neck_complement: field.neck_complement,
@@ -1182,6 +1242,26 @@ mod tests {
                 .all(|c| c.closed && contains(&c.points, [0.0; 2]))
         );
         assert!(area(&contours[0].points) * area(&contours[1].points) < 0.0);
+    }
+
+    #[test]
+    fn a_dirichlet_neck_cut_solves_disconnected_stencils_independently() {
+        let ring = [[-3.0, -3.0], [3.0, -3.0], [3.0, 3.0], [-3.0, 3.0]];
+        let grid = Grid::solve_partitioned(&ring, 0.5, 0.0, |[x, y]| {
+            if x.abs() < 3.0 && y.abs() < 3.0 && x.abs() > 0.1 {
+                Cell::Unknown
+            } else {
+                Cell::Boundary(if x > 0.0 { 1.0 } else { 0.0 })
+            }
+        })
+        .unwrap();
+        let at = |p| {
+            let [x, y] = grid.nearest_station(p);
+            grid.values[y * grid.width + x]
+        };
+        assert_eq!(grid.active_components, 2);
+        assert_eq!(at([-1.0, 0.0]), 0.0);
+        assert!(at([2.0, 0.0]) > at([0.5, 0.0]));
     }
 
     #[test]

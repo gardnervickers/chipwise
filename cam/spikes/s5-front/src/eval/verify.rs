@@ -12,7 +12,7 @@ use super::{
 };
 
 const GEOMETRY_TOL: f64 = 1e-6;
-const LINK_MARGIN: f64 = 0.05;
+pub(super) const LINK_MARGIN: f64 = 0.05;
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct FinishStretch {
@@ -83,6 +83,8 @@ impl<'a> Verifier<'a> {
         }
     }
 
+    /// Return whether the chord has a finishing record and whether its
+    /// travel capsule is free of remaining section stock.
     pub(super) fn chord(
         &mut self,
         motion: &Motion,
@@ -90,7 +92,7 @@ impl<'a> Verifier<'a> {
         end: f64,
         material: &Mask,
         radius: f64,
-    ) -> bool {
+    ) -> (bool, bool) {
         let a = motion.point(start);
         let b = motion.point(end);
         let outside = outside_chord(&self.domain, a, b);
@@ -120,7 +122,7 @@ impl<'a> Verifier<'a> {
             }
         }
         if !motion.kind.is_cut_pass() || start > EPS || end < 1.0 - EPS {
-            return false;
+            return (false, down_travel && !uncleared);
         }
         let matched = self.finish.iter().enumerate().position(|(index, stretch)| {
             !self.matched[index]
@@ -131,7 +133,7 @@ impl<'a> Verifier<'a> {
         if let Some(index) = matched {
             self.matched[index] = true;
         }
-        matched.is_some()
+        (matched.is_some(), false)
     }
 
     pub(super) fn load(
@@ -279,5 +281,32 @@ impl TravelDomain {
     pub(crate) fn legal(&self, a: Point, b: Point) -> bool {
         outside_chord(&self.domain, a, b).is_none()
             && !protected_chord(&self.protected, a, b, self.radius)
+    }
+}
+
+#[cfg(test)]
+mod engagement_tests {
+    use super::super::{
+        engagement_angles, engagement_degrees, forward_engagement, refined_engagement_deg,
+    };
+
+    #[test]
+    fn a_half_degree_reporting_bin_does_not_decide_a_tight_ceiling() {
+        let cutoff = 56.86_f64.to_radians();
+        let stock = |[x, y]: [f64; 2]| y < 0.0 && (-y).atan2(x) < cutoff;
+        let at = [0.0, 0.0];
+        let heading = [1.0, 0.0];
+        let binned = engagement_degrees(forward_engagement(
+            stock,
+            at,
+            heading,
+            &engagement_angles(),
+            6.0,
+            6.0 / 64.0,
+        ));
+        let measured = refined_engagement_deg(stock, at, heading, 6.0, 6.0 / 64.0);
+        assert_eq!(binned, 57.0);
+        assert!((measured - 56.86).abs() < 0.01, "{measured}");
+        assert!(measured < 56.9662);
     }
 }

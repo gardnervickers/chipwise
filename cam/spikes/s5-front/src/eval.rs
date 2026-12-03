@@ -47,6 +47,7 @@ pub(crate) struct Metrics {
     pub station_return_s: f64,
     pub crossing_leads: usize,
     pub cut_crossings: usize,
+    pub clear_transit_cut_crossings: usize,
     pub engaged_cut_mm: f64,
     pub counter_flow_fraction: f64,
     pub straddled_mm: f64,
@@ -447,6 +448,57 @@ pub(crate) fn forward_engagement(
     sides
 }
 
+/// Refine transitions on the forward probe arc when the reporting bins
+/// straddle a ceiling. Use the same stock predicate and radii as replay.
+pub(crate) fn refined_engagement_deg(
+    occupied: impl Fn(Point) -> bool,
+    p: Point,
+    heading: Point,
+    radius: f64,
+    pitch: f64,
+) -> f64 {
+    let hit = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let x = heading[0] * cos - heading[1] * sin;
+        let y = heading[1] * cos + heading[0] * sin;
+        [radius, radius - pitch]
+            .into_iter()
+            .any(|r| occupied([p[0] + x * r, p[1] + y * r]))
+    };
+    let mut measure = 0.0;
+    let mut a = -90.0;
+    let mut left = hit(a);
+    for i in 0..ANGLE_BINS {
+        let b = -90.0 + (i as f64 + 0.5) * ANGLE_STEP;
+        let right = hit(b);
+        measure += engagement_interval(a, b, left, right, &hit);
+        a = b;
+        left = right;
+    }
+    measure + engagement_interval(a, 90.0, left, hit(90.0), &hit)
+}
+
+pub(crate) fn near_engagement_limit(binned: f64, limit: f64) -> bool {
+    (binned - limit).abs() <= ANGLE_STEP
+}
+
+fn engagement_interval(a: f64, b: f64, left: bool, right: bool, hit: &impl Fn(f64) -> bool) -> f64 {
+    if left == right {
+        return if left { b - a } else { 0.0 };
+    }
+    let (mut lo, mut hi) = (a, b);
+    for _ in 0..6 {
+        let middle = (lo + hi) * 0.5;
+        if hit(middle) == left {
+            lo = middle;
+        } else {
+            hi = middle;
+        }
+    }
+    let boundary = (lo + hi) * 0.5;
+    if left { boundary - a } else { b - boundary }
+}
+
 fn count_station_returns(motions: &[Motion], level: &Level, result: &mut Evaluation) {
     let depth = level.depth;
     let mut first = 0;
@@ -613,6 +665,7 @@ fn replay(
     let mut lift_groups = 0;
     let mut in_lift = false;
     let mut loaded_chords = Vec::new();
+    let mut clear_transits = Vec::new();
     let mut fed = vec![None; motions.len()];
 
     count_station_returns(&motions, level, &mut result);
@@ -628,13 +681,28 @@ fn replay(
             && (motion.kind != MoveKind::Lead || verifier.is_none())
             && lateral > EPS;
         let is_pass = is_cut && motion.kind.is_cut_pass();
-        let finishing = if let Some(verifier) = verifier.as_deref_mut()
+        let planar_transit = matches!(
+            motion.kind,
+            MoveKind::Lead | MoveKind::Link | MoveKind::Rapid
+        ) && motion.is_planar_at(level.depth);
+        let (finishing, clear_travel) = if let Some(verifier) = verifier.as_deref_mut()
             && let Some((start, end)) = interval
         {
             verifier.chord(motion, start, end, &material, radius)
         } else {
-            false
+            (
+                false,
+                planar_transit
+                    && !material.intersects_capsule(
+                        motion.from,
+                        motion.to,
+                        radius + verify::LINK_MARGIN,
+                    ),
+            )
         };
+        if planar_transit && clear_travel {
+            clear_transits.push(motion);
+        }
         let is_lift = motion.lifts(level.depth)
             && !(spike && motion.kind == MoveKind::Rapid && motion.is_planar_at(level.depth));
         if is_lift && !is_cut && !in_lift {
@@ -742,10 +810,23 @@ fn replay(
                     angle
                 } else {
                     let angle = result.load.observe(right, left, weight, aim);
-                    loaded_chord |= angle > 0.0;
+                    loaded_chord |= angle > leads::CROSSING_LOAD_DEG;
                     radial_width += radius * (1.0 - angle.to_radians().cos());
                     if let Some(verifier) = verifier.as_deref_mut() {
-                        verifier.load(point, left, angle, aim, weight, finishing);
+                        let measured = if near_engagement_limit(angle, 1.10 * aim)
+                            || near_engagement_limit(angle, 1.25 * aim)
+                        {
+                            refined_engagement_deg(
+                                |p| recent.occupied(p),
+                                point,
+                                heading,
+                                radius,
+                                pitch,
+                            )
+                        } else {
+                            angle
+                        };
+                        verifier.load(point, left, measured, aim, weight, finishing);
                     }
                     if left > 0 && right > 0 && left.abs_diff(right) <= 4 {
                         result.metrics.straddled_mm += weight;
@@ -788,8 +869,8 @@ fn replay(
                 previous = point;
                 previous_t = t;
             }
-            if is_pass && loaded_chord {
-                loaded_chords.push((result.passes.len() - 1, motion));
+            if is_pass && loaded_chord && motion.is_planar_at(level.depth) {
+                loaded_chords.push(motion);
             }
             radial_width /= samples as f64;
             unscored_stroke(&mut result, motion, end, 1.0, gap_kind);
@@ -883,6 +964,8 @@ fn replay(
         spike,
     )?;
     result.metrics.cut_crossings = result.orderliness.cut_crossings;
+    result.metrics.clear_transit_cut_crossings =
+        leads::clear_transit_cut_crossings(&motions, &clear_transits, level.depth);
     result.metrics.retract_groups = result.metrics.lifts;
     result.metrics.est_cycle_s =
         result.metrics.cut_s + result.metrics.link_s + result.metrics.rapid_s;
@@ -939,6 +1022,7 @@ pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
         metrics.station_return_s += m.station_return_s;
         metrics.crossing_leads += m.crossing_leads;
         metrics.cut_crossings += m.cut_crossings;
+        metrics.clear_transit_cut_crossings += m.clear_transit_cut_crossings;
         metrics.straddled_mm += m.straddled_mm;
         metrics.under_load_s += m.under_load_s;
         metrics.tight_radius_mm += m.tight_radius_mm;

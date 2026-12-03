@@ -1,8 +1,10 @@
-//! Crossings of planar approach and departure chords at the level depth.
+//! Proper intersections of cutting and transit chords at the level depth.
 
 use crate::section::{MoveKind, Point};
 
 use super::motion::{Motion, lerp};
+
+pub(super) const CROSSING_LOAD_DEG: f64 = 5.0;
 
 struct Chord<'a> {
     motion: &'a Motion,
@@ -83,21 +85,63 @@ pub(super) fn crossings(motions: &[Motion], depth: f64) -> (usize, Vec<Point>) {
     (chords.iter().filter(|chord| chord.crossed).count(), points)
 }
 
-/// Count chord pairs. Two loaded chords in the same contiguous pass do
-/// not contribute, and end-point contacts are not proper intersections.
-pub(super) fn cut_crossings(chords: &mut [(usize, &Motion)]) -> usize {
+/// Both chords must have passed the replay's load threshold. A pair may
+/// belong to the same pass, but must intersect away from their endpoints.
+pub(super) fn loaded_cut_crossings(chords: &mut [&Motion]) -> usize {
+    count_crossings(chords, |m| m, |_, _| true)
+}
+
+/// Geometric diagnostic retained for comparisons across different passes.
+pub(super) fn between_pass_cut_crossings(chords: &mut [(usize, &Motion)]) -> usize {
+    count_crossings(chords, |(_, m)| m, |(pass, _), (other, _)| pass != other)
+}
+
+/// Count a clear in-plane transit crossing a previously cut centre chord.
+/// Stock clearance is measured during chronological replay, before travel.
+pub(super) fn clear_transit_cut_crossings(
+    motions: &[Motion],
+    clear_transits: &[&Motion],
+    depth: f64,
+) -> usize {
+    if clear_transits.is_empty() {
+        return 0;
+    }
+    let mut chords: Vec<_> = motions
+        .iter()
+        .filter(|m| m.kind.is_cut_pass() && m.is_planar_at(depth))
+        .map(|m| (false, m))
+        .chain(clear_transits.iter().map(|&m| (true, m)))
+        .collect();
+    count_crossings(
+        &mut chords,
+        |(_, m)| m,
+        |(a_transit, a), (b_transit, b)| match (a_transit, b_transit) {
+            (true, false) => b.chord_index < a.chord_index,
+            (false, true) => a.chord_index < b.chord_index,
+            _ => false,
+        },
+    )
+}
+
+fn count_crossings<'a, T: Copy>(
+    chords: &mut [T],
+    motion: impl Fn(T) -> &'a Motion,
+    eligible: impl Fn(T, T) -> bool,
+) -> usize {
     let min_x = |m: &Motion| m.from[0].min(m.to[0]);
-    chords.sort_by(|(_, a), (_, b)| min_x(a).total_cmp(&min_x(b)));
+    chords.sort_by(|&a, &b| min_x(motion(a)).total_cmp(&min_x(motion(b))));
     chords
         .iter()
         .enumerate()
-        .map(|(i, &(pass, a))| {
+        .map(|(i, &current)| {
+            let a = motion(current);
             let max_x = a.from[0].max(a.to[0]);
             chords[i + 1..]
                 .iter()
-                .take_while(|(_, b)| min_x(b) <= max_x)
-                .filter(|&&(other, b)| {
-                    pass != other
+                .take_while(|&&other| min_x(motion(other)) <= max_x)
+                .filter(|&&other| {
+                    let b = motion(other);
+                    eligible(current, other)
                         && a.from[1].min(a.to[1]) <= b.from[1].max(b.to[1])
                         && b.from[1].min(b.to[1]) <= a.from[1].max(a.to[1])
                         && proper_intersection(a, b).is_some()
@@ -179,22 +223,50 @@ mod tests {
     }
 
     #[test]
-    fn loaded_cut_crossings_count_pairs_from_distinct_passes() {
+    fn loaded_cut_crossings_include_crossings_inside_one_pass() {
         use MoveKind::{Cut, Link};
         let motions = timed(&[
             point([-1.0, 0.0], 0.0, Cut),
             point([1.0, 0.0], 0.0, Cut),
-            point([0.0, -1.0], 0.0, Link),
+            point([0.0, -1.0], 0.0, Cut),
             point([0.0, 1.0], 0.0, Cut),
             point([-1.0, -1.0], 0.0, Link),
             point([1.0, 1.0], 0.0, Cut),
             point([1.0, 0.0], 0.0, Link),
             point([2.0, 1.0], 0.0, Cut),
         ]);
-        assert_eq!(cut_crossings(&mut [(0, &motions[0]), (1, &motions[2])]), 1);
-        assert_eq!(cut_crossings(&mut [(0, &motions[0]), (0, &motions[2])]), 0);
-        // The diagonal in motions[4] is excluded when replay found no
-        // engagement on that chord. The last chord only shares an endpoint.
-        assert_eq!(cut_crossings(&mut [(0, &motions[0]), (1, &motions[6])]), 0);
+        assert_eq!(
+            loaded_cut_crossings(&mut [&motions[0], &motions[1], &motions[2]]),
+            1
+        );
+        assert_eq!(
+            between_pass_cut_crossings(&mut [(0, &motions[0]), (0, &motions[2])]),
+            0
+        );
+        // Replay can omit the low-load diagonal in motions[4]. The last
+        // chord shares only an endpoint and is not a proper intersection.
+        assert_eq!(loaded_cut_crossings(&mut [&motions[0], &motions[6]]), 0);
+    }
+
+    #[test]
+    fn clear_transit_counts_only_preceding_cut_chords() {
+        use MoveKind::{Cut, Lead, Link, Rapid, Retract};
+        let motions = timed(&[
+            point([-1.0, 0.0], 0.0, Cut),
+            point([1.0, 0.0], 0.0, Cut),
+            point([0.0, -1.0], 0.0, Rapid),
+            point([0.0, 1.0], 0.0, Lead),
+            point([-1.0, -0.5], 0.0, Link),
+            point([1.0, -0.5], 0.0, Cut),
+            point([1.0, -0.5], 1.0, Retract),
+            point([0.5, -1.0], 1.0, Rapid),
+            point([0.5, 1.0], 1.0, Lead),
+        ]);
+        // The first lead crosses the earlier cut and the late cut. Replay
+        // omits the following link when its capsule still contains stock.
+        assert_eq!(
+            clear_transit_cut_crossings(&motions, &[&motions[2]], 0.0),
+            1
+        );
     }
 }
