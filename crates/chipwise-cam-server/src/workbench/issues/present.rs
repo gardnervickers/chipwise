@@ -1103,7 +1103,7 @@ mod tests {
             "settings":{"machine":{"profileId":"xyzac-table-table"},"material":"aluminum"},
             "setups":[
                 {"id":"top","name":"Top (vise)","ops":[
-                    {"id":"slot","n":1,"name":"Mill 12 mm slot"},
+                    {"id":"op-s","n":1,"name":"Mill 12 mm slot"},
                 ]},
                 {"id":"bottom","name":"Bottom (vise)","ops":[
                     {"id":"bf","n":1,"name":"Face stock"},
@@ -1118,7 +1118,7 @@ mod tests {
         let corner = |n: u64, y: f64| {
             json!({"id":format!("problem:{n}"),"severity":"info","source":"verification","kind":"left",
             "text":format!("Slot corner {n} at setup X33.000, Y{y:.3}, Z-11 mm leaves a 5 mm radius and 2.07 mm of material at the corner."),
-            "target":{"problem":n,"op":"slot","setup":"top"},"at":{"setup":"top","xyz":[33.0,y,-11.0]},
+            "target":{"problem":n,"op":"op-s","setup":"top"},"at":{"setup":"top","xyz":[33.0,y,-11.0]},
             "acceptable":true,"accept":n})
         };
         let mut a = fit("top");
