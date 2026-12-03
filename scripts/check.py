@@ -29,6 +29,8 @@ class Step:
     # Steps run in plan order within a lane, and lanes run side by side.
     # Steps without a lane run first, one at a time.
     lane: str = ""
+    # Run even after an earlier step in the same lane failed.
+    always: bool = False
 
 
 def check_distributions():
@@ -119,7 +121,7 @@ def full_plan():
 
 def slow_plan():
     return [Step("Rust slow tier", (*RUST_TEST, "--tier", "slow", "--workspace")),
-            Step("Slow plan budgets", ("scripts/timing.sh", "--tier", "slow"))]
+            Step("Slow plan budgets", ("scripts/timing.sh", "--tier", "slow"), always=True)]
 
 
 def capture(*command):
@@ -329,14 +331,17 @@ def run_step(step, prefix):
 
 
 def run_lane(steps, prefix, timings, failures):
+    failed = False
     for step in steps:
+        if failed and not step.always:
+            continue
         start = time.monotonic()
         try:
             run_step(step, prefix)
         except (OSError, subprocess.CalledProcessError, SystemExit) as error:
             failures.append((step.name, error))
             emit(prefix, f"!! {step.name} failed: {error}")
-            return
+            failed = True
         finally:
             timings.append((step.name, time.monotonic() - start))
 

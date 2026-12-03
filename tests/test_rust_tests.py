@@ -23,6 +23,7 @@ def test_gate_excludes_and_slow_selects_the_same_filterset():
     slow = commands(["--workspace"], "slow", True, tests)
     assert gate[0][-2:] == ("-E", f"not ({expression})")
     assert slow[0][-3:] == ("-E", expression, "--no-tests=pass")
+    assert slow[0][slow[0].index("--profile") + 1] == "slow"
     assert gate[1] == ("cargo", "test", "--locked", "--profile", "ci", "--doc", "--workspace")
     assert len(slow) == 1
 

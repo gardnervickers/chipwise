@@ -74,7 +74,8 @@ def commands(selection, tier, nextest, tests):
         skips = [arg for _, name in tests for arg in ("--skip", name)]
         return [("cargo", "test", "--locked", *PROFILE, *selection, "--", *skips)]
     jobs = os.environ.get("CHIPWISE_TEST_JOBS") or os.environ.get("RUST_TEST_THREADS") or "8"
-    run = ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", "ci",
+    profile = "slow" if tier == "slow" else "ci"
+    run = ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", profile,
            "--test-threads", jobs, *selection]
     if tier == "gate":
         run += ["-E", f"not ({slow_filter(tests)})"]
