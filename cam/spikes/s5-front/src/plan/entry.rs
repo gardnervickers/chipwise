@@ -133,6 +133,8 @@ impl Planner<'_> {
     }
 
     fn reuse_entry(&mut self, entry: &[PathPoint], unified: bool) -> Option<EntryFloor> {
+        let profile = std::rc::Rc::clone(&self.profile);
+        let _entries = profile.measure(super::Stage::Entries);
         let start = entry[0];
         if self.field.stock_clear(start.xy(), start.xy(), self.radius)
             || self.field.near_open(start.xy(), self.radius)

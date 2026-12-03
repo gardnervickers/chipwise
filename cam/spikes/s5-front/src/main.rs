@@ -169,7 +169,8 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
                 .map_err(|err| format!("{}: {err}", file.display()))?;
         let link_checks = stock
             .as_mut()
-            .map(|stock| planned.certify_links(&dump.level, stock));
+            .map(|stock| planned.certify_links(&dump.level, stock))
+            .transpose()?;
         for point in &planned.after_path {
             if point.kind.is_entry() || point.kind.is_cut_pass() {
                 deepest_prior = deepest_prior.min(point.z_chart_depth);
@@ -193,6 +194,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
                 link_tags,
                 link_checks,
                 replay_source_entries: model.is_some(),
+                swept_link_certificate_required: model.is_some(),
                 unswept_entry_cavities,
             },
         )?;
@@ -210,6 +212,8 @@ struct PlanArtifact {
     #[serde(skip_serializing_if = "Option::is_none")]
     link_checks: Option<serde_json::Value>,
     replay_source_entries: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    swept_link_certificate_required: bool,
     unswept_entry_cavities: usize,
 }
 
@@ -260,7 +264,7 @@ fn classify_links(
             _ => continue,
         };
         let certified = (kind == LinkKind::StayDownRapid
-            || (physical && kind == LinkKind::StayDownFed))
+            || (physical && matches!(pair[1].kind, MoveKind::Link | MoveKind::Lead)))
             && uncertified.binary_search(&chord).is_err();
         if let Some(tag) = tags.last_mut().filter(|tag| {
             tag.kind == kind
@@ -275,7 +279,7 @@ fn classify_links(
                 kind,
                 certificate: certified.then_some(LinkCertificate {
                     checker: if physical {
-                        "centre_chord_and_committed_stock_columns"
+                        "centre_chord_and_committed_cutter_sweeps"
                     } else {
                         "centre_chord_and_planar_live_stock_capsule"
                     },

@@ -1141,7 +1141,15 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
     drop(replay);
     if let Some(directory) = after_dir {
         let after = replay_after(
-            &part, &planned, operation, path, frame, &params, &sections, directory,
+            &part,
+            &planned,
+            operation,
+            path,
+            frame,
+            &params,
+            &sections,
+            data.tool_radius,
+            directory,
         );
         let output = std::env::var_os("S5_AFTER_CAMCHECK")
             .map(PathBuf::from)
@@ -1153,6 +1161,16 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
         result["sample"] = json!(sample);
         write_json(&output, &result);
         eprintln!("S5 {sample} camcheck wrote {}", output.display());
+        if result["swept_link_certificate_required"] == true {
+            assert_eq!(
+                result["cutting_quality"]["engaged_link_mm"].as_f64(),
+                Some(0.0)
+            );
+            assert_eq!(
+                result["cutting_quality"]["engaged_link_moves"].as_u64(),
+                Some(0)
+            );
+        }
         return;
     }
 
@@ -1299,6 +1317,14 @@ fn measure_camcheck(
     (replay, engagement.cutting_quality, case, tool)
 }
 
+#[derive(Serialize)]
+struct EntryRun {
+    from_part: [f64; 3],
+    to_part: [f64; 3],
+    ramp_s: f64,
+    plunge_s: f64,
+}
+
 fn camcheck_json(
     replay: &PostedReplay,
     quality: &CuttingQuality,
@@ -1307,6 +1333,8 @@ fn camcheck_json(
 ) -> Value {
     let mut splits: Vec<_> = (0..level_count).map(|_| CycleSplit::default()).collect();
     let mut unassigned = CycleSplit::default();
+    let mut entries: Vec<Vec<EntryRun>> = (0..level_count).map(|_| Vec::new()).collect();
+    let mut previous_entry = None;
     let motion = &replay.sweep.motion;
     for ((origin, timed), &rapid) in motion
         .origins
@@ -1315,9 +1343,29 @@ fn camcheck_json(
         .zip(&replay.commanded_rapid)
     {
         let duration = timed.t1 - timed.t0;
-        let split = sources
-            .get(&(origin.span, origin.item))
-            .map_or(&mut unassigned, |&level| &mut splits[level]);
+        let level = sources.get(&(origin.span, origin.item)).copied();
+        let split = level.map_or(&mut unassigned, |level| &mut splits[level]);
+        let entry_level =
+            level.filter(|_| !rapid && matches!(origin.kind, MoveKind::Ramp | MoveKind::Plunge));
+        if let Some(level) = entry_level {
+            let runs = &mut entries[level];
+            if previous_entry != entry_level {
+                runs.push(EntryRun {
+                    from_part: origin.from.tip.to_array(),
+                    to_part: origin.to.tip.to_array(),
+                    ramp_s: 0.0,
+                    plunge_s: 0.0,
+                });
+            }
+            let run = runs.last_mut().unwrap();
+            run.to_part = origin.to.tip.to_array();
+            match origin.kind {
+                MoveKind::Ramp => run.ramp_s += duration,
+                MoveKind::Plunge => run.plunge_s += duration,
+                _ => unreachable!(),
+            }
+        }
+        previous_entry = entry_level;
         let bucket = if rapid {
             &mut split.rapid_s
         } else {
@@ -1342,8 +1390,12 @@ fn camcheck_json(
         .iter()
         .enumerate()
         .map(|(level, split)| {
+            let runs = &entries[level];
+            let run_seconds: f64 = runs.iter().map(|run| run.ramp_s + run.plunge_s).sum();
+            assert!((run_seconds - split.entry_s).abs() < 1e-6);
             json!({"level": level, "entry_s": split.entry_s,
-            "total_s": seconds(split), "cycle_split": split})
+                "entry_count": runs.len(), "entries": runs,
+                "total_s": seconds(split), "cycle_split": split})
         })
         .collect();
     json!({
@@ -1360,6 +1412,8 @@ fn camcheck_json(
 struct AfterFile {
     after_path: Vec<PathPoint<String>>,
     #[serde(default)]
+    swept_link_certificate_required: bool,
+    #[serde(default)]
     replay_source_entries: bool,
     #[serde(default)]
     link_tags: Vec<AfterLink>,
@@ -1370,6 +1424,8 @@ struct AfterLink {
     first_chord: usize,
     last_chord: usize,
     kind: String,
+    #[serde(default)]
+    certificate: Option<Value>,
 }
 
 fn replay_after(
@@ -1380,6 +1436,7 @@ fn replay_after(
     frame: Rigid<Chart, PartFrame>,
     params: &RoughingParams,
     sections: &[(RecordedSection, Vec<PathPoint>)],
+    tool_radius: f64,
     directory: &Path,
 ) -> Value {
     assert!(matches!(params.cut_direction, CutDirection::Climb));
@@ -1556,6 +1613,21 @@ fn replay_after(
                     })
                     .flatten();
             if let Some((source, original)) = source {
+                if file.swept_link_certificate_required
+                    && kind == MoveKind::Ramp
+                    && !matches!(original.curve, Curve3::Line { .. })
+                {
+                    // The spike's exact tangent arrival applies to the long
+                    // straight legs of source racetracks only.
+                    assert!(
+                        source.points.windows(2).all(|p| {
+                            p[0].z != p[1].z
+                                || (p[0].x != p[1].x && p[0].y != p[1].y)
+                                || p[0].distance(p[1]) < 0.5 * tool_radius
+                        }),
+                        "native curved entry contains a chord reserved for straight racetracks"
+                    );
+                }
                 moves.push((*original).clone());
                 native_entries += 1;
                 index += source.points.len() - 2;
@@ -1602,6 +1674,28 @@ fn replay_after(
         quality.wrong_direction_moves
     );
     let mut result = camcheck_json(&replay, &quality, &sources, sections.len());
+    let require_certificate = paths
+        .iter()
+        .any(|file| file.swept_link_certificate_required);
+    if require_certificate {
+        assert!(
+            paths
+                .iter()
+                .all(|file| file.swept_link_certificate_required)
+        );
+        for (level, file) in paths.iter().enumerate() {
+            for (i, point) in file.after_path.iter().enumerate().skip(1) {
+                if point.kind == "Link" && point.point() != file.after_path[i - 1].point() {
+                    assert!(
+                        file.link_tags.iter().any(|tag| tag.certificate.is_some()
+                            && (tag.first_chord..=tag.last_chord).contains(&i)),
+                        "L{level} chord {i} emitted a link without its swept-stock certificate"
+                    );
+                }
+            }
+        }
+    }
+    result["swept_link_certificate_required"] = json!(require_certificate);
     result["chord_contacts"] = json!(contacts);
     let mut link_seconds = BTreeMap::new();
     for (origin, timed) in replay

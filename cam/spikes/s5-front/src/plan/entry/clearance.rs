@@ -2,15 +2,28 @@
 //! The section's removable mask describes the intended cut, and cannot prove
 //! that a cutter footprint has already been cleared.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     eval::capsule_x_span,
-    section::{Level, PathPoint, Point, bounds},
+    section::{Level, MoveKind, PathPoint, Point},
 };
 
 const MARGIN: f64 = 0.05;
 const POST_PAD: f64 = 0.0001;
+// A reused native curve and the planner's approximation can each be a
+// chord tolerance away from the curve. Erode entry evidence on both axes.
+const NATIVE_ENTRY_PAD: f64 = 0.0201;
+
+fn sweep_pad(end: PathPoint) -> f64 {
+    if end.kind == MoveKind::Ramp {
+        NATIVE_ENTRY_PAD
+    } else {
+        POST_PAD
+    }
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub(crate) struct PostedModel {
@@ -30,14 +43,20 @@ pub(crate) struct ClearedColumns {
     height: usize,
     radius: f64,
     surface: Vec<f64>,
+    sweeps: Vec<[PathPoint; 2]>,
+    sweep_bins: BTreeMap<[i32; 2], Vec<usize>>,
+    station_depths: BTreeMap<[u64; 2], f64>,
 }
 
 impl ClearedColumns {
     pub(crate) fn new(level: &Level, model: PostedModel) -> Option<Self> {
-        let (section_lo, section_hi) = bounds(&level.section.stock_polylines)?;
-        let origin = std::array::from_fn(|i| section_lo[i].min(model.blank_min[i]));
-        let end: Point = std::array::from_fn(|i| section_hi[i].max(model.blank_max[i]));
-        let pitch = level.tool_radius / 24.0;
+        Self::from_radius(level.tool_radius, model)
+    }
+
+    fn from_radius(radius: f64, model: PostedModel) -> Option<Self> {
+        let origin = [model.blank_min[0], model.blank_min[1]];
+        let end = [model.blank_max[0], model.blank_max[1]];
+        let pitch = radius / 24.0;
         let [width, height] =
             std::array::from_fn(|i| ((end[i] - origin[i]) / pitch).ceil() as usize);
         if width == 0 || height == 0 || width.saturating_mul(height) > 2_000_000 {
@@ -45,12 +64,15 @@ impl ClearedColumns {
         }
         Some(Self {
             model,
+            sweeps: Vec::new(),
+            sweep_bins: BTreeMap::new(),
+            station_depths: BTreeMap::new(),
             origin,
             pitch,
             pad: pitch / 2.0_f64.sqrt(),
             width,
             height,
-            radius: level.tool_radius,
+            radius,
             surface: vec![model.blank_max[2]; width * height],
         })
     }
@@ -70,19 +92,40 @@ impl ClearedColumns {
     }
 
     pub(crate) fn clear_link(&self, a: Point, b: Point, depth: f64) -> bool {
-        self.clear_height(a, b, MARGIN) <= depth + 1e-8
+        let radius = self.radius + MARGIN + self.pad + POST_PAD;
+        self.slices(a, b, radius).all(|(row, lo, hi)| {
+            self.surface[row + lo..row + hi]
+                .iter()
+                .all(|&surface| surface <= depth + 1e-8)
+        })
     }
 
     pub(crate) fn stamp(&mut self, a: PathPoint, b: PathPoint) {
-        let lower = a.z_chart_depth.max(b.z_chart_depth);
+        let pad = sweep_pad(b);
+        let axial_pad = pad - POST_PAD;
+        let lower = a.z_chart_depth.max(b.z_chart_depth) + axial_pad;
+        if a.z_chart_depth.min(b.z_chart_depth) < self.model.blank_max[2] {
+            self.index_sweep(a, b);
+            for point in [a, b] {
+                if b.kind != MoveKind::Ramp
+                    && point.z_chart_depth + self.model.flute_length_mm
+                        > self.model.blank_max[2] + POST_PAD
+                {
+                    self.station_depths
+                        .entry(point.xy().map(f64::to_bits))
+                        .and_modify(|depth| *depth = depth.min(point.z_chart_depth))
+                        .or_insert(point.z_chart_depth);
+                }
+            }
+        }
         // All points of the capsule are swept through this common axial slab.
         // Any gap between it and the previous cleared column keeps the prior
         // depth. The radial subtraction includes posted position roundoff.
-        let upper = a.z_chart_depth.min(b.z_chart_depth) + self.model.flute_length_mm - POST_PAD;
+        let upper = a.z_chart_depth.min(b.z_chart_depth) + self.model.flute_length_mm - pad;
         if lower >= self.model.blank_max[2] || upper < lower {
             return;
         }
-        let radius = self.radius - self.pad - POST_PAD;
+        let radius = self.radius - self.pad - pad;
         // Borrow the raster separately so the span iterator needs no allocation.
         let slices = StampGrid::from(&*self).slices(a.xy(), b.xy(), radius);
         for (row, lo, hi) in slices {
@@ -94,6 +137,155 @@ impl ClearedColumns {
         }
     }
 
+    fn key(&self, p: Point) -> [i32; 2] {
+        p.map(|axis| (axis / (self.radius * 0.5)).floor() as i32)
+    }
+
+    fn index_sweep(&mut self, a: PathPoint, b: PathPoint) {
+        let lo = self.key(std::array::from_fn(|i| {
+            a.xy()[i].min(b.xy()[i]) - self.radius
+        }));
+        let hi = self.key(std::array::from_fn(|i| {
+            a.xy()[i].max(b.xy()[i]) + self.radius
+        }));
+        let index = self.sweeps.len();
+        self.sweeps.push([a, b]);
+        for y in lo[1]..=hi[1] {
+            for x in lo[0]..=hi[0] {
+                self.sweep_bins.entry([x, y]).or_default().push(index);
+            }
+        }
+    }
+
+    /// Prove an entire axial arrival disc is clear up to blank top. The fast
+    /// column test and each box in the refinement are inner bounds on the same
+    /// fixed-axis cutter sweep used for stock updates.
+    pub(crate) fn clear_arrival(&self, p: Point, depth: f64) -> bool {
+        if depth >= self.model.blank_max[2] + POST_PAD
+            || self
+                .station_depths
+                .get(&p.map(f64::to_bits))
+                .is_some_and(|&z| z <= depth)
+            || self.clear_height(p, p, 0.0) <= depth + 1e-8
+        {
+            return true;
+        }
+        let r = self.radius + POST_PAD;
+        let lo = std::array::from_fn(|i| (p[i] - r).max(self.model.blank_min[i] - POST_PAD));
+        let hi = std::array::from_fn(|i| (p[i] + r).min(self.model.blank_max[i] + POST_PAD));
+        if (0..2).any(|i| lo[i] >= hi[i]) {
+            return true;
+        }
+
+        // A station on an earlier full-height, axis-aligned sweep shares
+        // its radial boundary exactly. This is common at the ends of a
+        // racetrack ramp. Box refinement cannot prove that tangent case.
+        if self.sweep_bins.get(&self.key(p)).is_some_and(|sweeps| {
+            sweeps.iter().rev().take(768).any(|&index| {
+                let [a, b] = self.sweeps[index];
+                let too_short_for_raceway = b.kind == MoveKind::Ramp
+                    && (a.z_chart_depth != b.z_chart_depth
+                        || segment_distance_sq(a.xy(), b.xy(), b.xy())
+                            < (self.radius * 0.5).powi(2));
+                !too_short_for_raceway
+                    && clip_sweep(
+                        a,
+                        b,
+                        self.model.blank_max[2] - self.model.flute_length_mm + POST_PAD,
+                        depth,
+                    )
+                    .is_some_and(|[a, b]| {
+                        (0..2).any(|axis| {
+                            let along = 1 - axis;
+                            a[axis] == b[axis]
+                                && p[axis] == a[axis]
+                                && (a[along].min(b[along])..=a[along].max(b[along]))
+                                    .contains(&p[along])
+                        })
+                    })
+            })
+        }) {
+            return true;
+        }
+
+        let mut budget = 12_000;
+        let clear_box = |lo: Point, hi: Point, budget: &mut usize| {
+            let centre = std::array::from_fn(|i| lo[i].midpoint(hi[i]));
+            let Some(sweeps) = self.sweep_bins.get(&self.key(centre)) else {
+                return false;
+            };
+            let corners = [lo, [lo[0], hi[1]], [hi[0], lo[1]], hi];
+            sweeps.iter().rev().take(768).any(|&index| {
+                let [a, b] = self.sweeps[index];
+                if *budget == 0 {
+                    return false;
+                }
+                *budget -= 1;
+                let pad = sweep_pad(b);
+                let Some([a, b]) = clip_sweep(
+                    a,
+                    b,
+                    self.model.blank_max[2] - self.model.flute_length_mm + pad,
+                    depth - (pad - POST_PAD),
+                ) else {
+                    return false;
+                };
+                // A capsule is convex. One capsule covering the four corners
+                // covers the box throughout the requested axial interval.
+                corners
+                    .iter()
+                    .all(|&q| segment_distance_sq(q, a, b) < (self.radius - pad).powi(2))
+            })
+        };
+        let mut cells = vec![(lo, hi, 0)];
+        while let Some((lo, hi, split)) = cells.pop() {
+            let q = std::array::from_fn(|i| p[i].clamp(lo[i], hi[i]));
+            if segment_distance_sq(q, p, p) > r * r || clear_box(lo, hi, &mut budget) {
+                continue;
+            }
+            if budget == 0 || split == 12 || !clear_box(q, q, &mut budget) {
+                return false;
+            }
+            let axis = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
+            let mid = lo[axis].midpoint(hi[axis]);
+            let mut left_hi = hi;
+            let mut right_lo = lo;
+            left_hi[axis] = mid;
+            right_lo[axis] = mid;
+            cells.push((right_lo, hi, split + 1));
+            cells.push((lo, left_hi, split + 1));
+        }
+        true
+    }
+
+    /// Conservative fixed-axis cylindrical point containment. Clip the
+    /// interpolation parameter to the axial slab, then test radial distance
+    /// to the remaining part of the segment.
+    pub(crate) fn point_clear(&self, point: Point, z: f64) -> bool {
+        if z > self.model.blank_max[2] + POST_PAD
+            || (0..2).any(|i| {
+                point[i] < self.model.blank_min[i] - POST_PAD
+                    || point[i] > self.model.blank_max[i] + POST_PAD
+            })
+        {
+            return true;
+        }
+        let [x, y] =
+            std::array::from_fn(|i| ((point[i] - self.origin[i]) / self.pitch).floor() as usize);
+        if x < self.width && y < self.height && self.surface[y * self.width + x] <= z - POST_PAD {
+            return true;
+        }
+        self.sweep_bins.get(&self.key(point)).is_some_and(|sweeps| {
+            sweeps.iter().rev().take(768).any(|&index| {
+                let [a, b] = self.sweeps[index];
+                let pad = sweep_pad(b);
+                clip_sweep(a, b, z - self.model.flute_length_mm + pad, z - pad).is_some_and(
+                    |[a, b]| segment_distance_sq(point, a, b) < (self.radius - pad).powi(2),
+                )
+            })
+        })
+    }
+
     fn slices(
         &self,
         a: Point,
@@ -102,6 +294,38 @@ impl ClearedColumns {
     ) -> impl Iterator<Item = (usize, usize, usize)> {
         StampGrid::from(self).slices(a, b, radius)
     }
+}
+
+fn clip_sweep(a: PathPoint, b: PathPoint, bottom: f64, top: f64) -> Option<[Point; 2]> {
+    let (a, b) = if a.z_chart_depth <= b.z_chart_depth {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    if a.z_chart_depth > top || b.z_chart_depth < bottom || top < bottom {
+        return None;
+    }
+    let dz = b.z_chart_depth - a.z_chart_depth;
+    if dz == 0.0 {
+        return Some([a.xy(), b.xy()]);
+    }
+    let low = ((bottom - a.z_chart_depth) / dz).max(0.0);
+    let high = ((top - a.z_chart_depth) / dz).min(1.0);
+    (low <= high).then(|| {
+        [low, high].map(|t| std::array::from_fn(|i| a.xy()[i] + t * (b.xy()[i] - a.xy()[i])))
+    })
+}
+
+fn segment_distance_sq(p: Point, a: Point, b: Point) -> f64 {
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let [x, y] = [p[0] - a[0], p[1] - a[1]];
+    let length_sq = dx * dx + dy * dy;
+    let t = if length_sq == 0.0 {
+        0.0
+    } else {
+        ((x * dx + y * dy) / length_sq).clamp(0.0, 1.0)
+    };
+    (x - t * dx).powi(2) + (y - t * dy).powi(2)
 }
 
 #[derive(Clone, Copy)]
@@ -160,19 +384,28 @@ impl StampGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::section::MoveKind;
 
     #[test]
-    fn floor_station_coverage_requires_the_entire_cutter_disc() {
-        let mut stations = FloorStations::new(6.0);
-        stations.insert([-0.4, 0.0]);
-        stations.insert([0.4, 0.0]);
-        assert!(!stations.covers([0.0, 0.0]));
-        stations.insert([0.0, -0.4]);
-        stations.insert([0.0, 0.4]);
-        assert!(stations.covers([0.0, 0.0]));
-        assert!(!stations.covers([0.0, 3.0]));
-        assert!(stations.covers([0.0, 0.4]));
+    fn raceway_arrival_uses_the_swept_line_without_certifying_lateral_margin() {
+        let model = PostedModel {
+            cut_feed_mm_min: 1000.0,
+            entry_feed_mm_min: 500.0,
+            flute_length_mm: 10.0,
+            blank_min: [0.0, 0.0, -10.0],
+            blank_max: [5.0, 5.0, 0.0],
+        };
+        let mut grid = ClearedColumns::from_radius(1.0, model).unwrap();
+        let ramp_at = |x| PathPoint {
+            x,
+            y: 2.0,
+            z_chart_depth: -4.0,
+            kind: MoveKind::Ramp,
+        };
+        grid.stamp(ramp_at(1.0), ramp_at(4.0));
+        assert!(grid.clear_arrival([2.0, 2.0], -4.0));
+        assert!(!grid.clear_arrival([2.0, 2.1], -4.0));
+        assert!(!grid.clear_arrival([2.0, 2.0], -4.01));
+        assert!(!grid.clear_link([2.0, 2.0], [3.0, 2.0], -4.0));
     }
 
     #[test]
@@ -186,6 +419,9 @@ mod tests {
         };
         let mut grid = ClearedColumns {
             model,
+            sweeps: Vec::new(),
+            sweep_bins: BTreeMap::new(),
+            station_depths: BTreeMap::new(),
             origin: [0.0, 0.0],
             pitch: 0.25,
             pad: 0.25 / 2.0_f64.sqrt(),
@@ -290,82 +526,4 @@ pub(crate) fn admit_unswept_entry_cavities(level: &mut Level, deepest_prior: f64
         .map(|ring| ring.into_iter().map(|p| [p.x, p.y]).collect())
         .collect();
     additions.len()
-}
-
-/// Exact coverage of a vertical arrival by committed floor stations. Each
-/// candidate disc contains the requested centre. Its intersection with the
-/// requested circumference is an angular interval, so full angular coverage
-/// also proves the entire disc is clear by radial convexity.
-pub(crate) struct FloorStations {
-    radius: f64,
-    bins: std::collections::BTreeMap<[i32; 2], Vec<Point>>,
-}
-
-impl FloorStations {
-    pub(crate) fn new(radius: f64) -> Self {
-        Self {
-            radius,
-            bins: Default::default(),
-        }
-    }
-
-    fn key(&self, p: Point) -> [i32; 2] {
-        p.map(|x| (x / self.radius).floor() as i32)
-    }
-
-    pub(crate) fn insert(&mut self, p: Point) {
-        let key = self.key(p);
-        let points = self.bins.entry(key).or_default();
-        if points.last() != Some(&p) {
-            points.push(p);
-        }
-    }
-
-    pub(crate) fn covers(&self, centre: Point) -> bool {
-        use std::f64::consts::TAU;
-        let [x, y] = self.key(centre);
-        let inner = self.radius - POST_PAD;
-        let outer = self.radius + POST_PAD;
-        let mut arcs = Vec::new();
-        for i in x - 1..=x + 1 {
-            for j in y - 1..=y + 1 {
-                let Some(points) = self.bins.get(&[i, j]) else {
-                    continue;
-                };
-                for p in points.iter().rev().take(96) {
-                    if *p == centre {
-                        // An identical previously cut station shares the
-                        // same posted rounding and the same tool footprint.
-                        return true;
-                    }
-                    let [dx, dy] = [p[0] - centre[0], p[1] - centre[1]];
-                    let d = dx.hypot(dy);
-                    if !(2.0 * POST_PAD < d && d < inner) {
-                        continue;
-                    }
-                    let half = ((d * d + outer * outer - inner * inner) / (2.0 * d * outer))
-                        .clamp(-1.0, 1.0)
-                        .acos();
-                    let start = (dy.atan2(dx) - half).rem_euclid(TAU);
-                    let end = start + 2.0 * half;
-                    arcs.push((start, end.min(TAU)));
-                    if end > TAU {
-                        arcs.push((0.0, end - TAU));
-                    }
-                }
-            }
-        }
-        arcs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let mut covered = 0.0_f64;
-        for (start, end) in arcs {
-            if start > covered {
-                return false;
-            }
-            covered = covered.max(end);
-            if covered >= TAU {
-                return true;
-            }
-        }
-        false
-    }
 }
