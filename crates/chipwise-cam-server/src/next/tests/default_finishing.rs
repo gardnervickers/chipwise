@@ -10,57 +10,64 @@ use super::{
 use crate::draft::{Draft, OpEdit};
 
 #[test]
-fn smoke_wb1_restores_enabled_floors_and_walls() {
-    for (filename, step, saved) in [
-        (
-            "bracket.step",
-            BRACKET,
-            include_str!("../../../tests/fixtures/smoke-wb1-bracket-post-v2.chipwise.json"),
-        ),
-        (
-            "challenge-16653068502039449290.step",
-            include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step")
-                .as_slice(),
-            include_str!("../../../tests/fixtures/smoke-wb1-challenge-download-v3.chipwise.json"),
-        ),
-        (
-            "manifold.step",
-            include_bytes!("../../../../../cam/samples/manifold.step").as_slice(),
-            include_str!("../../../tests/fixtures/smoke-wb1-manifold-finishes-v3.chipwise.json"),
-        ),
-    ] {
-        // The fixtures retain the persona draft inputs and omit planner output.
-        let draft: Value = serde_json::from_str(saved).unwrap();
-        let requested: Vec<_> = draft["engine"]["operations"]
-            .as_array()
-            .unwrap()
+fn smoke_wb1_challenge_restores_enabled_floors_and_walls() {
+    assert_smoke_wb1_finishes(
+        "challenge-16653068502039449290.step",
+        include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step"),
+        include_str!("../../../tests/fixtures/smoke-wb1-challenge-download-v3.chipwise.json"),
+    );
+}
+
+#[test]
+fn smoke_wb1_bracket_restores_enabled_floors_and_walls() {
+    assert_smoke_wb1_finishes(
+        "bracket.step",
+        BRACKET,
+        include_str!("../../../tests/fixtures/smoke-wb1-bracket-post-v2.chipwise.json"),
+    );
+}
+
+#[test]
+fn smoke_wb1_manifold_restores_enabled_floors_and_walls() {
+    assert_smoke_wb1_finishes(
+        "manifold.step",
+        include_bytes!("../../../../../cam/samples/manifold.step"),
+        include_str!("../../../tests/fixtures/smoke-wb1-manifold-finishes-v3.chipwise.json"),
+    );
+}
+
+fn assert_smoke_wb1_finishes(filename: &str, step: &[u8], saved: &str) {
+    // The fixtures retain the persona draft inputs and omit planner output.
+    let draft: Value = serde_json::from_str(saved).unwrap();
+    let requested: Vec<_> = draft["engine"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| {
+            op["enabled"] == true
+                && matches!(
+                    op["kind"].as_str(),
+                    Some(targets::FLAT_FINISH | targets::WALL_FINISH)
+                )
+        })
+        .collect();
+    assert!(!requested.is_empty(), "{filename}");
+    // Import and plan the saved job synchronously so this checks stock
+    // preparation without a deadline on the server's background worker.
+    let part = analyse_step(step).unwrap();
+    let job = crate::read_job_file(&part, saved.as_bytes()).unwrap();
+    let planned = crate::plan_for_part(&part, filename, job).unwrap();
+    for finish in requested {
+        let operation = planned
+            .operation_outcomes
             .iter()
-            .filter(|op| {
-                op["enabled"] == true
-                    && matches!(
-                        op["kind"].as_str(),
-                        Some(targets::FLAT_FINISH | targets::WALL_FINISH)
-                    )
-            })
-            .collect();
-        assert!(!requested.is_empty(), "{filename}");
-        // Import and plan the saved job synchronously so this checks stock
-        // preparation without a deadline on the server's background worker.
-        let part = analyse_step(step).unwrap();
-        let job = crate::read_job_file(&part, saved.as_bytes()).unwrap();
-        let planned = crate::plan_for_part(&part, filename, job).unwrap();
-        for finish in requested {
-            let operation = planned
-                .operation_outcomes
-                .iter()
-                .find(|op| op["id"] == finish["id"])
-                .unwrap_or_else(|| panic!("{filename}: missing {}", finish["name"]));
-            assert_eq!(
-                operation["status"], "planned",
-                "{filename}: {}: {}",
-                operation["name"], operation["reason"]
-            );
-        }
+            .find(|op| op["id"] == finish["id"])
+            .unwrap_or_else(|| panic!("{filename}: missing {}", finish["name"]));
+        assert_eq!(
+            operation["status"], "planned",
+            "{filename}: {}: {}",
+            operation["name"], operation["reason"]
+        );
     }
 }
 

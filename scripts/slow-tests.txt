@@ -35,6 +35,8 @@ chipwise-cam-server manual_setup_replaces_generated_flip_across_history_and_file
 chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
 chipwise-cam-server replay_manifest_keeps_workbench_operation_labels  # 70
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
+chipwise-cam-server smoke_wb1_bracket_restores_enabled_floors_and_walls
+chipwise-cam-server smoke_wb1_manifold_restores_enabled_floors_and_walls
 chipwise-cam-server default_bracket_aligned_and_shifted_replay  # 140
 chipwise-cam-server wear_refusal_patch_replans_the_contour  # 139
 chipwise-cam-server invalid_saved_finish_selections_are_local_refusals_on_every_open_path  # 117
