@@ -565,6 +565,28 @@ struct CutReplay {
     aim: f64,
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+struct CutRejection {
+    at: Point,
+    right_deg: f64,
+    left_deg: f64,
+    limit_deg: f64,
+}
+
+impl CutRejection {
+    fn check(at: Point, sides: [usize; 2], limit_deg: f64) -> Result<(), Self> {
+        if sides[1] == 0 && engagement_degrees(sides) <= limit_deg {
+            return Ok(());
+        }
+        Err(Self {
+            at,
+            right_deg: engagement_degrees([sides[0], 0]),
+            left_deg: engagement_degrees([0, sides[1]]),
+            limit_deg,
+        })
+    }
+}
+
 impl CutReplay {
     fn new(level: &crate::section::Level) -> Result<Self, String> {
         Ok(Self {
@@ -574,10 +596,16 @@ impl CutReplay {
         })
     }
 
-    fn sweep(&mut self, a: Point, b: Point, check: bool, finishing: bool) -> bool {
+    fn sweep(
+        &mut self,
+        a: Point,
+        b: Point,
+        check: bool,
+        finishing: bool,
+    ) -> Result<(), CutRejection> {
         let length = distance(a, b);
         if length <= EPS {
-            return true;
+            return Ok(());
         }
         let pitch = self.material.pitch;
         let radius = self.material.radius;
@@ -589,24 +617,20 @@ impl CutReplay {
             for point in points {
                 self.material.stamp(point);
             }
-            return true;
+            return Ok(());
         }
         let limit = self.aim * if finishing { 1.25 } else { 1.10 };
-        self.material
-            .try_sweep(a, points, |stock, p| {
-                let sides = crate::eval::forward_engagement(
-                    |q| stock.occupied(q),
-                    p,
-                    heading,
-                    &self.angles,
-                    radius,
-                    pitch,
-                );
-                (sides[1] == 0 && engagement_degrees(sides) <= limit)
-                    .then_some(())
-                    .ok_or(())
-            })
-            .is_ok()
+        self.material.try_sweep(a, points, |stock, p| {
+            let sides = crate::eval::forward_engagement(
+                |q| stock.occupied(q),
+                p,
+                heading,
+                &self.angles,
+                radius,
+                pitch,
+            );
+            CutRejection::check(p, sides, limit)
+        })
     }
 
     fn stamp_entry(&mut self, a: PathPoint, b: PathPoint, depth: f64) {
@@ -619,7 +643,7 @@ impl CutReplay {
         } else {
             return;
         };
-        self.sweep(at, b.xy(), false, false);
+        let _ = self.sweep(at, b.xy(), false, false);
     }
 
     fn committed_climb(
@@ -629,7 +653,7 @@ impl CutReplay {
         to: Point,
         depth: f64,
         finishing: bool,
-    ) -> Option<bool> {
+    ) -> Result<bool, CutRejection> {
         let length = distance(from, to);
         let heading = unit(sub(to, from));
         let radius = self.material.radius;
@@ -648,12 +672,10 @@ impl CutReplay {
                 radius,
                 pitch,
             );
-            if sides[1] != 0 || engagement_degrees(sides) > limit {
-                return None;
-            }
+            CutRejection::check(b, sides, limit)?;
             engaged |= sides[0] > 0;
         }
-        Some(engaged)
+        Ok(engaged)
     }
 }
 
@@ -713,6 +735,19 @@ fn recover_open_lead(
     });
     let mut projected =
         std::iter::once_with(|| stock.nearby_floor_arrivals(end.xy(), heading, depth)).flatten();
+    let alternate = [0.10, 0.28, 0.55, 0.85, 1.25]
+        .into_iter()
+        .flat_map(|offset| {
+            [0.0, 0.40, -0.30, 0.75, -0.70, 1.2]
+                .into_iter()
+                .map(move |angle: f64| {
+                    let direction = add(
+                        scale(heading, angle.cos()),
+                        scale(left(heading), -angle.sin()),
+                    );
+                    sub(end.xy(), scale(direction, offset * radius))
+                })
+        });
     let mut tried = Vec::new();
     let starts = rails.into_iter().chain(candidates).chain(edge_starts);
     // Evaluate likely departures first. The indexed sweep search can be
@@ -731,20 +766,23 @@ fn recover_open_lead(
         {
             return None;
         }
-        let engaged = replay.committed_climb(stock, start, end.xy(), depth, false)?;
+        let engaged = replay
+            .committed_climb(stock, start, end.xy(), depth, false)
+            .ok()?;
         (engaged || stock.clear_link(start, end.xy(), depth)).then_some((start, engaged))
     };
     let selected = starts
         .into_iter()
         .find_map(|start| choice(start, stock))
-        .or_else(|| projected.find_map(|start| choice(start, stock)));
+        .or_else(|| projected.find_map(|start| choice(start, stock)))
+        .or_else(|| alternate.into_iter().find_map(|start| choice(start, stock)));
     let Some((start, engaged)) = selected else {
         return false;
     };
     let start = at(start, depth, MoveKind::Rapid);
     assert!(connections.connect(output, start, stock, source_chord));
     if engaged {
-        replay.sweep(start.xy(), end.xy(), false, false);
+        let _ = replay.sweep(start.xy(), end.xy(), false, false);
         let cut = at(end.xy(), depth, MoveKind::Cut);
         stock.stamp(start, cut);
         output.push(cut);
@@ -779,7 +817,7 @@ fn recover_staged_lead(
         let start = at(start, end.z_chart_depth, MoveKind::Rapid);
         let finish = at(finish, end.z_chart_depth, MoveKind::Cut);
         assert!(connections.connect(output, start, stock, source_chord));
-        replay.sweep(start.xy(), finish.xy(), false, false);
+        let _ = replay.sweep(start.xy(), finish.xy(), false, false);
         stock.stamp(start, finish);
         output.push(finish);
     }
@@ -831,7 +869,10 @@ fn tangent_arrival(
         output.push(lead);
         false
     } else {
-        if !replay.committed_climb(stock, from.xy(), end.xy(), connections.depth, false)? {
+        if !replay
+            .committed_climb(stock, from.xy(), end.xy(), connections.depth, false)
+            .ok()?
+        {
             return None;
         }
         // A loaded lead is a recovery for a blocked arrival. When the
@@ -840,7 +881,7 @@ fn tangent_arrival(
             return None;
         }
         let cut = at(end.xy(), connections.depth, MoveKind::Cut);
-        replay.sweep(from.xy(), cut.xy(), false, false);
+        let _ = replay.sweep(from.xy(), cut.xy(), false, false);
         stock.stamp(from, cut);
         output.push(cut);
         true
@@ -859,6 +900,9 @@ pub(crate) struct LinkChecks {
     pub wall_ms: f64,
     checked_routes: usize,
     shortened_descents: usize,
+    shortened_entry_groups: usize,
+    shortened_entry_air_mm: f64,
+    shortened_slot_entries: Vec<[PathPoint; 2]>,
     direct_returns: usize,
     collapsed_transfer_chords: usize,
     pub(crate) uncertified_chords: Vec<usize>,
@@ -867,13 +911,17 @@ pub(crate) struct LinkChecks {
     pub(crate) omitted_cut_chords: usize,
     input_cut_chords: usize,
     omitted_chords: Vec<OmittedChord>,
+    recorded_gaps: Vec<RecordedGap>,
     deferred_cut_chords: Vec<usize>,
     pub(crate) omitted_entry_chords: usize,
     reentered_cut_runs: usize,
     open_edge_leads: usize,
     staged_edge_leads: usize,
     rejected_cut_chords: usize,
+    cut_rejections: Vec<RejectedChord>,
     restored_on_committed_stock: usize,
+    deferred_leads: usize,
+    clipped_arrivals: usize,
     cut_replay_ms: f64,
     entry_ms: f64,
     routing_ms: f64,
@@ -907,6 +955,69 @@ struct OmittedChord {
 }
 
 #[derive(serde::Serialize)]
+struct RecordedGap {
+    pass_first_chord: usize,
+    first_chord: usize,
+    last_chord: usize,
+    length_mm: f64,
+    area_mm2: f64,
+    reason: &'static str,
+}
+
+const MAX_DEFERRED_LEADS_PER_LEVEL: usize = 32;
+
+fn recorded_gaps(
+    omitted: &[OmittedChord],
+    material: &super::Material,
+    pass_start: impl Fn(usize) -> usize,
+    source: impl Fn(usize) -> usize,
+) -> Vec<RecordedGap> {
+    let mut gaps: Vec<RecordedGap> = Vec::new();
+    let mut counted = std::collections::BTreeSet::new();
+    for chord in omitted {
+        let a = chord.from.xy();
+        let b = chord.to.xy();
+        let length_mm = distance(a, b);
+        let area_mm2 = material
+            .residue_near(lerp(a, b, 0.5), material.radius + length_mm / 2.0)
+            .filter(|&p| {
+                super::geometry::segment_distance(p, a, b) <= material.radius
+                    && counted.insert(p.map(f64::to_bits))
+            })
+            .count() as f64
+            * material.pitch.powi(2);
+        let index = source(chord.source_chord);
+        let pass_first_chord = pass_start(chord.source_chord);
+        if let Some(gap) = gaps.last_mut().filter(|gap| {
+            gap.pass_first_chord == pass_first_chord
+                && gap.last_chord + 1 == index
+                && gap.reason == chord.reason
+        }) {
+            gap.last_chord = index;
+            gap.length_mm += length_mm;
+            gap.area_mm2 += area_mm2;
+        } else {
+            gaps.push(RecordedGap {
+                pass_first_chord,
+                first_chord: index,
+                last_chord: index,
+                length_mm,
+                area_mm2,
+                reason: chord.reason,
+            });
+        }
+    }
+    gaps
+}
+
+#[derive(serde::Serialize)]
+struct RejectedChord {
+    source_chord: usize,
+    section: CutRejection,
+    committed: CutRejection,
+}
+
+#[derive(serde::Serialize)]
 struct Lift {
     source_chord: usize,
     from: PathPoint,
@@ -925,6 +1036,18 @@ fn at(xy: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
         z_chart_depth,
         kind,
     }
+}
+
+fn cut_lead(
+    output: &mut Vec<PathPoint>,
+    stock: &mut crate::clearance::ClearedColumns,
+    replay: &mut CutReplay,
+    start: PathPoint,
+    finish: PathPoint,
+) {
+    let _ = replay.sweep(start.xy(), finish.xy(), false, false);
+    stock.stamp(start, finish);
+    output.push(finish);
 }
 
 fn same_pose(a: PathPoint, b: PathPoint) -> bool {
@@ -1440,6 +1563,30 @@ impl super::Planned {
             if !a.kind.is_cut_pass() || adjacent {
                 attempted_staged = false;
             }
+            if b.kind.is_entry()
+                && (!a.kind.is_entry() || (a.kind == MoveKind::Plunge && b.kind == MoveKind::Ramp))
+                && let Some(prefix) =
+                    super::entry::shorten::air_prefix(&original[i - 1..], stock, level.depth)
+            {
+                let landing = i - 1 + prefix.landing;
+                if connections.replace_clear_run(
+                    &mut output,
+                    original[landing],
+                    stock,
+                    i,
+                    prefix.air_seconds,
+                ) {
+                    stats.shortened_entry_groups += 1;
+                    stats.shortened_entry_air_mm +=
+                        a.z_chart_depth - original[landing].z_chart_depth;
+                    if prefix.slot_replay {
+                        stats.shortened_slot_entries.push([a, original[landing]]);
+                    }
+                    remap[i..=landing].fill(output.len() - 1);
+                    i = landing + 1;
+                    continue;
+                }
+            }
             if b.kind == MoveKind::Retract
                 && let Some(end) = transfer_end(&original, i, level.depth)
                 && end - i > 3
@@ -1518,26 +1665,88 @@ impl super::Planned {
                     // Later cuts can open an exact station refused earlier.
                     // Retry only the original chords, in source order. A
                     // failed retry leaves both cutter stock models untouched.
-                    stats.omitted_chords.retain(|omission| {
+                    let mut deferred_lead_trials = 0;
+                    stats.omitted_chords.retain_mut(|omission| {
                         let (from, to) = (omission.from, omission.to);
                         let finishing = recheck(from, to);
-                        if !domain.legal(from.xy(), to.xy())
-                            || !stock.clear_arrival(from.xy(), level.depth)
-                            || replay
-                                .committed_climb(stock, from.xy(), to.xy(), level.depth, finishing)
-                                .is_none()
-                            || !connections.connect(&mut output, from, stock, omission.source_chord)
-                        {
+                        if !domain.legal(from.xy(), to.xy()) {
                             return true;
                         }
-                        replay.sweep(from.xy(), to.xy(), false, finishing);
-                        stock.stamp(from, to);
+                        let source_chord = omission.source_chord;
+                        let mut cut_from = from;
+                        if stock.clear_arrival(from.xy(), level.depth)
+                            && replay
+                                .committed_climb(stock, from.xy(), to.xy(), level.depth, finishing)
+                                .is_ok()
+                        {
+                            assert!(connections.connect(&mut output, from, stock, source_chord));
+                        } else if deferred_lead_trials < MAX_DEFERRED_LEADS_PER_LEVEL {
+                            deferred_lead_trials += 1;
+                            let lead = super::entry::staged_arrival::LeadCheck {
+                                stock,
+                                domain: &domain,
+                                angles: &replay.angles,
+                                radius: level.tool_radius,
+                                pitch: replay.material.pitch,
+                                limit_deg: 1.10 * replay.aim,
+                                depth: level.depth,
+                            };
+                            let source_limit = replay.aim * if finishing { 1.25 } else { 1.10 };
+                            if let Some(start) =
+                                lead.deferred_lead(from.xy(), to.xy(), source_limit)
+                            {
+                                let start = at(start, level.depth, MoveKind::Link);
+                                let arrival = at(from.xy(), level.depth, MoveKind::Cut);
+                                assert!(connections.connect(
+                                    &mut output,
+                                    start,
+                                    stock,
+                                    source_chord
+                                ));
+                                cut_lead(&mut output, stock, &mut replay, start, arrival);
+                                stats.deferred_leads += 1;
+                            } else if let Some(landing) = (1..8)
+                                .map(|i| lerp(from.xy(), to.xy(), i as f64 / 8.0))
+                                .find(|&p| {
+                                    stock.clear_arrival(p, level.depth)
+                                        && replay
+                                            .committed_climb(
+                                                stock,
+                                                p,
+                                                to.xy(),
+                                                level.depth,
+                                                finishing,
+                                            )
+                                            .is_ok()
+                                })
+                            {
+                                cut_from = at(landing, level.depth, MoveKind::Link);
+                                assert!(connections.connect(
+                                    &mut output,
+                                    cut_from,
+                                    stock,
+                                    source_chord
+                                ));
+                                omission.to = at(landing, level.depth, MoveKind::Cut);
+                                stats.clipped_arrivals += 1;
+                            } else {
+                                return true;
+                            }
+                        } else {
+                            return true;
+                        }
+                        let _ = replay.sweep(cut_from.xy(), to.xy(), false, finishing);
+                        stock.stamp(cut_from, to);
                         let index = omission.source_chord;
                         kept[index] = true;
                         remap[index] = output.len();
                         output.push(to);
-                        stats.deferred_cut_chords.push(index);
-                        false
+                        if same_pose(cut_from, from) {
+                            stats.deferred_cut_chords.push(index);
+                            false
+                        } else {
+                            true
+                        }
                     });
                     stats.omitted_cut_chords = stats.omitted_chords.len();
                     stats.omitted_cut_mm = stats
@@ -1724,17 +1933,28 @@ impl super::Planned {
                 if adjacent || reconnect || recovered {
                     let started = std::time::Instant::now();
                     let finishing = recheck(a, b);
-                    let mut accept = replay.sweep(a.xy(), b.xy(), changed_cut_history, finishing);
-                    if !accept
-                        && replay
-                            .committed_climb(stock, a.xy(), b.xy(), level.depth, finishing)
-                            .is_some()
+                    let mut accepted = true;
+                    if let Err(section) =
+                        replay.sweep(a.xy(), b.xy(), changed_cut_history, finishing)
                     {
-                        accept = replay.sweep(a.xy(), b.xy(), false, finishing);
-                        stats.restored_on_committed_stock += 1;
+                        match replay.committed_climb(stock, a.xy(), b.xy(), level.depth, finishing)
+                        {
+                            Ok(_) => {
+                                let _ = replay.sweep(a.xy(), b.xy(), false, finishing);
+                                stats.restored_on_committed_stock += 1;
+                            }
+                            Err(committed) => {
+                                accepted = false;
+                                stats.cut_rejections.push(RejectedChord {
+                                    source_chord: to_source(i).unwrap(),
+                                    section,
+                                    committed,
+                                });
+                            }
+                        }
                     }
                     stats.cut_replay_ms += started.elapsed().as_secs_f64() * 1000.0;
-                    if accept {
+                    if accepted {
                         if reconnect {
                             assert!(connections.connect(&mut output, a, stock, i));
                             stats.reentered_cut_runs += 1;
@@ -1789,6 +2009,28 @@ impl super::Planned {
                 destinations[source] = Some(remap[index]);
             }
         }
+        let source = |index| to_source(index).unwrap();
+        stats.recorded_gaps = recorded_gaps(
+            &stats.omitted_chords,
+            &replay.material,
+            |index| {
+                let chord = source(index);
+                self.pass_tags
+                    .iter()
+                    .find(|tag| (tag.first_chord..=tag.last_chord).contains(&chord))
+                    .map_or_else(
+                        || {
+                            let first = original[..index]
+                                .iter()
+                                .rposition(|p| !p.kind.is_cut_pass())
+                                .map_or(1, |at| at + 1);
+                            source(first)
+                        },
+                        |tag| tag.first_chord,
+                    )
+            },
+            source,
+        );
         for omission in &mut stats.omitted_chords {
             omission.source_chord = to_source(omission.source_chord).unwrap();
         }

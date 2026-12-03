@@ -61,7 +61,10 @@ struct Pass {
     end: PathPoint,
     bounds: [Point; 2],
     phase: Phase,
+    family_job: bool,
 }
+
+const MAX_REGION_PASSES: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
@@ -78,16 +81,15 @@ impl Pass {
             PassFamily::OffsetRing | PassFamily::OneWayOffset | PassFamily::WallOffset => {
                 Phase::Front
             }
-            PassFamily::CornerPeel => Phase::Cleanup,
+            PassFamily::CornerPeel | PassFamily::LeftoverArc => Phase::Cleanup,
             _ => return None,
         };
         let range = tag.first_chord - 1..=tag.last_chord;
         let first = path[*range.start()];
         let last = path[*range.end()];
-        if distance(first.xy(), last.xy()) < 0.25 * radius
-            || !moves.iter().all(|p| {
-                p.kind.is_cut_pass() && (p.z_chart_depth - first.z_chart_depth).abs() < EPS
-            })
+        if !moves
+            .iter()
+            .all(|p| p.kind.is_cut_pass() && (p.z_chart_depth - first.z_chart_depth).abs() < EPS)
         {
             return None;
         }
@@ -108,6 +110,8 @@ impl Pass {
                 hi.map(|v| v + radius + 0.0001),
             ],
             phase,
+            family_job: (phase != Phase::Cleanup || tag.family == PassFamily::CornerPeel)
+                && distance(first.xy(), last.xy()) >= 0.25 * radius,
         })
     }
 
@@ -141,7 +145,7 @@ fn transfer_only(
 ) -> bool {
     let first = previous.chords.end() + 1;
     let last = *next.chords.start();
-    first < last
+    first <= last
         && path[first..last].iter().enumerate().all(|(offset, point)| {
             matches!(
                 point.kind,
@@ -216,6 +220,31 @@ impl Schedule {
         stock: &ClearedColumns,
         radius: f64,
     ) {
+        if self.write_regions(path, passes, cursor, stock) {
+            return;
+        }
+        // The family solver handles separated, directed open passes. Keep
+        // contiguous, closed, and very short source cuts as its boundaries.
+        let mut start = 0;
+        for (i, pass) in passes.iter().enumerate() {
+            if !pass.family_job
+                || (i > start && passes[i - 1].chords.end() + 1 == *pass.chords.start())
+            {
+                self.write_families(path, &passes[start..i], cursor, stock, radius);
+                start = i + usize::from(!pass.family_job);
+            }
+        }
+        self.write_families(path, &passes[start..], cursor, stock, radius);
+    }
+
+    fn write_families(
+        &mut self,
+        path: &[PathPoint],
+        passes: &[Pass],
+        cursor: &mut usize,
+        stock: &ClearedColumns,
+        radius: f64,
+    ) {
         // Keep the first and last poses of a connected span for its adjoining
         // native transfers. In between, each family is one solver job with
         // fixed internal front order. Split the batch before any conflicting
@@ -249,6 +278,92 @@ impl Schedule {
         }
     }
 
+    /// The first cut retains its certified-entry prefix. A wall pass can
+    /// touch multiple rough regions, so keep the wall and any later cuts in
+    /// source order. Within the rough prefix, overlapping swept bounds
+    /// stay in the same region and keep their chronological cut order.
+    fn write_regions(
+        &mut self,
+        path: &[PathPoint],
+        passes: &[Pass],
+        cursor: &mut usize,
+        stock: &ClearedColumns,
+    ) -> bool {
+        let end = passes
+            .iter()
+            .position(|p| p.phase == Phase::Wall)
+            .unwrap_or_else(|| passes.len().saturating_sub(1));
+        if !(3..=MAX_REGION_PASSES).contains(&end) {
+            return false;
+        }
+        let regions = overlapping_regions(&passes[..end]);
+        if regions
+            .iter()
+            .all(|group| group.last().unwrap() - group[0] + 1 == group.len())
+        {
+            return false;
+        }
+
+        let goal = passes[end].start;
+        let clearance = stock.model.blank_max[2] + crate::plan::LINK_MARGIN;
+        let via = |a, b| lifted_price(a, b, clearance, stock);
+        let region_pose = |region: usize| {
+            let group = &regions[region];
+            (passes[group[0]].start, passes[*group.last().unwrap()].end)
+        };
+        let first_exit = region_pose(0).1;
+        let edge = |from: Option<usize>, to: usize| {
+            let prior = from.map_or(first_exit, |i| region_pose(i + 1).1);
+            let (start, finish) = region_pose(to + 1);
+            via(prior, start) + via(finish, goal) - via(prior, goal)
+        };
+        let n = regions.len() - 1;
+        let tour = if n <= EXACT_REGIONS {
+            exact_order(n, edge)
+        } else {
+            greedy_two_opt(n, edge)
+        };
+        let ordered: Vec<_> = std::iter::once(0)
+            .chain(tour.into_iter().map(|i| i + 1))
+            .flat_map(|i| regions[i].iter().copied())
+            .collect();
+        if ordered.iter().copied().eq(0..end) {
+            return true;
+        }
+
+        self.copy(path, *cursor..passes[0].chords.end() + 1);
+        for pair in ordered.windows(2) {
+            self.write_transition(path, passes, pair[0], pair[1], clearance);
+            self.copy(
+                path,
+                *passes[pair[1]].chords.start()..passes[pair[1]].chords.end() + 1,
+            );
+        }
+        self.write_transition(path, passes, *ordered.last().unwrap(), end, clearance);
+        *cursor = *passes[end].chords.start();
+        self.stats.reordered_batches += 1;
+        self.stats.scheduled_passes += end;
+        true
+    }
+
+    fn write_transition(
+        &mut self,
+        path: &[PathPoint],
+        passes: &[Pass],
+        from: usize,
+        to: usize,
+        clearance: f64,
+    ) {
+        if from + 1 == to {
+            self.copy(
+                path,
+                passes[from].chords.end() + 1..*passes[to].chords.start(),
+            );
+        } else {
+            self.transfer(passes[to].start, clearance);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn write_batch(
         &mut self,
@@ -268,25 +383,7 @@ impl Schedule {
             return;
         }
         let clearance = stock.model.blank_max[2] + crate::plan::LINK_MARGIN;
-        let via = |from: PathPoint, to: PathPoint| {
-            let a = PathPoint {
-                z_chart_depth: clearance,
-                kind: MoveKind::Retract,
-                ..from
-            };
-            let b = PathPoint {
-                z_chart_depth: clearance,
-                kind: MoveKind::Rapid,
-                ..to
-            };
-            let down = PathPoint {
-                kind: MoveKind::Rapid,
-                ..to
-            };
-            posted_block_seconds(from, a, stock.model)
-                + posted_block_seconds(a, b, stock.model)
-                + posted_block_seconds(b, down, stock.model)
-        };
+        let via = |from, to| lifted_price(from, to, clearance, stock);
         let goal = passes[end].start;
         let entry = passes[start - 1].end;
         let group_pose = |i: usize| {
@@ -375,4 +472,47 @@ impl Schedule {
         ]);
         self.source.extend([None; 3]);
     }
+}
+
+fn overlapping_regions(passes: &[Pass]) -> Vec<Vec<usize>> {
+    let mut region: Vec<_> = (0..passes.len()).collect();
+    for (i, pass) in passes.iter().enumerate() {
+        for j in 0..i {
+            if region[i] != region[j] && pass.shares_stock(&passes[j]) {
+                let merged = region[i].max(region[j]);
+                let root = region[i].min(region[j]);
+                for id in &mut region[..=i] {
+                    if *id == merged {
+                        *id = root;
+                    }
+                }
+            }
+        }
+    }
+    let mut groups = vec![Vec::new(); region.len()];
+    for (i, id) in region.into_iter().enumerate() {
+        groups[id].push(i);
+    }
+    groups.retain(|g| !g.is_empty());
+    groups
+}
+
+fn lifted_price(from: PathPoint, to: PathPoint, clearance: f64, stock: &ClearedColumns) -> f64 {
+    let above_from = PathPoint {
+        z_chart_depth: clearance,
+        kind: MoveKind::Retract,
+        ..from
+    };
+    let above_to = PathPoint {
+        z_chart_depth: clearance,
+        kind: MoveKind::Rapid,
+        ..to
+    };
+    let down = PathPoint {
+        kind: MoveKind::Rapid,
+        ..to
+    };
+    posted_block_seconds(from, above_from, stock.model)
+        + posted_block_seconds(above_from, above_to, stock.model)
+        + posted_block_seconds(above_to, down, stock.model)
 }
