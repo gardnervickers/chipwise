@@ -1,7 +1,11 @@
 //! Issues: readiness blockers, planner refusals and verification findings as
 //! one list. Each issue has a severity (`blocks-post`, `warn` or `info`), a
-//! target the workbench can select, where it is on the part when known, and
-//! whether the operator may accept it.
+//! plain title and what to do (`detail`), the setup and toolpath it belongs
+//! to, a target the workbench can select, where it is on the part when known,
+//! one-click `fixes` (command batches for `POST /commands`) and whether the
+//! operator may accept it. See `present` for the wording rules.
+
+mod present;
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -40,6 +44,11 @@ fn severity(problem: &Value) -> &'static str {
 }
 
 pub(crate) fn collect(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
+    present::present(&present::Job::new(snapshot), gather(snapshot, verification))
+}
+
+/// The raw rows, before wording and merging.
+fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
     let mut out = Vec::new();
     let mut covered = BTreeSet::new();
     let problems: Vec<&Value> = verification
@@ -69,6 +78,7 @@ pub(crate) fn collect(snapshot: &Value, verification: Option<&Value>) -> Vec<Val
             "source": "readiness",
             "text": blocker["text"],
             "target": blocker["target"],
+            "fix": blocker["fix"],
             "at": problem.map_or(Value::Null, |p| at(p)),
             "acceptable": false,
         }));
@@ -120,10 +130,13 @@ pub(crate) fn collect(snapshot: &Value, verification: Option<&Value>) -> Vec<Val
         }
         out.push(json!({
             "id": format!("note:{}", out.len()),
-            "severity": "info",
+            "severity": if note["severity"] == "warning" { "warn" } else { "info" },
             "source": "plan",
             "kind": note["kind"],
             "text": note["text"],
+            "detail": note["detail"],
+            "count": note["count"],
+            "targets": note["targets"],
             "target": note["target"],
             "at": Value::Null,
             "acceptable": false,
@@ -149,12 +162,6 @@ pub(crate) fn collect(snapshot: &Value, verification: Option<&Value>) -> Vec<Val
             "accept": problem["regionFingerprint"].as_str().map_or_else(|| json!(pid), |f| json!(f)),
         }));
     }
-    let rank = |issue: &Value| match issue["severity"].as_str() {
-        Some("blocks-post") => 0,
-        Some("warn") => 1,
-        _ => 2,
-    };
-    out.sort_by_key(|issue| (rank(issue), issue["accepted"] == true));
     out
 }
 
@@ -184,6 +191,14 @@ mod tests {
         assert_eq!(issues[2]["acceptable"], false);
         assert_eq!(issues[3]["acceptable"], true);
         assert_eq!(issues[3]["at"]["xyz"], json!([1.0, 2.0, 3.0]));
+    }
+
+    #[test]
+    fn the_fallback_machine_is_the_default_machine() {
+        assert_eq!(
+            present::DEFAULT_MACHINE,
+            chipwise_cam::cutting::DEFAULT_MACHINE
+        );
     }
 
     #[test]

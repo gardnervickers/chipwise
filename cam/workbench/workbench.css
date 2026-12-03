@@ -58,13 +58,34 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 .menu p{margin:6px 0;color:var(--ink-2);font-size:13px}
 .menu .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .menu .issues{display:flex;flex-direction:column;gap:2px;margin:0 -6px}
-.issue{display:flex;align-items:flex-start;gap:6px;border-radius:9px;padding:0 6px 0 0}
+.menu{width:380px}
+.menu .sec{margin:10px 0 0}
+.menu .sec h4,.menu .sec>summary{margin:0 0 4px;font:600 12px var(--f-body);letter-spacing:.04em;text-transform:uppercase;color:var(--ink-2);cursor:default}
+.menu .sec>summary{cursor:pointer;list-style-position:inside}
+.menu .sec.bad h4{color:var(--bad)}
+.menu .sec .count{font-weight:500;opacity:.7}
+.menu .sub{font-size:11.5px;color:var(--ink-2);margin:6px 6px 2px;opacity:.85}
+.issue{display:flex;flex-direction:column;border-radius:9px;padding:0 8px 6px 0}
 .issue:hover{background:var(--glass-2)}
-.issue .row{flex:1;flex-wrap:nowrap;align-items:flex-start;text-align:left;padding:7px 0 7px 6px;font-size:13px;line-height:1.35}
+.issue .row{display:flex;gap:6px;flex-wrap:nowrap;align-items:flex-start;text-align:left;padding:7px 0 2px 6px;font-size:13px;line-height:1.35;width:100%}
+.issue .row b{font-weight:600}
 .issue .row i{width:8px;height:8px;border-radius:50%;background:var(--cyan);flex:none;margin-top:5px}
-.issue.warn .row i{background:var(--amber)} .issue.bad .row i{background:#ff6b6b}
+.issue .where{display:block;font-size:11.5px;color:var(--ink-2);margin-top:1px}
+.issue .count{font-size:12px;color:var(--ink-2)}
+.issue.warn .row i{background:var(--amber)} .issue.bad .row i{background:var(--bad)}
+.sec.bad .issue{background:color-mix(in srgb,var(--bad) 8%,transparent);margin-bottom:4px}
 .issue.accepted{opacity:.55}
-.issue .link,.issue .note{flex:none;margin:7px 0 0;font-size:12.5px}
+.issue.caused{margin-left:14px}
+.issue .why{margin:2px 0 0 20px;font-size:12.5px;line-height:1.4;color:var(--ink-2)}
+.issue .why.cause .link{font-size:12.5px;padding:0}
+.issue .items{margin:4px 0 0 20px;font-size:12.5px}
+.issue .items summary{cursor:pointer;color:var(--ink-2)}
+.issue .items ul{margin:4px 0 0;padding-left:16px}
+.issue .items li{margin:2px 0}
+.issue .items .link{text-align:left;padding:0;font-size:12.5px}
+.issue .acts{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 0 20px;align-items:center}
+.issue .btn.small{font-size:12px;padding:3px 9px}
+.issue .link,.issue .note{flex:none;font-size:12.5px}
 
 /* left: setups and toolpaths */
 #left{left:max(16px,env(safe-area-inset-left,0px));top:74px;width:308px;max-height:calc(100% - 74px - 132px);overflow:hidden;display:flex;flex-direction:column;
