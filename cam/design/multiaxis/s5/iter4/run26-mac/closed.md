@@ -213,3 +213,103 @@ The final release build passed 36 focused planner tests and 25 evaluator tests, 
 | `plan/wavefront/entry_seed.rs` | 1 | 1 |
 | `plan/wavefront/mod.rs` | 25 | 3 |
 | `plan/wavefront/wedge.rs` | 212 | 3 |
+
+## Thin-floor follow-up
+
+After ordinary wavefront and wall finishing, an enclosed floor-entry sweep is eligible for recovery where the stock side of the bank meets the legal centre boundary in less than one stepover. For a circular sweep the test is radial room from the fitted orbit to the nearest legal wall. For a rail the test uses a one-stepover chord normal to the swept segment toward the stock. Each accepted pass still has to reach live stock, pass geometry and climb checks, and have a certified arrival. Standalone sections use the local cleared bank and independent planar replay. Scheduled sections use committed stock. This trigger uses section geometry and cutter-relative distances.
+
+### Ablation method
+
+The disabled binary removes the single call to `recover_thin_floor`. Both binaries use the same front mode and byte-identical input twins. Arrows show **fallback disabled → enabled**. Times are single-threaded planner wall time. Zero gates include floor-link contact, wrong direction, failed rapid, centre and protected-stock violations, and engagement or allowance violations. X is the same-family crossing count.
+
+The exterior k, l, and q skins have no verified enclosed floor-entry bank, so the fallback emits no moves on them. All 24 after-path arrays are byte-identical across the ablation. The existing l findings are visible in the table.
+
+The new s coupon is built as a circular pocket of radius 1.198 cutter radii with a concentric entry orbit of 0.162 cutter radii. For the base 6 mm tool radius, the resolved lattice at 0.600 mm pitch has nine legal centre sites and zero active sites after entry. With the fallback disabled the direct wall trial measured 51.000° against its 50.130° ceiling and the alternative found no swept approach. The recovered base coil uses 42.0° peak engagement. Every s variant gains horizontal cutting. All remain within the normal ceiling and use 0.000 mm of the 1.25× allowance, or 0.000% of cut length against the 1% limit. Residue remains on the outer annulus.
+
+### k-one-pass-skin
+
+| Variant | Residue, mm² | Zero gates | X | Plan s |
+| --- | ---: | --- | ---: | ---: |
+| base | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.023 → 0.025 |
+| rotate | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.023 → 0.022 |
+| shift | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.024 → 0.022 |
+| mirror | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.023 → 0.023 |
+| double | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.023 → 0.022 |
+| wall-plus | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.029 → 0.028 |
+| wall-minus | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.566 → 0.557 |
+| dump | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.036 → 0.031 |
+
+### l-asymmetric-skin
+
+| Variant | Residue, mm² | Zero gates | X | Plan s |
+| --- | ---: | --- | ---: | ---: |
+| base | 0.000 → 0.000 | 0.867 unrecorded over-normal mm both ways | 3 → 3 | 0.520 → 0.545 |
+| rotate | 0.000 → 0.000 | 0.867 unrecorded over-normal mm both ways | 3 → 3 | 0.518 → 0.517 |
+| shift | 0.000 → 0.000 | 0.867 unrecorded over-normal mm both ways | 3 → 3 | 0.514 → 0.517 |
+| mirror | 0.000 → 0.000 | 3 links / 0.954 unrecorded over-normal mm both ways | 3 → 3 | 0.510 → 0.508 |
+| double | 0.000 → 0.000 | 1.734 unrecorded over-normal mm both ways | 3 → 3 | 0.517 → 0.520 |
+| wall-plus | 0.000 → 0.000 | 0.867 unrecorded over-normal mm both ways | 3 → 3 | 0.513 → 0.511 |
+| wall-minus | 0.000 → 0.000 | 0.954 unrecorded over-normal mm both ways | 3 → 3 | 0.502 → 0.507 |
+| dump | 0.000 → 0.000 | 0.085 unrecorded over-normal mm both ways | 3 → 3 | 0.534 → 0.538 |
+
+### q-exterior-thin-skin
+
+| Variant | Residue, mm² | Zero gates | X | Plan s |
+| --- | ---: | --- | ---: | ---: |
+| base | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.015 → 0.016 |
+| rotate | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.016 → 0.016 |
+| shift | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.015 → 0.015 |
+| mirror | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.015 → 0.015 |
+| double | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.015 → 0.015 |
+| wall-plus | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.016 → 0.016 |
+| wall-minus | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.016 → 0.015 |
+| dump | 0.000 → 0.000 | 0 → 0 | 0 → 0 | 0.013 → 0.013 |
+
+### s-thin-floor-pocket
+
+| Variant | Residue, mm² | Zero gates | X | Plan s | Horizontal cut, mm | Peak, ° | Allowance |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| base | 9.809 → 4.280 | 0 → 0 | 0 → 0 | 0.007 → 0.010 | 6.778 | 42.0 | 0.000% |
+| rotate | 9.809 → 4.280 | 0 → 0 | 0 → 0 | 0.005 → 0.009 | 6.778 | 42.0 | 0.000% |
+| shift | 9.809 → 4.280 | 0 → 0 | 0 → 0 | 0.005 → 0.009 | 6.778 | 42.0 | 0.000% |
+| mirror | 9.809 → 4.280 | 0 → 0 | 0 → 0 | 0.005 → 0.009 | 6.778 | 42.0 | 0.000% |
+| double | 39.234 → 17.121 | 0 → 0 | 0 → 0 | 0.005 → 0.010 | 13.555 | 42.0 | 0.000% |
+| wall-plus | 9.809 → 4.289 | 0 → 0 | 0 → 0 | 0.005 → 0.010 | 6.776 | 42.0 | 0.000% |
+| wall-minus | 9.809 → 4.623 | 0 → 0 | 0 → 0 | 0.005 → 0.011 | 6.496 | 42.0 | 0.000% |
+| dump | 9.809 → 4.280 | 0 → 0 | 0 → 0 | 0.006 → 0.011 | 6.779 | 42.0 | 0.000% |
+
+The added planner Rust grep has zero matches for the fixture literals, hard-coded level numbers, or coordinate arrays. The s geometry lives in the coupon generator and its generated fixture. The corpus now contains 19 coupons, all using the shared eight-variant driver. Generated coupon pictures stayed in scratch.
+
+## Mold per-level kernel comparison
+
+Each cell lists **kernel → wavefront**. Reachable residue comes from the independent R/64 replay. Cycle and entry times are from posted camcheck. Non-cutting is fed links plus rapids, with entry reported separately. The bold rows identify the three thin floors and two former omission levels.
+
+| Level | Reachable residue (mm²) | Posted cycle (s) | Entry (s) | Non-cutting (s) |
+| --- | ---: | ---: | ---: | ---: |
+| L0 | 0.000 → 10.978 | 28.538 → 50.829 | 7.791 → 6.350 | 4.643 → 1.108 |
+| L1 | 0.000 → 9.193 | 26.510 → 73.616 | 8.596 → 3.384 | 3.578 → 2.683 |
+| L2 | 0.000 → 0.000 | 26.940 → 16.478 | 10.228 → 3.487 | 3.694 → 0.645 |
+| L3 | 47.294 → 105.214 | 335.918 → 535.149 | 22.721 → 15.722 | 102.265 → 43.861 |
+| L4 | 0.000 → 67.157 | 24.712 → 6.840 | 11.862 → 3.333 | 3.382 → 1.432 |
+| L5 | 0.000 → 13.482 | 23.828 → 9.367 | 11.865 → 3.785 | 4.570 → 1.610 |
+| L6 | 0.000 → 0.000 | 164.438 → 476.271 | 0.000 → 0.000 | 28.678 → 36.750 |
+| **L7** | 0.000 → 12.639 | 22.254 → 7.973 | 13.021 → 5.169 | 4.584 → 0.921 |
+| L8 | 0.000 → 0.000 | 34.396 → 8.634 | 14.589 → 2.948 | 12.169 → 0.600 |
+| L9 | 0.009 → 0.000 | 28.162 → 5.358 | 14.497 → 2.407 | 7.702 → 0.655 |
+| **L10** | 0.009 → 2.707 | 21.338 → 3.452 | 15.499 → 1.926 | 3.134 → 0.429 |
+| **L11** | 170.886 → 379.723 | 419.056 → 562.080 | 50.181 → 19.651 | 143.595 → 87.797 |
+| **L12** | 122.625 → 206.385 | 337.214 → 431.210 | 0.000 → 0.000 | 132.432 → 86.914 |
+| L13 | 5.335 → 7.436 | 153.882 → 25.979 | 24.021 → 9.606 | 78.480 → 3.637 |
+| **L14** | 3.322 → 3.788 | 36.405 → 13.353 | 23.965 → 7.187 | 7.960 → 2.601 |
+| L15 | 0.791 → 0.791 | 26.701 → 12.484 | 26.253 → 7.158 | 0.211 → 2.522 |
+| L16 | 0.000 → 0.000 | 0.000 → 0.000 | 0.000 → 0.000 | 0.000 → 0.000 |
+| L17 | 0.000 → 0.000 | 10.159 → 37.675 | 0.000 → 0.000 | 1.575 → 7.257 |
+| **Total** | 350.271 → 819.492 | 1720.449 → 2276.749 | 255.089 → 92.114 | 542.651 → 281.425 |
+
+Posted horizontal cut lengths were L7 19.755 mm, L10 6.699 mm, L14 19.382 mm. The L10 allowance was 0.000 mm, or 0.000% of its cut length. Production replay reported L11 0 cut and 0 entry omissions, L12 0 cut and 0 entry omissions.
+
+[Kernel L11 machinist view](mold/before.png) · [Run 26 L11 machinist view](mold/after.png)
+
+The production Mold replay passed the posted checks using the generalized planner. The later build changes only the synthetic s coupon geometry. The generalized rule runs on additional eligible Mold banks. The preceding run 26 table remains the historical snapshot.
+
+The held d, f and r paths match their run 26 receipts on all eight variants. The Bracket L0–L6 after-path arrays still match run 25 byte for byte. The Manifold whole schedule leaves 1,142.886 mm² and has zero posted motion violations and zero independent planar contacts. Its posted non-cutting check remains above the kernel at 907.853 s against 844.841 s. The final release build passed 36 focused planner tests and 25 evaluator tests, with one existing ignored test in each group.

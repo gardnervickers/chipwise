@@ -526,6 +526,23 @@ fn boss_wall_corner() -> Coupon {
     )
 }
 
+fn thin_floor_pocket() -> Coupon {
+    // A circular enclosed floor with a sub-stepover annulus beyond the entry.
+    // It leaves too little centre room for a resolved interior front.
+    let centre = [6.0 * R, 4.0 * R];
+    pocket(
+        "s-thin-floor-pocket",
+        circle(centre, 1.198 * R),
+        vec![],
+        vec![Entry::Helix {
+            centre,
+            orbit_radius: 0.162 * R,
+        }],
+        vec![],
+        None,
+    )
+}
+
 /// The corpus built one way. Single-threaded and deterministic: the build
 /// mode only selects construction tolerances.
 fn corpus_built(mode: Build, source: &'static str) -> Vec<Coupon> {
@@ -670,6 +687,7 @@ fn corpus() -> Vec<Coupon> {
         island_funnel(),
         exterior_thin_skin(),
         boss_wall_corner(),
+        thin_floor_pocket(),
     ]
 }
 

@@ -123,16 +123,13 @@ fn on_floor(planner: &Planner<'_>, p: PathPoint) -> bool {
     (p.z_chart_depth - planner.level.depth).abs() <= EPS
 }
 
-/// A shallow shelf can have legal centres and stock between field sites.
-/// Advance from tangent cuts on the floor sweep of the verified entry.
+/// Recover an enclosed floor bank when the wall leaves less than one
+/// stepover of legal centre room on the stock side of the entry sweep.
 pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
-    if planner.closed_arrivals.is_none()
-        || planner.reused_entry_chords == 0
-        || planner.path.iter().any(|p| p.kind.is_cut_pass())
-    {
+    if planner.reused_entry_chords == 0 {
         return;
     }
-    let entries: Vec<_> = planner
+    let mut bank: Vec<_> = planner
         .path
         .windows(2)
         .filter(|pair| {
@@ -143,12 +140,22 @@ pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
                 && distance(pair[0].xy(), pair[1].xy()) > EPS
         })
         .map(|pair| [pair[0].xy(), pair[1].xy()])
+        .filter(|&[a, b]| {
+            let at = lerp(a, b, 0.5);
+            let right = scale(left(unit(sub(b, a))), -planner.step);
+            !planner.field.legal(at, add(at, right))
+        })
         .collect();
+    if bank.is_empty() {
+        return;
+    }
     let orbit: Vec<_> = planner
         .path
         .iter()
         .rev()
-        .take_while(|&&p| p.kind.is_entry() && on_floor(planner, p))
+        .take_while(|&&p| {
+            p.kind.is_entry() && on_floor(planner, p) && planner.field.enclosed_at(p.xy())
+        })
         .copied()
         .collect();
     if let Some(centre) = entry_seed::orbit_centre(&orbit, planner.material.pitch)
@@ -156,7 +163,6 @@ pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
     {
         return;
     }
-    let mut bank = entries;
     let mut remaining = planner.material.residue_cells().count();
     for _ in 0..closed::START_LIMIT {
         let mut best = None;
@@ -185,6 +191,11 @@ pub(super) fn recover_thin_floor(planner: &mut Planner<'_>) {
         let Some((after, trial)) = best else {
             break;
         };
+        planner.fallbacks.push(Notice {
+            kind: "thin_floor_recovery",
+            location: trial.chain[0],
+            reason: "verified entry rail has less than one stepover to the legal wall on its stock side",
+        });
         bank = trial
             .chain
             .windows(2)
@@ -203,6 +214,12 @@ fn recover_floor_coil(planner: &mut Planner<'_>, centre: Point) -> bool {
         .fold(f64::INFINITY, f64::min);
     let mut remaining = planner.material.residue_cells().count();
     let mut committed = false;
+    if planner
+        .current()
+        .is_none_or(|start| edge - distance(centre, start) >= planner.step)
+    {
+        return false;
+    }
     for _ in 0..closed::START_LIMIT {
         let Some(start) = planner.current() else {
             break;
@@ -229,6 +246,11 @@ fn recover_floor_coil(planner: &mut Planner<'_>, centre: Point) -> bool {
             rank_thin_floor(planner, &prior, chain, remaining, &mut best);
         }
         let Some((count, trial)) = best else { break };
+        planner.fallbacks.push(Notice {
+            kind: "thin_floor_recovery",
+            location: start,
+            reason: "verified entry orbit has less than one stepover of radial room to the legal wall",
+        });
         planner.commit_as(trial, PassFamily::CornerPeel);
         remaining = count;
         committed = true;
@@ -243,6 +265,9 @@ fn rank_thin_floor(
     remaining: usize,
     best: &mut Option<(usize, Trial)>,
 ) {
+    let Some(&start) = chain.first() else {
+        return;
+    };
     let join = if planner
         .path
         .last()
@@ -250,6 +275,9 @@ fn rank_thin_floor(
     {
         Join::Continue
     } else {
+        if planner.closed_arrivals.is_none() && !planner.pocket_link_clear(start, start) {
+            return;
+        }
         Join::Lift(None)
     };
     let mut trial = match passes::certify_prefix(planner, chain, false, join) {
@@ -276,6 +304,7 @@ fn rank_thin_floor(
     if arrival::check(planner, &trial).is_ok()
         && let Some(after) = remaining_after_pass(remaining, &trial.material)
         && best.as_ref().is_none_or(|(count, _)| after < *count)
+        && arrival::planar_load(planner, &trial).is_ok()
     {
         *best = Some((after, trial));
     }
