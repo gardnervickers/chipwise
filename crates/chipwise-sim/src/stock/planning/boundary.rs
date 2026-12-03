@@ -571,7 +571,11 @@ mod tests {
         ];
         let centres: Vec<_> = (0..69).map(f64::from).collect();
         for compact in [false, true] {
-            let ray = Ray::new(Archive::new(intervals.clone(), compact), None, false);
+            let ray = Ray::new(
+                Archive::new(intervals.clone(), compact),
+                None,
+                Default::default(),
+            );
             let mut words = vec![0; centres.len().div_ceil(VOTES_PER_WORD)];
             fill_votes(&ray, &centres, &mut words);
             for (index, &coordinate) in centres.iter().enumerate() {
