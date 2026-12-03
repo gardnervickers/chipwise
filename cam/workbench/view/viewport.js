@@ -390,12 +390,19 @@ export class Viewport extends EventTarget {
     this.syncVisibility();
   }
 
+  // One op's path, added or replaced while its plan is being made.
+  putPath(id, op) {
+    this.setup(id).paths.put(op);
+    this.syncVisibility();
+  }
+
   async setVolume(id, metadata, decoded, signal) {
     const s = this.setup(id);
     const volume = new StockVolume(this.renderer);
     await volume.upload(metadata,decoded,signal);
     s.volume?.dispose();
     s.volume = volume;
+    s.oldVolume = false;
     s.group.add(volume.mesh);
     this.syncVisibility();
   }
@@ -404,17 +411,37 @@ export class Viewport extends EventTarget {
 
   // ---------- playhead ----------
 
-  setTimeline(id, timeline) { this.setup(id).timeline = timeline; }
+  setTimeline(id, timeline) {
+    const s = this.setup(id);
+    s.timeline = timeline;
+    s.stale = false;
+  }
+
+  // While a setup's toolpaths are being made again its simulation is out of
+  // date: the stock holds still and fades, the tool is put away, and only the
+  // paths finished so far play. A new timeline and volume end it.
+  setStale(id) {
+    const s = this.setups.get(id);
+    if (!s) return;
+    s.stale = s.oldVolume = true;
+    if (s.volume) {
+      s.volume.setTime(0);
+      s.volume.mesh.material.uniforms.opacity.value = .2;
+    }
+    if (id === this.active) this.showTool(null);
+    this.syncVisibility();
+  }
 
   // t is the setup clock in seconds; op the display op id whose path is in focus.
   setPlayhead(id, t, op) {
     const s = this.setups.get(id);
     if (!s) return;
     if (id !== this.active) this.activate(id,true);
-    s.volume?.setTime(t);
+    if (!s.oldVolume) s.volume?.setTime(t);
     s.paths.focus(op,t);
     const timeline = s.timeline;
-    if (timeline?.count) {
+    if (s.stale) this.showTool(null);
+    else if (timeline?.count) {
       const head = atTime(timeline,t);
       const joints = jointsAt(timeline,head);
       this.pose = poseAt(timeline,joints,'part',head.index);
@@ -735,7 +762,7 @@ export class Viewport extends EventTarget {
     });
     c.addEventListener('pointermove',(e) => {
       if (!pointers.has(e.pointerId)) {
-        this.dispatchEvent(new CustomEvent('hover',{detail:{x:e.clientX,y:e.clientY}}));
+        this.dispatchEvent(new CustomEvent('hover',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey}}));
         return;
       }
       const old = pointers.get(e.pointerId), dx = e.clientX-old[0], dy = e.clientY-old[1];
@@ -752,7 +779,7 @@ export class Viewport extends EventTarget {
       if (!pointers.has(e.pointerId)) return;
       pointers.delete(e.pointerId);
       if (drag && drag.moved <= 4 && e.type === 'pointerup' && e.button === 0) {
-        this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY}}));
+        this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey}}));
       }
       if (drag) drag.d0 = 0;
     };

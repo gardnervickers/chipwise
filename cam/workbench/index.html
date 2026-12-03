@@ -11,7 +11,6 @@
 <body>
 <div id="app">
   <canvas id="gl" tabindex="0" aria-label="3D view of the part, stock and workholding. Drag to rotate, right-drag to pan, scroll to zoom, click a feature to machine it."></canvas>
-  <svg id="tether" aria-hidden="true"><line id="tl" x1="0" y1="0" x2="0" y2="0" visibility="hidden"/><circle id="tc" r="5" visibility="hidden"/></svg>
 
   <header id="top" class="pane">
     <svg id="mark" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="#dff0ff"/><path d="M7 18.5 12 7.5h3l-2.2 5h4.4l-1.3 3h-4.4l-1.3 3z" fill="#0f2647"/></svg>
@@ -67,14 +66,13 @@
   </div>
 
   <div id="lens" hidden></div>
-  <div id="card" class="pane" role="dialog" aria-label="How to machine this feature" hidden></div>
   <div id="layers" class="pane" aria-label="Show or hide"></div>
 
   <footer id="bar" class="pane">
     <button id="play" aria-label="Play the job"><svg viewBox="0 0 16 16"><path id="playp" d="M4 2.5v11l9-5.5z"/></svg></button>
-    <div id="barhead"><span id="now"></span><span class="num" id="clock"></span><span id="speedctl" role="group" aria-label="Playback speed"><button id="slower" title="Slower ( [ key )" aria-label="Slower">−</button><select class="num" id="speed" title="Playback speed. 1× is real machine time." aria-label="Playback speed"></select><button id="faster" title="Faster ( ] key )" aria-label="Faster">+</button></span></div>
+    <div id="barhead"><span id="scope" hidden><span></span><button id="unscope" aria-label="Play the whole job" title="Play the whole job (Esc)"><svg viewBox="0 0 12 12" aria-hidden="true" width="10" height="10"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></span><span id="now"></span><span class="num" id="clock"></span><span id="speedctl" role="group" aria-label="Playback speed"><button id="slower" title="Slower ( [ key )" aria-label="Slower">−</button><select class="num" id="speed" title="Playback speed. 1× is real machine time." aria-label="Playback speed"></select><button id="faster" title="Faster ( ] key )" aria-label="Faster">+</button></span></div>
     <div id="track" role="slider" tabindex="0" aria-label="Position in the job" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-      <svg viewBox="0 0 1000 50" preserveAspectRatio="none" aria-hidden="true"><g id="segs"></g><path id="burn" fill="rgba(245,165,36,.30)" stroke="#f5a524" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
+      <svg viewBox="0 0 1000 50" preserveAspectRatio="none" aria-hidden="true"><defs><pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="rgba(190,220,255,.04)"/><rect width="3" height="8" fill="rgba(190,220,255,.11)"/></pattern></defs><g id="segs"></g><path id="burn" fill="rgba(245,165,36,.30)" stroke="#f5a524" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
       <div id="ticks"></div><div id="head"></div>
     </div>
   </footer>

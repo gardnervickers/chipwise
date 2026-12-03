@@ -1,6 +1,7 @@
 // Timeline: one job clock across setups. Each setup's simulation has its own
 // clock; the job clock lays them end to end, so the scrubber never needs a
-// per-setup special case.
+// per-setup special case. While a plan is being made, the toolpaths finished
+// so far are timed from their paths and the rest wait behind a fence.
 import { loadSimulationManifest, loadSimulationVolume } from '../sim.js';
 
 export class Timeline {
@@ -9,16 +10,32 @@ export class Timeline {
     this.setups = [];   // [{id, t0, t1, total, timeline, volume}]
     this.total = 0;
     this.measured = false;
+    this.fence = null;  // job time where toolpaths still being made start
   }
 
-  // Lay out the clock from the snapshot, then refine from simulations as they arrive.
-  static fromDocument(doc, sims = new Map()) {
+  // Lay out the clock from the snapshot, then refine from simulations as they
+  // arrive. `preview` times the setups still being planned: {seconds(op), pending:Set, guess(op)}.
+  // `only` keeps one setup.
+  static fromDocument(doc, sims = new Map(), {preview = null, only = null} = {}) {
     const clock = new Timeline();
     let offset = 0;
     for (const setup of doc.setups) {
+      if (only && setup.id !== only) continue;
       const sim = sims.get(setup.id)?.timeline;
       const start = offset;
-      if (sim) {
+      if (preview && !sim) {
+        let local = 0;
+        for (const op of setup.ops) {
+          if (op.enabled === false) continue;
+          const pending = preview.pending.has(op.id);
+          const d = pending ? preview.guess(op) : preview.seconds(op.id);
+          if (!(d > 0)) continue;
+          if (pending && clock.fence == null) clock.fence = offset+local;
+          clock.spans.push({setup:setup.id, op:op.id, t0:offset+local, t1:offset+local+d, local0:local, local1:local+d, pending});
+          local += d;
+        }
+        offset += local;
+      } else if (sim) {
         for (const span of sim.ops) {
           if (!(span.t1 > span.t0)) continue;
           clock.spans.push({setup:setup.id, op:span.id, t0:offset+span.t0, t1:offset+span.t1, local0:span.t0, local1:span.t1});
@@ -38,6 +55,11 @@ export class Timeline {
     }
     clock.total = offset;
     return clock;
+  }
+
+  // The latest time that can be shown: just short of the fence.
+  get limit() {
+    return this.fence == null ? this.total : Math.max(0, this.fence - 1e-6);
   }
 
   // Stock removed per span, from each setup's volume, in mm³.

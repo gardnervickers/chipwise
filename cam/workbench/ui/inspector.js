@@ -19,6 +19,7 @@ export class Inspector {
     this.drafts = new Map();
     this.body.addEventListener('change', (e) => {
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
+      if (e.target.id === 'opkind') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
       this.onEdit(this.target, this.fields.get(key), readField(this.fields.get(key), e.target));
@@ -46,7 +47,8 @@ export class Inspector {
     if (!control || this.target?.type !== 'toolpath') return;
     const state = stateOf(this.target.op.params?.[key]);
     const parts = {...partsOf(container), ...(op ? {__op:op} : {})};
-    const result = control.read(parts, state, {bounds:this.bounds});
+    const {op: target} = this.target;
+    const result = control.read(parts, state, {bounds:this.bounds, kind:this.ctx.manifest.kind(target.kind), readouts:target.readouts});
     const id = `${this.target.id}:${key}`;
     if (result.draft) {
       this.drafts.set(id, {parts:result.draft, error:result.error});
@@ -99,7 +101,7 @@ export class Inspector {
     for (const [name, control] of Object.entries(compound)) {
       widgets[name] = (f, s, o) => {
         const d = this.drafts.get(`${op.id}:${f.key}`);
-        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds}});
+        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, readouts:op.readouts, kind}});
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
@@ -116,20 +118,17 @@ export class Inspector {
     } else if (op.reason && op.enabled !== false && op.status !== 'generated') {
       out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
     }
+    out += kindPicker(manifest, op);
+    // What it cuts is the live field: clicks on the part add to it or take
+    // away from it while this toolpath is open.
     const cuts = cutChips(manifest, features, op);
-    if (ctx.picking) {
-      out += `<div class="sec picking"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
-        <p class="note"><b>Click what it should cut on the part.</b> Each feature you click joins this toolpath.</p>
-        <div class="acts"><button class="btn" data-action="pick-done">Done</button></div></div>`;
-    } else if (cuts) out += `<div class="sec"><span class="label">Cuts</span><div class="chips">${cuts}</div></div>`;
-    else if (features && !Object.values(op.targets ?? {}).some((v) => Array.isArray(v) ? v.length : v)) {
-      // Nothing picked: say whether the kind needs picks, from its spec targets.
-      const t = kind?.schema?.targets;
-      const needs = t && (t.minCount > 0 || t.picksTargetFaces);
-      out += `<div class="sec"><span class="label">Cuts</span><p class="note${needs ? ' warn' : ''}">${needs
-        ? `Pick what it should cut: click ${t.faces?.length ? 'faces' : t.edges?.length ? 'edges' : 'features'} on the part, then choose “Add to ${h(op.name)}”.`
-        : 'Whatever the plan needs. To aim it, click a feature on the part and choose “Add to this toolpath”.'}</p></div>`;
-    }
+    const t = kind?.schema?.targets;
+    const needs = !cuts && t && (t.minCount > 0 || t.picksTargetFaces);
+    const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
+    out += `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
+      ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
+        : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away.`
+        : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
     const lead = tiers(['panel']).filter((f) => widgetOf(f) === 'tool');
     if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
       <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
@@ -177,7 +176,7 @@ export class Inspector {
     const fctx = {scope:entity.id, manifest, setupScoped:entity.type === 'fixture' || entity.type === 'setup',
       widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.job.fixtures?.items, editable)}};
     const shown = fields.filter((f) => f.editable || values[f.key].value != null || widgetOf(f));
-    let out = entity.type === 'setup' ? setupLead(entity) : '';
+    let out = entity.type === 'setup' ? setupLead(entity, ctx.focus === entity.record.id) : '';
     // Fields that name a group get a section each, in the order they appear.
     const groups = [...new Set(shown.map((f) => f.group).filter(Boolean))];
     for (const group of groups) {
@@ -199,12 +198,14 @@ export class Inspector {
 }
 
 // The top of a setup's pane: what goes into the machine and how to add work.
-function setupLead(entity) {
+// Working in one setup only keeps playback and new toolpaths in it.
+function setupLead(entity, focused) {
   const s = entity.record;
   const size = s.stockSize?.length === 3 ? `${s.stockSize.map((v) => num(v, 1)).join(' × ')} mm` : '';
   const count = s.ops?.length ?? 0;
   return `<div class="sec lead"><p class="note">${size ? `Stock going in: <b>${h(size)}</b> · ` : ''}${count} toolpath${count === 1 ? '' : 's'}</p>
-    <div class="acts"><button class="btn primary" data-action="open-adder">+ Add a toolpath to this setup</button></div></div>`;
+    <div class="acts"><button class="btn primary" data-action="open-adder">+ Add a toolpath to this setup</button>
+    <button class="btn" data-action="focus" aria-pressed="${focused}">${focused ? 'Work in the whole job' : 'Work in this setup only'}</button></div></div>`;
 }
 
 // A setup holds toolpaths: add any kind to it, bring back the suggested
@@ -222,6 +223,23 @@ function setupActions({manifest, job}, entity) {
 }
 
 const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="11" width="18" height="13" rx="1.5" stroke-dasharray="3 3"/></svg>';
+
+// The kind of toolpath, changeable in place: by family where the manifest
+// gives one, with the kinds that can't be planned here shown but disabled.
+function kindPicker(manifest, op) {
+  const groups = new Map();
+  for (const k of manifest.kinds.values()) {
+    const family = k.family ?? k.schema?.family ?? '';
+    if (!groups.has(family)) groups.set(family, []);
+    groups.get(family).push(k);
+  }
+  const option = (k) => {
+    const {available, why} = manifest.availability(k.id);
+    return `<option value="${h(k.id)}"${k.id === op.kind ? ' selected' : ''}${available || k.id === op.kind ? '' : ` disabled title="${h(why)}"`}>${h(k.name)}</option>`;
+  };
+  const list = [...groups].map(([family, kinds]) => family ? `<optgroup label="${h(family)}">${kinds.map(option).join('')}</optgroup>` : kinds.map(option).join('')).join('');
+  return `<div class="sec"><div class="fields"><div class="fld wide"><label for="opkind">Toolpath</label><div class="box"><select id="opkind" title="Change the kind of toolpath. What it cuts, its tool and matching settings carry over.">${list}</select></div></div></div></div>`;
+}
 
 function toolSelect(job, state, {id, editable}) {
   const tools = job.toolLibrary ?? [];
@@ -252,5 +270,5 @@ function cutChips(manifest, features, op) {
     seen.get(name).push(f.id);
   }
   return [...seen].slice(0, 12).map(([name, ids]) =>
-    `<span class="chip"><button data-feature="${h(ids[0])}">${h(name)}${ids.length > 1 ? ` ×${ids.length}` : ''}</button><button class="x" data-action="untarget" data-ids="${h(ids.join(' '))}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`).join('');
+    `<span class="chip" data-ids="${h(ids.join(' '))}"><button data-feature="${h(ids[0])}">${h(name)}${ids.length > 1 ? ` ×${ids.length}` : ''}</button><button class="x" data-action="untarget" data-ids="${h(ids.join(' '))}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`).join('');
 }
