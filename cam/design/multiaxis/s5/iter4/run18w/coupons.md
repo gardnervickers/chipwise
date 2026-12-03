@@ -26,6 +26,23 @@ Gate order follows [run 16](../run16/coupons.md). Gate X uses the same-family co
 
 Each of the six plans matches its preceding candidate byte for byte on paths and annotations under the run 16 determinism check. The same-family count is zero in all six. Cross-family counts on a are 0 / 0 / 0 and on b are 4 / 4 / 5 in base, rotate and mirror order. The prior b pictures therefore apply to these replays. [Congruence and convex-band symmetry](report.md#convex-band-diagnosis)
 
+## Round-pocket spiral gate
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| c-round-pocket / wavefront base | Stop | P P P F — F P F F P | 44.5/47.0 | 0.000 / 0 | 3 / 20 | 0/0 | 0.0% | 144.070/907.453 | 635.70 | 1.039 | [Base](c-round-pocket-entry-spiral-base.png) |
+| c-round-pocket / wavefront rotate | Match / fail | P P P F — F P F F P | 44.0/47.0 | 0.000 / 0 | 3 / 20 | 0/0 | 0.0% | 144.044/907.541 | 635.70 | 1.153 | [Rotate](c-round-pocket-entry-spiral-rotate.png) |
+| c-round-pocket / wavefront mirror | Match / fail | P P P F — F P F F P | 44.5/47.0 | 0.000 / 0 | 3 / 20 | 0/0 | 0.0% | 144.070/907.453 | 635.70 | 1.132 | [Mirror](c-round-pocket-entry-spiral-mirror.png) |
+| c-round-pocket / harmonic-trial base | Fail | P P P F — F F F F P | 34.0/47.0 | 0.000 / 0 | 60 / 20 | 40/40 | 47.0% | 729.615/907.453 | 77.94 | 0.268 | [Harmonic](c-round-pocket-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| c-round-pocket / base | 20 | 0.231 | 0.0115 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| c-round-pocket / rotate | 20 | 0.255 | 0.0128 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| c-round-pocket / mirror | 20 | 0.250 | 0.0125 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+
+All three wavefront cases replay 432 entry chords and emit 11 spiral tags, seven offset rings and three one-way offset tags. Each has three same-family and four cross-family crossing pairs. The harmonic case has 64 same-family and 34 cross-family pairs. The solve timer measures CG and excludes startup, tracing, stock updates and certification. The initial floor lap joins the spiral and the tiny-move count falls to zero. [Stop diagnosis](report.md#round-pocket-stop-after-the-analytic-spiral)
+
 ## Round-pocket entry replay
 
 | Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |

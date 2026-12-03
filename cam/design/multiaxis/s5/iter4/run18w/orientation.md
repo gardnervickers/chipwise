@@ -17,3 +17,9 @@
 The audit records the wavefront path and its current dependencies. The coupon gate requires an unchanged independent planar replay on each native twin.
 
 The entry-only continuation uses the incoming and outgoing poses of the verified source descent. The existing region order receives these poses as it does for other entry groups. All six straight- and convex-band paths match their previous replays byte for byte. The round-pocket twins replay the helix and stop at the same first-lap gate. [Round-pocket diagnosis](report.md#round-pocket-diagnosis)
+
+## Analytic startup recheck
+
+The spiral keeps the geometry-attached raster and cutter-relative tolerances. The circle fit sums pose geometry without deriving a seam from the fitting order. The actual end of the verified descent supplies the radial phase and its heading checks the tangent. Material outside the orbit sets the climb direction. Chord stations follow bounded angular and physical spacing from that pose. The startup uses no ring roles, saddle decisions, contour scan order, directed trim, tie selection or posted timing. The existing checks above still apply after the handoff.
+
+On the resumed candidate the band paths and tags match the prior orientation replays byte for byte. The round-pocket twins match the base pose sequence to within 1.5 × 10⁻¹⁴ mm under rotation and 2.5 × 10⁻⁷ mm after undoing reflection and applying the coupon's own horizontal symmetry. Both twins preserve the base's absolute failures. [Stop diagnosis and pictures](report.md#round-pocket-stop-after-the-analytic-spiral)

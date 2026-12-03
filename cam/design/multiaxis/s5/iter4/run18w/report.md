@@ -1,5 +1,23 @@
 # S5 run 18w wavefront proof
 
+## Round-pocket stop after the analytic spiral
+
+The straight and convex bands passed again in base, rotate and mirror. The proof stopped at **c-round-pocket**. The certified spiral resolved the entry footprint and handed off to the coarse field. The base's reachable residue fell from 744.539 to 144.070 mm² against a 4.537 mm² gate. All three variants had 20 in-cut reversal events and three same-family crossings. [Coupon measurements](coupons.md)
+
+![Round Pocket before and after. Green and blue lines show the entry spiral and subsequent field cuts. Red circles mark the evaluator's heading-change events. Orange shows the remaining annulus in the compare raster.](c-round-pocket-entry-spiral-base.png)
+
+I chose the analytic startup because the verified path supplies a measurable circular orbit and a tangent departure pose. It retains the R/4 Poisson lattice and avoids both the quadratic cell-count increase of a finer uniform grid and the mesh or reconstruction work of local refinement and sub-cell tracing. The wavefront fits the verified entry geometry and predicts radial advance by intersecting the cutter with the circular edge of the previous sweep. It takes at most two corrections after the prediction, using the unchanged live-stock chord certificate. Climb puts stock to the right of the outward spiral. [Startup code](../../../../../spikes/s5-front/src/plan/wavefront/entry_seed.rs)
+
+The first coil advances from radius 1.200 to 1.488 mm in 8.447 mm of cut at 44.5° peak engagement. Seven coils resolved a 6 mm diameter footprint, but the first candidate from the coarse grid was still too short to continue or finish under the tip rule. The retained handoff requires a cleared disk with radius at least two field pitches and circumference at least three tool diameters, or ends expansion within a stepover of the domain boundary. That makes the required feature about 7.64 field pitches across on this coupon. Eleven coils reach an endpoint radius of 6.723 mm. The first field lap then enters separately. Four of the later closed laps join continuously to their predecessors. The field leaves a scalloped strip near the wall after open-front trials fail the engagement, approach or short-tip checks. No exact wall lap certifies.
+
+The unchanged reversal evaluator compares the current cutting heading with cutting headings up to one tool diameter of travel behind it. On a circular arc, a 148° heading change takes less than the 12 mm window at radii below 4.65 mm. Replaying only the verified helix and first certified coil produces two reversal events, with a largest adjacent chord turn of 7.12°. The near-circular continuous startup therefore fails V before any field or wall transition. Finer global or local sampling would preserve the small radius that triggers this check. The later residue and same-family crossing failures are separate from V. [Reversal evaluator](../../../../../spikes/s5-front/src/eval.rs)
+
+The rotate twin matches every emitted pose within 1.5 × 10⁻¹⁴ mm after undoing the fixture rotation. The mirror matches within 2.5 × 10⁻⁷ mm after undoing the reflection and applying the coupon's own horizontal centreline symmetry. Both twins have identical motion kinds and pass-family counts. The rotate twin's independent reach area differs by 0.026 mm². Their relative geometry passes the twin tolerance while their absolute X, V, R and visual gates fail. [Rotate](c-round-pocket-entry-spiral-rotate.png) · [Mirror](c-round-pocket-entry-spiral-mirror.png)
+
+Five focused planner tests passed. Each of the nine wavefront cases repeated with byte-identical serialized paths and annotations under the run 16 determinism check. The six band paths also match the preceding candidate byte for byte. The entry-only wrapper in Mac-owned `plan/entry.rs` remains at its prior revision. The next coupon and real sample levels have no results in this continuation. [Orientation audit](orientation.md)
+
+## Previous round-pocket stop after entry replay
+
 The proof stopped at **c-round-pocket**. The wavefront replays the verified source helix and seeds the field, then records a gap because none of the three trial levels yields a certified lateral pass. The base leaves 744.539 of 907.453 mm² of reachable stock. The rotate and mirror twins stop at the same gate. The next coupon and the sample levels remain untested. [Coupon measurements](coupons.md)
 
 ![Round pocket before and after wavefront planning. The source helix sweeps the centre on both sides of the picture. The orange annulus is the remaining reachable stock.](c-round-pocket-entry-replay.png)
@@ -38,7 +56,7 @@ The wavefront attaches the planner’s rasters to the geometry, samples tangent 
 
 ## Reproduce the coupon gates
 
-Five focused planner tests passed. The run 16 determinism check found byte-identical paths and annotations on a second replay of all nine wavefront cases. All six straight- and convex-band plans matched the preceding candidate byte for byte.
+Run these commands on the current branch to reproduce the entry-spiral candidate. To isolate gate V, retain the verified entry and the first tagged spiral through its `last_chord` in a scratch copy of the Round Pocket plan JSON, keep that tag alone, clear the lead and link tags, then repeat `s5 compare` on the copy.
 
 ```sh
 export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=1
