@@ -1,0 +1,590 @@
+{
+  "level": 11,
+  "aim_deg": 45.5729959991943,
+  "air_passes": [
+    {
+      "first_chord": 2411,
+      "last_chord": 2445,
+      "family": "one_way_offset",
+      "cut_mm": 13.126442946963653,
+      "below_half_aim_mm": 9.729826145247372,
+      "below_half_aim_fraction": 0.7412385963630787
+    },
+    {
+      "first_chord": 2449,
+      "last_chord": 2483,
+      "family": "one_way_offset",
+      "cut_mm": 13.126442946963653,
+      "below_half_aim_mm": 0.8318902317989447,
+      "below_half_aim_fraction": 0.06337514551048833
+    },
+    {
+      "first_chord": 2487,
+      "last_chord": 2490,
+      "family": "corner_peel",
+      "cut_mm": 0.8914916856012738,
+      "below_half_aim_mm": 0.6686187642009549,
+      "below_half_aim_fraction": 0.7499999999999996
+    },
+    {
+      "first_chord": 2494,
+      "last_chord": 2497,
+      "family": "corner_peel",
+      "cut_mm": 0.891491685601274,
+      "below_half_aim_mm": 0.668618764200955,
+      "below_half_aim_fraction": 0.7499999999999994
+    },
+    {
+      "first_chord": 2504,
+      "last_chord": 2576,
+      "family": "offset_ring",
+      "cut_mm": 29.898610688729654,
+      "below_half_aim_mm": 23.14031213601355,
+      "below_half_aim_fraction": 0.7739594450365662
+    },
+    {
+      "first_chord": 2583,
+      "last_chord": 2654,
+      "family": "offset_ring",
+      "cut_mm": 29.35174766412887,
+      "below_half_aim_mm": 23.088103087194494,
+      "below_half_aim_fraction": 0.786600626013515
+    },
+    {
+      "first_chord": 2661,
+      "last_chord": 2781,
+      "family": "offset_ring",
+      "cut_mm": 50.422655801791684,
+      "below_half_aim_mm": 20.98383204368424,
+      "below_half_aim_fraction": 0.4161588022291086
+    },
+    {
+      "first_chord": 2785,
+      "last_chord": 2916,
+      "family": "offset_ring",
+      "cut_mm": 54.201109467203224,
+      "below_half_aim_mm": 23.93866654370943,
+      "below_half_aim_fraction": 0.44166377365752224
+    },
+    {
+      "first_chord": 2920,
+      "last_chord": 3101,
+      "family": "offset_ring",
+      "cut_mm": 74.79710060440935,
+      "below_half_aim_mm": 21.790972845948797,
+      "below_half_aim_fraction": 0.29133445908816685
+    },
+    {
+      "first_chord": 3108,
+      "last_chord": 3281,
+      "family": "offset_ring",
+      "cut_mm": 72.16623439504905,
+      "below_half_aim_mm": 21.88093941222082,
+      "below_half_aim_fraction": 0.3032019003851746
+    },
+    {
+      "first_chord": 3285,
+      "last_chord": 3708,
+      "family": "offset_ring",
+      "cut_mm": 174.81138802178478,
+      "below_half_aim_mm": 61.7994480764396,
+      "below_half_aim_fraction": 0.353520721823559
+    },
+    {
+      "first_chord": 3715,
+      "last_chord": 4142,
+      "family": "offset_ring",
+      "cut_mm": 176.16440416887554,
+      "below_half_aim_mm": 52.13943172997612,
+      "below_half_aim_fraction": 0.29597030101492
+    },
+    {
+      "first_chord": 4149,
+      "last_chord": 4575,
+      "family": "offset_ring",
+      "cut_mm": 175.75931034786967,
+      "below_half_aim_mm": 41.385263367797485,
+      "below_half_aim_fraction": 0.2354655539207918
+    },
+    {
+      "first_chord": 4582,
+      "last_chord": 5007,
+      "family": "offset_ring",
+      "cut_mm": 175.32975366251677,
+      "below_half_aim_mm": 31.24147089384103,
+      "below_half_aim_fraction": 0.1781869320022894
+    },
+    {
+      "first_chord": 5014,
+      "last_chord": 5435,
+      "family": "offset_ring",
+      "cut_mm": 173.68528481851564,
+      "below_half_aim_mm": 22.750953014231264,
+      "below_half_aim_fraction": 0.13098952532451907
+    },
+    {
+      "first_chord": 5442,
+      "last_chord": 5860,
+      "family": "offset_ring",
+      "cut_mm": 172.40541668816874,
+      "below_half_aim_mm": 18.156381119181795,
+      "below_half_aim_fraction": 0.10531212689228557
+    },
+    {
+      "first_chord": 5867,
+      "last_chord": 6276,
+      "family": "offset_ring",
+      "cut_mm": 168.74150230905428,
+      "below_half_aim_mm": 16.016364807186314,
+      "below_half_aim_fraction": 0.09491657113406482
+    },
+    {
+      "first_chord": 6283,
+      "last_chord": 6691,
+      "family": "offset_ring",
+      "cut_mm": 168.38573990495408,
+      "below_half_aim_mm": 18.55330619264654,
+      "below_half_aim_fraction": 0.11018335758787544
+    },
+    {
+      "first_chord": 6698,
+      "last_chord": 7094,
+      "family": "offset_ring",
+      "cut_mm": 163.5073174102698,
+      "below_half_aim_mm": 15.550309263485758,
+      "below_half_aim_fraction": 0.09510466876823125
+    },
+    {
+      "first_chord": 7101,
+      "last_chord": 7119,
+      "family": "offset_ring",
+      "cut_mm": 7.574513694421433,
+      "below_half_aim_mm": 7.574513694421433,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 7126,
+      "last_chord": 7150,
+      "family": "offset_ring",
+      "cut_mm": 10.045884654709381,
+      "below_half_aim_mm": 10.045884654709381,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 7154,
+      "last_chord": 7548,
+      "family": "offset_ring",
+      "cut_mm": 162.49358484232013,
+      "below_half_aim_mm": 17.271602361778402,
+      "below_half_aim_fraction": 0.10629097990876593
+    },
+    {
+      "first_chord": 7552,
+      "last_chord": 7941,
+      "family": "offset_ring",
+      "cut_mm": 160.62910319808304,
+      "below_half_aim_mm": 18.004711736460663,
+      "below_half_aim_fraction": 0.1120887272479993
+    },
+    {
+      "first_chord": 7948,
+      "last_chord": 7971,
+      "family": "offset_ring",
+      "cut_mm": 9.727521994428086,
+      "below_half_aim_mm": 9.727521994428086,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 7978,
+      "last_chord": 8001,
+      "family": "offset_ring",
+      "cut_mm": 9.728258763016303,
+      "below_half_aim_mm": 9.728258763016303,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 8008,
+      "last_chord": 8389,
+      "family": "offset_ring",
+      "cut_mm": 157.30374230400264,
+      "below_half_aim_mm": 16.865555351282858,
+      "below_half_aim_fraction": 0.10721649151034666
+    },
+    {
+      "first_chord": 8396,
+      "last_chord": 8774,
+      "family": "offset_ring",
+      "cut_mm": 155.95487634630908,
+      "below_half_aim_mm": 18.007621595980986,
+      "below_half_aim_fraction": 0.11546687104540265
+    },
+    {
+      "first_chord": 8781,
+      "last_chord": 8804,
+      "family": "offset_ring",
+      "cut_mm": 9.674791235719782,
+      "below_half_aim_mm": 9.674791235719782,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 8811,
+      "last_chord": 8832,
+      "family": "offset_ring",
+      "cut_mm": 8.873148132625484,
+      "below_half_aim_mm": 8.873148132625484,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 8836,
+      "last_chord": 9209,
+      "family": "offset_ring",
+      "cut_mm": 153.93918243449258,
+      "below_half_aim_mm": 18.40074345881295,
+      "below_half_aim_fraction": 0.11953255284204994
+    },
+    {
+      "first_chord": 9213,
+      "last_chord": 9581,
+      "family": "offset_ring",
+      "cut_mm": 151.8390350469278,
+      "below_half_aim_mm": 18.14504826537129,
+      "below_half_aim_fraction": 0.11950186761766059
+    },
+    {
+      "first_chord": 9585,
+      "last_chord": 9945,
+      "family": "offset_ring",
+      "cut_mm": 148.6609809191735,
+      "below_half_aim_mm": 16.82174857750194,
+      "below_half_aim_fraction": 0.11315510279491475
+    },
+    {
+      "first_chord": 9949,
+      "last_chord": 9969,
+      "family": "offset_ring",
+      "cut_mm": 8.489112433796105,
+      "below_half_aim_mm": 8.092092433252965,
+      "below_half_aim_fraction": 0.9532318597922488
+    },
+    {
+      "first_chord": 9977,
+      "last_chord": 9998,
+      "family": "offset_ring",
+      "cut_mm": 8.915449689227714,
+      "below_half_aim_mm": 8.915449689227714,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 10002,
+      "last_chord": 10362,
+      "family": "offset_ring",
+      "cut_mm": 148.69305703252783,
+      "below_half_aim_mm": 18.46751394004884,
+      "below_half_aim_fraction": 0.12419889878253641
+    },
+    {
+      "first_chord": 10366,
+      "last_chord": 10369,
+      "family": "offset_ring",
+      "cut_mm": 1.652531167093452,
+      "below_half_aim_mm": 1.652531167093452,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 10373,
+      "last_chord": 10373,
+      "family": "unclassified",
+      "cut_mm": 4.72299017147332,
+      "below_half_aim_mm": 4.72299017147332,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 10374,
+      "last_chord": 10719,
+      "family": "offset_ring",
+      "cut_mm": 142.64497342314021,
+      "below_half_aim_mm": 20.01494069792557,
+      "below_half_aim_fraction": 0.14031297575802765
+    },
+    {
+      "first_chord": 10723,
+      "last_chord": 11063,
+      "family": "offset_ring",
+      "cut_mm": 140.58121913049044,
+      "below_half_aim_mm": 89.0747792743625,
+      "below_half_aim_fraction": 0.6336179172815497
+    },
+    {
+      "first_chord": 11070,
+      "last_chord": 11079,
+      "family": "offset_ring",
+      "cut_mm": 3.90492911720641,
+      "below_half_aim_mm": 3.199697734416219,
+      "below_half_aim_fraction": 0.819399696736438
+    },
+    {
+      "first_chord": 11083,
+      "last_chord": 11091,
+      "family": "offset_ring",
+      "cut_mm": 3.6930990469331046,
+      "below_half_aim_mm": 3.6930990469331046,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 11095,
+      "last_chord": 11426,
+      "family": "offset_ring",
+      "cut_mm": 136.94215796277518,
+      "below_half_aim_mm": 89.47866083019433,
+      "below_half_aim_fraction": 0.6534047817073045
+    },
+    {
+      "first_chord": 11433,
+      "last_chord": 11450,
+      "family": "offset_ring",
+      "cut_mm": 7.210343698560246,
+      "below_half_aim_mm": 7.210343698560246,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 11454,
+      "last_chord": 11784,
+      "family": "offset_ring",
+      "cut_mm": 136.63475559237176,
+      "below_half_aim_mm": 90.46957139156025,
+      "below_half_aim_fraction": 0.6621270773994132
+    },
+    {
+      "first_chord": 11785,
+      "last_chord": 11804,
+      "family": "offset_ring",
+      "cut_mm": 7.813818816977816,
+      "below_half_aim_mm": 7.727925626089698,
+      "below_half_aim_fraction": 0.9890075271899714
+    },
+    {
+      "first_chord": 11808,
+      "last_chord": 11820,
+      "family": "offset_ring",
+      "cut_mm": 5.095468416247746,
+      "below_half_aim_mm": 4.47079992679926,
+      "below_half_aim_fraction": 0.8774070530087819
+    },
+    {
+      "first_chord": 11824,
+      "last_chord": 12153,
+      "family": "offset_ring",
+      "cut_mm": 136.13605585742937,
+      "below_half_aim_mm": 73.00243820908868,
+      "below_half_aim_fraction": 0.5362461674777887
+    },
+    {
+      "first_chord": 12154,
+      "last_chord": 12169,
+      "family": "offset_ring",
+      "cut_mm": 6.1285661341647515,
+      "below_half_aim_mm": 2.798858263002471,
+      "below_half_aim_fraction": 0.45669055399431063
+    },
+    {
+      "first_chord": 12176,
+      "last_chord": 12181,
+      "family": "offset_ring",
+      "cut_mm": 2.450592682475952,
+      "below_half_aim_mm": 2.450592682475952,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12185,
+      "last_chord": 12228,
+      "family": "offset_ring",
+      "cut_mm": 17.96164867527993,
+      "below_half_aim_mm": 7.0397183442151725,
+      "below_half_aim_fraction": 0.39193052216324237
+    },
+    {
+      "first_chord": 12232,
+      "last_chord": 12238,
+      "family": "offset_ring",
+      "cut_mm": 2.7887565470958666,
+      "below_half_aim_mm": 2.7887565470958666,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12242,
+      "last_chord": 12242,
+      "family": "unclassified",
+      "cut_mm": 6.0000000000000036,
+      "below_half_aim_mm": 6.0000000000000036,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12243,
+      "last_chord": 12259,
+      "family": "offset_ring",
+      "cut_mm": 6.868246784993419,
+      "below_half_aim_mm": 1.453139682338633,
+      "below_half_aim_fraction": 0.2115735977212743
+    },
+    {
+      "first_chord": 12266,
+      "last_chord": 12266,
+      "family": "unclassified",
+      "cut_mm": 2.1427130866878117,
+      "below_half_aim_mm": 2.1427130866878117,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12267,
+      "last_chord": 12273,
+      "family": "offset_ring",
+      "cut_mm": 2.5585800756870376,
+      "below_half_aim_mm": 1.4000000000000001,
+      "below_half_aim_fraction": 0.547178496895028
+    },
+    {
+      "first_chord": 12280,
+      "last_chord": 12280,
+      "family": "unclassified",
+      "cut_mm": 6.795140435785464,
+      "below_half_aim_mm": 6.795140435785464,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12281,
+      "last_chord": 12297,
+      "family": "offset_ring",
+      "cut_mm": 6.808072079968395,
+      "below_half_aim_mm": 2.9373749079906175,
+      "below_half_aim_fraction": 0.4314547310145773
+    },
+    {
+      "first_chord": 12301,
+      "last_chord": 12301,
+      "family": "unclassified",
+      "cut_mm": 2.683281572999749,
+      "below_half_aim_mm": 1.4804312126895167,
+      "below_half_aim_fraction": 0.5517241379310345
+    },
+    {
+      "first_chord": 12302,
+      "last_chord": 12305,
+      "family": "offset_ring",
+      "cut_mm": 1.523957179314761,
+      "below_half_aim_mm": 1.523957179314761,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12309,
+      "last_chord": 12309,
+      "family": "unclassified",
+      "cut_mm": 0.5999999999999989,
+      "below_half_aim_mm": 0.5999999999999989,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12310,
+      "last_chord": 12320,
+      "family": "offset_ring",
+      "cut_mm": 4.14165210884853,
+      "below_half_aim_mm": 1.6491794247261107,
+      "below_half_aim_fraction": 0.39819361486269755
+    },
+    {
+      "first_chord": 12324,
+      "last_chord": 12330,
+      "family": "offset_ring",
+      "cut_mm": 3.507431534373057,
+      "below_half_aim_mm": 2.260857083797051,
+      "below_half_aim_fraction": 0.6445905106458971
+    },
+    {
+      "first_chord": 12334,
+      "last_chord": 12343,
+      "family": "offset_ring",
+      "cut_mm": 4.8543119978542775,
+      "below_half_aim_mm": 2.222661144208898,
+      "below_half_aim_fraction": 0.45787356585060207
+    },
+    {
+      "first_chord": 12350,
+      "last_chord": 12350,
+      "family": "unclassified",
+      "cut_mm": 0.6000000000000034,
+      "below_half_aim_mm": 0.6000000000000034,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12351,
+      "last_chord": 12502,
+      "family": "wall_offset",
+      "cut_mm": 59.759493734364305,
+      "below_half_aim_mm": 3.744343041757773,
+      "below_half_aim_fraction": 0.06265687354049007
+    },
+    {
+      "first_chord": 12509,
+      "last_chord": 12516,
+      "family": "wall_offset",
+      "cut_mm": 2.6728783773153215,
+      "below_half_aim_mm": 2.6728783773153215,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12520,
+      "last_chord": 12520,
+      "family": "unclassified",
+      "cut_mm": 1.5,
+      "below_half_aim_mm": 1.5,
+      "below_half_aim_fraction": 1.0
+    },
+    {
+      "first_chord": 12521,
+      "last_chord": 12536,
+      "family": "wall_offset",
+      "cut_mm": 6.597970309278351,
+      "below_half_aim_mm": 1.4845433195876296,
+      "below_half_aim_fraction": 0.22500000000000012
+    },
+    {
+      "first_chord": 12540,
+      "last_chord": 13037,
+      "family": "wall_offset",
+      "cut_mm": 178.67473797906013,
+      "below_half_aim_mm": 41.941393393240354,
+      "below_half_aim_fraction": 0.2347360005540106
+    }
+  ],
+  "funnels": [
+    {
+      "side": "south",
+      "window_mm": [
+        [
+          38.37041472412706,
+          2.000156250000003
+        ],
+        [
+          56.66953581787706,
+          42.075439453125
+        ]
+      ],
+      "kernel_reachable_mm2": 71.75926208496094,
+      "candidate_reachable_mm2": 348.57278972942504
+    },
+    {
+      "side": "north",
+      "window_mm": [
+        [
+          38.37041472412706,
+          42.075439453125
+        ],
+        [
+          56.66953581787706,
+          81.99984375
+        ]
+      ],
+      "kernel_reachable_mm2": 71.49366760253906,
+      "candidate_reachable_mm2": 391.5873954423157
+    }
+  ]
+}
