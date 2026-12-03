@@ -264,18 +264,23 @@ function seek(t) {
 
 // Playback speed, a multiple of real machine time: at 1× every move takes as
 // long as it will on the machine, from its feed or rapid. Remembered per browser.
-const SPEEDS = [1, 2, 5, 10, 20, 50, 100];
+const SPEEDS = [.1, .25, .5, 1, 2, 5, 10, 20, 50, 100];
 const SPEED_KEY = 'chipwise.workbench.rate';
+$('#speed').innerHTML = SPEEDS.map((v) => `<option value="${v}">${v}×</option>`).join('');
 function setSpeed(value) {
   S.speed = SPEEDS.includes(value) ? value : 1;
-  $('#speed').textContent = `${S.speed}×`;
+  $('#speed').value = String(S.speed);
+  $('#slower').disabled = S.speed === SPEEDS[0];
+  $('#faster').disabled = S.speed === SPEEDS.at(-1);
   try { localStorage.setItem(SPEED_KEY, String(S.speed)); } catch { /* storage unavailable */ }
 }
 function stepSpeed(dir) {
   const k = SPEEDS.indexOf(S.speed);
   setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length-1, k+dir))]);
 }
-$('#speed').addEventListener('click', (e) => stepSpeed(e.shiftKey ? -1 : 1));
+$('#slower').addEventListener('click', () => stepSpeed(-1));
+$('#faster').addEventListener('click', () => stepSpeed(1));
+$('#speed').addEventListener('change', (e) => { setSpeed(Number(e.target.value)); e.target.blur(); });
 try { setSpeed(Number(localStorage.getItem(SPEED_KEY)) || 1); } catch { setSpeed(1); }
 
 function togglePlay() {
@@ -711,12 +716,12 @@ window.addEventListener('keydown', (e) => {
   if (shop?.open) return;
   if (e.target.closest('input,select,textarea,#track')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
+  if (e.key === ']') { stepSpeed(1); return; }
+  if (e.key === '[') { stepSpeed(-1); return; }
   if (e.target.closest('button')) return;
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'Escape') { if (!closeCard()) closeMenu(); }
   else if (e.key === 'f') viewport.fit();
-  else if (e.key === ']') stepSpeed(1);
-  else if (e.key === '[') stepSpeed(-1);
 });
 
 // ---------- the shop ----------
