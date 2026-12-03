@@ -40,6 +40,8 @@ def spike(args, workers=1, log=None, model=None, probes=None):
         env["S5_POST_MODEL"] = str(model)
     if probes is not None:
         env["S5_ORIENTATION_PROBES"] = str(probes)
+    if os.environ.get("S5_WALL_LEADS") == "1":
+        env["S5_WALL_LEADS"] = "1"
     context = log.open("a") if log else nullcontext()
     with context as output:
         result = subprocess.run(
