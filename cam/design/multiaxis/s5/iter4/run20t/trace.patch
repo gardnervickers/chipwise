@@ -1,0 +1,1063 @@
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/mod.rs b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+index e98214ab..b9ebe4d7 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -360,6 +360,7 @@ impl Planner<'_> {
+                         finishing_tips = false;
+                         continue;
+                     }
++                    passes::refusal_trace::retire(self, &block, &component.points);
+                     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                         eprintln!("wavefront gap at {:?}: {}", block.at, block.reason);
+                     }
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/passes.rs b/cam/spikes/s5-front/src/plan/wavefront/passes.rs
+index c86f7448..3808e28e 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/passes.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/passes.rs
+@@ -9,6 +9,9 @@ use super::super::{
+ };
+ use super::frame::Frame;
+ 
++#[path = "refusal_trace.rs"]
++pub(super) mod refusal_trace;
++
+ pub(super) fn clip(
+     planner: &Planner<'_>,
+     contour: &Contour,
+@@ -339,10 +342,11 @@ fn prepare_open(
+     };
+     let mut failure = Block {
+         at: centroid(&points),
+-        reason: "front has no certified approach from cleared stock",
++        reason: refusal_trace::OPEN,
+     };
+     let mut starts = departures(planner, points.iter().rev().copied().collect(), wall, -1.0);
+     let ends = departures(planner, points.clone(), wall, 1.0);
++    let mut checks = refusal_trace::Checks::default();
+     // Exhaust tangent pairs before considering roll-offs or the wall stop.
+     for start in &mut starts {
+         start.route.reverse();
+@@ -357,6 +361,7 @@ fn prepare_open(
+                 {
+                     continue;
+                 }
++                checks.certificates += 1;
+                 match certify(planner, open_chain(&points, start, end), finishing) {
+                     Ok(trial) if !finishing || planner.finish_budget(&trial) => {
+                         if planner.pocket_link_clear(trial.chain[0], trial.chain[0]) {
+@@ -372,13 +377,19 @@ fn prepare_open(
+                                 endings: Some([start.kind, end.kind]),
+                             });
+                         }
++                        checks.start_rechecks += 1;
+                     }
+-                    Ok(_) => {}
++                    Ok(_) => checks.finish_budget += 1,
+                     Err(block) => failure = block,
+                 }
+             }
+         }
+     }
++    if failure.reason == refusal_trace::OPEN && refusal_trace::enabled(planner) {
++        refusal_trace::open(
++            planner, &points, wall, finishing, allow_lift, &starts, &ends, checks,
++        );
++    }
+     Err(failure)
+ }
+ 
+@@ -532,10 +543,12 @@ fn points_toward_wall(planner: &Planner<'_>, at: Point, tangent: Point) -> bool
+         })
+ }
+ 
+-fn tangent_exit(planner: &Planner<'_>, start: Point, tangent: Point) -> Option<Vec<Point>> {
+-    let length = 3.0 * planner.radius;
+-    let samples = (length / (planner.material.pitch * 0.5)).ceil() as usize;
+-    let at = |i| add(start, scale(tangent, length * i as f64 / samples as f64));
++fn tangent_legal_limit(
++    planner: &Planner<'_>,
++    start: Point,
++    samples: usize,
++    at: impl Fn(usize) -> Point,
++) -> usize {
+     // An illegal prefix of a straight ray stays illegal as it grows.
+     // Find the last legal station before looking for the cleared centre.
+     let (mut legal, mut beyond) = (0, samples + 1);
+@@ -547,6 +560,14 @@ fn tangent_exit(planner: &Planner<'_>, start: Point, tangent: Point) -> Option<V
+             beyond = middle;
+         }
+     }
++    legal
++}
++
++fn tangent_exit(planner: &Planner<'_>, start: Point, tangent: Point) -> Option<Vec<Point>> {
++    let length = 3.0 * planner.radius;
++    let samples = (length / (planner.material.pitch * 0.5)).ceil() as usize;
++    let at = |i| add(start, scale(tangent, length * i as f64 / samples as f64));
++    let legal = tangent_legal_limit(planner, start, samples, at);
+     let clear = (1..=legal).find(|&i| {
+         let p = at(i);
+         planner
+@@ -704,6 +725,64 @@ fn trace_roll_off(
+     None
+ }
+ 
++type Seam = (usize, Point, Point, f64);
++
++fn closed_lap(
++    planner: &Planner<'_>,
++    points: &[Point],
++    wall: bool,
++    tolerance: f64,
++    (seam, a, b, t): Seam,
++) -> Option<Vec<Point>> {
++    let at = lerp(a, b, t);
++    let mut lap = vec![at];
++    lap.extend(
++        points
++            .iter()
++            .copied()
++            .cycle()
++            .skip(seam + 1)
++            .take(points.len()),
++    );
++    lap.push(at);
++    lap.dedup_by(|a, b| distance(*a, *b) <= tolerance);
++    let periodic = !wall && planner.field.enclosed_at(at);
++    if periodic {
++        lap.pop();
++    }
++    let lap = Contour {
++        points: lap,
++        closed: periodic,
++    };
++    let mut lap = if wall {
++        lap
++    } else {
++        let mut lap = lap.resample(planner.spacing, super::super::MAX_VERTICES)?;
++        if periodic {
++            smooth_cycle(&mut lap.points);
++        } else {
++            lap.smooth(1);
++        }
++        lap
++    };
++    let at = *lap.points.first()?;
++    if periodic {
++        lap.points.push(at);
++    }
++    (lap.points.len() >= 2).then_some(lap.points)
++}
++
++fn lap_starts(planner: &Planner<'_>, at: Point, first: Point) -> Vec<Vec<Point>> {
++    if planner.pocket_link_clear(at, at) {
++        return vec![vec![at]];
++    }
++    let heading = unit(sub(at, first));
++    tangent_exit(planner, at, heading)
++        .into_iter()
++        .chain(roll_off(planner, at, heading, -1.0))
++        .collect()
++}
++
+ fn closed(
+     planner: &mut Planner<'_>,
+     contour: &Contour,
+@@ -714,7 +793,7 @@ fn closed(
+     let points = &contour.points;
+     let mut failure = Block {
+         at: centroid(points),
+-        reason: "closed front has no certified full lap with cleared leads",
++        reason: refusal_trace::CLOSED,
+     };
+     let axis = frame.primary();
+     let extent = points
+@@ -748,7 +827,8 @@ fn closed(
+     // A finer dump must not use the seam budget on a cluster of stations
+     // whose actual offsets are indistinguishable on the stock raster.
+     let mut distinct = Vec::with_capacity(super::super::MAX_STARTS);
+-    for station @ (_, a, b, t) in stations {
++    let mut stations = stations.into_iter();
++    for station @ (_, a, b, t) in stations.by_ref() {
+         let p = lerp(a, b, t);
+         if distinct
+             .iter()
+@@ -760,11 +840,12 @@ fn closed(
+             }
+         }
+     }
+-    let mut stations: Vec<_> = distinct.into_iter().map(|(station, _)| station).collect();
++    let trace = refusal_trace::enabled(planner);
++    let mut selected: Vec<_> = distinct.iter().map(|&(station, _)| station).collect();
+     let mut forward_stations = Vec::new();
+     if wall && planner.current().is_some() {
+-        forward_stations.clone_from(&stations);
+-        stations.sort_by_cached_key(|&(seam, a, b, t)| {
++        forward_stations.clone_from(&selected);
++        selected.sort_by_cached_key(|&(seam, a, b, t)| {
+             let at = lerp(a, b, t);
+             let next = if distance(at, b) <= tolerance {
+                 points[(seam + 2) % points.len()]
+@@ -795,81 +876,47 @@ fn closed(
+                 .copied()
+                 .map(move |station| (Some(method), station))
+         })
+-        .chain(stations.into_iter().map(|station| (None, station)));
+-    for (method, (seam, a, b, t)) in candidates {
+-        let at = lerp(a, b, t);
+-        let mut lap = vec![at];
+-        lap.extend(
+-            points
+-                .iter()
+-                .copied()
+-                .cycle()
+-                .skip(seam + 1)
+-                .take(points.len()),
+-        );
+-        lap.push(at);
+-        lap.dedup_by(|a, b| distance(*a, *b) <= tolerance);
+-        let periodic = !wall && planner.field.enclosed_at(at);
+-        if periodic {
+-            lap.pop();
+-        }
+-        let lap = Contour {
+-            points: lap,
+-            closed: periodic,
+-        };
+-        let mut lap = if wall {
+-            lap
+-        } else {
+-            let Some(mut lap) = lap.resample(planner.spacing, super::super::MAX_VERTICES) else {
+-                continue;
+-            };
+-            if periodic {
+-                smooth_cycle(&mut lap.points);
+-            } else {
+-                lap.smooth(1);
+-            }
+-            lap
+-        };
+-        let Some(&at) = lap.points.first() else {
++        .chain(selected.into_iter().map(|station| (None, station)));
++    let mut checks = refusal_trace::Checks::default();
++    let mut seams = Vec::new();
++    for (method, station) in candidates {
++        let Some(lap) = closed_lap(planner, points, wall, tolerance, station) else {
++            checks.unresolved += 1;
+             continue;
+         };
+-        if periodic {
+-            lap.points.push(at);
+-        }
+-        let Some(first) = lap.points.get(1) else {
++        let [at, first, ..] = lap.as_slice() else {
+             continue;
+         };
++        let (at, first) = (*at, *first);
+         if let Some(method) = method {
+             let route = match method {
+                 WallApproach::Tangent => {
+-                    forward_runup(planner, at, unit(sub(*first, at))).map(|approach| (approach, 0))
++                    forward_runup(planner, at, unit(sub(first, at))).map(|approach| (approach, 0))
+                 }
+-                WallApproach::Blend => blend_lap(planner, &lap.points).and_then(|mut blend| {
++                WallApproach::Blend => blend_lap(planner, &lap).and_then(|mut blend| {
+                     // Use the same taper as the field spiral, then finish
+                     // the entire exact lap from where the taper reaches it.
+-                    let wall_start = blend
+-                        .iter()
+-                        .zip(&lap.points)
+-                        .skip(1)
+-                        .position(|(a, b)| a == b)?
+-                        + 1;
++                    let wall_start = blend.iter().zip(&lap).skip(1).position(|(a, b)| a == b)? + 1;
+                     blend.truncate(wall_start + 1);
+                     Some((blend, wall_start))
+                 }),
+             };
+             let Some((mut approach, wall_start)) = route else {
++                checks.no_continuation += 1;
+                 continue;
+             };
+             let first_wall_chord = approach.len() - 1;
+             // The continuation into the wall must pass the normal ceiling.
+             // Only the exact offset itself is eligible for finishing.
++            checks.certificates += 1;
+             let safe_approach = certify_with_join(planner, approach.clone(), false, Join::Continue);
+             if let Err(block) = safe_approach {
+                 failure = block;
+                 continue;
+             }
+-            approach.extend(lap.points.iter().skip(wall_start + 1).copied());
+-            approach.extend(lap.points[1..wall_start + 1].iter().copied());
++            approach.extend(lap.iter().skip(wall_start + 1).copied());
++            approach.extend(lap[1..wall_start + 1].iter().copied());
++            checks.certificates += 1;
+             match certify_with_join(planner, approach, finishing, Join::Continue) {
+                 Ok(mut trial)
+                     if (!finishing || planner.finish_budget(&trial))
+@@ -899,7 +946,8 @@ fn closed(
+             }
+             continue;
+         }
+-        if !wall && let Some(blend) = blend_lap(planner, &lap.points) {
++        if !wall && let Some(blend) = blend_lap(planner, &lap) {
++            checks.certificates += 1;
+             match certify_with_join(planner, blend, finishing, Join::Continue) {
+                 Ok(mut trial) if !finishing || planner.finish_budget(&trial) => {
+                     trial.spiral = true;
+@@ -909,22 +957,15 @@ fn closed(
+                     });
+                 }
+                 Err(block) => failure = block,
+-                Ok(_) => {}
++                Ok(_) => checks.finish_budget += 1,
+             }
+         }
+-        let routes = |heading, side| {
+-            if planner.pocket_link_clear(at, at) {
+-                return vec![vec![at]];
+-            }
+-            tangent_exit(planner, at, heading)
+-                .into_iter()
+-                .chain(roll_off(planner, at, heading, side))
+-                .collect::<Vec<_>>()
+-        };
+-        let starts = routes(unit(sub(at, *first)), -1.0);
++        let starts = lap_starts(planner, at, first);
++        let start_count = starts.len();
+         for start in &starts {
+             let mut chain = start.iter().rev().copied().collect::<Vec<_>>();
+-            chain.extend(lap.points.iter().skip(1).copied());
++            chain.extend(lap.iter().skip(1).copied());
++            checks.certificates += 1;
+             match certify(planner, chain, finishing) {
+                 Ok(mut trial) if !finishing || planner.finish_budget(&trial) => {
+                     if wall {
+@@ -937,7 +978,7 @@ fn closed(
+                     });
+                 }
+                 Ok(trial) if wall => failure = super::wall::finishing_block(&trial, at),
+-                Ok(_) => {}
++                Ok(_) => checks.finish_budget += 1,
+                 Err(block) => {
+                     failure = block;
+                     if matches!(
+@@ -956,6 +997,20 @@ fn closed(
+                 }
+             }
+         }
++        if trace {
++            seams.push((lap, start_count));
++        }
++    }
++    if failure.reason == refusal_trace::CLOSED && trace {
++        let omitted = stations.filter(|&(_, a, b, t)| {
++            let p = lerp(a, b, t);
++            distinct
++                .iter()
++                .all(|(_, q)| distance(p, *q) > planner.material.pitch)
++        });
++        refusal_trace::closed(
++            planner, points, wall, finishing, &seams, omitted, tolerance, checks,
++        );
+     }
+     Err(failure)
+ }
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/refusal_trace.rs b/cam/spikes/s5-front/src/plan/wavefront/refusal_trace.rs
+new file mode 100644
+index 00000000..4e32bc16
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/wavefront/refusal_trace.rs
+@@ -0,0 +1,691 @@
++//! Read-only diagnostics for the two default preparation failures.
++
++use std::sync::OnceLock;
++
++use serde_json::{Value, json};
++
++use super::super::super::field::Polygon;
++use super::super::{arrival, crossings};
++use super::{
++    Block, Departure, Ending, LINK_MARGIN, Planner, Point, Seam, add, centroid, closed_lap,
++    distance, lap_starts, left, lerp, points_toward_wall, scale, segment_distance,
++    signed_curvature, sub, tangent_legal_limit, unit,
++};
++use crate::{eval::engagement_degrees, section::segments, tolerance::band};
++
++pub(super) const OPEN: &str = "front has no certified approach from cleared stock";
++pub(super) const CLOSED: &str = "closed front has no certified full lap with cleared leads";
++
++#[derive(Default)]
++pub(super) struct Checks {
++    pub certificates: usize,
++    pub finish_budget: usize,
++    pub start_rechecks: usize,
++    pub no_continuation: usize,
++    pub unresolved: usize,
++}
++
++pub(in super::super) fn enabled(planner: &Planner<'_>) -> bool {
++    static LEVELS: OnceLock<Vec<usize>> = OnceLock::new();
++    LEVELS
++        .get_or_init(|| {
++            std::env::var("S5_TRACE_PREP_REFUSALS")
++                .unwrap_or_default()
++                .split(',')
++                .filter_map(|value| value.parse().ok())
++                .collect()
++        })
++        .contains(&planner.level.level)
++}
++
++pub(in super::super) fn retire(planner: &Planner<'_>, block: &Block, component: &[Point]) {
++    if !matches!(block.reason, OPEN | CLOSED) || !enabled(planner) {
++        return;
++    }
++    let data = json!({
++        "level": planner.level.level,
++        "path_points": planner.path.len(),
++        "label": if block.reason == OPEN { "open" } else { "closed" },
++        "at": world_points(&[block.at]).first(),
++        "component": world_points(component),
++    });
++    eprintln!("S5_PREP_RETIRE {data}");
++}
++
++struct Lead {
++    index: usize,
++    route: Vec<Point>,
++    mode: &'static str,
++    air: bool,
++    band_clear: bool,
++    route_band_clear: bool,
++    shortfall: f64,
++    peak: f64,
++    left: f64,
++    forward: bool,
++}
++
++#[derive(Default)]
++struct Search {
++    // One witness of each kind is enough to report the best tested alternative.
++    lead: Option<Lead>,
++    outside: Option<(f64, f64)>,
++    exact_or_protected: usize,
++    best_legal_radius: Option<f64>,
++    routes: usize,
++    wall_vetoes: usize,
++    exhausted: usize,
++    extended_clear: usize,
++    extension: Option<f64>,
++    true_clear: usize,
++    true_air: usize,
++    true_band_clear: usize,
++    normal_climb: usize,
++    band_normal_climb: usize,
++}
++
++impl Search {
++    fn endpoint(
++        &mut self,
++        planner: &Planner<'_>,
++        index: usize,
++        route: &[Point],
++        mode: &'static str,
++        incoming: bool,
++    ) {
++        let Some(&start) = route.last() else { return };
++        self.true_clear += 1;
++        let air = route.windows(2).all(|pair| {
++            planner
++                .material
++                .clear_capsule(pair[0], pair[1], planner.radius)
++        });
++        self.true_air += usize::from(air);
++        let with_band = planner.radius + band(&planner.level.section, planner.radius);
++        let band_clear = planner.material.clear_capsule(start, start, with_band);
++        let route_band_clear = band_clear
++            && air
++            && route
++                .windows(2)
++                .all(|pair| planner.material.clear_capsule(pair[0], pair[1], with_band));
++        self.true_band_clear += usize::from(band_clear);
++        let closest = clearance(planner, start, planner.radius, planner.radius + LINK_MARGIN);
++        let mut chronological = route.to_vec();
++        if incoming {
++            chronological.reverse();
++        }
++        let (peak, left) = if air {
++            (0.0, 0.0)
++        } else {
++            lead_load(planner, &chronological)
++        };
++        let normal_climb = !air && left == 0.0 && peak <= planner.aim * 1.10;
++        self.normal_climb += usize::from(normal_climb);
++        self.band_normal_climb += usize::from(normal_climb && band_clear);
++        let lead = Lead {
++            index,
++            route: chronological,
++            mode,
++            air,
++            band_clear,
++            route_band_clear,
++            shortfall: (planner.radius + LINK_MARGIN - closest).max(0.0),
++            peak,
++            left,
++            forward: incoming,
++        };
++        let rank = |lead: &Lead| {
++            (
++                !lead.air,
++                !lead.band_clear,
++                !lead.route_band_clear && lead.air,
++                lead.left > 0.0,
++                lead.peak > planner.aim * 1.10,
++                (lead.peak * 2.0) as usize,
++                lead.route.len(),
++            )
++        };
++        if self
++            .lead
++            .as_ref()
++            .is_none_or(|prior| rank(&lead) < rank(prior))
++        {
++            self.lead = Some(lead);
++        }
++    }
++
++    fn search(
++        &mut self,
++        planner: &Planner<'_>,
++        domain: &Polygon,
++        index: usize,
++        start: Point,
++        stations: impl Iterator<Item = (Point, bool)>,
++        mode: &'static str,
++        incoming: bool,
++        extension: impl Iterator<Item = Point>,
++    ) {
++        self.routes += 1;
++        let mut route = vec![start];
++        let mut legal = true;
++        let mut found = false;
++        let with_band = planner.radius + band(&planner.level.section, planner.radius);
++        for (next, within_prefix) in stations {
++            let previous = route.last().copied().unwrap_or(start);
++            legal = legal && within_prefix && planner.legal(previous, next);
++            route.push(next);
++            if planner.material.clear_capsule(next, next, planner.radius) {
++                if legal {
++                    let band_clear = planner.material.clear_capsule(next, next, with_band);
++                    if !found || band_clear {
++                        self.endpoint(planner, index, &route, mode, incoming);
++                    }
++                    found = true;
++                    if band_clear {
++                        break;
++                    }
++                    continue;
++                }
++                let outside = domain_excursion(planner, domain, &route);
++                // Separate the protected/exact-fit checks when every
++                // sampled centre is inside the polygon.
++                if outside.0 > 0.0 {
++                    if self.outside.is_none_or(|prior| outside.1 < prior.1) {
++                        self.outside = Some(outside);
++                    }
++                } else {
++                    self.exact_or_protected += 1;
++                }
++                break;
++            }
++            let floor = self.best_legal_radius.unwrap_or(0.0);
++            if legal && floor < planner.radius && planner.material.clear_capsule(next, next, floor)
++            {
++                self.best_legal_radius = Some(clearance(planner, next, floor, planner.radius));
++            }
++        }
++        if legal && !found {
++            self.exhausted += 1;
++            let limit = route.last().copied().unwrap_or(start);
++            for next in extension {
++                let previous = route.last().copied().unwrap_or(start);
++                if !planner.legal(previous, next) || !planner.legal(start, next) {
++                    break;
++                }
++                route.push(next);
++                if planner.pocket_link_clear(next, next) {
++                    self.extended_clear += 1;
++                    let extra = distance(limit, next);
++                    if self.extension.is_none_or(|prior| extra < prior) {
++                        self.extension = Some(extra);
++                    }
++                    break;
++                }
++            }
++        }
++    }
++
++    fn record(&self, planner: &Planner<'_>) -> Value {
++        let scale = world_scale();
++        let lead = self.lead.as_ref().map(|lead| {
++            json!({
++                "mode": lead.mode,
++                "trim_or_seam": lead.index,
++                "shortfall_mm": lead.shortfall * scale,
++                "band_clear": lead.band_clear,
++            "route_band_clear": lead.route_band_clear,
++                "true_air": lead.air,
++                "right_deg": lead.peak,
++                "left_deg": lead.left,
++                "direction": if lead.forward { "incoming" } else { "outgoing" },
++                "bucket": if lead.air { "air" } else if lead.peak < 5.0 { "under 5" }
++                    else if lead.peak <= planner.aim { "5 to aim" }
++                    else if lead.peak <= planner.aim * 1.10 { "aim to ceiling" }
++                    else { "over ceiling" },
++                "route": world_points(&lead.route),
++            })
++        });
++        json!({
++            "lead": lead,
++            "outside_mm": self.outside.map(|value| value.0 * scale),
++            "outside_max_mm": self.outside.map(|value| value.1 * scale),
++            "protected_or_exact_fit": self.exact_or_protected,
++            "best_sampled_stock_overlap_mm": self.best_legal_radius
++                .filter(|_| self.true_clear == 0)
++                .map(|r| (planner.radius - r) * scale),
++            "rays": self.routes,
++            "wall_vetoes": self.wall_vetoes,
++            "exhausted_rays": self.exhausted,
++            "clear_on_extended_tangent": self.extended_clear,
++            "shortest_extension_mm": self.extension.map(|extra| extra * scale),
++            "true_clear_starts": self.true_clear,
++            "air_routes": self.true_air,
++            "band_clear_starts": self.true_band_clear,
++            "normal_climb_leads": self.normal_climb,
++            "band_clear_normal_climb_leads": self.band_normal_climb,
++        })
++    }
++}
++
++fn clearance(planner: &Planner<'_>, at: Point, mut lo: f64, mut hi: f64) -> f64 {
++    for _ in 0..12 {
++        let mid = (lo + hi) * 0.5;
++        if planner.material.clear_capsule(at, at, mid) {
++            lo = mid;
++        } else {
++            hi = mid;
++        }
++    }
++    lo
++}
++
++fn lead_load(planner: &Planner<'_>, route: &[Point]) -> (f64, f64) {
++    let mut stock = planner.material.clone();
++    let (mut right, mut left) = (0.0_f64, 0.0_f64);
++    for pair in route.windows(2) {
++        let [a, b] = [pair[0], pair[1]];
++        let samples = (distance(a, b) / stock.pitch).ceil() as usize;
++        let heading = unit(sub(b, a));
++        let points = (1..=samples).map(|i| lerp(a, b, i as f64 / samples as f64));
++        let _: Result<_, std::convert::Infallible> = stock.try_sweep(a, points, |stock, at| {
++            let sides = planner.probe(stock, at, heading, &[]);
++            right = right.max(engagement_degrees([sides[0], 0]));
++            left = left.max(engagement_degrees([0, sides[1]]));
++            Ok(())
++        });
++    }
++    (right, left)
++}
++
++fn domain_excursion(planner: &Planner<'_>, domain: &Polygon, route: &[Point]) -> (f64, f64) {
++    let mut first = None;
++    let mut max = 0.0_f64;
++    for pair in route.windows(2) {
++        let n = (distance(pair[0], pair[1]) / (planner.material.pitch * 0.5))
++            .ceil()
++            .max(2.0) as usize;
++        for i in 0..=n {
++            let p = lerp(pair[0], pair[1], i as f64 / n as f64);
++            if !domain.contains(p) {
++                let d = segments(&planner.level.section.centre_domain_polylines)
++                    .map(|(a, b)| segment_distance(p, a, b))
++                    .fold(f64::INFINITY, f64::min);
++                first.get_or_insert(d);
++                max = max.max(d);
++            }
++        }
++    }
++    (first.unwrap_or(0.0), max)
++}
++
++fn tangent(
++    search: &mut Search,
++    planner: &Planner<'_>,
++    domain: &Polygon,
++    index: usize,
++    at: Point,
++    heading: Point,
++    incoming: bool,
++) {
++    let length = 3.0 * planner.radius;
++    let n = (length / (planner.material.pitch * 0.5)).ceil() as usize;
++    let point = |i| add(at, scale(heading, length * i as f64 / n as f64));
++    let legal_limit = tangent_legal_limit(planner, at, n, point);
++    search.search(
++        planner,
++        domain,
++        index,
++        at,
++        (1..=n).map(|i| (point(i), i <= legal_limit)),
++        "tangent",
++        incoming,
++        (n + 1..=2 * n).map(point),
++    );
++}
++
++fn curved(
++    search: &mut Search,
++    planner: &Planner<'_>,
++    domain: &Polygon,
++    index: usize,
++    at: Point,
++    heading: Point,
++    curvature: f64,
++    incoming: bool,
++) {
++    let length = (std::f64::consts::FRAC_PI_2 / curvature.abs()).min(3.0 * planner.radius);
++    let n = (length / (planner.material.pitch * 0.5)).ceil() as usize;
++    let stations = (1..=n).map(|i| {
++        let (sine, cosine) = (length * i as f64 / n as f64 * curvature).sin_cos();
++        let point = add(
++            at,
++            add(
++                scale(heading, sine / curvature),
++                scale(left(heading), (1.0 - cosine) / curvature),
++            ),
++        );
++        (point, true)
++    });
++    search.search(
++        planner,
++        domain,
++        index,
++        at,
++        stations,
++        "curved tangent",
++        incoming,
++        std::iter::empty(),
++    );
++}
++
++fn roll(
++    search: &mut Search,
++    planner: &Planner<'_>,
++    domain: &Polygon,
++    index: usize,
++    at: Point,
++    heading: Point,
++    incoming: bool,
++) {
++    let radius = 2.0 * planner.radius;
++    let n = (std::f64::consts::PI * radius / planner.spacing).ceil() as usize;
++    let normal = scale(left(heading), if incoming { -1.0 } else { 1.0 });
++    let stations = (1..=n).map(|i| {
++        let (sine, cosine) = (std::f64::consts::PI * i as f64 / n as f64).sin_cos();
++        let point = add(
++            at,
++            add(
++                scale(heading, radius * sine),
++                scale(normal, radius * (1.0 - cosine)),
++            ),
++        );
++        (point, true)
++    });
++    search.search(
++        planner,
++        domain,
++        index,
++        at,
++        stations,
++        "roll-off",
++        incoming,
++        std::iter::empty(),
++    );
++}
++
++fn open_end(
++    planner: &Planner<'_>,
++    domain: &Polygon,
++    points: &[Point],
++    wall: bool,
++    incoming: bool,
++) -> Search {
++    let mut search = Search::default();
++    if let Some(&at) = points.last()
++        && planner.legal(at, at)
++        && planner.material.clear_capsule(at, at, planner.radius)
++    {
++        search.endpoint(planner, 0, &[at], "body endpoint", incoming);
++    }
++    for (trim, i) in (1..points.len()).rev().enumerate() {
++        let [from, at] = [points[i - 1], points[i]];
++        let heading = unit(sub(at, from));
++        if wall || !points_toward_wall(planner, at, heading) {
++            tangent(&mut search, planner, domain, trim, at, heading, incoming);
++            if !wall && i >= 2 {
++                let curvature = signed_curvature(points[i - 2], from, at);
++                if curvature.abs() * planner.radius.powi(2) * 0.5 >= planner.material.pitch {
++                    curved(
++                        &mut search,
++                        planner,
++                        domain,
++                        trim,
++                        at,
++                        heading,
++                        curvature,
++                        incoming,
++                    );
++                }
++            }
++        } else {
++            search.wall_vetoes += 1;
++        }
++        roll(&mut search, planner, domain, trim, at, heading, incoming);
++    }
++    search
++}
++
++fn class(
++    start: &Search,
++    existing: usize,
++    other_end: usize,
++    omitted_clear: bool,
++    checks: &Checks,
++) -> &'static str {
++    if existing > 0 || checks.certificates > 0 {
++        "vi"
++    } else if let Some(lead) = &start.lead {
++        if lead.air { "i" } else { "ii" }
++    } else if start.extended_clear > 0 || omitted_clear {
++        "v"
++    } else if start.outside.is_some() {
++        "iii"
++    } else if other_end == 0 && start.exact_or_protected == 0 && checks.unresolved == 0 {
++        "iv"
++    } else {
++        "vi"
++    }
++}
++
++fn audit(planner: &Planner<'_>, chain: Vec<Point>, finishing: bool) -> Value {
++    let mut draft = planner.clone();
++    draft.profile = Default::default();
++    match super::certify(&mut draft, chain, finishing) {
++        Ok(trial) if !finishing || draft.finish_budget(&trial) => {
++            let scheduled = arrival::has_schedule(&draft);
++            let result = arrival::check(&mut draft, &trial);
++            json!({"chord": "pass", "scheduled": scheduled,
++                   "arrival": result.err().map_or("pass", |block| block.reason)})
++        }
++        Ok(_) => json!({"chord": "finishing budget"}),
++        Err(block) => json!({"chord": block.reason, "at": world_points(&[block.at]).first()}),
++    }
++}
++
++pub(super) fn open(
++    planner: &Planner<'_>,
++    points: &[Point],
++    wall: bool,
++    finishing: bool,
++    allow_lift: bool,
++    starts: &[Departure],
++    ends: &[Departure],
++    checks: Checks,
++) {
++    let domain = Polygon::new(&planner.level.section.centre_domain_polylines);
++    let existing = starts.iter().filter(|s| s.kind != Ending::Lift).count();
++    let other_end = ends.iter().filter(|s| s.kind != Ending::Lift).count();
++    let eligible_ends = ends.iter().filter(|s| allow_lift || s.kind != Ending::Lift);
++    let overlapping_pairs = starts
++        .iter()
++        .filter(|s| s.kind != Ending::Lift)
++        .map(|start| {
++            eligible_ends
++                .clone()
++                .filter(|end| start.trim + end.trim + 1 >= points.len())
++                .count()
++        })
++        .sum::<usize>();
++    let mut start = Search::default();
++    let mut end = Search::default();
++    if existing == 0 {
++        let reverse: Vec<_> = points.iter().rev().copied().collect();
++        start = open_end(planner, &domain, &reverse, wall, true);
++    }
++    if other_end == 0 {
++        end = open_end(planner, &domain, points, wall, false);
++    }
++    let category = class(&start, existing, other_end + end.true_clear, false, &checks);
++    let audit = start.lead.as_ref().and_then(|lead| {
++        let end = ends
++            .iter()
++            .filter(|end| {
++                (allow_lift || end.kind != Ending::Lift) && lead.index + end.trim + 1 < points.len()
++            })
++            .min_by_key(|end| (end.kind.rank(), end.trim))?;
++        let departure = Departure {
++            trim: lead.index,
++            route: lead.route.clone(),
++            kind: Ending::Tangent,
++        };
++        Some(audit(
++            planner,
++            super::open_chain(points, &departure, end),
++            finishing,
++        ))
++    });
++    emit(
++        planner,
++        points,
++        "open",
++        category,
++        wall,
++        finishing,
++        &checks,
++        json!({
++            "existing_starts": existing,
++            "existing_ends": other_end,
++            "allow_lift": allow_lift,
++            "eligible_ends": eligible_ends.count(),
++            "overlapping_pairs": overlapping_pairs,
++            "start": start.record(planner),
++            "end": end.record(planner),
++            "audit": audit,
++        }),
++    );
++}
++
++pub(super) fn closed(
++    planner: &Planner<'_>,
++    points: &[Point],
++    wall: bool,
++    finishing: bool,
++    seams: &[(Vec<Point>, usize)],
++    omitted: impl Iterator<Item = Seam>,
++    tolerance: f64,
++    checks: Checks,
++) {
++    let domain = Polygon::new(&planner.level.section.centre_domain_polylines);
++    let mut start = Search::default();
++    let existing = seams.iter().map(|(_, count)| count).sum();
++    for (index, (lap, count)) in seams.iter().enumerate() {
++        let [at, first, ..] = lap.as_slice() else {
++            continue;
++        };
++        if *count != 0 {
++            continue;
++        }
++        if planner.legal(*at, *at) && planner.material.clear_capsule(*at, *at, planner.radius) {
++            start.endpoint(planner, index, &[*at], "lap seam", true);
++        }
++        let heading = unit(sub(*at, *first));
++        tangent(&mut start, planner, &domain, index, *at, heading, true);
++        roll(&mut start, planner, &domain, index, *at, heading, true);
++    }
++    let mut omitted_tested = 0;
++    let mut omitted_audit = None;
++    for station in omitted {
++        omitted_tested += 1;
++        let Some(lap) = closed_lap(planner, points, wall, tolerance, station) else {
++            continue;
++        };
++        let [at, first, ..] = lap.as_slice() else {
++            continue;
++        };
++        let mut routes = lap_starts(planner, *at, *first).into_iter();
++        if let Some(route) = routes.next() {
++            let chain = route
++                .into_iter()
++                .rev()
++                .chain(lap.into_iter().skip(1))
++                .collect();
++            omitted_audit = Some(audit(planner, chain, finishing));
++            break;
++        }
++    }
++    let category = class(&start, existing, 0, omitted_audit.is_some(), &checks);
++    let audit = start.lead.as_ref().and_then(|lead| {
++        let (lap, _) = seams.get(lead.index)?;
++        let chain = lead
++            .route
++            .iter()
++            .copied()
++            .chain(lap.iter().skip(1).copied())
++            .collect();
++        Some(audit(planner, chain, finishing))
++    });
++    emit(
++        planner,
++        points,
++        "closed",
++        category,
++        wall,
++        finishing,
++        &checks,
++        json!({
++            "existing_starts": existing,
++            "seams": seams.len(),
++            "omitted_seam_proposals_tested": omitted_tested,
++            "omitted_clear_seam_audit": omitted_audit,
++            "start": start.record(planner),
++            "audit": audit,
++        }),
++    );
++}
++
++fn emit(
++    planner: &Planner<'_>,
++    points: &[Point],
++    label: &str,
++    category: &str,
++    wall: bool,
++    finishing: bool,
++    checks: &Checks,
++    diagnostics: Value,
++) {
++    let data = json!({
++        "level": planner.level.level,
++        "path_points": planner.path.len(),
++        "label": label,
++        "class": category,
++        "at": world_points(&[centroid(points)]).first(),
++        "points": world_points(points),
++        "wall": wall,
++        "finishing": finishing,
++        "scheduled": arrival::has_schedule(planner),
++        "aim_deg": planner.aim,
++        "ceiling_deg": planner.aim * 1.10,
++        "radius_mm": planner.radius * world_scale(),
++        "band_mm": band(&planner.level.section, planner.radius) * world_scale(),
++        "inflation_mm": LINK_MARGIN * world_scale(),
++        "checks": {
++            "certificates": checks.certificates,
++            "finish_budget": checks.finish_budget,
++            "start_rechecks": checks.start_rechecks,
++            "no_continuation": checks.no_continuation,
++            "unresolved": checks.unresolved,
++        },
++        "diagnostics": diagnostics,
++    });
++    eprintln!("S5_PREP_REFUSAL {data}");
++}
++
++fn world_points(points: &[Point]) -> Vec<Point> {
++    crossings::in_world(|_, chart| points.iter().map(|&p| chart.world(p)).collect())
++        .unwrap_or_else(|| points.to_vec())
++}
++
++fn world_scale() -> f64 {
++    crossings::in_world(|_, chart| distance(chart.world([0.0, 0.0]), chart.world([1.0, 0.0])))
++        .unwrap_or(1.0)
++}
