@@ -10,13 +10,27 @@ use super::{
 };
 
 const MAX_CELLS: usize = 65_536;
-const MAX_ITERATIONS: usize = 192;
-const REL_RESIDUAL: f64 = 1e-6;
+const DIRICHLET_SOLVE: SolveLimits = SolveLimits {
+    iterations: 192,
+    relative_residual: 1e-6,
+};
+// A small far patch can leave useful increments near the cleared boundary
+// several orders of magnitude below the imposed unit potential.
+const MIXED_SOLVE: SolveLimits = SolveLimits {
+    iterations: 384,
+    relative_residual: 1e-10,
+};
 const NECK_RELAX_SWEEPS: usize = 64;
 const NECK_RELAX_CEILING: f64 = 1e-5;
 const MAX_LAPS: usize = 48;
 const BISECTIONS: usize = 7;
 const FIT_TOLERANCE_MM: f64 = 0.02;
+
+#[derive(Clone, Copy)]
+struct SolveLimits {
+    iterations: usize,
+    relative_residual: f64,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Cell {
@@ -33,6 +47,7 @@ pub(super) struct Grid {
     pub(super) iterations: usize,
     pub(super) neck_updates: usize,
     pub(super) active_components: usize,
+    mixed_trace_collar: Option<Vec<bool>>,
 }
 
 impl Grid {
@@ -63,6 +78,141 @@ impl Grid {
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
         Self::solve_mask(ring, pitch, source, neck, true, mask)
+    }
+
+    /// Solve a unit-conductance Laplace stencil on a uniform lattice.
+    /// An absent neighbor is a wall, so its face contributes zero flux.
+    pub(super) fn solve_mixed(
+        origin: Point,
+        pitch: f64,
+        width: usize,
+        height: usize,
+        cells: &[Option<Cell>],
+    ) -> Option<Self> {
+        let size = width.checked_mul(height)?;
+        if width < 2
+            || height < 2
+            || size != cells.len()
+            || size > MAX_CELLS
+            || !pitch.is_finite()
+            || pitch <= 0.0
+        {
+            return None;
+        }
+        let adjacent = |i: usize| {
+            let x = i % width;
+            [
+                (x > 0).then(|| i - 1),
+                (i >= width).then(|| i - width),
+                (x + 1 < width).then(|| i + 1),
+                (i + width < size).then(|| i + width),
+            ]
+        };
+        let mut ids = vec![usize::MAX; size];
+        let mut active = Vec::new();
+        let mut boundary = Vec::new();
+        let mut values = vec![0.0; size];
+        let mut visited = vec![false; size];
+        for (i, cell) in cells.iter().enumerate() {
+            match cell {
+                Some(Cell::Unknown) => {
+                    ids[i] = active.len();
+                    active.push(i);
+                }
+                Some(Cell::Boundary(value)) => {
+                    if !value.is_finite() {
+                        return None;
+                    }
+                    boundary.push(i);
+                    values[i] = *value;
+                    visited[i] = true;
+                }
+                None => {}
+            }
+        }
+        if active.is_empty() || boundary.is_empty() {
+            return None;
+        }
+
+        // A floating Neumann component has no unique solution. Every
+        // unknown must be connected to a prescribed station.
+        let mut front = 0;
+        while front < boundary.len() {
+            for j in adjacent(boundary[front]).into_iter().flatten() {
+                if cells[j].is_some() && !visited[j] {
+                    visited[j] = true;
+                    boundary.push(j);
+                }
+            }
+            front += 1;
+        }
+        if active.iter().any(|&i| !visited[i]) {
+            return None;
+        }
+
+        let mut neighbors = Vec::with_capacity(active.len());
+        let mut rhs = Vec::with_capacity(active.len());
+        for &i in &active {
+            let row = adjacent(i);
+            neighbors.push(row.map(|j| {
+                j.filter(|&j| cells[j].is_some())
+                    .map_or((usize::MAX, 0.0), |j| (ids[j], 1.0))
+            }));
+            rhs.push(
+                row.into_iter()
+                    .flatten()
+                    .filter_map(|j| match cells[j] {
+                        Some(Cell::Boundary(value)) => Some(value),
+                        _ => None,
+                    })
+                    .sum(),
+            );
+        }
+        let (solution, iterations, active_components) =
+            solve_components(&neighbors, &rhs, MIXED_SOLVE)?;
+        for (&i, value) in active.iter().zip(solution) {
+            values[i] = value;
+        }
+
+        // Copy the nearest solved station outside the wall. This makes
+        // interpolation continue across the raster wall for vector clipping.
+        // The extension is separate from the stencil and limited at trace time.
+        let mut queue = Vec::with_capacity(size);
+        let mut layers = vec![usize::MAX; size];
+        for (i, cell) in cells.iter().enumerate() {
+            if cell.is_some() {
+                queue.push(i);
+                layers[i] = 0;
+            }
+        }
+        let mut front = 0;
+        while front < queue.len() {
+            let i = queue[front];
+            for j in adjacent(i).into_iter().flatten() {
+                if layers[j] == usize::MAX {
+                    layers[j] = layers[i] + 1;
+                    values[j] = values[i];
+                    queue.push(j);
+                }
+            }
+            front += 1;
+        }
+        let axes = std::array::from_fn(|axis| {
+            (0..[width, height][axis])
+                .map(|i| origin[axis] + i as f64 * pitch)
+                .collect()
+        });
+        Some(Self {
+            axes,
+            width,
+            height,
+            values,
+            active_nodes: active.len(),
+            iterations,
+            neck_updates: 0,
+            active_components,
+            mixed_trace_collar: Some(layers.into_iter().map(|layer| layer <= 2).collect()),
+        })
     }
 
     fn solve_mask(
@@ -116,6 +266,7 @@ impl Grid {
             iterations: 0,
             neck_updates: 0,
             active_components: 1,
+            mixed_trace_collar: None,
         };
         let mut ids = vec![usize::MAX; size];
         let mut active = Vec::new();
@@ -167,11 +318,12 @@ impl Grid {
             neighbors.push(std::array::from_fn(|j| (ids[adjacent[j]], weights[j])));
         }
         let (mut values, iterations) = if separate_components {
-            let (values, iterations, components) = solve_components(&neighbors, &rhs)?;
+            let (values, iterations, components) =
+                solve_components(&neighbors, &rhs, DIRICHLET_SOLVE)?;
             grid.active_components = components;
             (values, iterations)
         } else {
-            solve(&neighbors, &rhs)?
+            solve(&neighbors, &rhs, DIRICHLET_SOLVE)?
         };
         grid.active_nodes = active.len();
         grid.iterations = iterations;
@@ -270,9 +422,56 @@ impl Grid {
     }
 
     pub(super) fn trace(&self, iso: f64) -> Vec<Contour> {
-        marching_squares(self.width, self.height, &self.values, iso, |x, y| {
+        let contours = marching_squares(self.width, self.height, &self.values, iso, |x, y| {
             self.point(x, y)
-        })
+        });
+        let Some(collar) = &self.mixed_trace_collar else {
+            return contours;
+        };
+        let mut clipped = Vec::new();
+        for contour in contours {
+            let points = &contour.points;
+            let n = points.len();
+            let edge_count = n - usize::from(!contour.closed);
+            let inside = |i: usize| {
+                let midpoint = lerp(points[i], points[(i + 1) % n], 0.5);
+                let (x, y, _, _) = self.cell_coordinates(midpoint);
+                let b = y * self.width + x;
+                [b, b + 1, b + self.width, b + self.width + 1]
+                    .into_iter()
+                    .all(|j| collar[j])
+            };
+            let seam = if contour.closed {
+                let Some(outside) = (0..edge_count).find(|&i| !inside(i)) else {
+                    clipped.push(contour);
+                    continue;
+                };
+                outside + 1
+            } else {
+                0
+            };
+            let mut span = Vec::new();
+            for i in (seam..seam + edge_count).map(|i| i % edge_count) {
+                if inside(i) {
+                    if span.is_empty() {
+                        span.push(points[i]);
+                    }
+                    span.push(points[(i + 1) % n]);
+                } else if !span.is_empty() {
+                    clipped.push(Contour {
+                        points: std::mem::take(&mut span),
+                        closed: false,
+                    });
+                }
+            }
+            if !span.is_empty() {
+                clipped.push(Contour {
+                    points: span,
+                    closed: false,
+                });
+            }
+        }
+        clipped
     }
 }
 
@@ -281,6 +480,7 @@ impl Grid {
 fn solve_components(
     neighbors: &[[(usize, f64); 4]],
     rhs: &[f64],
+    limits: SolveLimits,
 ) -> Option<(Vec<f64>, usize, usize)> {
     let mut assigned = vec![false; rhs.len()];
     let mut indices = vec![usize::MAX; rhs.len()];
@@ -305,7 +505,7 @@ fn solve_components(
         }
         components += 1;
         if nodes.len() == rhs.len() {
-            let (values, iterations) = solve(neighbors, rhs)?;
+            let (values, iterations) = solve(neighbors, rhs, limits)?;
             return Some((values, iterations, 1));
         }
         nodes.sort_unstable();
@@ -320,7 +520,7 @@ fn solve_components(
             })
             .collect::<Vec<_>>();
         let block_rhs = nodes.iter().map(|&id| rhs[id]).collect::<Vec<_>>();
-        let (solution, work) = solve(&block, &block_rhs)?;
+        let (solution, work) = solve(&block, &block_rhs, limits)?;
         iterations += work;
         for (&id, value) in nodes.iter().zip(solution) {
             values[id] = value;
@@ -331,7 +531,11 @@ fn solve_components(
 
 // Five-point Dirichlet stencil with an IC(0) preconditioner. Off-diagonal
 // stencil neighbors have no triangles, so their lower factors need no fill.
-fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<(Vec<f64>, usize)> {
+fn solve(
+    neighbors: &[[(usize, f64); 4]],
+    rhs: &[f64],
+    limits: SolveLimits,
+) -> Option<(Vec<f64>, usize)> {
     let n = rhs.len();
     let stencil_diagonal: Vec<_> = neighbors
         .iter()
@@ -346,7 +550,7 @@ fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<(Vec<f64>, usiz
         diagonal[i] = (stencil_diagonal[i] - sum).sqrt();
     }
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-    let tolerance2 = dot(rhs, rhs) * REL_RESIDUAL.powi(2);
+    let tolerance2 = dot(rhs, rhs) * limits.relative_residual.powi(2);
     let precondition = |r: &[f64], z: &mut [f64]| {
         for (i, a) in neighbors.iter().enumerate() {
             z[i] = (r[i]
@@ -376,7 +580,7 @@ fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<(Vec<f64>, usiz
     precondition(&r, &mut z);
     let mut p = z.clone();
     let mut rz = dot(&r, &z);
-    for iteration in 1..=MAX_ITERATIONS {
+    for iteration in 1..=limits.iterations {
         for (i, a) in neighbors.iter().enumerate() {
             stencil[i] = stencil_diagonal[i] * p[i]
                 - a.iter()
@@ -868,6 +1072,49 @@ impl Planner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_strip_preserves_a_linear_gradient_through_the_wall_collar() {
+        let width = 11;
+        let height = 13;
+        let cells: Vec<_> = (0..width * height)
+            .map(|i| {
+                (5..=7).contains(&(i / width)).then(|| match i % width {
+                    0 => Cell::Boundary(0.0),
+                    10 => Cell::Boundary(1.0),
+                    _ => Cell::Unknown,
+                })
+            })
+            .collect();
+        let grid = Grid::solve_mixed([0.0, 0.0], 1.0, width, height, &cells).unwrap();
+        for y in 3..=9 {
+            for x in 0..width {
+                assert!((grid.values[y * width + x] - x as f64 / 10.0).abs() < 1e-6);
+            }
+        }
+        let traces = grid.trace(0.55);
+        assert_eq!(traces.len(), 1);
+        let trace = &traces[0];
+        assert!(!trace.closed);
+        assert_eq!(trace.points.first().unwrap()[1], 9.0);
+        assert_eq!(trace.points.last().unwrap()[1], 3.0);
+        assert!(trace.points.iter().all(|p| (p[0] - 5.5).abs() < 1e-5));
+    }
+
+    #[test]
+    fn mixed_grid_requires_dirichlet_data_in_every_component() {
+        let cells = [
+            Some(Cell::Boundary(0.0)),
+            Some(Cell::Unknown),
+            None,
+            Some(Cell::Unknown),
+            Some(Cell::Boundary(1.0)),
+            Some(Cell::Unknown),
+            None,
+            Some(Cell::Unknown),
+        ];
+        assert!(Grid::solve_mixed([0.0, 0.0], 1.0, 4, 2, &cells).is_none());
+    }
 
     #[test]
     fn elliptic_stencil_preserves_boundary_values_and_source() {

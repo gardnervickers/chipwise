@@ -42,6 +42,8 @@ pub(crate) struct Details {
     pub heading_jumps: Vec<Event>,
     pub cut_crossings: usize,
     pub geometric_cut_crossings: usize,
+    #[serde(flatten)]
+    family_crossings: Option<leads::FamilyCrossings>,
     pub tiny_moves: Vec<Event>,
     pub tiny_move_count: usize,
     pub tiny_moves_mm: f64,
@@ -800,6 +802,41 @@ fn measure_fed(
     }
 }
 
+fn measure_family_crossings(
+    level: &Level,
+    motions: &[Motion],
+    passes: &[CutPass],
+    measured: &[MeasuredPass],
+    lead_tags: &[LeadTag],
+) -> leads::FamilyCrossings {
+    use leads::CrossingRole;
+
+    let mut roles = vec![CrossingRole::Transit; motions.len()];
+    for (pass, (geometry, measured)) in passes.iter().zip(measured).enumerate() {
+        for &index in &geometry.cuts {
+            roles[index] = CrossingRole::Cut {
+                pass,
+                family: measured.family,
+            };
+        }
+    }
+    let mut chords: Vec<_> = motions
+        .iter()
+        .zip(roles)
+        .filter(|(motion, _)| motion.is_planar_at(level.depth))
+        .map(|(motion, role)| {
+            let chord = motion.chord_index;
+            let tag = lead_tags.partition_point(|tag| tag.last_chord < chord);
+            let is_lead = motion.kind == MoveKind::Lead
+                || lead_tags
+                    .get(tag)
+                    .is_some_and(|tag| tag.first_chord <= chord);
+            (if is_lead { CrossingRole::Lead } else { role }, motion)
+        })
+        .collect();
+    leads::family_crossings(&mut chords)
+}
+
 fn push_miss(misses: &mut Vec<&'static str>, miss: &'static str) {
     if !misses.contains(&miss) {
         misses.push(miss);
@@ -867,10 +904,20 @@ pub(super) fn measure(
         .flat_map(|(owner, pass)| pass.cuts.iter().map(move |&index| (owner, &motions[index])))
         .collect();
     details.geometric_cut_crossings = leads::between_pass_cut_crossings(&mut geometric_chords);
+    if level.is_structural_leftover_fixture() {
+        details.family_crossings = Some(measure_family_crossings(
+            level,
+            motions,
+            &passes,
+            &details.passes,
+            lead_tags,
+        ));
+    }
     measure_fed(motions, fed, level.tool_radius, exceptions, &mut details);
     details.tiny_move_count = details.tiny_moves.len();
     details.short_family_pass_count = details.short_family_passes.len();
     details.fed_air_count = details.fed_air.len();
+    let family_gate = details.family_crossings.as_ref().filter(|_| spike);
     let unexcepted = |events: &[Event]| events.iter().any(|event| event.exception.is_none());
     for (failed, name) in [
         (
@@ -900,7 +947,14 @@ pub(super) fn measure(
             "inconsistent lead radius",
         ),
         (unexcepted(&details.heading_jumps), "cut heading jumps"),
-        (details.cut_crossings > 0, "cut crossings"),
+        (
+            family_gate.is_none() && details.cut_crossings > 0,
+            "cut crossings",
+        ),
+        (
+            family_gate.is_some_and(|crossings| crossings.same_family_cut_crossings > 0),
+            "same-family cut crossings",
+        ),
         (unexcepted(&details.tiny_moves), "tiny moves"),
         (
             unexcepted(&details.short_family_passes),

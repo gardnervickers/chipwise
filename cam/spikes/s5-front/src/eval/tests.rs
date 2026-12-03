@@ -324,6 +324,78 @@ fn tagged_stay_down_intervals_share_a_pass_but_keep_separate_fed_diagnostics() {
 }
 
 #[test]
+fn leftover_fixture_gates_only_crossings_between_passes_in_the_same_family() {
+    use crate::section::PassFamily::{LeftoverArc, OffsetRing};
+
+    let mut level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
+    level.level = 11;
+    level.depth = -8.4;
+    level.section.stock_polylines = vec![rectangle([-8.0, 114.0], [-2.0, 84.0])];
+    let depth = level.depth;
+    let motions = timed(&[
+        point(-2.0, depth, MoveKind::Cut),
+        point(2.0, depth, MoveKind::Cut),
+        PathPoint {
+            y: -2.0,
+            ..point(0.0, depth, MoveKind::Rapid)
+        },
+        PathPoint {
+            y: 2.0,
+            ..point(0.0, depth, MoveKind::Cut)
+        },
+    ]);
+    let active = Some(orderliness::FedChord {
+        start: 0.0,
+        end: 1.0,
+        low_mm: 0.0,
+        radial_width: 0.5,
+    });
+    let lead = LeadTag {
+        first_chord: 3,
+        last_chord: 3,
+    };
+    for (family, lead_tags, same, between, with_lead) in [
+        (OffsetRing, &[][..], 1, 0, 0),
+        (LeftoverArc, &[][..], 0, 1, 0),
+        (OffsetRing, std::slice::from_ref(&lead), 0, 0, 1),
+    ] {
+        let tags = [
+            PassTag {
+                first_chord: 1,
+                last_chord: 1,
+                family: OffsetRing,
+            },
+            PassTag {
+                first_chord: 3,
+                last_chord: 3,
+                family,
+            },
+        ];
+        let details = orderliness::measure(
+            &level,
+            &motions,
+            &[active, None, active],
+            &tags,
+            lead_tags,
+            &[],
+            &mut [&motions[0], &motions[2]],
+            true,
+        )
+        .unwrap();
+        assert_eq!(details.cut_crossings, 1);
+        assert!(!details.gate_misses.contains(&"cut crossings"));
+        assert_eq!(
+            details.gate_misses.contains(&"same-family cut crossings"),
+            same > 0
+        );
+        let json = serde_json::to_value(details).unwrap();
+        assert_eq!(json["same_family_cut_crossings"], same);
+        assert_eq!(json["between_family_cut_crossings"], between);
+        assert_eq!(json["lead_crossing_pairs"], with_lead);
+    }
+}
+
+#[test]
 fn disconnected_rest_stock_is_grouped_separately_inside_one_centre_island() {
     let left = rectangle([-8.0, -4.0], [-2.0, 2.0]);
     let right = rectangle([4.0, 8.0], [-2.0, 2.0]);

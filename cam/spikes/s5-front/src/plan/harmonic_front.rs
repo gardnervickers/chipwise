@@ -2,8 +2,11 @@
 
 #[path = "harmonic_front/corridor.rs"]
 mod corridor;
+#[path = "harmonic_front/leftovers.rs"]
+mod leftovers;
 #[path = "harmonic_front/pocket.rs"]
 mod pocket;
+pub(in crate::plan) use leftovers::LeftoverRegion;
 
 use crate::section::{PassFamily, Point};
 
@@ -41,6 +44,10 @@ struct FrontHistory {
     trials: usize,
     checks: usize,
     accepted: usize,
+    finishing_leftovers: bool,
+    probe: Option<leftovers::LeftoverProbe>,
+    cutting_leftover: bool,
+    clearance: Option<(usize, crate::clearance::ClearedColumns)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -117,6 +124,19 @@ impl Planner<'_> {
             consolidate: false,
         };
         self.cut_exterior_rungs(index, open, field, trim, false, &mut progress, &mut history);
+        if self.structural_leftovers() && open {
+            let (block, wall_branches) =
+                self.finish_leftovers(index, field.channel, shoulder, &walls, &mut history);
+            progress.wall_branches = wall_branches;
+            progress.field_owned = true;
+            progress.advanced |= progress.wall_branches > 0;
+            progress.complete = block.is_none();
+            progress.passes = self.pass_tags.len() - first_pass;
+            progress.exact_front_trials = history.trials;
+            progress.harmonic_chord_checks = history.checks;
+            progress.accepted_front_chains = history.accepted;
+            return progress;
+        }
         if shoulder.is_none()
             && open
             && progress.advanced
@@ -294,6 +314,7 @@ impl Planner<'_> {
                     history.loaded = loaded;
                     history.accepted = accepted;
                     history.accepted_prefixes.truncate(prefixes);
+                    history.clearance = None;
                     passes = 0;
                 }
                 if trace {
@@ -406,6 +427,10 @@ impl Planner<'_> {
             for i in self.solved_contour_order(walls) {
                 let (intervals, _) = self.harmonic_intervals(&walls[i], true, None, 0.0);
                 for points in intervals {
+                    if history.finishing_leftovers {
+                        refusal = self.finish_exact_wall_stretch(&points, history).or(refusal);
+                        continue;
+                    }
                     match self.cut_harmonic_interval(&points, true, true, true, history) {
                         Ok(stopped) => refusal = stopped.or(refusal),
                         Err(block) => refusal = Some(block),
@@ -533,6 +558,9 @@ impl Planner<'_> {
             "no certified climb slot from a swept shoulder"
         };
         self.field_notice("solved_field_neck_gap", mid, reason);
+        if self.structural_leftovers() {
+            self.stops.push(Block { at: mid, reason });
+        }
     }
 
     fn harmonic_increment(
@@ -765,8 +793,11 @@ impl Planner<'_> {
         // Bridge short dropouts at the neck shoulders. Keep the broader
         // air breaks, and never bridge an illegal centre chord.
         let shoulder = trim.consolidate;
+        let bay_trim = self.structural_leftovers() && trim.shoulder_wall.is_some();
         let feed_through = if shoulder {
             4.0 * self.radius
+        } else if bay_trim {
+            0.90 * self.radius
         } else {
             0.30 * self.radius
         };
@@ -814,6 +845,8 @@ impl Planner<'_> {
             let arc_mm: f64 = (start..end).map(|i| chords[(i + shift) % count].0).sum();
             let minimum = if shoulder {
                 6.0 * self.radius
+            } else if bay_trim {
+                3.0 * self.spacing
             } else {
                 self.spacing
             };
@@ -867,8 +900,28 @@ impl Planner<'_> {
         allow_prefix: bool,
         history: &mut FrontHistory,
     ) -> Result<Option<Block>, Block> {
+        if self.structural_leftovers() && !self.front_removes_stock(points) {
+            return Ok(None);
+        }
+        let (front, lead) =
+            self.try_harmonic_interval(points, wall, finishing, allow_prefix, history)?;
+        let stopped = front.stopped;
+        self.probe_leftover_accept(&front.trial.chain[lead..], history);
+        self.commit_harmonic(front, history);
+        Ok(stopped)
+    }
+
+    fn try_harmonic_interval(
+        &mut self,
+        points: &[Point],
+        wall: bool,
+        finishing: bool,
+        allow_prefix: bool,
+        history: &mut FrontHistory,
+    ) -> Result<(CertifiedFront, usize), Block> {
+        let structural = self.structural_leftovers();
         let profile = std::rc::Rc::clone(&self.profile);
-        let timer = profile.measure(Stage::Checks);
+        let _timer = profile.measure(Stage::Checks);
         let end = points.len() - 1;
         let full = points.first() == points.last();
         let mut starts = Vec::new();
@@ -905,6 +958,13 @@ impl Planner<'_> {
         for i in (0..stop).step_by(samples) {
             let p = points[i];
             let tangent = unit(sub(points[i + 1], p));
+            if history.finishing_leftovers && !full {
+                starts.extend(
+                    self.leftover_tangent_starts(p, tangent)
+                        .into_iter()
+                        .map(|chain| (i, chain, Join::Lift(None))),
+                );
+            }
             if !full && self.pocket_link_clear(p, p) {
                 starts.push((i, vec![p], Join::Lift(None)));
                 if self.harmonic_arrival_known(p) {
@@ -954,15 +1014,45 @@ impl Planner<'_> {
         }
         let current = self.current().unwrap_or(points[0]);
         let limit = self.aim * if finishing { 1.25 } else { 1.10 };
+        if history.cutting_leftover {
+            self.sync_leftover_clearance(history);
+        }
         let mut starts: Vec<_> = starts
             .into_iter()
-            .map(|start| {
+            .filter_map(|start| {
                 let (i, lead, join) = &start;
-                let quality =
-                    self.coarse_harmonic_arrival(lead, points[*i + 1], limit, &history.loaded);
+                if history.cutting_leftover
+                    && !matches!(join, Join::Continue)
+                    && history
+                        .clearance
+                        .as_ref()
+                        .is_some_and(|(_, stock)| !stock.clear_arrival(lead[0], self.level.depth))
+                {
+                    self.probe_leftover_refuse(
+                        points,
+                        Block {
+                            at: lead[0],
+                            reason: "arrival lacked a swept-stock certificate",
+                        },
+                        history,
+                    );
+                    return None;
+                }
+                let quality = self.coarse_harmonic_arrival(
+                    lead,
+                    points[*i + 1],
+                    limit,
+                    (!structural).then_some(&history.loaded),
+                );
                 let unproven_start =
                     !matches!(join, Join::Continue) && !self.harmonic_arrival_known(lead[0]);
-                ((quality, unproven_start), start)
+                let unproven = usize::from(unproven_start);
+                let rank = if structural {
+                    (unproven, quality)
+                } else {
+                    (quality, unproven)
+                };
+                Some((rank, start))
             })
             .collect();
         starts.sort_by(|(quality_a, (i, a, _)), (quality_b, (j, b, _))| {
@@ -978,7 +1068,11 @@ impl Planner<'_> {
             at: points[0],
             reason: "no clear tangent start on trimmed harmonic front",
         };
-        let mut attempts_left = 3;
+        let mut attempts_left = if history.finishing_leftovers && !full {
+            6
+        } else {
+            3
+        };
         let mut respaced = false;
         for (_, (start, mut chain, join)) in starts {
             if attempts_left == 0 {
@@ -990,7 +1084,12 @@ impl Planner<'_> {
             } else {
                 chain.extend_from_slice(&points[start + 1..]);
             }
-            let mut correction = (attempts_left > 1 && !respaced && finishing && !wall && !full)
+            let mut correction = (attempts_left > 1
+                && !respaced
+                && !history.cutting_leftover
+                && (finishing || history.finishing_leftovers)
+                && !wall
+                && !full)
                 .then(|| chain.clone());
             attempts_left -= 1;
             let mut result = self.certify_harmonic(chain, join, finishing, allow_prefix, history);
@@ -1019,14 +1118,55 @@ impl Planner<'_> {
             }
             match result {
                 Ok(mut front) => {
+                    if history.finishing_leftovers && front.trial.chain.len() <= lead + 1 {
+                        failure = front.stopped.unwrap_or(Block {
+                            at: points[start],
+                            reason: "the trial stopped before the loaded contour",
+                        });
+                        continue;
+                    }
+                    if history.finishing_leftovers && !wall {
+                        let arc = &front.trial.chain[lead..];
+                        let arc_mm: f64 = arc.windows(2).map(|w| distance(w[0], w[1])).sum();
+                        let requested_mm: f64 = points[start..]
+                            .windows(2)
+                            .map(|w| distance(w[0], w[1]))
+                            .sum();
+                        let short_prefix = front.stopped.is_some()
+                            && arc_mm < (0.3 * self.radius).min(0.40 * requested_mm);
+                        let core_loaded = front
+                            .loaded_chords
+                            .iter()
+                            .any(|&[a, b]| arc.windows(2).any(|w| w == [a, b]));
+                        if short_prefix || !core_loaded {
+                            failure = front.stopped.unwrap_or(Block {
+                                at: points[start],
+                                reason: "lead reached no sustained loaded wall-to-wall arc",
+                            });
+                            continue;
+                        }
+                    }
+                    if history.cutting_leftover
+                        && matches!(front.trial.join, Join::Lift(None))
+                        && let Some(mut route) = self.leftover_return(
+                            front.trial.chain[0],
+                            front.trial.chain[1],
+                            history,
+                        )
+                    {
+                        route.pop();
+                        front.trial.return_link = route;
+                        front.trial.join = Join::ClearRapid;
+                    }
                     front.trial.wall_front_lead = Some(lead);
                     if wall {
                         front.trial.wall_contour_start = Some(lead);
                     }
                     let stopped = front.stopped;
-                    drop(timer);
-                    self.commit_harmonic(front, history);
-                    return Ok(stopped);
+                    if let Some(block) = stopped {
+                        self.probe_leftover_refuse(&points[start..], block, history);
+                    }
+                    return Ok((front, lead));
                 }
                 Err(block) => {
                     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
@@ -1039,6 +1179,7 @@ impl Planner<'_> {
                 }
             }
         }
+        self.probe_leftover_refuse(points, failure, history);
         Err(failure)
     }
 
@@ -1108,7 +1249,7 @@ impl Planner<'_> {
         lead: &[Point],
         first_cut: Point,
         limit: f64,
-        loaded: &CutChords,
+        loaded: Option<&CutChords>,
     ) -> usize {
         // Rank starts with six-degree samples. The ordinary chord replay
         // still evaluates every accepted start and its complete cut.
@@ -1128,7 +1269,8 @@ impl Planner<'_> {
                         sides[usize::from(i >= self.angles.len() / 2)] += 1;
                     }
                 }
-                let crossing = sides[0] > 0 && loaded.crosses(a, b, self.step);
+                let crossing =
+                    sides[0] > 0 && loaded.is_some_and(|cuts| cuts.crosses(a, b, self.step));
                 let overload = (sides[0] * 6).saturating_sub(limit.ceil() as usize);
                 usize::from(crossing) * 6 + sides[1] * 6 + overload
             })
@@ -1170,10 +1312,20 @@ impl Planner<'_> {
             return true;
         }
         depth + model.flute_length_mm > model.blank_max[2] + 0.0001
-            && self
+            && (self
                 .cut_chords
                 .near(point, 0.0, self.step)
                 .any(|chord| chord.contains(&point))
+                || (self.structural_leftovers()
+                    && self.path.iter().enumerate().any(|(i, p)| {
+                        p.kind.is_entry()
+                            && p.xy() == point
+                            && (p.z_chart_depth - depth).abs() < EPS
+                            && self
+                                .path
+                                .get(i + 1)
+                                .is_none_or(|next| !next.kind.is_entry())
+                    })))
     }
 
     fn harmonic_predecessor_runup(&self, target: Point, tangent: Point) -> Option<Vec<Point>> {
@@ -1213,9 +1365,8 @@ impl Planner<'_> {
         allow_prefix: bool,
         history: &mut FrontHistory,
     ) -> Result<CertifiedFront, Block> {
-        // The front's crossing rule uses the measured load on both
-        // chords. Let the normal advance measure the candidate once and
-        // apply that rule with the region's loaded-chord index.
+        // Scope the old diagnostic guard to fixtures outside this experiment.
+        // The selected levels use the live material replay for engagement.
         history.trials += 1;
         let saved = std::mem::take(&mut self.cut_chords);
         let result = self.replay_harmonic(
@@ -1223,11 +1374,17 @@ impl Planner<'_> {
             join,
             finishing,
             allow_prefix,
-            &history.loaded,
+            (!self.structural_leftovers()).then_some(&history.loaded),
             &mut history.checks,
         );
         self.cut_chords = saved;
         result.and_then(|front| {
+            if self.structural_leftovers() && !self.leftover_arrival_clear(&front.trial, history) {
+                return Err(Block {
+                    at: front.trial.chain[0],
+                    reason: "arrival or initial clear link lacked a swept-stock certificate",
+                });
+            }
             if let Some(stopped) = front.stopped
                 && history.accepted_prefixes.contains(&front.trial.chain)
             {
@@ -1243,7 +1400,7 @@ impl Planner<'_> {
         join: Join,
         finishing: bool,
         allow_prefix: bool,
-        loaded: &CutChords,
+        loaded: Option<&CutChords>,
         checks: &mut usize,
     ) -> Result<CertifiedFront, Block> {
         self.profile.count(Work::CandidateTrials);
@@ -1284,7 +1441,7 @@ impl Planner<'_> {
             let from = *trial.chain.last().unwrap();
             let previous_peak = std::mem::take(&mut trial.peak);
             *checks += 1;
-            let crosses = loaded.crosses(from, to, self.step);
+            let crosses = loaded.is_some_and(|cuts| cuts.crosses(from, to, self.step));
             let prefix = (crosses && allow_prefix).then(|| trial.clone());
             let failure = match self.advance(&mut trial, to, prior, finishing) {
                 Ok(()) if crosses && trial.peak > CROSSING_LOAD_DEG => {
@@ -1301,11 +1458,12 @@ impl Planner<'_> {
             };
             if let Some(reason) = failure {
                 let block = Block { at: to, reason };
-                let [engaged, travelled] = if self.field.enclosed_at(trial.chain[0]) {
-                    [0.20 * self.radius, 0.35 * self.radius]
-                } else {
-                    [self.radius, 2.0 * self.radius]
-                };
+                let [engaged, travelled] =
+                    if self.structural_leftovers() || self.field.enclosed_at(trial.chain[0]) {
+                        [0.20 * self.radius, 0.35 * self.radius]
+                    } else {
+                        [self.radius, 2.0 * self.radius]
+                    };
                 if !allow_prefix || trial.engaged < engaged || trial.length < travelled {
                     return Err(block);
                 }
@@ -1344,7 +1502,38 @@ impl Planner<'_> {
         })
     }
 
-    fn commit_harmonic(&mut self, front: CertifiedFront, history: &mut FrontHistory) {
+    fn extend_cleanup_runout(&mut self, front: &mut CertifiedFront) {
+        let chain = &front.trial.chain;
+        let end = chain[chain.len() - 1];
+        let heading = unit(sub(end, chain[chain.len() - 2]));
+        for radius in [0.35 * self.radius, 0.60 * self.radius] {
+            let turn = roll(
+                end,
+                heading,
+                radius,
+                std::f64::consts::FRAC_PI_2,
+                self.spacing,
+            );
+            let clear = *turn.last().unwrap();
+            if !self.pocket_link_clear(clear, clear)
+                || !turn.windows(2).all(|w| self.legal(w[0], w[1]))
+            {
+                continue;
+            }
+            let mut trial = front.trial.clone();
+            let committed = std::mem::take(&mut self.cut_chords);
+            let safe = turn[1..]
+                .iter()
+                .all(|&p| self.advance(&mut trial, p, None, false).is_ok());
+            self.cut_chords = committed;
+            if safe {
+                front.trial = trial;
+                break;
+            }
+        }
+    }
+
+    fn commit_harmonic(&mut self, mut front: CertifiedFront, history: &mut FrontHistory) {
         if front.stopped.is_some() {
             history.accepted_prefixes.push(front.trial.chain.clone());
         }
@@ -1352,13 +1541,20 @@ impl Planner<'_> {
             PassFamily::SpiralToOffset
         } else if front.trial.wall_contour_start.is_some() {
             PassFamily::WallOffset
+        } else if history.cutting_leftover {
+            PassFamily::LeftoverArc
         } else {
             PassFamily::OffsetRing
         };
+        if history.cutting_leftover {
+            self.extend_cleanup_runout(&mut front);
+        }
         self.commit_as(front.trial, family);
         history.accepted += 1;
-        for [a, b] in front.loaded_chords {
-            history.loaded.insert(a, b, self.step);
+        if !self.structural_leftovers() {
+            for [a, b] in front.loaded_chords {
+                history.loaded.insert(a, b, self.step);
+            }
         }
     }
 }

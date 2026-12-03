@@ -1,4 +1,4 @@
-//! Read back the run 14c prototype paths with the independent evaluator.
+//! Read back the S5 prototype paths with the independent evaluator.
 
 use std::{env, error::Error, path::PathBuf};
 
@@ -25,6 +25,7 @@ struct EmittedPath {
 struct ChordLength {
     total: f64,
     below_half: f64,
+    zero_engagement: f64,
 }
 
 #[derive(Serialize)]
@@ -35,6 +36,8 @@ struct AirPass {
     cut_mm: f64,
     below_half_aim_mm: f64,
     below_half_aim_fraction: f64,
+    zero_engagement_mm: f64,
+    zero_engagement_fraction: f64,
 }
 
 fn air_passes(evaluation: &Evaluation, emitted: &EmittedPath) -> Vec<AirPass> {
@@ -51,6 +54,9 @@ fn air_passes(evaluation: &Evaluation, emitted: &EmittedPath) -> Vec<AirPass> {
             chord.total += length;
             if engagement < half_aim {
                 chord.below_half += length;
+            }
+            if engagement == 0.0 {
+                chord.zero_engagement += length;
             }
         }
     }
@@ -87,6 +93,7 @@ fn air_passes(evaluation: &Evaluation, emitted: &EmittedPath) -> Vec<AirPass> {
             let pass = &lengths[tag.first_chord..=tag.last_chord];
             let cut_mm: f64 = pass.iter().map(|chord| chord.total).sum();
             let below_half_aim_mm: f64 = pass.iter().map(|chord| chord.below_half).sum();
+            let zero_engagement_mm: f64 = pass.iter().map(|chord| chord.zero_engagement).sum();
             (cut_mm > EPS).then_some(AirPass {
                 first_chord: tag.first_chord,
                 last_chord: tag.last_chord,
@@ -94,6 +101,8 @@ fn air_passes(evaluation: &Evaluation, emitted: &EmittedPath) -> Vec<AirPass> {
                 cut_mm,
                 below_half_aim_mm,
                 below_half_aim_fraction: below_half_aim_mm / cut_mm,
+                zero_engagement_mm,
+                zero_engagement_fraction: zero_engagement_mm / cut_mm,
             })
         })
         .collect()
@@ -147,7 +156,7 @@ struct Evidence {
 }
 
 #[test]
-#[ignore = "requires the section dumps and emitted run 14c paths"]
+#[ignore = "requires the section dumps and emitted prototype paths"]
 fn run14c_prototype_evidence() -> Result<(), Box<dyn Error>> {
     let dumps = PathBuf::from(env::var_os("S5_DUMP_ROOT").ok_or("set S5_DUMP_ROOT")?);
     let outputs = PathBuf::from(env::var_os("S5_RUN14C_DIR").ok_or("set S5_RUN14C_DIR")?);

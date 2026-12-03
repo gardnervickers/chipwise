@@ -65,6 +65,8 @@ pub(crate) struct Planned {
     wall_regions: Vec<WallStats>,
     region_methods: Vec<RegionMethod>,
     solved_attempts: Vec<solved_front::SolvedAttempt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    leftover_regions: Vec<solved_front::LeftoverRegion>,
 }
 
 #[derive(Serialize)]
@@ -158,6 +160,7 @@ struct Planner<'a> {
     solved_regions: Vec<usize>,
     solved_complete: Vec<usize>,
     solved_attempts: Vec<solved_front::SolvedAttempt>,
+    leftover_regions: Vec<solved_front::LeftoverRegion>,
     front_mode: FrontMode,
 }
 
@@ -252,6 +255,7 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         solved_regions: Vec::new(),
         solved_complete: Vec::new(),
         solved_attempts: Vec::new(),
+        leftover_regions: Vec::new(),
         front_mode,
     };
     drop(fields);
@@ -393,6 +397,7 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
         wall_regions: planner.wall_regions,
         region_methods,
         solved_attempts: planner.solved_attempts,
+        leftover_regions: planner.leftover_regions,
     })
 }
 
@@ -1002,6 +1007,17 @@ impl Planner<'_> {
         }
         drop(links);
         let air = self.contour_air(&trial);
+        // A certified prefix can end within its proposed lead, or replace
+        // part of that lead with a lift. Tag only the contiguous fed prefix
+        // that actually emits one chord per chain step.
+        let emitted_lead = trial.wall_front_lead.map(|proposed| {
+            air.iter()
+                .filter_map(|&(first, _, down)| (!down).then_some(first))
+                .fold(
+                    proposed.min(trial.chain.len().saturating_sub(1)),
+                    usize::min,
+                )
+        });
         let _fields = profile.measure(Stage::Fields);
         let mut gaps = air.into_iter().peekable();
         let mut air_mm = 0.0;
@@ -1093,7 +1109,7 @@ impl Planner<'_> {
                 });
             }
         }
-        if let Some(n) = trial.wall_front_lead.filter(|&n| n >= 2) {
+        if let Some(n) = emitted_lead.filter(|&n| n >= 2) {
             self.lead_tags.push(LeadTag {
                 first_chord: first_chain_chord,
                 last_chord: first_chain_chord + n - 1,
