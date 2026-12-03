@@ -10,6 +10,7 @@ use chipwise_geom::{
     tolerance::ToleranceStage,
 };
 use chipwise_toolpath::{Feed, MoveKind, PoseSample};
+use chipwise_trig as trig;
 use std::collections::{HashMap, HashSet};
 
 use crate::facing::CutDirection;
@@ -690,7 +691,7 @@ impl ComponentPass {
         let mut frontier = Frontier::new(local_distance, self.shortcut.is_some());
         let mut remnants = Frontier::new(frontier.cell_width, self.shortcut.is_some());
         let mut deferred_chords = HashMap::new();
-        let minimum_alignment = 148.0_f64.to_radians().cos();
+        let minimum_alignment = trig::cos(148.0_f64.to_radians());
         for index in (0..self.trail.nodes.len()).step_by(stride) {
             frontier.push(index, self.trail.nodes[index].at);
         }

@@ -1,0 +1,11 @@
+[package]
+name = "chipwise-trig"
+version = "0.1.0"
+edition = "2024"
+description = "Transcendental functions that give the same bits on every platform."
+
+[dependencies]
+libm = "=0.2.16"
+
+[dev-dependencies]
+serde_json.workspace = true

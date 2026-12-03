@@ -1,4 +1,6 @@
 [crates]
+# Platform-independent transcendental functions for every planning layer.
+chipwise-trig = { rank = 5, tier = "foundation" }
 chipwise-tools = { rank = 10, tier = "foundation" }
 chipwise-feeds = { rank = 10, tier = "foundation" }
 chipwise-gcode = { rank = 10, tier = "foundation" }
