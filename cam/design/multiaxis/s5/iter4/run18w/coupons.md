@@ -1,5 +1,114 @@
 # S5 run 18w coupon audit
 
+## Run 19w recheck after termination and wall trimming
+
+### a-straight-band
+
+Every variant runs three one-way offsets and one exact wall pass. Fed geometry agrees by family within 0.242 mm at nominal scale.
+
+| Variant | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Field solves / mean ms | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.686 | 3 / 0.044 | [base](a-straight-band-run19w-trim-base.png) |
+| rotate | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.746 | 3 / 0.043 | — |
+| shift | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.810 | 3 / 0.040 | — |
+| mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.638 | 3 / 0.039 | — |
+| double | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.895 | 3 / 0.043 | — |
+| wall-plus | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.625 | 3 / 0.050 | — |
+| wall-minus | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.802 | 3 / 0.041 | — |
+| dump | Match | P P P P — P P P P P | 48.5/48.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.55 | 2.449 | 3 / 0.049 | [dump](a-straight-band-run19w-trim-dump.png) |
+| harmonic-trial | Fail | P P F P — P F F — P | 46.0/51.0 | 0.000 / 2 | 4 / 0 | 3/3 | 1.3% | 61.594/351.343 | 496.06 | 2.246 | — | [harmonic-trial](a-straight-band-run19w-trim-harmonic-trial.png) |
+
+### b-convex-band
+
+Every variant runs six closed offsets, two one-way offsets and one exact wall lap. The worst bidirectional path difference after applying the fixture symmetry is 1.149 mm at nominal scale. The dump has one diagnostic loaded crossing.
+
+| Variant | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Field solves / mean ms | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| base | Pass | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1416.67 | 2.478 | 11 / 0.122 | [base](b-convex-band-run19w-trim-base.png) |
+| rotate | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1416.67 | 2.727 | 11 / 0.138 | — |
+| shift | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1416.67 | 2.638 | 11 / 0.121 | — |
+| mirror | Match | P P P P — P P P P P | 42.5/53.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1422.67 | 3.393 | 11 / 0.143 | — |
+| double | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1416.67 | 2.992 | 11 / 0.156 | — |
+| wall-plus | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.070/1277.701 | 1416.67 | 2.596 | 11 / 0.132 | — |
+| wall-minus | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/1277.771 | 1416.67 | 2.377 | 11 / 0.133 | — |
+| dump | Match | P P P P — P P P P P | 42.5/54.0 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.132/1277.446 | 1422.41 | 2.575 | 12 / 0.120 | [dump](b-convex-band-run19w-trim-dump.png) |
+| harmonic-trial | Fail | P P P P — P F P — P | 40.0/47.0 | 0.000 / 0 | 0 / 0 | 14/14 | 6.1% | 1.195/1277.736 | 1255.39 | 0.477 | — | [harmonic-trial](b-convex-band-run19w-trim-harmonic-trial.png) |
+
+### c-round-pocket
+
+All eight paths are continuous from the helix, with eleven analytic coils, five field laps and one exact wall lap. The dump uses a gradual tangential blend into the final wall when the direct continuation fails the normal engagement ceiling. After matching by family, its fed geometry is within 0.101 mm of the base. The refined field pitch is 0.600 mm.
+
+| Variant | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Field solves / mean ms | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| base | Pass | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.356 | 5 / 0.220 | [base](c-round-pocket-run19w-trim-base.png) |
+| rotate | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.405 | 5 / 0.255 | — |
+| shift | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.409 | 5 / 0.282 | — |
+| mirror | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.341 | 5 / 0.239 | — |
+| double | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.338 | 5 / 0.214 | — |
+| wall-plus | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/907.312 | 579.73 | 0.404 | 5 / 0.238 | — |
+| wall-minus | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.211/907.523 | 579.73 | 0.328 | 5 / 0.253 | — |
+| dump | Match | P P P P — P P P P P | 44.5/47.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.123/907.734 | 580.34 | 0.353 | 5 / 0.233 | [dump](c-round-pocket-run19w-trim-dump.png) |
+| harmonic-trial | Pass | P P P P — P P P — P | 43.0/49.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 2.531/907.453 | 712.81 | 0.244 | — | [harmonic-trial](c-round-pocket-run19w-trim-harmonic-trial.png) |
+
+
+## Run 19w eight-variant gate
+
+### a-straight-band
+
+Every variant emits three one-way offsets and one wall pass, with zero reachable residue and zero same-family crossings. Normalized cut length is 228.245 mm on the base and 228.409 mm on the production dump. Inverse-transformed fed geometry agrees by pass family within 0.242 mm at a 1.5 mm field pitch. The dump previously took a fourth field pass because the final wall-strip screen used half a stock cell of slack for an active bank detected on the coarser field grid. The screen now uses half a field cell and leaves the wall chord certificate at the normal engagement ceiling. The dump wall peaks at 48.5° in the independent replay.
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.544 | [base](a-straight-band-run19w-base.png) |
+| a-straight-band / wavefront rotate | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.558 | [rotate](a-straight-band-run19w-rotate.png) |
+| a-straight-band / wavefront shift | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.529 | [shift](a-straight-band-run19w-shift.png) |
+| a-straight-band / wavefront mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.686 | [mirror](a-straight-band-run19w-mirror.png) |
+| a-straight-band / wavefront double | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 1.781 | [double](a-straight-band-run19w-double.png) |
+| a-straight-band / wavefront wall-plus | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 2.081 | [wall-plus](a-straight-band-run19w-wall-plus.png) |
+| a-straight-band / wavefront wall-minus | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.25 | 2.178 | [wall-minus](a-straight-band-run19w-wall-minus.png) |
+| a-straight-band / wavefront dump | Match | P P P P — P P P P P | 48.5/48.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.41 | 2.043 | [dump](a-straight-band-run19w-dump.png) |
+| a-straight-band / harmonic-trial base | Fail | P P F P — P F F F P | 46.0/51.0 | 0.000 / 2 | 4 / 0 | 3/3 | 1.3% | 61.594/351.343 | 496.06 | 1.922 | [harmonic](a-straight-band-run19w-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| a-straight-band / base | 3 | 0.128 | 0.043 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / rotate | 3 | 0.134 | 0.045 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / shift | 3 | 0.132 | 0.044 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / mirror | 3 | 0.125 | 0.042 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / double | 3 | 0.120 | 0.040 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / wall-plus | 3 | 0.147 | 0.049 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / wall-minus | 3 | 0.170 | 0.057 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / dump | 3 | 0.130 | 0.043 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+
+### b-convex-band
+
+All eight variants emit six closed offsets, two one-way offsets and one wall lap. The independent reach raster leaves 0.070–0.141 mm² at nominal scale, and every same-family crossing count is zero. The dump differs from the base by at most 1.183 mm by fed pass family after a half turn about the coupon centre, within the 1.5 mm field pitch. The two reflected open crescents have P95 point-to-opposite-path distance of 0.80 mm on the base and 1.01 mm on the dump. Their endpoint maxima are 1.36 and 1.58 mm.
+
+On the dump wall, the independent replay measured 0.950 mm above the normal limit between adjoining planning samples already marked for finishing. The wall certificate had admitted the entire lap under the finishing ceiling. The planner now records contiguous finishing runs across intervening loaded chords within one contour station and reapplies the existing 1% budget. The dump records 5.780 mm, 0.41% of cut length. Independent replay reports zero unrecorded over-limit cutting and zero finishing-limit violations.
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| b-convex-band / wavefront base | Pass | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1417.96 | 2.883 | [base](b-convex-band-run19w-base.png) |
+| b-convex-band / wavefront rotate | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1417.96 | 2.403 | [rotate](b-convex-band-run19w-rotate.png) |
+| b-convex-band / wavefront shift | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1417.96 | 3.388 | [shift](b-convex-band-run19w-shift.png) |
+| b-convex-band / wavefront mirror | Match | P P P P — P P P P P | 42.5/53.0 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1424.02 | 5.843 | [mirror](b-convex-band-run19w-mirror.png) |
+| b-convex-band / wavefront double | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1417.96 | 4.420 | [double](b-convex-band-run19w-double.png) |
+| b-convex-band / wavefront wall-plus | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.070/1277.701 | 1417.96 | 3.578 | [wall-plus](b-convex-band-run19w-wall-plus.png) |
+| b-convex-band / wavefront wall-minus | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/1277.771 | 1417.96 | 3.714 | [wall-minus](b-convex-band-run19w-wall-minus.png) |
+| b-convex-band / wavefront dump | Match | P P P P — P P P P P | 42.5/54.0 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.132/1277.446 | 1422.68 | 5.368 | [dump](b-convex-band-run19w-dump.png) |
+| b-convex-band / harmonic-trial base | Pass | P P P P — P P P P P | 40.0/47.0 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1255.39 | 0.572 | [harmonic](b-convex-band-run19w-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| b-convex-band / base | 11 | 1.894 | 0.172 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / rotate | 11 | 1.739 | 0.158 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / shift | 11 | 2.186 | 0.199 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / mirror | 11 | 2.122 | 0.193 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / double | 11 | 2.127 | 0.193 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / wall-plus | 11 | 2.049 | 0.186 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / wall-minus | 11 | 2.104 | 0.191 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / dump | 12 | 2.212 | 0.184 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+
 ## Dump-wall tolerance
 
 ### a-straight-band

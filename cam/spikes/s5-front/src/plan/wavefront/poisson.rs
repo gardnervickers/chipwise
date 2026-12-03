@@ -26,6 +26,7 @@ pub(super) struct Grid {
     pitch: f64,
     neighbors: Vec<[Option<usize>; 4]>,
     cells: Vec<Cell>,
+    visits: Vec<usize>,
     values: Vec<f64>,
     clear_faces: Vec<[Option<f64>; 4]>,
     wall_faces: Vec<[Option<(usize, f64)>; 4]>,
@@ -36,6 +37,7 @@ enum Cell {
     Wall,
     Clear,
     Active,
+    Retired,
 }
 
 pub(super) struct Component {
@@ -45,7 +47,19 @@ pub(super) struct Component {
     pub(super) touches_clear: bool,
 }
 
+impl Component {
+    pub(super) fn membership(&self) -> (usize, usize) {
+        // Active cells only disappear, so the same member and count identify
+        // one unchanged component throughout this lattice's lifetime.
+        (self.indices[0], self.indices.len())
+    }
+}
+
 impl Grid {
+    pub(super) fn pitch(&self) -> f64 {
+        self.pitch
+    }
+
     pub(super) fn new(planner: &Planner<'_>) -> Option<Self> {
         let coarse = Self::at_pitch(planner, planner.radius * super::FIELD_PITCH_RADIUS)?;
         if coarse.enclosed {
@@ -74,24 +88,20 @@ impl Grid {
         let centre = edges.clone().fold([0.0; 2], |mean, (a, b)| {
             add(mean, scale(lerp(a, b, 0.5), distance(a, b) / perimeter))
         });
-        let [difference, product] = edges.clone().fold([0.0; 2], |sum, (a, b)| {
+        let [difference, product, spread] = edges.clone().fold([0.0; 3], |sum, (a, b)| {
             let weight = distance(a, b) / perimeter;
             let sample = |p| {
                 let [x, y] = scale(sub(p, centre), pitch.recip());
-                [x * x - y * y, 2.0 * x * y]
+                [x * x - y * y, 2.0 * x * y, x * x + y * y]
             };
-            add(
-                sum,
-                scale(
-                    add(
-                        add(sample(a), sample(b)),
-                        scale(sample(lerp(a, b, 0.5)), 4.0),
-                    ),
-                    weight / 6.0,
-                ),
-            )
+            let [start, middle, end] = [a, lerp(a, b, 0.5), b].map(sample);
+            std::array::from_fn(|i| sum[i] + (start[i] + 4.0 * middle[i] + end[i]) * weight / 6.0)
         });
-        let axis = if difference.hypot(product) >= 1e-9 {
+        // Below the first-order change in the second moments at the dump
+        // tolerance, the principal direction is indistinguishable from a tie.
+        let moment_uncertainty =
+            4.0 * super::wall::dump_tolerance(planner.radius) / pitch * spread.sqrt();
+        let axis = if difference.hypot(product) > moment_uncertainty {
             let angle = 0.5 * product.atan2(difference);
             let (sine, cosine) = angle.sin_cos();
             [cosine, sine]
@@ -187,6 +197,7 @@ impl Grid {
             pitch,
             neighbors,
             cells,
+            visits: vec![0; size],
             values: vec![0.0; size],
             clear_faces: vec![[None; 4]; size],
             wall_faces,
@@ -231,6 +242,20 @@ impl Grid {
             });
         }
         components
+    }
+
+    pub(super) fn visit(&mut self, component: &Component) -> usize {
+        // Each surviving cell keeps its work count if its component splits.
+        for &i in &component.indices {
+            self.visits[i] += 1;
+        }
+        self.visits[component.indices[0]]
+    }
+
+    pub(super) fn retire(&mut self, component: &Component) {
+        for &i in &component.indices {
+            self.cells[i] = Cell::Retired;
+        }
     }
 
     pub(super) fn update(&mut self, planner: &Planner<'_>, chain: &[Point]) {

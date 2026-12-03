@@ -13,6 +13,99 @@ fn circle(radius: f64) -> Vec<Point> {
         .collect()
 }
 
+#[test]
+fn exact_fit_slot_refuses_both_signs_of_clearance() {
+    let base = crate::coupons::exact_width_fixture();
+    let band = exact_fit::EXACT_FIT_BAND * base.tool_radius;
+    let narrower = slot_with_clearance(base.clone(), -0.5 * band);
+    let wider = slot_with_clearance(base.clone(), 0.5 * band);
+    let cuttable = slot_with_clearance(base.clone(), 3.0 * band);
+    let sub_tool = slot_with_clearance(base.clone(), -3.0 * band);
+    let lower_limit = slot_with_clearance(base.clone(), -2.0 * band);
+    let upper_limit = slot_with_clearance(base.clone(), 2.0 * band);
+    for wavefront in [false, true] {
+        let mode = FrontMode {
+            wavefront,
+            ..FrontMode::default()
+        };
+        for (level, clearance) in [(&base, 0.0), (&narrower, -0.5 * band), (&wider, 0.5 * band)] {
+            let result = plan_with_fronts(level, mode).unwrap();
+            assert!(result.after_path.is_empty());
+            assert_eq!(result.reused_entry_chords, 0);
+            assert_eq!(result.gaps.len(), 1);
+            let gap = &result.gaps[0];
+            assert_eq!(gap.kind, "exact_fit", "{}", gap.reason);
+            assert!(gap.area_mm2 > 0.0);
+            let reported: f64 = gap
+                .reason
+                .split("measured clearance ")
+                .nth(1)
+                .unwrap()
+                .trim_end_matches(" R")
+                .parse()
+                .unwrap();
+            assert!((reported * level.tool_radius - clearance).abs() < band / 128.0);
+        }
+        let result = plan_with_fronts(&cuttable, mode).unwrap();
+        assert!(result.gaps.iter().all(|gap| gap.kind != "exact_fit"));
+        assert!(result.reused_entry_chords > 0);
+        assert!(result.after_path.iter().any(|p| p.kind.is_entry()));
+        let before = eval::evaluate(&cuttable, &[]).unwrap().metrics;
+        let after = eval::evaluate(&cuttable, &result.after_path)
+            .unwrap()
+            .metrics;
+        assert!(after.total_residue_mm2 < before.total_residue_mm2);
+
+        let result = plan_with_fronts(&sub_tool, mode).unwrap();
+        assert!(result.after_path.is_empty());
+        assert!(!result.gaps.is_empty());
+        assert!(
+            result
+                .gaps
+                .iter()
+                .all(|gap| gap.kind == "unreachable_stock")
+        );
+        for limit in [&lower_limit, &upper_limit] {
+            let result = plan_with_fronts(limit, mode).unwrap();
+            assert!(result.gaps.iter().all(|gap| gap.kind != "exact_fit"));
+        }
+    }
+}
+
+fn slot_with_clearance(mut level: Level, clearance: f64) -> Level {
+    let section = &mut level.section;
+    let from = level.before_path[0].xy();
+    let to = level.before_path[1].xy();
+    let half_clearance = clearance / 2.0;
+    for ring in [
+        &mut section.removable_polylines[0],
+        &mut section.protected_polylines[1],
+    ] {
+        for point in ring {
+            point[1] += half_clearance * (point[1] - from[1]).signum();
+        }
+    }
+    section
+        .edges
+        .retain(|edge| matches!(edge.kind, EdgeKind::Open));
+    section.edges.extend(
+        crate::section::segments(&section.protected_polylines).map(|(a, b)| Edge {
+            kind: EdgeKind::Closed,
+            points: vec![a, b],
+        }),
+    );
+    section.centre_domain_polylines.clear();
+    if half_clearance > 0.0 {
+        section.centre_domain_polylines.push(vec![
+            [from[0], from[1] - half_clearance],
+            [to[0], to[1] - half_clearance],
+            [to[0], to[1] + half_clearance],
+            [from[0], from[1] + half_clearance],
+        ]);
+    }
+    level
+}
+
 fn open_island() -> Level {
     let stock = circle(17.0);
     let edge = stock.iter().copied().chain([stock[0]]).collect();

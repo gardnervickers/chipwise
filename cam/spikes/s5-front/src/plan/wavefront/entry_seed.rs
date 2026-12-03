@@ -8,7 +8,11 @@ use super::super::{
     Join, Planner,
     geometry::{add, distance, dot, left, scale, segment_distance, sub},
 };
-use super::{FIELD_PITCH_RADIUS, SHORT_FRONT_DIAMETERS, passes};
+use super::{FIELD_PITCH_RADIUS, SHORT_FRONT_DIAMETERS, passes, remaining_after_pass};
+
+// Each admitted coil grows by at least one material pitch. This is the
+// number of such advances that can fit inside the resolved footprint.
+const ENTRY_COIL_LIMIT: usize = 64;
 
 pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
     let Some(centre) = orbit_centre(entry, planner.material.pitch) else {
@@ -25,7 +29,11 @@ pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
     if !wall.is_finite() {
         return;
     }
-    while let Some(start) = planner.current() {
+    let mut remaining = planner.material.residue_cells().count();
+    for _ in 0..ENTRY_COIL_LIMIT {
+        let Some(start) = planner.current() else {
+            return;
+        };
         let radial = sub(start, centre);
         let radius = distance(start, centre);
         if radius <= planner.material.pitch
@@ -73,7 +81,7 @@ pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
             );
             let result = passes::certify_with_join(planner, points, false, Join::Continue);
             match result {
-                Ok(trial) => {
+                Ok(trial) if remaining_after_pass(remaining, &trial.material).is_some() => {
                     let measured = trial.peak;
                     let error = (measured - planner.aim).abs();
                     if best.as_ref().is_none_or(|(prior, _)| error < *prior) {
@@ -92,12 +100,13 @@ pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
                         advance = prediction.max((lower + upper) * 0.5);
                     }
                 }
-                Err(block) => {
+                result => {
+                    let reason = result.err().map_or(
+                        "wavefront entry coil removes less than the minimum live stock area",
+                        |block| block.reason,
+                    );
                     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
-                        eprintln!(
-                            "wavefront entry coil advance={advance:.6}: {}",
-                            block.reason
-                        );
+                        eprintln!("wavefront entry coil advance={advance:.6}: {reason}");
                     }
                     upper = advance;
                     advance = (lower + upper) * 0.5;
@@ -117,7 +126,11 @@ pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
         }
         trial.spiral = true;
         passes::certify_travel(planner, &mut trial);
+        let Some(after) = remaining_after_pass(remaining, &trial.material) else {
+            return;
+        };
         planner.commit_as(trial, PassFamily::Spiral);
+        remaining = after;
     }
 }
 

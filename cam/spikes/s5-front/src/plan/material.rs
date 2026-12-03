@@ -135,14 +135,36 @@ impl Material {
 
     pub(super) fn clear_capsule(&self, a: Point, b: Point, radius: f64) -> bool {
         let [dx, dy] = sub(b, a);
-        let normal_y = radius * dx / dx.hypot(dy) * dy.signum();
         let (bottom, top) = self.range(1, a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, true);
-        !(bottom..top).any(|y| {
+        let extent = (radius * radius).sqrt();
+        let (left, right) = self.range(
+            0,
+            a[0] + (dx.min(0.0) - extent),
+            a[0] + (dx.max(0.0) + extent),
+            true,
+        );
+        let box_masks = row_masks(left, right);
+        let normal_y = if dy.abs() > f64::EPSILON {
+            radius * dx / dx.hypot(dy) * dy.signum()
+        } else {
+            0.0
+        };
+        let has_stock = |y| {
+            let row = y * self.words;
+            // The exact span uses dx * t with t in [0, 1] and an
+            // end-cap extent bounded by sqrt(radius²). An empty box strip
+            // therefore needs neither the span nor analytic stamp checks.
+            if !box_masks
+                .clone()
+                .any(|(word, mask)| self.bits[row + word] & mask != 0)
+            {
+                return false;
+            }
             let y_mm = self.coord(1, y);
             let (left, right) = crate::eval::capsule_x_span(dx, dy, normal_y, y_mm - a[1], radius);
             let (lo, hi) = self.range(0, a[0] + left, a[0] + right, true);
             row_masks(lo, hi).any(|(word, mask)| {
-                let mut remaining = self.bits[y * self.words + word] & mask;
+                let mut remaining = self.bits[row + word] & mask;
                 while remaining != 0 {
                     let x = word * 64 + remaining.trailing_zeros() as usize;
                     if !self.recently_swept([self.coord(0, x), y_mm]) {
@@ -152,7 +174,12 @@ impl Material {
                 }
                 false
             })
-        })
+        };
+        // The centre row often gives an early witness against a tangent
+        // approach. This is an existence query, so row order is immaterial.
+        let middle = bottom + (top - bottom) / 2;
+        bottom == top
+            || (!has_stock(middle) && !(bottom..middle).chain(middle + 1..top).any(has_stock))
     }
 
     pub(super) fn cell_point(&self, i: usize) -> Point {
@@ -326,7 +353,7 @@ impl Material {
     }
 }
 
-fn row_masks(start: usize, end: usize) -> impl Iterator<Item = (usize, u64)> {
+fn row_masks(start: usize, end: usize) -> impl Iterator<Item = (usize, u64)> + Clone {
     let first = start / 64;
     let last = if start < end { end.div_ceil(64) } else { first };
     (first..last).map(move |word| {

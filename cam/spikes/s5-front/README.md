@@ -9,7 +9,9 @@ evaluator moves its lattice with the stock and measures in cutter-relative
 units. Posted replay uses the physical machine axes and spindle sense.
 
 Use `python3 cam/spikes/s5-front/run16.py coupon-twins --out <receipt-dir>`
-to plan and evaluate all five variants of the 13 coupons in series.
+to plan and evaluate all eight variants of the 18 coupons in series.
+The runner checks that the exact-fit slot records a measured refusal and
+emits no path. Use `--fronts default` and `--fronts wavefront` to check both planners.
 [Run 18 audit and replay](../../design/multiaxis/s5/iter4/run17-mac/run18.md)
 
 ## Run 12

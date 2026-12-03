@@ -29,7 +29,13 @@ impl Planner<'_> {
     /// The endpoints and the entire swept capsule must pass the same
     /// clearance check as the interior graph edges.
     pub(super) fn pocket_link_clear(&self, a: Point, b: Point) -> bool {
-        self.legal(a, b) && self.material.clear_capsule(a, b, self.radius + LINK_MARGIN)
+        let stock_clear = || self.material.clear_capsule(a, b, self.radius + LINK_MARGIN);
+        if a == b {
+            // A point with stock under the cutter cannot be a link endpoint.
+            stock_clear() && self.legal(a, b)
+        } else {
+            self.legal(a, b) && stock_clear()
+        }
     }
 
     pub(super) fn pocket_link(&self, to: Point, next: Option<Point>) -> Option<Vec<Point>> {

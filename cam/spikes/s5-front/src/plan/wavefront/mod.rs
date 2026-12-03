@@ -6,9 +6,14 @@ mod entry_seed;
 mod frame;
 mod passes;
 mod poisson;
+#[cfg(test)]
+mod tests;
 mod wall;
 
-use std::time::Instant;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use serde::Serialize;
 
@@ -19,7 +24,8 @@ use passes::{Candidate, Ending};
 use super::{
     Block, Notice, Planner,
     contour::Contour,
-    geometry::{distance, lerp, segment_distance},
+    geometry::{add, distance, left, lerp, scale, segment_distance, sub, unit},
+    material::Material,
     order::RegionPose,
 };
 
@@ -29,6 +35,9 @@ pub(super) use chart::plan_in_chart;
 pub(super) struct Stats {
     solves: usize,
     solve_ms: f64,
+    iterations: usize,
+    max_component_iterations: usize,
+    repeated_levels: usize,
     open_starts: EndingCounts,
     open_ends: EndingCounts,
 }
@@ -43,6 +52,38 @@ struct EndingCounts {
 
 const SHORT_FRONT_DIAMETERS: f64 = 3.0;
 const FIELD_PITCH_RADIUS: f64 = 0.25;
+const MIN_REMOVED_CELLS: usize = 4;
+const COMPONENT_ITERATION_LIMIT: usize = 96;
+const REPEATED_LEVEL_TOLERANCE: f64 = 1e-8;
+
+#[derive(Default)]
+struct TrialLevels {
+    normal: Vec<f64>,
+    finishing: Vec<f64>,
+}
+
+impl TrialLevels {
+    fn insert(&mut self, level: f64, finishing: bool) -> bool {
+        let levels = if finishing {
+            &mut self.finishing
+        } else {
+            &mut self.normal
+        };
+        if levels
+            .iter()
+            .any(|&prior| (prior - level).abs() <= REPEATED_LEVEL_TOLERANCE)
+        {
+            return false;
+        }
+        levels.push(level);
+        true
+    }
+}
+
+fn remaining_after_pass(before: usize, after: &Material) -> Option<usize> {
+    let remaining = after.residue_cells().count();
+    (before.saturating_sub(remaining) >= MIN_REMOVED_CELLS).then_some(remaining)
+}
 
 impl EndingCounts {
     fn record(&mut self, ending: Ending) {
@@ -71,17 +112,17 @@ impl Planner<'_> {
             });
             return stats;
         };
-        let mut rejected = Vec::<Point>::new();
-        let mut deferred_tips = Vec::<Point>::new();
+        let mut attempted = HashMap::<_, TrialLevels>::new();
+        let mut deferred_tips = HashSet::new();
         let mut finishing_tips = false;
+        let mut remaining = self.material.residue_cells().count();
         loop {
             let mut components = grid.components();
-            components.retain(|component| !rejected.contains(&component.seed));
             if components.is_empty() {
                 break;
             }
             if !finishing_tips {
-                components.retain(|component| !deferred_tips.contains(&component.seed));
+                components.retain(|component| !deferred_tips.contains(&component.membership()));
                 if components.is_empty() {
                     finishing_tips = true;
                     continue;
@@ -105,12 +146,30 @@ impl Planner<'_> {
             }) else {
                 break;
             };
-            let result = if !component.touches_clear {
+            let key = component.membership();
+            let visits = grid.visit(&component);
+            stats.iterations += 1;
+            stats.max_component_iterations = stats.max_component_iterations.max(visits);
+            let mut levels = attempted.remove(&key).unwrap_or_default();
+            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                eprintln!(
+                    "wavefront component at {:?}: {} cells, iteration {visits}",
+                    component.seed,
+                    component.points.len()
+                );
+            }
+            let result = if visits > COMPONENT_ITERATION_LIMIT {
+                Err(Block {
+                    at: component.seed,
+                    reason: "wavefront component reached its iteration limit",
+                })
+            } else if !component.touches_clear {
                 Err(Block {
                     at: component.seed,
                     reason: "active component has no cleared centre at its boundary",
                 })
-            } else if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, false) {
+            } else if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, false, remaining)
+            {
                 Ok((wall, PassFamily::WallOffset))
             } else {
                 let time = Instant::now();
@@ -118,7 +177,7 @@ impl Planner<'_> {
                 stats.solves += 1;
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 if solved {
-                    self.next_wavefront(&grid, &component)
+                    self.next_wavefront(&grid, &component, &mut levels, &mut stats, remaining)
                         .and_then(|(candidate, family)| {
                             if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
                                 return Ok((candidate, family));
@@ -128,10 +187,14 @@ impl Planner<'_> {
                             if candidate.trial.spiral {
                                 return Ok((candidate, family));
                             }
-                            if let Some(tip) = passes::merge_tip(self, &candidate) {
+                            if let Some(tip) = passes::merge_tip(self, &candidate)
+                                && remaining_after_pass(remaining, &tip.trial.material).is_some()
+                            {
                                 return Ok((tip, family));
                             }
-                            if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, true) {
+                            if let Some(Ok(wall)) =
+                                self.wavefront_wall(&component, &grid, true, remaining)
+                            {
                                 return Ok((wall, PassFamily::WallOffset));
                             }
                             Ok((candidate, family))
@@ -145,18 +208,16 @@ impl Planner<'_> {
             };
             let result = result.and_then(|(mut candidate, family)| {
                 passes::certify_travel(self, &mut candidate.trial);
-                if candidate.trial.material.residue_cells().count()
-                    >= self.material.residue_cells().count()
-                {
+                let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
                     return Err(Block {
                         at: component.seed,
-                        reason: "certified wavefront removes no live stock cells",
+                        reason: "wavefront removes less than the minimum live stock area",
                     });
-                }
-                Ok((candidate, family))
+                };
+                Ok((candidate, family, after))
             });
             match result {
-                Ok((Candidate { trial, endings }, family)) => {
+                Ok((Candidate { trial, endings }, family, after)) => {
                     let sweep = trial.chain.clone();
                     if family != PassFamily::WallOffset
                         && !trial.spiral
@@ -166,7 +227,7 @@ impl Planner<'_> {
                         if !finishing_tips {
                             // Another component can still reduce the load on
                             // the same wall contour. Revisit on live stock.
-                            deferred_tips.push(component.seed);
+                            deferred_tips.insert(key);
                             continue;
                         }
                         self.fallbacks.push(Notice {
@@ -188,6 +249,8 @@ impl Planner<'_> {
                         });
                     }
                     self.commit_as(trial, family);
+                    remaining = after;
+                    attempted.insert(key, levels);
                     if lifted_end && let Some(end) = self.current() {
                         self.emit(end, self.safe_z, crate::section::MoveKind::Retract);
                     }
@@ -198,7 +261,7 @@ impl Planner<'_> {
                     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                         eprintln!("wavefront gap at {:?}: {}", block.at, block.reason);
                     }
-                    rejected.push(component.seed);
+                    grid.retire(&component);
                     self.stops.extend(component.points.iter().map(|&at| Block {
                         at,
                         reason: block.reason,
@@ -244,6 +307,9 @@ impl Planner<'_> {
         &mut self,
         grid: &poisson::Grid,
         component: &poisson::Component,
+        levels: &mut TrialLevels,
+        stats: &mut Stats,
+        remaining: usize,
     ) -> Result<(Candidate, PassFamily), Block> {
         let (mut level, peak) = grid.levels(component, self.step);
         let minimum = level * 0.125;
@@ -258,7 +324,15 @@ impl Planner<'_> {
             if attempt == 2 && best.is_none() {
                 level = minimum;
             }
-            let front = self.wavefront_at(grid, component, level, false);
+            let front = if levels.insert(level, false) {
+                self.wavefront_at(grid, component, level, false, remaining)
+            } else {
+                stats.repeated_levels += 1;
+                Err(Block {
+                    at: component.seed,
+                    reason: "repeated wavefront trial level on the same active component",
+                })
+            };
             if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                 match &front {
                     Ok((candidate, family)) => eprintln!(
@@ -307,7 +381,9 @@ impl Planner<'_> {
             return Ok((candidate, family));
         }
         if failure.reason == "engagement above normal ceiling"
-            && let Ok((candidate, family)) = self.wavefront_at(grid, component, minimum, true)
+            && levels.insert(minimum, true)
+            && let Ok((candidate, family)) =
+                self.wavefront_at(grid, component, minimum, true, remaining)
         {
             return Ok((candidate, family));
         }
@@ -320,6 +396,7 @@ impl Planner<'_> {
         component: &poisson::Component,
         level: f64,
         finishing: bool,
+        remaining: usize,
     ) -> Result<(passes::Candidate, PassFamily), Block> {
         let mut failure = Block {
             at: component.seed,
@@ -353,7 +430,17 @@ impl Planner<'_> {
                 PassFamily::OneWayOffset
             };
             match passes::prepare(self, &contour, finishing, false, grid.frame) {
-                Ok(candidate) => return Ok((candidate, family)),
+                Ok(candidate)
+                    if remaining_after_pass(remaining, &candidate.trial.material).is_some() =>
+                {
+                    return Ok((candidate, family));
+                }
+                Ok(_) => {
+                    failure = Block {
+                        at: component.seed,
+                        reason: "wavefront removes less than the minimum live stock area",
+                    }
+                }
                 Err(block) => failure = block,
             }
         }
@@ -365,64 +452,58 @@ impl Planner<'_> {
         component: &poisson::Component,
         grid: &poisson::Grid,
         finishing_tip: bool,
+        remaining: usize,
     ) -> Option<Result<Candidate, Block>> {
         let section = &self.level.section;
         let walls = &section.wall_offset_polylines;
         let mut candidates = self.exact_wall_spans();
         let adjacent = self.step + self.radius * FIELD_PITCH_RADIUS;
-        candidates.retain(|contour| {
-            contour_edges(contour).any(|(a, b)| {
-                component
-                    .points
-                    .iter()
-                    .any(|&p| segment_distance(p, a, b) <= adjacent)
-            })
-        });
-        let current = self.wavefront_pose();
-        candidates.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
-        // The raster resolves a strip width to about half a stock cell.
-        // Replay below still measures the exact wall chord at the ceiling.
-        let strip_width = self.step + 0.5 * self.material.pitch;
-        if !finishing_tip
-            && (!component
+        let supported = |a, b| {
+            component
                 .points
                 .iter()
-                .all(|&p| segments(walls).any(|(a, b)| segment_distance(p, a, b) <= strip_width))
-                || candidates.iter().any(|contour| {
+                .any(|&p| segment_distance(p, a, b) <= adjacent)
+        };
+        let nearby = |contour: &Contour| contour_edges(contour).any(|(a, b)| supported(a, b));
+        candidates.retain(nearby);
+        let current = self.wavefront_pose();
+        candidates.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
+        // The active bank is sampled on the field lattice. Allow half a
+        // stencil interval when screening for a final wall strip. The exact
+        // chord replay still enforces the engagement ceiling.
+        let strip_width = self.step + 0.5 * grid.pitch();
+        let reaches_past_wall = |planner: &Planner<'_>, at, normal, width| {
+            [1.0, -1.0].into_iter().any(|side| {
+                let p = add(at, scale(normal, side * width));
+                planner.field.legal(at, p) && !planner.material.clear_capsule(p, p, planner.radius)
+            })
+        };
+        let full_strip =
+            finishing_tip
+                || (component.points.iter().all(|&p| {
+                    segments(walls).any(|(a, b)| segment_distance(p, a, b) <= strip_width)
+                }) && !candidates.iter().any(|contour| {
                     contour.points.windows(2).any(|w| {
-                        let heading = super::geometry::unit(super::geometry::sub(w[1], w[0]));
-                        let normal = super::geometry::left(heading);
+                        let normal = left(unit(sub(w[1], w[0])));
                         let count = (distance(w[0], w[1]) / self.spacing).ceil().max(1.0) as usize;
                         (0..=count).any(|i| {
-                            let wall = lerp(w[0], w[1], i as f64 / count as f64);
-                            if !component.points.iter().any(|&p| {
-                                distance(p, wall) <= self.step + self.radius * FIELD_PITCH_RADIUS
-                            }) {
-                                return false;
-                            }
-                            [1.0, -1.0].into_iter().any(|side| {
-                                let p = super::geometry::add(
-                                    wall,
-                                    super::geometry::scale(normal, side * strip_width),
-                                );
-                                self.field.legal(wall, p)
-                                    && !self.material.clear_capsule(p, p, self.radius)
-                            })
+                            let at = lerp(w[0], w[1], i as f64 / count as f64);
+                            component
+                                .points
+                                .iter()
+                                .any(|&p| distance(p, at) <= adjacent)
+                                && reaches_past_wall(self, at, normal, strip_width)
                         })
                     })
-                }))
-        {
+                }));
+        if !full_strip && grid.enclosed {
             return None;
         }
         let mut failure = Block {
             at: component.seed,
             reason: "thin wall strip had no certified exact offset pass",
         };
-        for contour in candidates {
-            let Some(mut contour) = wall::certified_offset(self, contour) else {
-                failure.reason = "dump wall offset exceeds the protected-stock chord limit";
-                continue;
-            };
+        for mut contour in candidates {
             // Classify the side of remaining stock without depending on input
             // ring winding. The exact replay still checks every cut chord.
             let support = |c: &Contour| {
@@ -448,28 +529,94 @@ impl Planner<'_> {
             if support(&contour) < 0.0 {
                 contour.points.reverse();
             }
+            wall::subdivide(&mut contour, self.spacing);
             let finishing = finishing_tip || grid.enclosed;
-            match passes::prepare(self, &contour, finishing, true, grid.frame) {
-                Ok(mut candidate)
-                    if !candidate
-                        .endings
-                        .is_some_and(|[_, end]| end == Ending::Lift)
-                        && candidate.trial.material.residue_cells().count()
-                            < self.material.residue_cells().count()
-                        && (!finishing_tip
-                            || component.points.iter().all(|&p| {
-                                candidate.trial.material.clear_capsule(p, p, self.radius)
-                            })) =>
-                {
-                    candidate.trial.wall_contour_start.get_or_insert(0);
-                    return Some(Ok(candidate));
-                }
-                Ok(_) => {}
-                Err(block) => {
-                    if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
-                        eprintln!("wavefront wall at {:?}: {}", block.at, block.reason);
+            let local_thin = |a, b| {
+                let normal = left(unit(sub(b, a)));
+                supported(a, b)
+                    && [a, lerp(a, b, 0.5), b]
+                        .into_iter()
+                        .all(|at| !reaches_past_wall(self, at, normal, self.step))
+            };
+            let mut spans = if full_strip {
+                vec![contour.clone()]
+            } else {
+                let mut strips = wall::loaded_spans(self, contour.clone(), local_thin);
+                strips.retain(|strip| {
+                    contour_edges(strip)
+                        .map(|(a, b)| distance(a, b))
+                        .sum::<f64>()
+                        >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius
+                });
+                strips.sort_by(|a, b| compare_contours(b, a, current, self.radius, grid.frame));
+                strips
+            };
+            let mut tried_whole = false;
+            while let Some(span) = spans.pop() {
+                let closed = span.closed;
+                let Some(span) = wall::certified_offset(self, span) else {
+                    failure.reason = "dump wall offset exceeds the protected-stock chord limit";
+                    if full_strip && closed {
+                        spans = wall::loaded_spans(self, contour.clone(), supported);
+                        spans.retain(|part| !part.closed);
+                        spans.sort_by(|a, b| {
+                            compare_contours(b, a, current, self.radius, grid.frame)
+                        });
+                        tried_whole = true;
                     }
-                    failure = block;
+                    continue;
+                };
+                if tried_whole && finishing_tip && !wall::covers(self, &span, &component.points) {
+                    failure.reason = "loaded wall span does not cover the active tip";
+                    continue;
+                }
+                tried_whole = true;
+                match passes::prepare(self, &span, finishing, true, grid.frame) {
+                    Ok(mut candidate)
+                        if !candidate
+                            .endings
+                            .is_some_and(|[_, end]| end == Ending::Lift)
+                            && remaining_after_pass(remaining, &candidate.trial.material)
+                                .is_some()
+                            && (!finishing_tip
+                                || component.points.iter().all(|&p| {
+                                    candidate.trial.material.clear_capsule(p, p, self.radius)
+                                })) =>
+                    {
+                        candidate.trial.wall_contour_start.get_or_insert(0);
+                        wall::record_finishing_runs(&mut candidate.trial, self.spacing);
+                        if self.finish_budget(&candidate.trial) {
+                            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                                eprintln!(
+                                    "wavefront wall accepted: strip={} length={:.3}",
+                                    !full_strip, candidate.trial.length
+                                );
+                            }
+                            return Some(Ok(candidate));
+                        }
+                        failure.reason = "exact wall finishing run exceeds the length allowance";
+                    }
+                    Ok(_) => {}
+                    Err(block) => {
+                        if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                            eprintln!("wavefront wall at {:?}: {}", block.at, block.reason);
+                        }
+                        if full_strip
+                            && span.closed
+                            && block.reason == "minimum three-point cutting radius"
+                        {
+                            // A rejected corner can separate otherwise
+                            // finishable wall stretches. Keep the full lap
+                            // when it certifies and consider local runs when
+                            // the continuous geometry cannot be cut.
+                            spans = wall::loaded_spans(self, contour.clone(), supported);
+                            spans.retain(|part| !part.closed);
+                            spans.sort_by(|a, b| {
+                                compare_contours(b, a, current, self.radius, grid.frame)
+                            });
+                        }
+                        failure = block;
+                    }
                 }
             }
         }

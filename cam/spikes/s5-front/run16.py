@@ -25,6 +25,7 @@ TWINS = ("rotate", "shift", "mirror", "double")
 # Construction twins, synthetic coupons only: wall 1 um outside / inside R,
 # and built at production dump tolerances.
 COUPON_TWINS = TWINS + ("wall-plus", "wall-minus", "dump")
+EXACT_FIT_COUPON = "m-tool-diameter"
 REPEATS = ((1, 1), (1, 2), (1, 3), (4, 1), (4, 2), (4, 3))
 
 
@@ -130,12 +131,36 @@ def audit(task, probes=None, fronts="harmonic-trial"):
             spike(["coupons", "reach", source, out], log=log)
         except RuntimeError as error:
             state["reach_gap"] = str(error)
+    if name == EXACT_FIT_COUPON:
+        refused = (
+            state["plan"] == "pass"
+            and state["tagged_replay"] == "pass"
+            and exact_fit_refused(out, level)
+        )
+        state["exact_fit_refusal"] = "pass" if refused else "fail"
     (out / "state.json").write_text(json.dumps(state, indent=2) + "\n")
     if (out / image).is_file():
         pictures = REPORT / name
         pictures.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(out / image, pictures / f"{variant}.png")
     print(f"{name} {variant}: {state['plan']}/{state['tagged_replay']}", flush=True)
+    return state
+
+
+def exact_fit_refused(out, level):
+    artifact = read(out / f"level-{level}-after.json")
+    gaps = artifact["gaps"]
+    return (
+        not artifact["after_path"]
+        and artifact["reused_entry_chords"] == 0
+        and bool(gaps)
+        and all(
+            gap["kind"] == "exact_fit"
+            and "measured clearance " in gap["reason"]
+            and gap["area_mm2"] > 0.0
+            for gap in gaps
+        )
+    )
 
 
 def malformed_leads(artifact, depth):
@@ -176,13 +201,18 @@ def audit_corpus(include_twins):
 def coupon_twins(cases, fronts):
     """Run all eight variants of each synthetic coupon with one process at a time."""
     OUT.mkdir(parents=True, exist_ok=True)
+    exact_fit_failures = []
     for name, level, source in cases:
         dest = OUT / "inputs" / name
         transform_log = OUT / "twins-input.log"
-        audit((name, level, "base", source), fronts=fronts)
+        state = audit((name, level, "base", source), fronts=fronts)
+        if state.get("exact_fit_refusal") == "fail":
+            exact_fit_failures.append("base")
         try:
             spike(["coupons", "twins", source, dest], log=transform_log)
         except RuntimeError as error:
+            if name == EXACT_FIT_COUPON:
+                exact_fit_failures.extend(COUPON_TWINS)
             for variant in COUPON_TWINS:
                 out = OUT / "corpus" / name / variant
                 out.mkdir(parents=True, exist_ok=True)
@@ -192,7 +222,11 @@ def coupon_twins(cases, fronts):
             print(f"{name}: twin construction gap ({transform_log})", flush=True)
             continue
         for variant in COUPON_TWINS:
-            audit((name, level, variant, dest / variant), fronts=fronts)
+            state = audit((name, level, variant, dest / variant), fronts=fronts)
+            if state.get("exact_fit_refusal") == "fail":
+                exact_fit_failures.append(variant)
+    if exact_fit_failures:
+        raise RuntimeError(f"{EXACT_FIT_COUPON} exact-fit refusal failed for {', '.join(exact_fit_failures)}")
 
 
 def read(path):
