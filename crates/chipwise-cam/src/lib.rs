@@ -51,6 +51,10 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "../tests/support/plan_template_capture.rs"]
+mod plan_template_capture;
+
 pub struct Part {
     pub sha256: String,
     pub bbox: Bounds,
