@@ -1,0 +1,99 @@
+case,variant,family,x_mm,y_mm,earlier_pass,earlier_chord,earlier_rule,earlier_chord_role,earlier_zero_removal_mm,earlier_chord_mm,earlier_chord_had_removal,later_pass,later_chord,later_rule,later_chord_role,later_zero_removal_mm,later_chord_mm,later_chord_had_removal
+Bracket L0,-,offset_ring,-5.919835,1.178733,2,41,Poisson independent ring,body,0.186999,0.747994,True,3,637,Poisson ring continuation,body,0.757603,0.757603,False
+Bracket L0,-,offset_ring,-5.954049,4.292251,2,46,Poisson independent ring,body,0.748741,0.748741,False,3,641,Poisson ring continuation,body,0.584403,0.751376,True
+Bracket L0,-,offset_ring,-5.962721,5.710011,2,47,Poisson independent ring,body,0.748741,0.748741,False,3,643,Poisson ring continuation,body,0.750773,0.750773,False
+Bracket L0,-,offset_ring,-2.087545,-4.325844,5,2361,Poisson ring continuation,body,0.467137,0.747419,True,6,2371,Poisson independent ring,body,0.046875,0.046875,False
+Bracket L0,-,offset_ring,-2.051615,-3.969393,6,2962,Poisson independent ring,body,0.654222,0.747682,True,8,2973,Poisson independent ring,body,0.046875,0.046875,False
+Bracket L0,-,offset_ring,-1.398111,-3.973701,8,3553,Poisson independent ring,body,0.746174,0.746174,False,10,3566,Poisson independent ring,body,0.046875,0.046875,False
+Bracket L0,-,offset_ring,-3.497714,-1.745869,10,3605,Poisson independent ring,body,0.559481,0.745975,True,11,4153,Poisson ring continuation,body,0.782818,0.782818,False
+Bracket L0,-,one_way_offset,3.961566,-4.299343,15,5792,Poisson open front,tangent approach,0.000000,0.046875,True,17,6484,Poisson open front,tangent exit,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,4.018881,-4.328258,15,5790,Poisson open front,tangent approach,0.000000,0.046875,True,20,6787,Poisson short-front continuation,body,0.658231,0.658231,False
+Bracket L0,-,one_way_offset,2.238672,-3.430159,15,5833,Poisson open front,tangent approach,0.000000,0.046875,True,22,6794,Poisson short-front continuation,body,0.092385,0.739081,True
+Bracket L0,-,one_way_offset,-3.999641,2.951630,15,5857,Poisson open front,body,0.000000,0.745255,True,24,6880,Poisson open front,tangent approach,0.000000,0.046875,True
+Bracket L0,-,one_way_offset,-4.167032,39.927206,15,5907,Poisson open front,body,0.000000,0.745819,True,24,7099,Poisson open front,tangent exit,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,-4.225213,79.305002,15,5960,Poisson open front,body,0.000000,0.746730,True,26,7297,Poisson open front,tangent exit,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,-3.148973,82.280722,15,5964,Poisson open front,body,0.000000,0.746027,True,28,7308,Poisson short-front continuation,body,0.461926,0.739081,True
+Bracket L0,-,one_way_offset,0.043446,86.326787,15,5994,Poisson open front,tangent exit,0.000000,0.046875,True,28,7316,Poisson short-front continuation,body,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,-4.050613,43.657980,15,5912,Poisson open front,body,0.000000,0.745684,True,82,13369,Poisson open front,tangent approach,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,96.329728,-4.306331,17,6348,Poisson open front,body,0.465775,0.745241,True,19,6495,Poisson open front,tangent approach,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,4.133945,-4.338738,17,6480,Poisson open front,tangent exit,0.046875,0.046875,False,19,6783,Poisson open front,tangent exit,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,95.826718,88.479559,17,6204,Poisson open front,body,0.093288,0.746301,True,29,7642,Poisson open front,tangent exit,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,101.387819,85.815929,17,6212,Poisson open front,body,0.000000,0.747115,True,31,7654,Poisson open front,tangent approach,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,101.380135,-1.830036,17,6340,Poisson open front,body,0.093366,0.746926,True,31,7972,Poisson open front,tangent exit,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,9.066610,-4.513969,19,6678,Poisson open front,tangent exit,0.000000,0.046875,True,49,11046,Poisson short-front continuation,body,0.547011,0.547011,False
+Bracket L0,-,one_way_offset,7.968592,-4.474962,19,6701,Poisson open front,tangent exit,0.046875,0.046875,False,49,11052,Poisson short-front continuation,body,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,-1.951533,-0.141421,22,6850,Poisson short-front continuation,body,0.046875,0.046875,False,73,12643,Poisson open front,rolled approach,0.554311,0.739081,True
+Bracket L0,-,one_way_offset,-0.229326,-1.321898,22,6805,Poisson short-front continuation,body,0.000000,0.046875,True,76,12665,Poisson open front,rolled approach,0.092385,0.739081,True
+Bracket L0,-,one_way_offset,-4.329034,37.701690,24,7051,Poisson open front,tangent exit,0.000000,0.046875,True,67,12454,Poisson open front,rolled approach,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,-4.413538,8.862232,24,6993,Poisson open front,body,0.000000,0.731798,True,72,12490,Poisson open front,tangent approach,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,-4.412303,36.557768,24,7031,Poisson open front,body,0.000000,0.731477,True,72,12631,Poisson open front,tangent exit,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,-4.143410,5.004704,24,6923,Poisson open front,tangent approach,0.000000,0.046875,True,73,12652,Poisson open front,roll-off exit,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,-4.317165,7.485995,24,6977,Poisson open front,tangent approach,0.000000,0.046875,True,74,12658,Poisson open front,roll-off exit,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,-4.292007,46.298586,26,7163,Poisson open front,tangent approach,0.000000,0.046875,True,67,12468,Poisson open front,roll-off exit,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,-1.182664,84.332971,28,7313,Poisson short-front continuation,body,0.092385,0.739081,True,63,12241,Poisson open front,rolled approach,0.184770,0.739081,True
+Bracket L0,-,one_way_offset,93.394946,88.517150,29,7590,Poisson open front,tangent exit,0.000000,0.046875,True,52,11392,Poisson short-front continuation,body,0.614323,0.614323,False
+Bracket L0,-,one_way_offset,93.674309,88.512831,29,7596,Poisson open front,tangent exit,0.000000,0.046875,True,52,11393,Poisson short-front continuation,body,0.591391,0.591391,False
+Bracket L0,-,one_way_offset,5.005582,87.978633,29,7398,Poisson open front,tangent approach,0.000000,0.046875,True,61,12234,Poisson open front,roll-off exit,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,98.717938,84.852872,44,10424,Poisson open front,body,0.000000,0.740329,True,46,10573,Poisson open front,tangent approach,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,3.565435,-3.373848,49,11138,Poisson short-front continuation,body,0.046875,0.046875,False,78,12678,Poisson open front,body,0.166873,0.667493,True
+Bracket L0,-,one_way_offset,96.218385,87.051448,52,11433,Poisson short-front continuation,body,0.163015,0.244522,True,58,12168,Poisson open front,tangent approach,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,95.614525,87.513256,52,11420,Poisson short-front continuation,body,0.000000,0.046875,True,60,12220,Poisson open front,rolled approach,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,99.140643,46.005992,54,11665,Poisson open front,body,0.000000,0.741628,True,56,11913,Poisson open front,rolled approach,0.461926,0.739081,True
+Bracket L0,-,one_way_offset,99.092565,21.166820,54,11698,Poisson open front,body,0.000000,0.741640,True,56,12064,Poisson open front,tangent exit,0.046875,0.046875,False
+Bracket L0,-,one_way_offset,96.935444,86.244699,58,12191,Poisson open front,tangent approach,0.046875,0.046875,False,60,12223,Poisson open front,roll-off exit,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,3.158082,87.055872,61,12232,Poisson open front,roll-off exit,0.184770,0.739081,True,63,12248,Poisson open front,body,0.648306,0.648306,False
+Bracket L0,-,one_way_offset,-3.733272,39.069142,67,12456,Poisson open front,rolled approach,0.000000,0.739081,True,69,12471,Poisson open front,rolled approach,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,-3.666327,44.798625,67,12465,Poisson open front,roll-off exit,0.184770,0.739081,True,69,12480,Poisson open front,roll-off exit,0.739081,0.739081,False
+Bracket L0,-,one_way_offset,-3.827564,45.235544,67,12466,Poisson open front,roll-off exit,0.554311,0.739081,True,70,12483,Poisson open front,body,0.346396,0.519594,True
+Bracket L0,-,one_way_offset,-3.846958,45.139561,69,12481,Poisson open front,roll-off exit,0.739081,0.739081,False,70,12483,Poisson open front,body,0.346396,0.519594,True
+Bracket L0,-,one_way_offset,-3.920542,4.687110,73,12651,Poisson open front,roll-off exit,0.739081,0.739081,False,74,12654,Poisson open front,body,0.524560,0.524560,False
+Bracket L0,-,one_way_offset,-2.953882,3.011789,73,12649,Poisson open front,roll-off exit,0.369541,0.739081,True,76,12672,Poisson open front,body,0.653414,0.653414,False
+l,base,one_way_offset,19.742528,40.660474,1,95,Poisson open front,body,0.000000,0.748103,True,4,725,Poisson short-front continuation,body,0.046875,0.046875,False
+l,base,one_way_offset,19.957519,40.894834,1,95,Poisson open front,body,0.000000,0.748103,True,5,740,Poisson open front,tangent approach,0.046875,0.046875,False
+l,base,one_way_offset,19.951438,7.107615,1,254,Poisson open front,body,0.000000,0.747931,True,5,1080,Poisson open front,tangent exit,0.046875,0.046875,False
+l,double,one_way_offset,39.485057,81.320948,1,95,Poisson open front,body,0.000000,1.496206,True,4,725,Poisson short-front continuation,body,0.093750,0.093750,False
+l,double,one_way_offset,39.915039,81.789668,1,95,Poisson open front,body,0.000000,1.496206,True,5,740,Poisson open front,tangent approach,0.093750,0.093750,False
+l,double,one_way_offset,39.902876,14.215230,1,254,Poisson open front,body,0.000000,1.495861,True,5,1080,Poisson open front,tangent exit,0.093750,0.093750,False
+l,dump,one_way_offset,18.117580,38.676924,1,85,Poisson open front,body,0.000000,0.748024,True,5,607,Poisson short-front continuation,body,0.739081,0.739081,False
+l,dump,one_way_offset,19.964579,40.899655,1,89,Poisson open front,body,0.000000,0.747632,True,6,616,Poisson open front,tangent approach,0.046875,0.046875,False
+l,dump,one_way_offset,19.907259,7.160866,1,248,Poisson open front,body,0.000000,0.747737,True,6,958,Poisson open front,tangent exit,0.046875,0.046875,False
+l,mirror,one_way_offset,-19.742528,7.339526,1,95,Poisson open front,body,0.000000,0.748103,True,4,725,Poisson short-front continuation,body,0.046875,0.046875,False
+l,mirror,one_way_offset,-19.957519,7.105166,1,95,Poisson open front,body,0.000000,0.748103,True,5,740,Poisson open front,tangent approach,0.046875,0.046875,False
+l,mirror,one_way_offset,-19.951438,40.892385,1,254,Poisson open front,body,0.000000,0.747931,True,5,1080,Poisson open front,tangent exit,0.046875,0.046875,False
+l,rotate,one_way_offset,-8.703000,44.354248,1,95,Poisson open front,body,0.000000,0.748103,True,4,725,Poisson short-front continuation,body,0.046875,0.046875,False
+l,rotate,one_way_offset,-8.672342,44.670802,1,95,Poisson open front,body,0.000000,0.748103,True,5,740,Poisson open front,tangent approach,0.046875,0.046875,False
+l,rotate,one_way_offset,11.656457,17.683469,1,254,Poisson open front,body,0.000000,0.747931,True,5,1080,Poisson open front,tangent exit,0.046875,0.046875,False
+l,shift,one_way_offset,20.112528,39.530474,1,95,Poisson open front,body,0.000000,0.748103,True,4,725,Poisson short-front continuation,body,0.046875,0.046875,False
+l,shift,one_way_offset,20.327519,39.764834,1,95,Poisson open front,body,0.000000,0.748103,True,5,740,Poisson open front,tangent approach,0.046875,0.046875,False
+l,shift,one_way_offset,20.321438,5.977615,1,254,Poisson open front,body,0.000000,0.747931,True,5,1080,Poisson open front,tangent exit,0.046875,0.046875,False
+l,wall-minus,one_way_offset,19.744372,40.663194,1,95,Poisson open front,body,0.000000,0.748124,True,4,725,Poisson short-front continuation,body,0.046875,0.046875,False
+l,wall-minus,one_way_offset,19.956080,40.894001,1,95,Poisson open front,body,0.000000,0.748124,True,5,742,Poisson open front,tangent approach,0.046875,0.046875,False
+l,wall-minus,one_way_offset,19.949629,7.108847,1,254,Poisson open front,body,0.000000,0.747952,True,5,1082,Poisson open front,tangent exit,0.046875,0.046875,False
+l,wall-plus,one_way_offset,19.742465,40.660409,1,95,Poisson open front,body,0.000000,0.748104,True,4,725,Poisson short-front continuation,body,0.046875,0.046875,False
+l,wall-plus,one_way_offset,19.957540,40.894860,1,95,Poisson open front,body,0.000000,0.748104,True,5,740,Poisson open front,tangent approach,0.046875,0.046875,False
+l,wall-plus,one_way_offset,19.951463,7.107585,1,254,Poisson open front,body,0.000000,0.747931,True,5,1080,Poisson open front,tangent exit,0.046875,0.046875,False
+n,base,one_way_offset,-5.673261,71.590646,2,699,Poisson open front,tangent approach,0.000000,0.046875,True,3,1437,Poisson open front,tangent approach,0.046875,0.046875,False
+n,base,one_way_offset,-5.673261,12.409353,2,1328,Poisson open front,tangent exit,0.000000,0.046875,True,3,2031,Poisson open front,tangent exit,0.046875,0.046875,False
+n,base,one_way_offset,121.769277,85.985481,3,1674,Poisson open front,body,0.000000,0.747235,True,4,2048,Poisson open front,tangent approach,0.030029,0.030029,False
+n,double,one_way_offset,-11.346523,143.181292,2,699,Poisson open front,tangent approach,0.000000,0.093750,True,3,1437,Poisson open front,tangent approach,0.093750,0.093750,False
+n,double,one_way_offset,-11.346523,24.818707,2,1328,Poisson open front,tangent exit,0.000000,0.093750,True,3,2031,Poisson open front,tangent exit,0.093750,0.093750,False
+n,double,one_way_offset,243.538555,171.970962,3,1674,Poisson open front,body,0.000000,1.494469,True,4,2048,Poisson open front,tangent approach,0.060059,0.060059,False
+n,dump,one_way_offset,-5.656389,71.812524,2,759,Poisson open front,tangent approach,0.000000,0.046875,True,3,1538,Poisson open front,tangent approach,0.046875,0.046875,False
+n,dump,one_way_offset,-5.656766,12.191591,2,1378,Poisson open front,tangent exit,0.000000,0.046875,True,3,2122,Poisson open front,tangent exit,0.046875,0.046875,False
+n,dump,one_way_offset,121.744717,85.975081,3,1770,Poisson open front,body,0.000000,0.747163,True,4,2132,Poisson open front,tangent approach,0.000000,0.046875,True
+n,dump,one_way_offset,116.957497,88.565118,3,1763,Poisson open front,body,0.000000,0.747700,True,6,2852,Poisson open front,tangent approach,0.021240,0.021240,False
+n,mirror,one_way_offset,5.673261,12.409353,2,699,Poisson open front,tangent approach,0.000000,0.046875,True,3,1437,Poisson open front,tangent approach,0.046875,0.046875,False
+n,mirror,one_way_offset,5.673261,71.590646,2,1328,Poisson open front,tangent exit,0.000000,0.046875,True,3,2031,Poisson open front,tangent exit,0.046875,0.046875,False
+n,mirror,one_way_offset,-121.769277,-1.985481,3,1674,Poisson open front,body,0.000000,0.747235,True,4,2048,Poisson open front,tangent approach,0.030029,0.030029,False
+n,rotate,one_way_offset,-47.615194,53.760578,2,699,Poisson open front,tangent approach,0.000000,0.046875,True,3,1437,Poisson open front,tangent approach,0.046875,0.046875,False
+n,rotate,one_way_offset,-11.999003,6.496296,2,1328,Poisson open front,tangent exit,0.000000,0.046875,True,3,2031,Poisson open front,tangent exit,0.046875,0.046875,False
+n,rotate,one_way_offset,45.501915,141.953639,3,1674,Poisson open front,body,0.000000,0.747235,True,4,2048,Poisson open front,tangent approach,0.030029,0.030029,False
+n,shift,one_way_offset,-5.303261,70.460646,2,699,Poisson open front,tangent approach,0.000000,0.046875,True,3,1437,Poisson open front,tangent approach,0.046875,0.046875,False
+n,shift,one_way_offset,-5.303261,11.279353,2,1328,Poisson open front,tangent exit,0.000000,0.046875,True,3,2031,Poisson open front,tangent exit,0.046875,0.046875,False
+n,shift,one_way_offset,122.139277,84.855481,3,1674,Poisson open front,body,0.000000,0.747235,True,4,2048,Poisson open front,tangent approach,0.030029,0.030029,False
+n,wall-minus,one_way_offset,-5.672143,71.576755,2,701,Poisson open front,tangent approach,0.000000,0.046875,True,3,1442,Poisson open front,tangent approach,0.000000,0.046875,True
+n,wall-minus,one_way_offset,-5.672143,12.423244,2,1330,Poisson open front,tangent exit,0.046875,0.046875,False,3,2036,Poisson open front,tangent exit,0.046875,0.046875,False
+n,wall-minus,one_way_offset,121.769291,85.985475,3,1679,Poisson open front,body,0.000000,0.747223,True,4,2054,Poisson open front,tangent approach,0.030029,0.030029,False
+n,wall-plus,one_way_offset,-5.672260,71.628456,2,701,Poisson open front,tangent approach,0.000000,0.046875,True,3,1439,Poisson open front,tangent approach,0.046875,0.046875,False
+n,wall-plus,one_way_offset,-5.672260,12.371543,2,1328,Poisson open front,tangent exit,0.046875,0.046875,False,3,2031,Poisson open front,tangent exit,0.046875,0.046875,False
+n,wall-plus,one_way_offset,121.769262,85.985496,3,1675,Poisson open front,body,0.000000,0.747262,True,4,2048,Poisson open front,tangent approach,0.030029,0.030029,False
