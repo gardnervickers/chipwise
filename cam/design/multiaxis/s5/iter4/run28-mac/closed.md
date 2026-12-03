@@ -384,3 +384,73 @@ The L1 trial satisfied the planning raster’s minimum-removal check. The indepe
 ## Verification
 
 The offline Nix release build and 74 focused tests passed, with two existing ignored tests. Production sources and frozen inputs match the cached camcheck provenance. The Rust diff has zero fixture literals, fixture labels, or numeric level or depth comparisons. Five coordinate-pattern hits are synthetic unit-test points. `git diff --check` passed.
+
+## Split stop diagnosis
+
+The guarded split build is held at `closed::next`. A scratch trace reproduced all three Manifold prefix levels and all four e/o test paths, gap and motion annotations, and link dispositions byte for byte. It logs actual refused probes, including probes on alternate roll-in arcs. It makes no certificate or parameter changes. [Trace receipts and window data](/private/tmp/s5-run28/window-stop)
+
+The Manifold windows are the still-uncut R/64 cells inside the two original fixed masks. Each coupon window is the signed frozen-kernel versus V4 residual within one cutter radius of the boss’s transverse envelope, split into upper and lower mouths at the boss midline. A proposed start belongs to a window when the nominal cutter sweep of its first directed body chord would intersect a window cell. The angles below are from attempted lead chords for those starts, measured before body certification. Geometry and link checks do not measure engagement. Arc alternatives are counted separately from initial start stations.
+
+| Window | Area mm² | Starts reaching body | Roll-in failures | Furthest certified approach prefix or arc |
+| --- | ---: | ---: | --- | --- |
+| Manifold L2 at (46.574, 23.036) | 14.001 | 0/11 | 32 centre-domain refusals, one load at 51.0° versus 50.13° | 3 approach chords, 1.059 mm, before load refusal |
+| Manifold L2 at (45.603, 50.909) | 11.206 | 0/5 | 13 centre-domain refusals, two loads at 51.0° versus 50.13° | 4 approach chords, 1.412 mm, before load refusal |
+| e base lower | 1.811 | 0/13 | 39 centre-domain refusals | No cutting chord certified |
+| e base upper | 0.782 | 0/15 | 40 centre-domain refusals, six uncleared current endpoints | No cutting chord certified |
+| o base lower | 3.217 | 0/20 | 60 centre-domain refusals | No cutting chord certified |
+| o base upper | 0.193 | 0/25 | 70 centre-domain refusals, five uncleared current endpoints | No cutting chord certified |
+| e wall-minus lower | 17.394 | 0/918 | 2,671 centre-domain refusals, 89 uncleared current endpoints, two stay-down route refusals, two loads at 51.0° versus 50.13° | Full 15-chord, 5.296 mm arc rejected at stay-down join. Longest loaded refusal followed 4 chords, 1.487 mm |
+| e wall-minus upper | 12.454 | 0/172 | 461 centre-domain refusals, 61 uncleared current endpoints, six loads at 51.0° versus 50.13° | 8 approach chords, 2.825 mm, before load refusal |
+| o wall-minus lower | 19.837 | 0/92 | 257 centre-domain refusals, three protected-stock capsule refusals, 17 uncleared current endpoints | No cutting chord certified |
+| o wall-minus upper | 6.908 | 0/92 | 261 centre-domain refusals, one protected-stock capsule refusal, 12 uncleared current endpoints, two stay-down route refusals, two prior-cut crossings | Full 15-chord, 5.296 mm arc rejected at stay-down join. Longest crossing refusal followed 5 chords, 1.765 mm |
+
+`split_roll::cleared_arc` applies `closed::interior_legal` before looking for a swept-clear approach endpoint. Every start aimed at these windows ultimately hit that gate. Its first failed subcheck was the centre domain for every listed geometry refusal apart from four protected-stock capsule failures on o wall-minus. The longest geometry-only arc prefixes before leaving the domain were seven chords on both Manifold windows, 2.603 mm and 2.471 mm respectively. No load was measured on those geometry-refused arc constructs. Alternative arcs sometimes reached load or routing checks while approaching the window. Each of the eleven measured 51.0° right-side loads was on a roll-in chord whose swept capsule lay outside the scored residue mask. All eleven location records show zero left engagement. No listed start certified its first body chord, so there is no failed body engagement or body prefix to report. The four emitted wall-minus coupon split runs came from other windows. Trying the partition only after the existing scalar passes fail also reproduced B+A on the two tested wall-minus bridge variants and emitted no split strokes there.
+
+[First failing geometry subchecks](/private/tmp/s5-run28/window-stop/window-stop-geometry-data.json) · [Coordinates and angles of the eleven load-refused chords](/private/tmp/s5-run28/window-stop/failed-angle-chords.csv)
+
+## Kernel finisher feasibility
+
+The scratch harness generated floor-only adaptive passes for all three windows after an explicit cleared-bank seed was supplied. The B+A scheduled certificate accepted zero cuts. The whole-schedule replays retained the `09d1fdeb` artifacts byte for byte.
+
+### Interfaces
+
+1. **Starting stock and region.** `Adaptive::generate(&PatternCtx)` obtains `RoughingLevel` and `AdaptiveSection` from `LevelFamily::{levels, section, floor_sections}`. `AdaptiveSection` accepts `Region2` stock, approach stock, removable area, centre domain, protected material, wall offset and classified edges. The normal `PlanarLevels::section_with_features` path obtains the region through `PatternCtx.stock`, a `StockView`. `StockView::commit(&Toolpath, &ToolTable, CommitOptions)` can produce the prior-path-stamped stock snapshot before the section is queried. The adaptive entry point itself has no bitmap or sweep-list parameter. It constructs private `Raster` state inside `traversal::clear_level`. `PatternCtx.region` selects intersecting components in traversal. A custom family also needs to clip `centre_domain` and preserve surrounding stock for load checks. [Adaptive entry point](../../../../../../crates/chipwise-ops-prismatic/src/adaptive.rs#L70) · [Level and section types](../../../../../../crates/chipwise-ops-prismatic/src/adaptive/levels.rs#L19) · [Section extraction](../../../../../../crates/chipwise-ops-prismatic/src/adaptive/levels.rs#L531) · [Stock snapshot commit](../../../../../../crates/chipwise-stockview/src/lib.rs#L283)
+
+2. **Entry.** Public `Adaptive` has no supplied floor-pose or skip-entry option. `air_candidates` derives whole-cutter-clear poses from classified open edges. The open branch can start at depth after `Raster::swept_clear`, `next_start` and `admissible` find a valid first chord. The enclosed branch fits and stamps a helix or contour ramp before steering. Those stamps are part of the stock assumed by the subsequent cuts. The scratch copy added one default-absent floor-seed hook to `LevelFamily` and used `ComponentPass::{start, cut}` to start the normal steering loop at a certified local floor pose. It required a cutter-clear seed and an ordinary first chord that touches the target. The production raster and steering implementation were used as copied. [Air candidate search](../../../../../../crates/chipwise-ops-prismatic/src/adaptive/entry.rs#L18) · [Open and enclosed entry](../../../../../../crates/chipwise-ops-prismatic/src/adaptive/traversal.rs#L148)
+
+3. **Certification and linking.** `Pass::Poses` carries ordered `PoseSample`s with destination move kinds. An analytic entry is a separate `Pass::Chart`. The scratch certifier consumed floor cuts, checked the original centre and protected geometry, and ran both the chronological `ClearedColumns` load/climb check and independent `CutReplay::sweep`. It screened removed cells against the target mask and used the existing closed stay-down linker for each proposed connection. Cut, stock and link state could advance only on a complete certificate. In the planner the equivalent hooks are `Planner::{try_chain, advance}` and `wavefront::arrival::check`. An append that changes the departure must also recertify `Planned::incoming_transfer` to the next level. [Pass types](../../../../../../crates/chipwise-camcore/src/pattern.rs#L104) · [Spike chord and stock replay](../../../../../spikes/s5-front/src/plan/motion.rs#L600) · [Scheduled arrival](../../../../../spikes/s5-front/src/plan/wavefront/arrival.rs#L278) · [Incoming transfer](../../../../../spikes/s5-front/src/plan/motion.rs#L1479)
+
+### Experiment
+
+The scratch producer polygonized stock sampled at R/64 after chronological B+A sweeps. The tested windows were selected by area rank above a cutter-relative floor of R²/16. The original registered differential masks fixed the evaluation footprints. The producer intersected each footprint with live cells and kept surrounding physical stock in the input. All three fixed masks agreed with the independent receipt cell for cell. Legal centres were clipped to original geometry within reach of the window and its cleared bank. Seed points came from the cleared bank and emitted floor stations near each target. Production files and the worktree splitter were untouched.
+
+The public local call emitted zero moves in all three windows. A public nonlocal control produced a floor-only pass for Manifold window 1 in 33.627 ms. Of its 176 cutting chords, 128 reached no live target cell, 29 exceeded chronological engagement, one contacted the wrong side, and 18 failed the stay-down join. The other two public nonlocal calls reported no full-cutter approach from air. The empty-base local adapter surfaces a generic `NoMaterialRemaining` result when its local call emits no passes. The input masks contained live stock.
+
+| Seeded target | Kernel time ms | Floor cut chords | Over normal | Wrong side | Stay-down refused | Outside target | No live target | Appended |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Manifold L2 window 1 | 15.963 | 28 | 14 | 1 | 13 | 0 | 0 | 0 |
+| Manifold L2 window 2 | 11.420 | 14 | 1 | 0 | 7 | 0 | 6 | 0 |
+| Mold L11 pinch | 36.177 | 193 | 93 | 39 | 33 | 22 | 6 | 0 |
+
+Counts use each chord’s first failed check. The first over-normal witnesses were 55.0°, 58.5° and 51.5° against 50.1303°. The kernel’s own local raster predicted reductions of 6.099, 1.264 and 51.545 mm². The certified schedule realized zero of those reductions.
+
+All 53 seeded stay-down refusals across the three windows started from the actual B+A terminal floor pose. On Manifold that pose was (50.539, 48.835) mm. On Mold it was (25.962, 20.863) mm. Both centres were legal and failed both inflated chronological and independent section clearance. Even the first Manifold window 2 seed, 1.185 mm from the floor endpoint, had no certified connection. Seed injection supplied entry proposals. An append also needs a certified departure from the bulk path and patch strokes certified at the actual chronological load.
+
+| Fixed evaluation footprint | Frozen kernel alone mm² | B+A before mm² | After certification mm² |
+| --- | ---: | ---: | ---: |
+| Manifold L2 window 1 | 0.000 | 14.001 | 14.001 |
+| Manifold L2 window 2 | 0.000 | 11.206 | 11.206 |
+| **Manifold L2 whole level** | **184.535** | **224.578** | **224.578** |
+| Mold L11 pinch | 0.000 | 83.259 | 83.259 |
+| **Mold L11 whole level** | **170.886** | **344.962** | **344.962** |
+
+| Whole-schedule replay | Added cutting s | Added non-cutting s | Tiny moves at level / whole | Kernel generation + certificate s | Input geometry + seeds + generation + certificate s | Posted zeros / independent zeros |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Manifold | 0.000 | 0.000 | 289 / 1,682 | 0.113 | 2.409 | 6/6 / 4/4 |
+| Mold | 0.000 | 0.000 | 97 / 256 | 0.263 | 1.588 | 6/6 / 4/4 |
+
+The two authoritative cached production camchecks ran in sequence. Manifold retained 986.873 s of non-cutting against the kernel’s 844.841 s and returned 101 on timing. Mold retained 260.159 s against 542.651 s and returned 0. Both independent compares returned 0. Manifold L2 retained its separate baseline unrecorded over-normal measurement of 0.158493 mm. All 12 Manifold and 18 Mold after-path artifacts, including the terminal retracts and incoming transfers, were byte-identical to B+A. [Certificate receipt](/private/tmp/s5-run28/finisher/cert-receipt.json) · [Kernel harness and stage receipts](/private/tmp/s5-run28/finisher)
+
+[Manifold L2 machinist view](finisher/manifold-l2-kernel-finisher.png) · [Mold L11 machinist view](finisher/mold-l11-kernel-finisher.png)
+
+Verification found zero fixture literals, fixture labels, coordinate pairs or numeric level/depth predicates in the added scratch planner code. The cached production camcheck checksum matches the earlier gate receipts. `git diff --check` passed.
