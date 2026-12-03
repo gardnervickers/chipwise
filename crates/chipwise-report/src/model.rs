@@ -569,6 +569,7 @@ fn long_reach_ratio(tool: Option<&Tool>, stickout: Option<f64>) -> Option<f64> {
     if ratio <= 4.0 {
         return None;
     }
+    // These are cutter catalog kinds.
     let kind = tool.kind.to_ascii_lowercase().replace(['-', '_', ' '], "");
     matches!(
         kind.as_str(),
@@ -835,6 +836,7 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
     if let Some(value) = p.number(P::Ra) {
         items.push(format!("Ra {} µm", compact(value)));
     }
+    // The cycle parameter may contain a named setting or an NC cycle word.
     if let Some(cycle) = p.text(P::Cycle) {
         items.push(match cycle {
             "peck" | "G83" => format!(
@@ -1692,6 +1694,7 @@ fn feature_geometry(feature: &input::Feature) -> Option<diagram::Feature> {
             center,
             diameter: feature.dia?,
         },
+        // Both feature families are drawn as rectangles.
         "pocket" | "slot" => FeatureGeometry::Pocket {
             center,
             size: feature.size?,
@@ -1946,7 +1949,7 @@ fn setup_page(
                 *lowest_cut = Some((z, op_number(op, j), op, row.z.text.clone()));
             }
             if let Some(limit) = grip_limit.filter(|limit| {
-                z < *limit && (op.kind == "contour" || op.params.flag(P::GripLimit))
+                z < *limit && (op.profiles_contour() || op.params.flag(P::GripLimit))
             }) {
                 row.notes.push(Tagged::new(
                     "Note",
@@ -1955,12 +1958,7 @@ fn setup_page(
             }
         }
         let breakthrough = stock_bottom
-            .filter(|_| {
-                matches!(
-                    op.kind.as_str(),
-                    "drill" | "drilling" | "peck" | "holes" | "tap" | "tapping"
-                )
-            })
+            .filter(|_| op.checks_hole_breakthrough())
             .zip(bottom.or_else(|| op.snapshot_z_bottom()))
             .map(|(bottom, tip)| bottom - tip)
             .filter(|depth| *depth > 1e-6);

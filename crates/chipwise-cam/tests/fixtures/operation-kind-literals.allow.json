@@ -14,7 +14,7 @@
   "crates/chipwise-cam-server/src/output.rs": 3,
   "crates/chipwise-cam-server/src/output/verification.rs": 2,
   "crates/chipwise-cam-server/src/plan_cache/operation_paths.rs": 7,
-  "crates/chipwise-cam-server/src/presentation.rs": 21,
+  "crates/chipwise-cam-server/src/presentation.rs": 45,
   "crates/chipwise-cam-server/src/presentation/diagnostics.rs": 6,
   "crates/chipwise-cam-server/src/presentation/refusal.rs": 14,
   "crates/chipwise-cam-server/src/program.rs": 9,
@@ -71,5 +71,9 @@
   "crates/chipwise-cam/src/plan/operation_geometry/chamfer.rs": 2,
   "crates/chipwise-cam/src/plan/operation_geometry/chamfer/import.rs": 1,
   "crates/chipwise-cam/src/plan/operation_geometry/wall.rs": 7,
-  "crates/chipwise-cam/src/settings.rs": 2
+  "crates/chipwise-cam/src/settings.rs": 2,
+  "crates/chipwise-report/src/input.rs": 16,
+  "crates/chipwise-report/src/model.rs": 5,
+  "crates/chipwise-report/src/model/readiness/tests.rs": 3,
+  "crates/chipwise-report/src/model/tests.rs": 51
 }

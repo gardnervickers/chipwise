@@ -40,25 +40,25 @@
       ],
       "ops": [
         {
-          "id": "op-1", "n": 1, "kind": "facing", "name": "Face inboard of clamps",
+          "id": "op-1", "n": 1, "kind": "facing", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Face inboard of clamps",
           "status": "generated", "toolId": "Ti-6-mm", "time": 307,
           "params": {"rpm": 6000, "feed": 216, "ap": 0.5, "ae": 2.4, "zBottom": 0, "pattern": "parallel", "angle": 0, "linking": "one-way", "direction": "climb", "clearance": 27, "retract": 4}
         },
         {
-          "id": "op-2", "n": 2, "kind": "adaptive", "name": "Rough round pocket and slot",
+          "id": "op-2", "n": 2, "kind": "adaptive", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Rough round pocket and slot",
           "status": "generated", "toolId": "Ti-6-mm", "time": 414,
           "targets": {"features": ["F1", "F2"]},
           "params": {"rpm": 6000, "feed": 180, "ap": 3, "ae": 0.6, "zBottom": -6, "engagementPct": 10},
           "readouts": {"powerKw": 0.71, "powerPct": 89}
         },
         {
-          "id": "op-3", "n": 3, "kind": "bore", "name": "Helical bore Ø9 × 2",
+          "id": "op-3", "n": 3, "kind": "bore", "holeCycle": "bore", "depthIsLength": true, "profilesContour": false, "name": "Helical bore Ø9 × 2",
           "status": "generated", "toolId": "Ti-6-mm", "time": 275,
           "targets": {"features": ["F3", "F4"]},
           "params": {"rpm": 6000, "feed": 138, "ap": 0.35, "zBottom": -25.3}
         },
         {
-          "id": "op-4", "n": 4, "kind": "contour", "name": "Contour: accessible outside profile",
+          "id": "op-4", "n": 4, "kind": "contour", "holeCycle": "none", "depthIsLength": false, "profilesContour": true, "name": "Contour: accessible outside profile",
           "status": "generated", "toolId": "Ti-10-mm", "time": 764,
           "params": {
             "rpm": 6000, "feed": 190, "ap": 2, "ae": 1, "zBottom": -25.2,

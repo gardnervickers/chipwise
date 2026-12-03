@@ -42,12 +42,12 @@
       ],
       "ops": [
         {
-          "id": "op-1", "n": 1, "kind": "facing", "name": "Facing", "enabled": true,
+          "id": "op-1", "n": 1, "kind": "facing", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Facing", "enabled": true,
           "status": "generated", "toolId": "T1", "time": 48,
           "params": {"rpm": 10000, "feed": 2130, "ap": 2, "ae": 6, "zBottom": -2, "pattern": "zigzag", "angle": 0, "direction": "climb", "clearance": 25, "retract": 3}
         },
         {
-          "id": "op-2", "n": 2, "kind": "adaptive", "name": "Adaptive roughing: deep pocket", "enabled": true, "edited": true,
+          "id": "op-2", "n": 2, "kind": "adaptive", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Adaptive roughing: deep pocket", "enabled": true, "edited": true,
           "status": "generated", "toolId": "T1", "time": 252, "targets": {"features": ["F1"]},
           "params": {
             "rpm": 10000,
@@ -57,43 +57,43 @@
           "readouts": {"powerKw": 0.94, "powerPct": 85, "notes": ["Leaves 0.2 mm on the floor and 0.3 mm on the walls."]}
         },
         {
-          "id": "op-3", "n": 3, "kind": "rest", "name": "Rest roughing: pocket corners", "enabled": true,
+          "id": "op-3", "n": 3, "kind": "rest", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Rest roughing: pocket corners", "enabled": true,
           "status": "generated", "toolId": "T2", "time": 125, "targets": {"features": ["F1"]},
           "params": {"rpm": 10000, "feed": 900, "ap": 5, "ae": 0.4, "zBottom": -23.8, "stickout": {"value": 26, "source": "auto", "valid": true, "unit": "mm"}},
           "readouts": {"feedReductionPct": 20}
         },
         {
-          "id": "op-4", "n": 4, "kind": "finish", "name": "Wall finish: pocket and island", "enabled": true,
+          "id": "op-4", "n": 4, "kind": "finish", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Wall finish: pocket and island", "enabled": true,
           "status": "generated", "toolId": "T2", "time": 100, "targets": {"features": ["F1", "F2"]},
           "params": {"rpm": 10000, "feed": 1100, "ap": 22, "ae": 0.3, "zBottom": -24, "direction": "climb", "passes": 1, "stickout": 24}
         },
         {
-          "id": "op-5", "n": 5, "kind": "floor-finish", "name": "Floor finish: pocket", "enabled": true,
+          "id": "op-5", "n": 5, "kind": "floor-finish", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Floor finish: pocket", "enabled": true,
           "status": "generated", "toolId": "T1", "time": 55, "targets": {"features": ["F1"]},
           "params": {"rpm": 10000, "feed": 1800, "ap": 0.2, "ae": 4, "zBottom": -24, "ra": 1.6, "pattern": "offset"}
         },
         {
-          "id": "op-6", "n": 6, "kind": "spot-drill", "name": "Spot drill × 6", "enabled": true,
+          "id": "op-6", "n": 6, "kind": "spot-drill", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Spot drill × 6", "enabled": true,
           "status": "generated", "toolId": "T5", "time": 20,
           "params": {"rpm": 5000, "feed": 500, "zBottom": -3.6}
         },
         {
-          "id": "op-7", "n": 7, "kind": "drill", "name": "Drill Ø4.2 × 6", "enabled": true,
+          "id": "op-7", "n": 7, "kind": "drill", "holeCycle": "drill", "depthIsLength": true, "profilesContour": false, "name": "Drill Ø4.2 × 6", "enabled": true,
           "status": "generated", "toolId": "T6", "time": 35,
           "params": {"rpm": 4500, "feed": 540, "zBottom": -14, "cycle": "peck", "peck": 2}
         },
         {
-          "id": "op-8", "n": 8, "kind": "tap", "name": "Tap M5 × 0.8 × 6", "enabled": true,
+          "id": "op-8", "n": 8, "kind": "tap", "holeCycle": "tap", "depthIsLength": true, "profilesContour": false, "name": "Tap M5 × 0.8 × 6", "enabled": true,
           "status": "generated", "toolId": "T8", "time": 40,
           "params": {"rpm": 500, "feed": 400, "zBottom": -12, "cycle": "rigid"}
         },
         {
-          "id": "op-9", "n": 9, "kind": "contour", "name": "Contour: outside", "enabled": true,
+          "id": "op-9", "n": 9, "kind": "contour", "holeCycle": "none", "depthIsLength": false, "profilesContour": true, "name": "Contour: outside", "enabled": true,
           "status": "generated", "toolId": "T1", "time": 130,
           "params": {"rpm": 10000, "feed": 1900, "ap": 12, "ae": 2, "zBottom": -37.5, "toGripLimit": true, "passes": 3}
         },
         {
-          "id": "op-10", "n": 10, "kind": "chamfer", "name": "Chamfer 0.5 × 45°: top edges and holes", "enabled": true,
+          "id": "op-10", "n": 10, "kind": "chamfer", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Chamfer 0.5 × 45°: top edges and holes", "enabled": true,
           "status": "generated", "toolId": "T9", "time": 65,
           "params": {"rpm": 10000, "feed": 1200, "zBottom": -2.5}
         }
@@ -126,33 +126,33 @@
       ],
       "ops": [
         {
-          "id": "op-11", "n": 1, "kind": "facing", "name": "Facing to thickness 40.0", "enabled": true,
+          "id": "op-11", "n": 1, "kind": "facing", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Facing to thickness 40.0", "enabled": true,
           "status": "generated", "toolId": "T1", "time": 52,
           "params": {"rpm": 10000, "feed": 2130, "ap": 2, "ae": 6, "zBottom": -2, "pattern": "zigzag", "angle": 0, "clearance": 25, "retract": 3}
         },
         {
-          "id": "op-12", "n": 2, "kind": "adaptive", "name": "Adaptive roughing: bottom pocket", "enabled": true,
+          "id": "op-12", "n": 2, "kind": "adaptive", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Adaptive roughing: bottom pocket", "enabled": true,
           "status": "generated", "toolId": "T1", "time": 90, "targets": {"features": ["F9"]},
           "params": {"rpm": 10000, "feed": 2130, "ap": 8, "ae": 1, "zBottom": -10}
         },
         {
-          "id": "op-13", "n": 3, "kind": "contour", "name": "Contour: outside, lower band", "enabled": true,
+          "id": "op-13", "n": 3, "kind": "contour", "holeCycle": "none", "depthIsLength": false, "profilesContour": true, "name": "Contour: outside, lower band", "enabled": true,
           "status": "generated", "toolId": "T1", "time": 75,
           "params": {"rpm": 10000, "feed": 1900, "ap": 5, "ae": 0.3, "zBottom": -7},
           "readouts": {"notes": ["Overlaps the setup 1 contour by 0.5 mm. Expect a faint witness line 4.5 mm up from this face."]}
         },
         {
-          "id": "op-14", "n": 4, "kind": "spot-drill", "name": "Spot drill × 2", "enabled": true,
+          "id": "op-14", "n": 4, "kind": "spot-drill", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Spot drill × 2", "enabled": true,
           "status": "generated", "toolId": "T5", "time": 12, "targets": {"features": ["F10", "F11"]},
           "params": {"rpm": 5000, "feed": 500, "zBottom": -3.8}
         },
         {
-          "id": "op-15", "n": 5, "kind": "drill", "name": "Drill Ø5.5 × 2 thru", "enabled": true,
+          "id": "op-15", "n": 5, "kind": "drill", "holeCycle": "drill", "depthIsLength": true, "profilesContour": false, "name": "Drill Ø5.5 × 2 thru", "enabled": true,
           "status": "generated", "toolId": "T7", "time": 18, "targets": {"features": ["F10", "F11"]},
           "params": {"rpm": 4000, "feed": 560, "zBottom": -43.7, "cycle": "peck", "peck": 2, "through": true, "parallelsClearX": [60, 75]}
         },
         {
-          "id": "op-16", "n": 6, "kind": "chamfer", "name": "Chamfer 0.5 × 45°: bottom edges and holes", "enabled": true,
+          "id": "op-16", "n": 6, "kind": "chamfer", "holeCycle": "none", "depthIsLength": false, "profilesContour": false, "name": "Chamfer 0.5 × 45°: bottom edges and holes", "enabled": true,
           "status": "generated", "toolId": "T9", "time": 45,
           "params": {"rpm": 10000, "feed": 1200, "zBottom": -2.5}
         }

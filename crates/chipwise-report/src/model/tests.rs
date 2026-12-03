@@ -176,6 +176,37 @@ fn grip_limit_notes_follow_the_profile_or_explicit_control() {
 }
 
 #[test]
+fn snapshot_classification_takes_precedence_over_legacy_kind() {
+    let mut value = manifold();
+    value["job"]["setups"][1]["ops"] = json!([
+        {"kind":"renamed","depthIsLength":true,"params":{"depth":3}},
+        {"depthIsLength":false,"kind":"drill","params":{"depth":3}},
+        {"kind":"renamed","holeCycle":"tap","zMin":-43},
+        {"kind":"tap","holeCycle":"none","zMin":-43},
+        {"kind":"renamed","profilesContour":true,"zMin":-37.5},
+        {"kind":"contour","profilesContour":false,"zMin":-37.5}
+    ]);
+    let sheet = build(value);
+    let rows = &sheet.setups[1].ops;
+    assert_eq!(rows[0].z.text, MISSING);
+    assert_eq!(rows[1].z.text, "3.0");
+    for (index, text, expected) in [
+        (2, "Breakthrough", true),
+        (3, "Breakthrough", false),
+        (4, "cuts below the grip limit", true),
+        (5, "cuts below the grip limit", false),
+    ] {
+        assert_eq!(
+            rows[index]
+                .notes
+                .iter()
+                .any(|note| note.text.starts_with(text)),
+            expected,
+        );
+    }
+}
+
+#[test]
 fn setup_sheet_shows_breakthrough_and_required_gap_from_posted_depth() {
     let mut value = ready();
     value["job"]["setups"] = json!([{

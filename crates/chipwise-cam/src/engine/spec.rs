@@ -19,8 +19,8 @@ pub mod targets;
 
 pub(crate) use cutting::{CutModel, CuttingSpec};
 pub use display::{
-    CalculatedParams, ChipLoadUnit, ClientDisplay, DisplayName, DisplaySpec, HoleDisplay,
-    calculated_chip_load_unit,
+    CalculatedParams, ChipLoadUnit, ClientDisplay, DisplayName, DisplaySpec, HoleCycle,
+    HoleDisplay, calculated_chip_load_unit,
 };
 pub(crate) use targets::Resolution;
 pub use targets::{
@@ -812,7 +812,12 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("spot" => ClientDisplay::PER_REV, "spot_drill"),
+        client_kinds: &[
+            ClientKind::alias("spot")
+                .with_display(ClientDisplay::PER_REV.with_hole_cycle(HoleCycle::Spot, true)),
+            ClientKind::alias("spot_drill")
+                .with_display(ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Spot, false)),
+        ],
         inspector_fields: client::DRILL_FIELDS,
         overrides: client::SPOT,
         targets: targets::HOLE_TARGETS,
@@ -828,7 +833,12 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("tap" => ClientDisplay::TAP, "tapping"),
+        client_kinds: &[
+            ClientKind::alias("tap")
+                .with_display(ClientDisplay::TAP.with_hole_cycle(HoleCycle::Tap, true)),
+            ClientKind::alias("tapping")
+                .with_display(ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Tap, false)),
+        ],
         inspector_fields: client::TAP_FIELDS,
         overrides: client::TAP,
         targets: targets::TAP,
@@ -853,7 +863,9 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("drilling"),
+        client_kinds: client_aliases!(
+            "drilling" => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Drill, false)
+        ),
         inspector_fields: client::DRILLING_FIELDS,
         overrides: client::DRILLING,
         targets: targets::DRILLING,
@@ -864,7 +876,9 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("reaming"),
+        client_kinds: client_aliases!(
+            "reaming" => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Ream, false)
+        ),
         inspector_fields: client::REAMING_FIELDS,
         overrides: client::REAMING,
         targets: targets::DRILLING,
@@ -880,18 +894,19 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: &[
-            ClientKind::alias("holes"),
+            ClientKind::alias("holes")
+                .with_display(ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Drill, true)),
             ClientKind::choice("drill", "Drill", client::DRILL_FIELDS, client::DRILL)
-                .with_display(ClientDisplay::DRILL),
+                .with_display(ClientDisplay::DRILL.with_hole_cycle(HoleCycle::Drill, true)),
             ClientKind::choice(
                 "peck",
                 "Peck drill",
                 client::DRILL_FIELDS,
                 client::PECK_DRILL,
             )
-            .with_display(ClientDisplay::DRILL),
+            .with_display(ClientDisplay::DRILL.with_hole_cycle(HoleCycle::Peck, true)),
             ClientKind::choice("bore", "Helical bore", client::BORE_FIELDS, client::BORE)
-                .with_display(ClientDisplay::BORE),
+                .with_display(ClientDisplay::BORE.with_hole_cycle(HoleCycle::Bore, true)),
         ],
         parameter_condition: &[
             (PECK.native, "drilling"),
@@ -925,7 +940,10 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("counterbore" => ClientDisplay::diameter("Counterbore")),
+        client_kinds: client_aliases!(
+            "counterbore" => ClientDisplay::diameter("Counterbore")
+                .with_hole_cycle(HoleCycle::Counterbore, true)
+        ),
         inspector_fields: client::BORE_FIELDS,
         overrides: client::BORE,
         targets: targets::COUNTERBORE,
@@ -982,7 +1000,13 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("threadMill" => ClientDisplay::named("Thread mill"), "thread_mill"),
+        client_kinds: &[
+            ClientKind::alias("threadMill").with_display(
+                ClientDisplay::named("Thread mill").with_hole_cycle(HoleCycle::ThreadMill, true),
+            ),
+            ClientKind::alias("thread_mill")
+                .with_display(ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::ThreadMill, false)),
+        ],
         inspector_fields: client::THREAD_FIELDS,
         overrides: client::THREAD_MILL,
         targets: targets::THREAD_TARGETS,
@@ -1140,11 +1164,7 @@ pub fn native_spec(kind: &str) -> Option<&'static StrategySpec> {
 }
 
 pub fn client_display(kind: &str) -> ClientDisplay {
-    specs()
-        .iter()
-        .flat_map(|strategy| strategy.client_kinds)
-        .find(|client| client.id == kind)
-        .map_or(ClientDisplay::DEFAULT, |client| client.display)
+    client_kind(kind).map_or(ClientDisplay::DEFAULT, |(_, client)| client.display)
 }
 
 /// Rules for exact native template kinds. Stored and client aliases can have
@@ -1157,9 +1177,44 @@ pub(crate) fn native_targets(kind: &str) -> Option<&'static TargetSpec> {
 }
 
 pub fn spec_for_client(kind: &str) -> Option<&'static StrategySpec> {
-    specs()
-        .iter()
-        .find(|strategy| strategy.client_kinds.iter().any(|client| client.id == kind))
+    client_kind(kind).map(|(strategy, _)| strategy)
+}
+
+fn client_kind(kind: &str) -> Option<(&'static StrategySpec, &'static ClientKind)> {
+    specs().iter().find_map(|strategy| {
+        strategy
+            .client_kinds
+            .iter()
+            .find(|client| client.id == kind)
+            .map(|client| (strategy, client))
+    })
+}
+
+#[derive(Debug, Default)]
+pub struct OperationReport {
+    pub hole_cycle: HoleCycle,
+    pub depth_is_length: bool,
+    pub profiles_contour: bool,
+}
+
+/// Classify the final client kind, including a draft edit's choice. Some
+/// historical client aliases use different depth or grip-limit conventions.
+pub fn operation_report(kind: &str) -> OperationReport {
+    let Some((strategy, client)) = client_kind(kind) else {
+        return OperationReport::default();
+    };
+    OperationReport {
+        hole_cycle: client.display.hole_cycle,
+        depth_is_length: client.display.depth_is_length,
+        profiles_contour: strategy
+            .client_kinds
+            .first()
+            .is_some_and(|primary| primary.id == kind)
+            && strategy
+                .ui_kinds
+                .iter()
+                .any(|ui| ui.group == Group::Profile),
+    }
 }
 
 /// Whether coverage notes of this client kind mark edges left sharp for hand

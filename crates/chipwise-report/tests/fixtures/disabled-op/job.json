@@ -21,8 +21,8 @@
     {
       "id": "top", "name": "Top · vise", "side": "top", "parallels": true,
       "ops": [
-        {"id": "op-6", "n": 6, "kind": "drill", "name": "Drill pilots", "status": "generated", "toolId": "T6", "time": 94, "params": {"rpm": 4000, "feed": 380, "zBottom": 1, "clearance": 30, "retract": 11}},
-        {"id": "op-7", "n": 7, "kind": "counterbore", "name": "Counterbore", "enabled": false, "status": "noTool", "reason": "Deferred for a second fixture.", "toolId": "T20", "time": 180, "params": {"rpm": 5600, "feed": 510, "zBottom": 2}}
+        {"id": "op-6", "n": 6, "kind": "drill", "holeCycle": "drill", "depthIsLength": true, "profilesContour": false, "name": "Drill pilots", "status": "generated", "toolId": "T6", "time": 94, "params": {"rpm": 4000, "feed": 380, "zBottom": 1, "clearance": 30, "retract": 11}},
+        {"id": "op-7", "n": 7, "kind": "counterbore", "holeCycle": "counterbore", "depthIsLength": true, "profilesContour": false, "name": "Counterbore", "enabled": false, "status": "noTool", "reason": "Deferred for a second fixture.", "toolId": "T20", "time": 180, "params": {"rpm": 5600, "feed": 510, "zBottom": 2}}
       ]
     }
   ]
