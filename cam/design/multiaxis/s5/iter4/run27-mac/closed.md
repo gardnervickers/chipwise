@@ -383,3 +383,34 @@ A true-radius planar disc cleared while the nominal chronological stock remained
 The scratch tracing build starts from `2654977b`. It records each guard outcome and reconciles all 10,480 events with the inventory, including retries. Landing depth is the maximum sampled nominal Z deficit. At the proof witness, disc centre and interior radial probes, reconstruct swept Z intervals from all indexed chronological sweeps at nominal cutter radius and join those intervals from blank top downward. This separates positive depth witnesses from inflated raster bounds. Finite samples can miss a narrow contact, and reaching a proof limit does not establish legal arrival. Manifold and Mold match all 30 serialized paths and motion tags from the baseline. Production gates retain the previous authoritative receipts for those same paths.
 
 The scratch instrumentation and per-event data are in [arrival analysis](/private/tmp/s5-run27/arrival-analysis). [Full histograms](/private/tmp/s5-run27/arrival-analysis/summary-final.md) · [Kernel-cleared opportunity overlap](/private/tmp/s5-run27/arrival-analysis/opportunity-diff-final.txt)
+
+## Differential residue
+
+| Planner reason group | Manifold kernel-cleared area (mm²) | Mold kernel-cleared area (mm²) |
+| --- | --- | --- |
+| Cleared approach | 0.000 | 255.551 |
+| Engagement limits | 202.421 | 48.103 |
+| Climb or side engagement | 49.570 | 31.298 |
+| Wall clearance or minimum removal | 0.000 | 56.188 |
+| No legal contour | 3.296 | 34.796 |
+| never attempted (no recorded local stop) | 7.110 | 23.361 |
+| Planning raster resolution | 0.053 | 2.241 |
+| Scheduled arrival | 0.026 | 0.325 |
+
+Cause totals partition the kernel-cleared cells by the wavefront planner’s recorded stop. The planner records a nearby relevant refusal for each connected planning residue patch. This supports geographic attribution. A chronological refusal tag in the CSV instead measures overlap with an earlier rejected trial’s predicted removal, which can overlap other tags. “Never attempted” means there was no matched local stop in the planner receipt.
+
+| Schedule | Kernel cleared (mm²) | Kernel-cleared patches | Wavefront cleared (mm²) | Wavefront-cleared patches | Net gap (mm²) |
+| --- | --- | --- | --- | --- | --- |
+| Manifold | 262.477 | 259 | 85.518 | 209 | 176.959 |
+| Mold | 451.863 | 577 | 0.018 | 2 | 451.846 |
+
+The comparison uses the production whole-schedule receipts from the current motion build, which match the inventoried merge. Components use four-connected R/64 cell faces. A scratch replay exposed planner gap footprints in the original chart without changing any path. Each selected invocation is matched to its published gap sequence. Both frozen kernel and wavefront sweeps were replayed chronologically over the signed-difference cells, reproducing the before/after masks exactly. Engagement uses length-weighted stations that first remove at least one patch cell. A blank percentile means there was no scored contributing cut.
+
+| Patch | Level | Area (mm²) | Centroid (mm) | Dominant recorded stop | Kernel passes | Kernel p50 / p95 / max |
+| --- | --- | --- | --- | --- | --- | --- |
+| [Manifold 1](diff/manifold-1.png) | 2 | 26.183 | (46.574, 23.036) | engagement above normal ceiling | 43 | 26.5° / 44.5° / 49.5° |
+| [Manifold 2](diff/manifold-2.png) | 2 | 21.533 | (45.603, 50.909) | engagement at allowance | 47 | 28.0° / 46.5° / 50.0° |
+| [Mold 1](diff/mold-1.png) | 11 | 83.259 | (51.044, 32.563) | front has no certified approach from cleared stock | 90 | 29.0° / 45.5° / 50.0° |
+| [Mold 2](diff/mold-2.png) | 4 | 67.157 | (82.135, 52.464) | closed front has no certified full lap with cleared leads | 15 | 27.0° / 42.0° / 47.5° |
+
+The patch ledgers include both signs, split stop areas and arrival overlap for every connected component. [Manifold patch ledger](diff/manifold-patches.csv) · [Mold patch ledger](diff/mold-patches.csv)
