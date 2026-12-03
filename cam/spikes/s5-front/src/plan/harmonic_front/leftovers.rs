@@ -658,6 +658,7 @@ impl Planner<'_> {
                 .into_iter()
                 .filter_map(|c| prepare(c, spacing, true))
             {
+                let contour = self.station_harmonic_wall(contour);
                 let (intervals, _) =
                     self.harmonic_intervals(&contour, false, None, GAP_FLOOR_SHARE * self.step);
                 for points in intervals {
