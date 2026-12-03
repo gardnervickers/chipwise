@@ -1,0 +1,4 @@
+case,level,family,coverage_pct,final_slivers,tagged_passes,evidence
+p-island-funnel/dump,0,wall,93.18288125153408,4,702,isolated diagnostic replay
+p-island-funnel/dump,0,poisson,80.26624738916394,9,58,"three timed, deterministic repeats"
+p-island-funnel/dump,0,auto,90.9893158335919,4,468,"three timed, deterministic repeats"

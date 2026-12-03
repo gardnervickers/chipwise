@@ -135,9 +135,11 @@ Each arm planned its own chronological stock history. The tables use independent
 
 ## Coupon gate
 
-Auto **failed** the held-out gate. The timed comparison completed 503 of 504 arm/variant rows across 21 coupons and eight variants each. Of the 167 complete three-arm comparisons, **115 passed and 52 failed**. The four original coupons a, b, l and n passed all 32 variants. The held-out subset had 83 passes, 52 failures and one unresolved comparison. The unresolved case is pure Wall on the dumped island funnel (p). Its first repeat exceeded the 300 s measurement timeout. Auto and Poisson both completed all three repeats for that variant. The 420 s diagnostic retry recorded 683 visits and a maximum inherited visit count of 439. A shrinking live component and subsequent splits showed continued progress. Repeated exact-wall offers hit the finishing ceiling 199 times and the normal ceiling 57 times. The diagnostic deadline arrived with a 15-site component still active and no emitted level plan. [Wall timeout trace](coupons/p-dump-wall-diagnostic.txt)
+Auto **failed** the held-out gate with **115 passes and 53 failures** across 21 coupons and eight variants each. The four original coupons a, b, l and n passed all 32 variants. The held-out subset had 83 passes and 53 failures.
 
-For each case the reference is the pure arm with higher coverage, then fewer final slivers, then fewer tagged passes. Auto must stay within 0.1 percentage points and one pass of that same arm and add zero slivers. Coverage exceeded the allowed deficit on 47 cases, slivers increased on 16, and pass count exceeded the allowance on 16. These counts overlap.
+The timed comparison completed 503 of 504 arm/variant rows. The remaining case was pure Wall on the dumped island funnel (p). Its first timing repeat reached the 300 s deadline. The 420 s diagnostic retry recorded 683 component visits and a maximum inherited count of 439 while repeatedly refusing wall engagement. The isolated recovery completed after **700 total visits**, with a maximum inherited count of 454. It measured 93.183% coverage, four slivers and 702 tagged passes. Auto reached 90.989% with four slivers and 468 passes, a 2.194 percentage-point coverage deficit. The recovered result completes the correctness gate. Pure Wall on this variant has no three-repeat plan timing. [Timeout and recovery trace](coupons/p-dump-wall-diagnostic.txt) · [Recovered comparison](coupons/p-dump-wall-recovered.csv)
+
+For each case the reference is the pure arm with higher coverage, then fewer final slivers, then fewer tagged passes. Auto must stay within 0.1 percentage points and one pass of that same arm and add zero slivers. Coverage exceeded the allowed deficit on 48 cases, slivers increased on 16, and pass count exceeded the allowance on 16. These counts overlap.
 
 | Worst measured miss | Variant | Auto penalty against the reference pure arm |
 | --- | --- | ---: |
@@ -145,9 +147,9 @@ For each case the reference is the pure arm with higher coverage, then fewer fin
 | Sliver count | 60° wall wedge, base | 38 additional slivers |
 | Tagged passes | Two bosses, wall-plus | 230 additional passes |
 
-Only 91 of the 167 complete coupon comparisons satisfied the separate pure-Wall replacement criterion. Bracket and Mold sample coverage supported continuing the matrix. The coupon failures leave Auto unqualified as a general selection rule with the requested safeguards.
+Only 91 of the 168 coupon comparisons satisfied the separate pure-Wall replacement criterion. Bracket and Mold sample coverage supported continuing the matrix. The coupon failures leave Auto unqualified as a general selection rule with the requested safeguards.
 
-[Coupon metrics](coupons/comparison.csv) · [Coupon gate results](coupons/comparison-gates.csv) · [Every coupon decision](coupons/family-decisions.csv) · [Timed failure](coupons/comparison-errors.csv)
+[Coupon metrics](coupons/comparison.csv) · [Timed coupon gate results](coupons/comparison-gates.csv) · [Every coupon decision](coupons/family-decisions.csv) · [Timed failure](coupons/comparison-errors.csv)
 
 ## Production matrix
 

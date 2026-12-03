@@ -994,3 +994,20 @@ wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement abov
 wavefront component at [-13.100002294748304, -11.546075683663902]: 15 cells, iteration 439
 wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
 wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+
+Isolated recovery
+The third attempt used the same frozen binary in isolation and completed the level.
+The final receipt recorded 700 total component visits, a maximum inherited visit count of 454, and 702 tagged passes.
+Independent comparison measured 93.18288% coverage and 4 final slivers. This diagnostic is a single correctness receipt. Three timed repetitions are unavailable.
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.012187499552965, -9.831855468917638]: engagement above finishing ceiling
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.012187499552965, -9.831855468917638]: engagement above finishing ceiling
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall span at [-16.908398437779397, -5.220937499776483]: candidate had no sustained right-side cutting
+Planned level 0
+Wrote 1 level plans to /tmp/s5-22l6-p-dump-wall-isolated
