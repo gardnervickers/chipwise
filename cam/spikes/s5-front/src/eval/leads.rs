@@ -1,6 +1,8 @@
 //! Proper intersections of cutting and transit chords at the level depth.
 
-use crate::section::{MoveKind, Point};
+use serde::Serialize;
+
+use crate::section::{MoveKind, PassFamily, Point};
 
 use super::motion::{Motion, lerp};
 
@@ -96,6 +98,54 @@ pub(super) fn between_pass_cut_crossings(chords: &mut [(usize, &Motion)]) -> usi
     count_crossings(chords, |(_, m)| m, |(pass, _), (other, _)| pass != other)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CrossingRole {
+    Cut { pass: usize, family: PassFamily },
+    Lead,
+    Transit,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct FamilyCrossings {
+    pub same_family_cut_crossings: usize,
+    pub between_family_cut_crossings: usize,
+    pub lead_crossing_pairs: usize,
+}
+
+pub(super) fn family_crossings(chords: &mut [(CrossingRole, &Motion)]) -> FamilyCrossings {
+    use CrossingRole::{Cut, Lead, Transit};
+    let mut counts = FamilyCrossings::default();
+    for_each_crossing(
+        chords,
+        |(_, motion)| motion,
+        |(a, _), (b, _)| match (a, b) {
+            (Lead, _) | (_, Lead) | (Cut { .. }, Cut { .. }) => true,
+            (Transit, _) | (_, Transit) => false,
+        },
+        |(a, _), (b, _)| match (a, b) {
+            (Lead, _) | (_, Lead) => counts.lead_crossing_pairs += 1,
+            (
+                Cut {
+                    pass: a,
+                    family: fa,
+                },
+                Cut {
+                    pass: b,
+                    family: fb,
+                },
+            ) if a != b => {
+                if fa != fb {
+                    counts.between_family_cut_crossings += 1;
+                } else if fa != PassFamily::Unclassified {
+                    counts.same_family_cut_crossings += 1;
+                }
+            }
+            _ => {}
+        },
+    );
+    counts
+}
+
 /// Count a clear in-plane transit crossing a previously cut centre chord.
 /// Stock clearance is measured during chronological replay, before travel.
 pub(super) fn clear_transit_cut_crossings(
@@ -128,27 +178,36 @@ fn count_crossings<'a, T: Copy>(
     motion: impl Fn(T) -> &'a Motion,
     eligible: impl Fn(T, T) -> bool,
 ) -> usize {
+    let mut count = 0;
+    for_each_crossing(chords, motion, eligible, |_, _| count += 1);
+    count
+}
+
+fn for_each_crossing<'a, T: Copy>(
+    chords: &mut [T],
+    motion: impl Fn(T) -> &'a Motion,
+    eligible: impl Fn(T, T) -> bool,
+    mut visit: impl FnMut(T, T),
+) {
     let min_x = |m: &Motion| m.from[0].min(m.to[0]);
     chords.sort_by(|&a, &b| min_x(motion(a)).total_cmp(&min_x(motion(b))));
-    chords
-        .iter()
-        .enumerate()
-        .map(|(i, &current)| {
-            let a = motion(current);
-            let max_x = a.from[0].max(a.to[0]);
-            chords[i + 1..]
-                .iter()
-                .take_while(|&&other| min_x(motion(other)) <= max_x)
-                .filter(|&&other| {
-                    let b = motion(other);
-                    eligible(current, other)
-                        && a.from[1].min(a.to[1]) <= b.from[1].max(b.to[1])
-                        && b.from[1].min(b.to[1]) <= a.from[1].max(a.to[1])
-                        && proper_intersection(a, b).is_some()
-                })
-                .count()
-        })
-        .sum()
+    for (i, &current) in chords.iter().enumerate() {
+        let a = motion(current);
+        let max_x = a.from[0].max(a.to[0]);
+        for &other in chords[i + 1..]
+            .iter()
+            .take_while(|&&other| min_x(motion(other)) <= max_x)
+        {
+            let b = motion(other);
+            if eligible(current, other)
+                && a.from[1].min(a.to[1]) <= b.from[1].max(b.to[1])
+                && b.from[1].min(b.to[1]) <= a.from[1].max(a.to[1])
+                && proper_intersection(a, b).is_some()
+            {
+                visit(current, other);
+            }
+        }
+    }
 }
 
 fn proper_intersection(a: &Motion, b: &Motion) -> Option<Point> {
