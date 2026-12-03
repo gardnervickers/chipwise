@@ -414,3 +414,311 @@ The comparison uses the production whole-schedule receipts from the current moti
 | [Mold 2](diff/mold-2.png) | 4 | 67.157 | (82.135, 52.464) | closed front has no certified full lap with cleared leads | 15 | 27.0° / 42.0° / 47.5° |
 
 The patch ledgers include both signs, split stop areas and arrival overlap for every connected component. [Manifold patch ledger](diff/manifold-patches.csv) · [Mold patch ledger](diff/mold-patches.csv)
+
+## Arrival rules
+
+**B first, then B + A.** The comparison starts at `2654977b`. Before the axial predicate, the planner tries the current floor pose, a certified existing route, a direct route and the existing stock router. A route must pass centre-domain and protected-stock geometry, chronological inflated clearance, and independent section clearance. A successful route is carried to emission. With no certified stay-down route, the actual destination or explicit lift landing must pass axial clearance. A failed route is replaced by an axial join only after that join certifies.
+
+**Axial geometry.** For the fixed-axis cylindrical cutter in the posted model, each indexed sweep is clipped to the tip interval that covers the full requested Z slab. The projected sweep is a capsule. Intersections and extrema of capsule and target boundaries partition the clipped disk into strips with a fixed order of boundary crossings. The interval union on one interior slice of each strip certifies its full area. Closed capsules include the strip boundaries. The same argument works across stacked constant-Z sweeps by splitting at the events where their flute intervals start or end. Native ramps carry the existing uncertainty on both axes, using inner sweeps for positive proof and outer sweeps for a blockage witness.
+
+The method has no axial subdivision or work budget. A clipped disk hole in an outer slice proves blockage. The implementation reports an unproved result when moving-Z overlap or native uncertainty defeats both bounds. This distinction matters for general partially overlapping angled sweeps. A successful stay-down connection still requires the inflated travel certificate. A failed inflated wall-transfer test can fall through to the exact axial test for its destination. The scheduler separately validates any actual fed move.
+
+### Whole schedules
+
+Lifts count independent replay lift groups between cuts. Posted retract groups count consecutive posted moves explicitly classified as retracts, a narrower measure. Recorded plan and link times respectively sum per-level planner wall time and link certificate wall time. Process time also includes preparation, discarded attempts and I/O. These runs used independent concurrent processes with one Rayon thread per process, so elapsed comparisons are approximate.
+
+| Sample | Build | Non-cutting s | Kernel non-cutting s | Lifts | Posted retract groups | Recorded plan s | Recorded link s | Plan process s | Reachable residue mm² | Path levels identical vs before | Camcheck exit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| bracket | before | 136.669 | 622.617 | 133 | 43 | 35.952 | 3.037 | — | 26.314 | 7/7 | 0 |
+| bracket | b | 136.021 | 622.617 | 133 | 43 | 14.860 | 1.239 | 16.799 | 26.314 | 4/7 | 0 |
+| bracket | ba-cached | 141.264 | 622.617 | 129 | 25 | 35.710 | 12.135 | 51.312 | 26.314 | 0/7 | 0 |
+| mold | before | 284.315 | 542.651 | 404 | 71 | 137.300 | 17.302 | — | 802.116 | 18/18 | 0 |
+| mold | b | 284.315 | 542.651 | 404 | 71 | 45.366 | 6.147 | 72.369 | 802.116 | 18/18 | 0 |
+| mold | ba-cached | 260.159 | 542.651 | 368 | 58 | 45.348 | 3.792 | 71.388 | 781.102 | 7/18 | 0 |
+| manifold | before | 866.501 | 844.841 | 1446 | 37 | 354.295 | 3.918 | — | 1131.407 | 12/12 | 101 |
+| manifold | b | 866.352 | 844.841 | 1446 | 37 | 131.869 | 1.325 | 166.318 | 1131.407 | 10/12 | 101 |
+| manifold | ba-cached | 986.873 | 844.841 | 1709 | 36 | 202.838 | 2.010 | 271.268 | 1031.616 | 0/12 | 101 |
+
+Posted checks list engaged link mm, nonclimb mm, rapid collisions, entry violations, omitted cut chords, and omitted entry chords. Independent checks list uncleared link chords, nonclimb mm, protected chords, and illegal centres.
+
+| Sample | Build | Posted zero checks | Independent zero checks |
+| --- | --- | --- | --- |
+| bracket | before | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+| bracket | b | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+| bracket | ba-cached | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+| mold | before | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+| mold | b | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+| mold | ba-cached | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+| manifold | before | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+| manifold | b | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+| manifold | ba-cached | 0.000 / 0.000 / 0 / 0 / 0 / 0 | 0 / 0.000 / 0 / 0 |
+
+| Sample | Build | Posted pass refusals | Wall-start refusals | Wall-transfer refusals | Existing route certified | New direct route | New lattice route | Route budget |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| bracket | before | 351 | 14 | 0 | 0 | 0 | 0 | 0 |
+| bracket | b | 351 | 14 | 0 | 0 | 0 | 0 | 0 |
+| bracket | ba-cached | 15 | 12 | 0 | 0 | 0 | 0 | 0 |
+| mold | before | 670 | 329 | 37 | 0 | 0 | 0 | 0 |
+| mold | b | 670 | 329 | 37 | 0 | 0 | 0 | 0 |
+| mold | ba-cached | 223 | 251 | 71 | 0 | 0 | 15 | 0 |
+| manifold | before | 7595 | 1846 | 3 | 0 | 0 | 0 | 0 |
+| manifold | b | 7592 | 1846 | 3 | 0 | 3 | 0 | 0 |
+| manifold | ba-cached | 290 | 90 | 2 | 0 | 1 | 0 | 0 |
+
+#### Bracket residue by level
+
+| Level | Kernel mm² | before | b | ba-cached |
+| --- | --- | --- | --- | --- |
+| 0 | 17.262 | 8.771 | 8.771 | 8.771 |
+| 1 | 14.959 | 8.771 | 8.771 | 8.771 |
+| 2 | 13.975 | 8.771 | 8.771 | 8.771 |
+| 3 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 4 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 5 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 6 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+#### Mold residue by level
+
+| Level | Kernel mm² | before | b | ba-cached |
+| --- | --- | --- | --- | --- |
+| 0 | 0.000 | 10.195 | 10.195 | 10.195 |
+| 1 | 0.000 | 9.088 | 9.088 | 9.088 |
+| 2 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 3 | 47.294 | 119.338 | 119.338 | 100.037 |
+| 4 | 0.000 | 67.157 | 67.157 | 66.823 |
+| 5 | 0.000 | 13.482 | 13.482 | 13.482 |
+| 6 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 7 | 0.000 | 12.639 | 12.639 | 12.639 |
+| 8 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 9 | 0.009 | 0.000 | 0.000 | 0.000 |
+| 10 | 0.009 | 2.707 | 2.707 | 2.707 |
+| 11 | 170.886 | 346.447 | 346.447 | 344.962 |
+| 12 | 122.625 | 209.048 | 209.048 | 209.153 |
+| 13 | 5.335 | 7.436 | 7.436 | 7.436 |
+| 14 | 3.322 | 3.788 | 3.788 | 3.788 |
+| 15 | 0.791 | 0.791 | 0.791 | 0.791 |
+| 16 | 0.000 | 0.000 | 0.000 | 0.000 |
+| 17 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+#### Manifold residue by level
+
+| Level | Kernel mm² | before | b | ba-cached |
+| --- | --- | --- | --- | --- |
+| 0 | 40.289 | 64.187 | 64.187 | 47.039 |
+| 1 | 2.549 | 0.202 | 0.202 | 0.000 |
+| 2 | 184.535 | 257.229 | 257.229 | 224.578 |
+| 3 | 190.696 | 223.787 | 223.787 | 231.750 |
+| 4 | 22.931 | 26.517 | 26.517 | 26.367 |
+| 5 | 154.793 | 183.480 | 183.480 | 169.541 |
+| 6 | 188.288 | 189.844 | 189.844 | 168.390 |
+| 7 | 170.367 | 185.985 | 185.985 | 163.775 |
+| 8 | 0.000 | 0.044 | 0.044 | 0.044 |
+| 9 | 0.000 | 0.044 | 0.044 | 0.044 |
+| 10 | 0.000 | 0.044 | 0.044 | 0.044 |
+| 11 | 0.000 | 0.044 | 0.044 | 0.044 |
+
+### Refusal classes
+
+#### Bracket
+
+| Build | Scope | Fed contact | Axial mismatch | Blocked endpoint | Proof limit | Other | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before | posted_pass | 0 | 27 | 0 | 324 | 0 | 351 |
+| before | wall_run | 0 | 9 | 0 | 4 | 1 | 14 |
+| before | wall_transfer | 0 | 0 | 0 | 0 | 0 | 0 |
+| b | posted_pass | 0 | 27 | 0 | 324 | 0 | 351 |
+| b | wall_run | 0 | 9 | 0 | 4 | 1 | 14 |
+| b | wall_transfer | 0 | 0 | 0 | 0 | 0 | 0 |
+| ba-cached | posted_pass | 0 | 15 | 0 | 0 | 0 | 15 |
+| ba-cached | wall_run | 0 | 12 | 0 | 0 | 0 | 12 |
+| ba-cached | wall_transfer | 0 | 0 | 0 | 0 | 0 | 0 |
+
+#### Mold
+
+| Build | Scope | Fed contact | Axial mismatch | Blocked endpoint | Proof limit | Other | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before | posted_pass | 0 | 3 | 162 | 505 | 0 | 670 |
+| before | wall_run | 0 | 242 | 0 | 87 | 0 | 329 |
+| before | wall_transfer | 0 | 0 | 0 | 37 | 0 | 37 |
+| b | posted_pass | 0 | 3 | 162 | 505 | 0 | 670 |
+| b | wall_run | 0 | 242 | 0 | 87 | 0 | 329 |
+| b | wall_transfer | 0 | 0 | 0 | 37 | 0 | 37 |
+| ba-cached | posted_pass | 0 | 13 | 210 | 0 | 0 | 223 |
+| ba-cached | wall_run | 0 | 251 | 0 | 0 | 0 | 251 |
+| ba-cached | wall_transfer | 0 | 0 | 71 | 0 | 0 | 71 |
+
+#### Manifold
+
+| Build | Scope | Fed contact | Axial mismatch | Blocked endpoint | Proof limit | Other | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before | posted_pass | 0 | 159 | 103 | 7333 | 0 | 7595 |
+| before | wall_run | 0 | 71 | 0 | 1775 | 0 | 1846 |
+| before | wall_transfer | 0 | 0 | 0 | 3 | 0 | 3 |
+| b | posted_pass | 0 | 156 | 103 | 7333 | 0 | 7592 |
+| b | wall_run | 0 | 71 | 0 | 1775 | 0 | 1846 |
+| b | wall_transfer | 0 | 0 | 0 | 3 | 0 | 3 |
+| ba-cached | posted_pass | 0 | 153 | 137 | 0 | 0 | 290 |
+| ba-cached | wall_run | 0 | 90 | 0 | 0 | 0 | 90 |
+| ba-cached | wall_transfer | 0 | 0 | 2 | 0 | 0 | 2 |
+
+### Coupon matrix
+
+Entries give reachable residue in mm², recorded plan time in seconds, and nonzero independent checks. The 72 coupon cases sum to 7,521 lift groups and 2,117.112 s of estimated fed and rapid non-cutting on each build. Each variant’s lift and non-cutting values are identical across the three builds. The coupon replays have no production timing or chronological arrival trace. [Per-variant benchmark CSV](/private/tmp/s5-run27/arrival-rules/tables/coupon-results.csv)
+
+#### d-off-centre-rectangle
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 1.230 / 3.168 / zero | 1.230 / 3.641 / zero | 1.230 / 2.022 / zero |
+| rotate | 1.230 / 2.932 / zero | 1.230 / 3.583 / zero | 1.230 / 2.020 / zero |
+| shift | 1.230 / 2.858 / zero | 1.230 / 3.583 / zero | 1.230 / 2.022 / zero |
+| mirror | 1.230 / 2.922 / zero | 1.230 / 3.669 / zero | 1.230 / 2.074 / zero |
+| double | 4.922 / 2.786 / zero | 4.922 / 3.582 / zero | 4.922 / 2.025 / zero |
+| wall-plus | 1.266 / 2.834 / zero | 1.266 / 3.633 / zero | 1.266 / 2.038 / zero |
+| wall-minus | 1.863 / 3.648 / zero | 1.863 / 4.564 / zero | 1.863 / 2.634 / zero |
+| dump | 1.556 / 2.787 / zero | 1.556 / 3.343 / zero | 1.556 / 1.974 / zero |
+
+#### e-one-boss
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 93.568 / 72.010 / zero | 93.568 / 54.725 / zero | 93.568 / 32.143 / zero |
+| rotate | 93.568 / 90.043 / zero | 93.568 / 54.676 / zero | 93.568 / 32.179 / zero |
+| shift | 93.568 / 116.613 / zero | 93.568 / 54.844 / zero | 93.568 / 32.170 / zero |
+| mirror | 139.210 / 152.228 / zero | 139.210 / 85.628 / zero | 139.210 / 55.107 / zero |
+| double | 374.273 / 55.509 / zero | 374.273 / 55.353 / zero | 374.273 / 32.279 / zero |
+| wall-plus | 133.146 / 113.305 / zero | 133.146 / 83.752 / zero | 133.146 / 54.999 / zero |
+| wall-minus | 159.073 / 14.312 / zero | 159.073 / 13.885 / zero | 159.073 / 10.261 / zero |
+| dump | 138.278 / 10.695 / zero | 138.278 / 11.559 / zero | 138.278 / 8.282 / zero |
+
+#### o-boss-bridge
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 154.644 / 61.082 / zero | 154.644 / 56.075 / zero | 154.644 / 46.964 / zero |
+| rotate | 154.644 / 52.165 / zero | 154.644 / 54.411 / zero | 154.644 / 47.045 / zero |
+| shift | 154.644 / 45.099 / zero | 154.644 / 53.332 / zero | 154.644 / 47.353 / zero |
+| mirror | 156.489 / 122.426 / zero | 156.489 / 54.443 / zero | 156.489 / 49.642 / zero |
+| double | 618.574 / 103.583 / zero | 618.574 / 49.448 / zero | 618.574 / 50.409 / zero |
+| wall-plus | 161.306 / 105.171 / zero | 161.306 / 50.228 / zero | 161.306 / 51.582 / zero |
+| wall-minus | 194.142 / 112.107 / zero | 194.142 / 90.539 / zero | 194.142 / 58.909 / zero |
+| dump | 153.378 / 96.465 / zero | 153.378 / 77.873 / zero | 153.378 / 50.350 / zero |
+
+#### r-boss-wall-corner
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 53.991 / 19.867 / zero | 53.991 / 18.440 / zero | 53.991 / 21.177 / zero |
+| rotate | 53.991 / 26.402 / zero | 53.991 / 18.444 / zero | 53.991 / 20.172 / zero |
+| shift | 53.991 / 30.149 / zero | 53.991 / 18.961 / zero | 53.991 / 19.765 / zero |
+| mirror | 57.621 / 10.065 / zero | 57.621 / 6.806 / zero | 57.621 / 6.828 / zero |
+| double | 215.965 / 29.099 / zero | 215.965 / 42.978 / zero | 215.965 / 21.348 / zero |
+| wall-plus | 47.065 / 87.795 / zero | 47.065 / 77.019 / zero | 47.065 / 42.447 / zero |
+| wall-minus | 48.059 / 61.264 / zero | 48.059 / 63.865 / zero | 48.059 / 28.446 / zero |
+| dump | 48.709 / 88.209 / zero | 48.709 / 76.214 / zero | 48.709 / 42.312 / zero |
+
+#### f-two-bosses
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 25.866 / 10.039 / zero | 25.866 / 19.326 / zero | 25.866 / 8.336 / zero |
+| rotate | 25.866 / 8.456 / zero | 25.866 / 12.104 / zero | 25.866 / 8.347 / zero |
+| shift | 25.866 / 8.262 / zero | 25.866 / 9.522 / zero | 25.866 / 8.348 / zero |
+| mirror | 27.396 / 8.230 / zero | 27.396 / 9.207 / zero | 27.396 / 8.465 / zero |
+| double | 103.465 / 7.776 / zero | 103.465 / 8.469 / zero | 103.465 / 8.324 / zero |
+| wall-plus | 26.596 / 8.231 / zero | 26.596 / 8.280 / zero | 26.596 / 8.912 / zero |
+| wall-minus | 33.170 / 9.046 / zero | 33.170 / 8.619 / zero | 33.170 / 9.385 / zero |
+| dump | 29.461 / 7.336 / zero | 29.461 / 7.016 / zero | 29.461 / 7.657 / zero |
+
+#### k-one-pass-skin
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 0.000 / 0.037 / zero | 0.000 / 0.027 / zero | 0.000 / 0.030 / zero |
+| rotate | 0.000 / 0.036 / zero | 0.000 / 0.028 / zero | 0.000 / 0.030 / zero |
+| shift | 0.000 / 0.043 / zero | 0.000 / 0.027 / zero | 0.000 / 0.029 / zero |
+| mirror | 0.000 / 0.049 / zero | 0.000 / 0.028 / zero | 0.000 / 0.030 / zero |
+| double | 0.000 / 0.037 / zero | 0.000 / 0.028 / zero | 0.000 / 0.029 / zero |
+| wall-plus | 0.000 / 0.044 / zero | 0.000 / 0.033 / zero | 0.000 / 0.036 / zero |
+| wall-minus | 0.000 / 0.500 / zero | 0.000 / 0.272 / zero | 0.000 / 0.293 / zero |
+| dump | 0.000 / 0.047 / zero | 0.000 / 0.035 / zero | 0.000 / 0.037 / zero |
+
+#### l-asymmetric-skin
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 0.000 / 0.820 / over_normal_unrecorded_mm=0.234297 | 0.000 / 0.403 / over_normal_unrecorded_mm=0.234297 | 0.000 / 0.439 / over_normal_unrecorded_mm=0.234297 |
+| rotate | 0.000 / 0.845 / over_normal_unrecorded_mm=0.234297 | 0.000 / 0.403 / over_normal_unrecorded_mm=0.234297 | 0.000 / 0.437 / over_normal_unrecorded_mm=0.234297 |
+| shift | 0.000 / 0.822 / over_normal_unrecorded_mm=0.234297 | 0.000 / 0.404 / over_normal_unrecorded_mm=0.234297 | 0.000 / 0.434 / over_normal_unrecorded_mm=0.234297 |
+| mirror | 0.000 / 0.883 / over_normal_unrecorded_mm=0.419603 | 0.000 / 0.393 / over_normal_unrecorded_mm=0.419603 | 0.000 / 0.428 / over_normal_unrecorded_mm=0.419603 |
+| double | 0.000 / 0.852 / over_normal_unrecorded_mm=0.468594 | 0.000 / 0.403 / over_normal_unrecorded_mm=0.468594 | 0.000 / 0.458 / over_normal_unrecorded_mm=0.468594 |
+| wall-plus | 0.000 / 0.852 / over_normal_unrecorded_mm=0.234306 | 0.000 / 0.389 / over_normal_unrecorded_mm=0.234306 | 0.000 / 0.445 / over_normal_unrecorded_mm=0.234306 |
+| wall-minus | 0.000 / 0.781 / over_normal_unrecorded_mm=0.321596 | 0.000 / 0.373 / over_normal_unrecorded_mm=0.321596 | 0.000 / 0.420 / over_normal_unrecorded_mm=0.321596 |
+| dump | 0.000 / 0.762 / over_normal_unrecorded_mm=0.0848756 | 0.000 / 0.359 / over_normal_unrecorded_mm=0.0848756 | 0.000 / 0.404 / over_normal_unrecorded_mm=0.0848756 |
+
+#### q-exterior-thin-skin
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 0.000 / 0.034 / zero | 0.000 / 0.018 / zero | 0.000 / 0.020 / zero |
+| rotate | 0.000 / 0.027 / zero | 0.000 / 0.017 / zero | 0.000 / 0.020 / zero |
+| shift | 0.000 / 0.026 / zero | 0.000 / 0.017 / zero | 0.000 / 0.019 / zero |
+| mirror | 0.000 / 0.025 / zero | 0.000 / 0.017 / zero | 0.000 / 0.019 / zero |
+| double | 0.000 / 0.031 / zero | 0.000 / 0.017 / zero | 0.000 / 0.020 / zero |
+| wall-plus | 0.000 / 0.025 / zero | 0.000 / 0.017 / zero | 0.000 / 0.020 / zero |
+| wall-minus | 0.000 / 0.026 / zero | 0.000 / 0.017 / zero | 0.000 / 0.020 / zero |
+| dump | 0.000 / 0.023 / zero | 0.000 / 0.015 / zero | 0.000 / 0.017 / zero |
+
+#### s-thin-floor-pocket
+
+| Variant | before | b | ba-cached |
+| --- | --- | --- | --- |
+| base | 4.280 / 0.015 / zero | 4.280 / 0.009 / zero | 4.280 / 0.010 / zero |
+| rotate | 4.280 / 0.025 / zero | 4.280 / 0.009 / zero | 4.280 / 0.011 / zero |
+| shift | 4.280 / 0.015 / zero | 4.280 / 0.009 / zero | 4.280 / 0.010 / zero |
+| mirror | 4.280 / 0.015 / zero | 4.280 / 0.009 / zero | 4.280 / 0.010 / zero |
+| double | 17.121 / 0.018 / zero | 17.121 / 0.009 / zero | 17.121 / 0.010 / zero |
+| wall-plus | 4.289 / 0.012 / zero | 4.289 / 0.009 / zero | 4.289 / 0.011 / zero |
+| wall-minus | 4.623 / 0.015 / zero | 4.623 / 0.009 / zero | 4.623 / 0.010 / zero |
+| dump | 4.280 / 0.020 / zero | 4.280 / 0.011 / zero | 4.280 / 0.012 / zero |
+
+| Build | Cases | Exact paths and tags vs before | Zero-gate cases | Changed gate vectors vs before |
+| --- | --- | --- | --- | --- |
+| before | 72 | 72 | 64 | 0 |
+| b | 72 | 72 | 64 | 0 |
+| ba-cached | 72 | 72 | 64 | 0 |
+
+### Gate and timing interpretation
+
+The optimized B + A candidate uses clipped-perimeter coverage and revalidates a small covering subset across neighboring arrangement slices. An immutable-prefix approach check reuses the axial cache before copying trial stock for tentative cuts. The first exact benchmark was stopped after 403 seconds while Bracket remained in first-level link certification. The clipped-perimeter variant finished Mold and Manifold. The final cached variant reproduced every exported path, gap and motion array on those 30 levels and completed Bracket, too. The 51.312 s complete Bracket planning process includes 35.710 s recorded in the planner and 12.135 s in link certification.
+
+All three final production receipts meet the six zero gates for engaged fed motion, wrong-direction cutting, rapid collisions, entry violations and both kinds of omissions. Manifold camcheck exits 101 solely on the held time limit. The archived `2654977b` baseline is 866.501 s. The 907.853 s figure belongs to the earlier Mac parent. Timing rows distinguish planner wall time, link certification wall time and total process time. They come from single-threaded processes on a shared machine, with different concurrent workloads between receipts.
+
+The matched trace reproduced all 37 levels of each candidate. Axial proof-limit refusals were 10,068 → 10,068 → 0 across the three samples. All 954 final refusals had an exact blockage witness. Fed-contact refusals stayed at zero. [Matched refusal ledger](/private/tmp/s5-run27/arrival-rules/trace-arrival-rules-final.md)
+
+- Rule B certified three direct connections on Manifold and suppressed three axial mismatches. Lift count and residue match the baseline. Its Manifold non-cutting change was −0.149 s. Bracket’s change was −0.648 s and Mold’s rounded time is unchanged.
+- On Manifold, B + A admits many candidates that previously exhausted the axial proof. The planner accepted 19,494 posted pass candidates against 12,992 on B. The emitted path gained 261 passes and 263 independent lift groups, with 99.791 mm² less residue. Corner-peel pass tags rose from 248 to 496 and their fed-link cost rose 103.944 s. The largest non-cutting increases are on L2, L5, L6 and L7. The whole schedule adds 120.371 s over the baseline, leaving it 142.032 s above the kernel.
+- Mold loses 120 emitted passes and 36 independent lift groups, with 21.015 mm² less residue. Its posted non-cutting improves by 24.156 s, mostly on L11 and L12. Bracket’s residue holds at 26.314 mm². It has four fewer independent lift groups and 4.595 s more posted non-cutting than baseline.
+- All 72 isolated coupon variants match the baseline serialized paths, annotations and verification vectors on both builds. The eight `l-asymmetric-skin` coupons already record nonzero unrecorded over-normal lengths. The strict all-coupon zero condition is still outstanding, so `arrival-rules.DONE` is absent.
+
+The differential residue map puts the largest remaining coverage work in load-limited Manifold patches and missing cleared approaches in Mold. Orientation changes are deferred under the requested stop condition.
+
+The held Manifold exterior rim remains at 16 wall passes and 16 floor ascents. It adds no short-span lifts. Its non-cutting is 19.871 → 19.871 → 19.860 s, so the increase is elsewhere in the schedule.
+
+The exact fallback ran on the 37 old Mold transfer refusals. Their geometric chord keys recur among 71 exact blocked arrivals in the changed schedule. The matched traces still see zero sampled nominal intrusion along the fed segment. The exact axial witness is at stock 8.4 mm above the floor on the L11 case and 3.4 mm on the L12 cases. The exact fallback diagnoses the vertical destination volume, which is a separate condition from a clear in-plane motion.
+
+The release build and 73 focused tests passed, with two existing ignored tests. The production sources and frozen replay inputs match the prior cached camcheck provenance. The added Rust scan returned zero fixture literal or literal level/depth comparison hits. The broad coordinate-pattern scan found 19 normalized disk witnesses and synthetic geometry test entries. No fixture identifiers or fixture coordinates drive planner decisions.
+
+### Mold wall-start class (ii) provenance
+
+The 242 witnesses are all in the baseline L11 and L12 wall-start checks. `SectionTravelStock::new` builds its initial mask from the current dump’s removable region intersected with section stock, with protected cells subtracted. `Replay::sync` stamps the emitted current-level entry and cut motions into that mask. It receives a separate chronological 3D stock clone from the preceding schedule. The stock-plane predicate considers an excluded cell clear from initialization.
+
+| Level | Wall refusals | Floor Z | Nominal stock Z | Z deficit (mm) | Origin of the section-clear state at the maximum-Z witness |
+| --- | ---: | ---: | ---: | ---: | --- |
+| L11 | 83 | −8.4 | 0.0 | 8.4 | Protected exclusion. The 3D sweep history retained blank-top stock. |
+| L12 | 124 | −11.8 | −8.4 | 3.4 | Outside the L12 removable region. Seven events also have a protected witness at the same Z. The controlling 3D sweeps were on L11. |
+| L12 | 35 | −11.8 | 0.0 | 11.8 | Protected exclusion. The 3D sweep history retained blank-top stock. |
+
+All 242 landing discs had other occupied removable cells in the initial mask and became section-clear during current-level replay. The culprit cells themselves were all excluded in the initial mask, so no current-level sweep marked them clear. On L12, all 124 cases at Z −8.4 match L11 emitted sweep geometry. For example, L11 chord 12819 at −8.4 establishes the stock surface at (19.611, 27.247) mm. This point lies outside the L12 removable mask, in the L12 landing disc centred at (17.351, 21.790) mm. The section therefore reports that disc clear after its included cells are swept, while the chronological model retains 3.4 mm of stock over the L12 floor at the witness.
+
+At the blank-top examples, every maximum-Z witness was sampled 0.000006 mm inside the nominal cutter radius, so their Z deficits describe stock height at a tangency-scale radial probe. On the L11-floor group, the observed radial inset reaches 0.093750 mm. The baseline footprint overlap for all class (ii) wall refusals is 0.396 mm², and the planner rule remains as specified. The scratch provenance trace matches all 18 baseline Mold after-path, annotation, incoming, and gap arrays byte for byte. [Sweep and mask provenance](/private/tmp/s5-run27/arrival-analysis/provenance-geometry-summary.log) · [Path check](/private/tmp/s5-run27/arrival-analysis/provenance-path-check.log)

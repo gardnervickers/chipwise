@@ -283,7 +283,7 @@ impl Planner<'_> {
                     closed::certify_travel(self, &mut candidate.trial, enclosed);
                 }
                 if enclosed {
-                    arrival::check(self, &candidate.trial)?;
+                    arrival::check(self, &mut candidate.trial)?;
                 }
                 let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
                     return Err(Block {

@@ -143,7 +143,7 @@ fn finish_corner(
         }
         let Some((_, mut trial)) = best else { break };
         super::closed::certify_travel(planner, &mut trial, true);
-        if let Err(block) = super::arrival::check(planner, &trial)
+        if let Err(block) = super::arrival::check(planner, &mut trial)
             .and_then(|()| super::arrival::planar_load(planner, &trial))
         {
             mark("corner.selected_refused_by_replay");

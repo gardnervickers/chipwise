@@ -155,7 +155,7 @@ impl Chart {
         key
     }
 
-    fn local(self, p: Point) -> Point {
+    pub(super) fn local(self, p: Point) -> Point {
         let d = sub(p, self.origin);
         [dot(d, self.axis), dot(d, left(self.axis))]
             .map(|v| (v / self.units / QUANTUM).round() * QUANTUM)

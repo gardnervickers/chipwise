@@ -314,7 +314,7 @@ fn rank_thin_floor(
         return;
     }
     closed::certify_travel(planner, &mut trial, true);
-    if arrival::check(planner, &trial).is_ok()
+    if arrival::check(planner, &mut trial).is_ok()
         && let Some(after) = remaining_after_pass(remaining, &trial.material)
         && best.as_ref().is_none_or(|(count, _)| after < *count)
         && arrival::planar_load(planner, &trial).is_ok()

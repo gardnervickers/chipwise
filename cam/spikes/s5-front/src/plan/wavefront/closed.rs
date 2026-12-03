@@ -131,10 +131,12 @@ pub(super) fn next(
             } else {
                 PassFamily::OneWayOffset
             };
-            match prepare(planner, &contour, frame, component, remaining).and_then(|candidate| {
-                super::arrival::check(planner, &candidate.trial)?;
-                Ok(candidate)
-            }) {
+            match prepare(planner, &contour, frame, component, remaining).and_then(
+                |mut candidate| {
+                    super::arrival::check(planner, &mut candidate.trial)?;
+                    Ok(candidate)
+                },
+            ) {
                 Ok(candidate) => {
                     mark("closed.contour_accepted");
                     let after = candidate.trial.material.residue_cells().count();
@@ -345,7 +347,7 @@ fn prepare_spans(
             trial.front = true;
             trial.wall_front_lead = (lead_chords > 0).then_some(lead_chords);
             trial.wall_contour_start = wall.then_some(lead_chords);
-            if let Err(block) = super::arrival::check(planner, &trial) {
+            if let Err(block) = super::arrival::check(planner, &mut trial) {
                 failure = block;
                 continue;
             }

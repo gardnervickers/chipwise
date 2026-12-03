@@ -161,10 +161,10 @@ fn rim_span(
     };
     mark("wedge.rim_exact");
     if let Ok(run) = wall::recover_span(planner, &contour, remaining, 0.0) {
-        let trial = run.cut.trial;
+        let mut trial = run.cut.trial;
         if let Some(after) = remaining_after_pass(remaining, &trial.material)
             && rim_clear_of_prior(planner, &prior, &trial)
-            && (run.scheduled || arrival::check_wall(planner, &trial).is_ok())
+            && (run.scheduled || arrival::check_wall(planner, &mut trial).is_ok())
         {
             mark("wedge.rim_exact_ranked");
             best = Some((after, trial, None));
@@ -311,7 +311,7 @@ pub(super) fn recover_wall(
 
 pub(super) fn scheduled_wall(
     planner: &mut Planner<'_>,
-    candidate: wall::Run,
+    mut candidate: wall::Run,
     remaining: usize,
     minimum_body: f64,
 ) -> Result<wall::Run, Block> {
@@ -320,7 +320,7 @@ pub(super) fn scheduled_wall(
         mark("wedge.scheduled_wall_already_certified");
         return Ok(candidate);
     }
-    let trial = &candidate.cut.trial;
+    let trial = &mut candidate.cut.trial;
     mark("wedge.scheduled_wall_check");
     let failure = match arrival::check_wall(planner, trial) {
         Ok(()) => {
@@ -351,7 +351,7 @@ pub(super) fn scheduled_wall(
             closed: false,
         };
         if let Ok(mut retry) = wall::recover_span(planner, &contour, remaining, minimum_body)
-            && arrival::check_wall(planner, &retry.cut.trial).is_ok()
+            && arrival::check_wall(planner, &mut retry.cut.trial).is_ok()
         {
             mark("wedge.scheduled_piece_exact");
             retry.scheduled = true;
@@ -740,7 +740,7 @@ fn certify_chain(
     trial.wall_contour_start = Some(lead);
     trial.wall_front_lead = (lead > 0).then_some(lead);
     closed::certify_travel(planner, &mut trial, true);
-    arrival::check_wall(planner, &trial)?;
+    arrival::check_wall(planner, &mut trial)?;
     mark("wedge.chain_accepted");
     Ok(trial)
 }

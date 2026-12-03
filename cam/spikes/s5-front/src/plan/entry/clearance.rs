@@ -14,6 +14,8 @@ use crate::{
     section::{Level, MoveKind, PathPoint, Point},
 };
 
+mod axial_geometry;
+
 const MARGIN: f64 = 0.05;
 const POST_PAD: f64 = 0.0001;
 // A reused native curve and the planner's approximation can each be a
@@ -57,6 +59,27 @@ pub(crate) struct ClearedColumns {
     sweep_bins: BTreeMap<[i32; 2], Vec<usize>>,
     station_depths: BTreeMap<[u64; 2], f64>,
     point_query: RefCell<PointQuery>,
+    axial_cache: RefCell<AxialCache>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AxialAccess {
+    Clear,
+    Blocked,
+    NeedsStackedProof,
+}
+
+#[derive(Default)]
+struct AxialCache {
+    cleared: BTreeSet<[u64; 3]>,
+    pending: BTreeMap<[u64; 3], AxialAccess>,
+    generation: usize,
+}
+
+impl Clone for AxialCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 #[derive(Default)]
@@ -125,6 +148,7 @@ impl ClearedColumns {
             sweep_bins: BTreeMap::new(),
             station_depths: BTreeMap::new(),
             point_query: RefCell::default(),
+            axial_cache: RefCell::default(),
             origin,
             pitch,
             pad: pitch / 2.0_f64.sqrt(),
@@ -413,89 +437,192 @@ impl ClearedColumns {
         }
     }
 
-    /// Prove an entire axial arrival disc is clear up to blank top. The fast
-    /// column test and each box in the refinement are inner bounds on the same
-    /// fixed-axis cutter sweep used for stock updates.
     pub(crate) fn clear_arrival(&self, p: Point, depth: f64) -> bool {
-        if depth >= self.model.blank_max[2] + POST_PAD
+        self.axial_access(p, depth) == AxialAccess::Clear
+    }
+
+    /// Check the complete cutter disk in the chronological swept volume.
+    /// Any capsule used for a positive certificate covers the entire axial
+    /// interval. The arrangement has no search budget.
+    pub(crate) fn axial_access(&self, p: Point, depth: f64) -> AxialAccess {
+        let blank_top = self.model.blank_max[2];
+        if depth >= blank_top + POST_PAD
             || self
                 .station_depths
                 .get(&p.map(f64::to_bits))
                 .is_some_and(|&z| z <= depth)
             || self.clear_height(p, p, 0.0) <= depth + 1e-8
         {
-            return true;
-        }
-        let r = self.radius + POST_PAD;
-        let lo = std::array::from_fn(|i| (p[i] - r).max(self.model.blank_min[i] - POST_PAD));
-        let hi = std::array::from_fn(|i| (p[i] + r).min(self.model.blank_max[i] + POST_PAD));
-        if (0..2).any(|i| lo[i] >= hi[i]) {
-            return true;
+            return AxialAccess::Clear;
         }
 
-        // A station on an earlier full-height, axis-aligned sweep shares
-        // its radial boundary exactly. This is common at the ends of a
-        // racetrack ramp. Box refinement cannot prove that tangent case.
-        if self.sweep_bins.get(&self.key(p)).is_some_and(|sweeps| {
-            sweeps.iter().rev().take(768).any(|&index| {
+        let [x, y] = p;
+        let key = [x, y, depth].map(f64::to_bits);
+        let mut cache = self.axial_cache.borrow_mut();
+        if cache.cleared.contains(&key) {
+            return AxialAccess::Clear;
+        }
+        if cache.generation != self.sweeps.len() {
+            cache.generation = self.sweeps.len();
+            cache.pending.clear();
+        }
+        if let Some(&known) = cache.pending.get(&key) {
+            return known;
+        }
+
+        let answer = self.classify_axial_access(p, depth);
+        if answer == AxialAccess::Clear {
+            cache.cleared.insert(key);
+        } else {
+            cache.pending.insert(key, answer);
+        }
+        answer
+    }
+
+    fn classify_axial_access(&self, p: Point, depth: f64) -> AxialAccess {
+        let top = self.model.blank_max[2];
+        let depth = depth.max(self.model.blank_min[2]);
+        let flute = self.model.flute_length_mm;
+        let blank_lo = [self.model.blank_min[0], self.model.blank_min[1]];
+        let blank_hi = [self.model.blank_max[0], self.model.blank_max[1]];
+        let covers = |sweeps: &[([Point; 2], f64)]| {
+            axial_geometry::covers(p, self.radius, blank_lo, blank_hi, sweeps)
+        };
+
+        if self.sweep_bins.get(&self.key(p)).is_some_and(|indices| {
+            indices.iter().rev().any(|&index| {
                 let [a, b] = self.sweeps[index];
                 self.station_on_full_sweep(a, b, p, depth)
             })
         }) {
-            return true;
-        }
-        if self.disc_covered_by_sweeps(p, depth, 24) {
-            return true;
+            return AxialAccess::Clear;
         }
 
-        let mut budget = 12_000;
-        let clear_box = |lo: Point, hi: Point, budget: &mut usize| {
-            let centre = std::array::from_fn(|i| lo[i].midpoint(hi[i]));
-            let Some(sweeps) = self.sweep_bins.get(&self.key(centre)) else {
-                return false;
-            };
-            let corners = [lo, [lo[0], hi[1]], [hi[0], lo[1]], hi];
-            sweeps.iter().rev().take(768).any(|&index| {
-                let [a, b] = self.sweeps[index];
-                if *budget == 0 {
-                    return false;
+        // A point in the landing disk can only be covered by a sweep
+        // indexed within the bins touched by that disk. Do not truncate the
+        // indexed chronology to its most recent entries.
+        let bound = self.radius + NATIVE_ENTRY_PAD - POST_PAD;
+        let lo_bin = self.key(p.map(|axis| axis - bound));
+        let hi_bin = self.key(p.map(|axis| axis + bound));
+        let mut indices = Vec::new();
+        for y in lo_bin[1]..=hi_bin[1] {
+            for x in lo_bin[0]..=hi_bin[0] {
+                if let Some(bin) = self.sweep_bins.get(&[x, y]) {
+                    indices.extend(bin.iter().copied());
                 }
-                *budget -= 1;
-                let pad = sweep_pad(a, b, self.radius);
-                let Some([a, b]) = clip_sweep(
-                    a,
-                    b,
-                    self.model.blank_max[2] - self.model.flute_length_mm + pad,
-                    depth - (pad - POST_PAD),
-                ) else {
-                    return false;
-                };
-                // A capsule is convex. One capsule covering the four corners
-                // covers the box throughout the requested axial interval.
-                corners
-                    .iter()
-                    .all(|&q| segment_distance_sq(q, a, b) < (self.radius - pad).powi(2))
-            })
+            }
+        }
+        indices.sort_unstable();
+        indices.dedup();
+
+        let near = |[a, b]: [Point; 2], radius: f64| {
+            segment_distance_sq(p, a, b) <= (self.radius + radius).powi(2)
         };
-        let mut cells = vec![(lo, hi, 0)];
-        while let Some((lo, hi, split)) = cells.pop() {
-            let q = std::array::from_fn(|i| p[i].clamp(lo[i], hi[i]));
-            if segment_distance_sq(q, p, p) > r * r || clear_box(lo, hi, &mut budget) {
+        let sweeps: Vec<_> = indices
+            .into_iter()
+            .filter_map(|index| {
+                let [a, b] = self.sweeps[index];
+                let uncertainty = sweep_pad(a, b, self.radius) - POST_PAD;
+                (near([a.xy(), b.xy()], self.radius + uncertainty)
+                    && a.z_chart_depth.min(b.z_chart_depth) - uncertainty <= top
+                    && a.z_chart_depth.max(b.z_chart_depth) + flute + uncertainty >= depth)
+                    .then_some(([a, b], uncertainty))
+            })
+            .collect();
+        let mut full = Vec::new();
+        let mut outer_floor = Vec::new();
+        let mut needs_more_evidence = false;
+        for &([a, b], uncertainty) in &sweeps {
+            let outer_radius = self.radius + uncertainty;
+            let outer = clip_sweep(a, b, depth - flute - uncertainty, depth + uncertainty)
+                .filter(|&line| near(line, outer_radius));
+            let Some(outer) = outer else {
+                continue;
+            };
+            let inner_radius = self.radius - uncertainty;
+            let capsule = clip_sweep(a, b, top - flute + uncertainty, depth - uncertainty)
+                .filter(|&line| inner_radius > 0.0 && near(line, inner_radius));
+            if let Some(line) = capsule {
+                full.push((line, inner_radius));
+            }
+            needs_more_evidence |= uncertainty > 0.0 || capsule != Some(outer);
+            outer_floor.push((outer, outer_radius));
+        }
+        if covers(&full) {
+            AxialAccess::Clear
+        } else if !needs_more_evidence || !covers(&outer_floor) {
+            // A hole at the requested floor is sufficient to refute axial
+            // access. When every relevant sweep is full-height, the
+            // planar union is also necessary.
+            AxialAccess::Blocked
+        } else if sweeps.iter().all(|&([a, b], uncertainty)| {
+            a.z_chart_depth.min(b.z_chart_depth) + flute - uncertainty >= top
+        }) {
+            // Every available interval reaches blank top. The inner and
+            // outer floor unions already bound every intervening slab.
+            AxialAccess::NeedsStackedProof
+        } else {
+            self.cover_axial_slabs(depth, top, &sweeps, covers)
+        }
+    }
+
+    fn cover_axial_slabs(
+        &self,
+        depth: f64,
+        top: f64,
+        sweeps: &[([PathPoint; 2], f64)],
+        covers: impl Fn(&[([Point; 2], f64)]) -> bool,
+    ) -> AxialAccess {
+        let flute = self.model.flute_length_mm;
+        let mut heights = vec![depth, top];
+        for &([a, b], uncertainty) in sweeps {
+            for point in [a, b] {
+                for z in [
+                    point.z_chart_depth + uncertainty,
+                    point.z_chart_depth + flute - uncertainty,
+                ] {
+                    if depth < z && z < top {
+                        heights.push(z);
+                    }
+                }
+            }
+        }
+        heights.sort_unstable_by(f64::total_cmp);
+        heights.dedup();
+        let mut unresolved = false;
+        let mut capsules = Vec::new();
+        for slab in heights.windows(2) {
+            let [bottom, top] = [slab[0], slab[1]];
+            capsules.clear();
+            capsules.extend(sweeps.iter().filter_map(|&([a, b], uncertainty)| {
+                let radius = self.radius - uncertainty;
+                (radius > 0.0).then_some(())?;
+                let line = clip_sweep(a, b, top - flute + uncertainty, bottom - uncertainty)?;
+                Some((line, radius))
+            }));
+            if covers(&capsules) {
                 continue;
             }
-            if budget == 0 || split == 12 || !clear_box(q, q, &mut budget) {
-                return false;
+
+            // Constant-depth sweeps have exactly these axial events.
+            // Moving Z boundaries or uncertainty can require extra
+            // evidence. A hole even in the outer slice proves blockage.
+            let z = bottom.midpoint(top);
+            capsules.clear();
+            capsules.extend(sweeps.iter().filter_map(|&([a, b], uncertainty)| {
+                let line = clip_sweep(a, b, z - flute - uncertainty, z + uncertainty)?;
+                Some((line, self.radius + uncertainty))
+            }));
+            if !covers(&capsules) {
+                return AxialAccess::Blocked;
             }
-            let axis = usize::from(hi[1] - lo[1] > hi[0] - lo[0]);
-            let mid = lo[axis].midpoint(hi[axis]);
-            let mut left_hi = hi;
-            let mut right_lo = lo;
-            left_hi[axis] = mid;
-            right_lo[axis] = mid;
-            cells.push((right_lo, hi, split + 1));
-            cells.push((lo, left_hi, split + 1));
+            unresolved = true;
         }
-        true
+        if unresolved {
+            AxialAccess::NeedsStackedProof
+        } else {
+            AxialAccess::Clear
+        }
     }
 
     pub(crate) fn station_on_full_sweep(
@@ -515,96 +642,8 @@ impl ClearedColumns {
             .is_some_and(|[a, b]| segment_distance_sq(station, a, b) <= 1e-24)
     }
 
-    /// Prove a proposed slot landing with a larger sweep budget. The same
-    /// stock state is passed to the linker, which can reuse the proven
-    /// station during its standard axial arrival check.
     pub(super) fn clear_slot_arrival(&mut self, centre: Point, depth: f64) -> bool {
-        if self.clear_arrival(centre, depth) {
-            return true;
-        }
-        if !self.disc_covered_by_sweeps(centre, depth, 96) {
-            return false;
-        }
-        self.station_depths
-            .entry(centre.map(f64::to_bits))
-            .and_modify(|z| *z = z.min(depth))
-            .or_insert(depth);
-        true
-    }
-
-    fn disc_covered_by_sweeps(&self, centre: Point, depth: f64, max_capsules: usize) -> bool {
-        use std::f64::consts::TAU;
-
-        let Some(indices) = self.sweep_bins.get(&self.key(centre)) else {
-            return false;
-        };
-        let outer = self.radius + POST_PAD;
-        let capsules: Vec<_> = indices
-            .iter()
-            .rev()
-            .take(256)
-            .filter_map(|&index| {
-                let [a, b] = self.sweeps[index];
-                let pad = sweep_pad(a, b, self.radius);
-                let [a, b] = clip_sweep(
-                    a,
-                    b,
-                    self.model.blank_max[2] - self.model.flute_length_mm + pad,
-                    depth - (pad - POST_PAD),
-                )?;
-                let inner = self.radius - pad - 1e-8;
-                (segment_distance_sq(centre, a, b) < inner * inner).then_some((a, b, inner))
-            })
-            .take(max_capsules)
-            .collect();
-        let covered = |theta: f64| {
-            let (s, c) = theta.sin_cos();
-            let p = [centre[0] + outer * c, centre[1] + outer * s];
-            capsules
-                .iter()
-                .any(|&(a, b, r)| segment_distance_sq(p, a, b) <= r * r)
-        };
-        if !(0..8).all(|i| covered(i as f64 * TAU / 8.0)) {
-            return false;
-        }
-        // Each capsule contains the requested centre. Its membership on the
-        // requested circumference can change only at a cap or side crossing.
-        // Coverage of that entire circumference therefore proves the disc.
-        let mut angles = vec![0.0, TAU];
-        let mut intersections = |angle: f64, cosine: f64| {
-            if cosine.abs() <= 1.0 {
-                let half = cosine.acos();
-                angles.extend([
-                    (angle - half).rem_euclid(TAU),
-                    (angle + half).rem_euclid(TAU),
-                ]);
-            }
-        };
-        for &(a, b, inner) in &capsules {
-            for endpoint in [a, b] {
-                let [dx, dy] = [endpoint[0] - centre[0], endpoint[1] - centre[1]];
-                let d = dx.hypot(dy);
-                if d > 0.0 {
-                    intersections(
-                        dy.atan2(dx),
-                        (d * d + outer * outer - inner * inner) / (2.0 * d * outer),
-                    );
-                }
-            }
-            let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-            let length = dx.hypot(dy);
-            if length > 0.0 {
-                let [nx, ny] = [-dy / length, dx / length];
-                let offset = (a[0] - centre[0]) * nx + (a[1] - centre[1]) * ny;
-                for side in [-inner, inner] {
-                    intersections(ny.atan2(nx), (offset + side) / outer);
-                }
-            }
-        }
-        angles.sort_unstable_by(f64::total_cmp);
-        angles
-            .windows(2)
-            .all(|pair| covered(pair[0].midpoint(pair[1])))
+        self.clear_arrival(centre, depth)
     }
 
     /// Candidate entry stations on the exact planar legs of the most recent
@@ -842,6 +881,38 @@ impl StampGrid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn axial_discs_chain_full_height_across_touching_floor_sweeps() {
+        let radius = 1.0;
+        let flute = 3.0 * radius;
+        let model = PostedModel {
+            cut_feed_mm_min: 1.0,
+            entry_feed_mm_min: 1.0,
+            flute_length_mm: flute,
+            blank_min: [0.0, 0.0, -2.0 * flute],
+            blank_max: [4.0 * radius, 4.0 * radius, 0.0],
+        };
+        let at = [2.0 * radius; 2];
+        let target = -1.75 * flute;
+        let station = |z_chart_depth| PathPoint {
+            x: at[0],
+            y: at[1],
+            z_chart_depth,
+            kind: MoveKind::Cut,
+        };
+        for (gap, expected) in [
+            (0.0, AxialAccess::Clear),
+            (radius / 8.0, AxialAccess::Blocked),
+        ] {
+            let mut stock = ClearedColumns::from_radius(radius, model).unwrap();
+            let upper = station(target + flute + gap);
+            let lower = station(target);
+            stock.stamp(upper, upper);
+            stock.stamp(lower, lower);
+            assert_eq!(stock.axial_access(at, target), expected);
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -941,6 +1012,7 @@ mod tests {
             radius: 1.0,
             surface: vec![0.0; 400],
             point_query: RefCell::default(),
+            axial_cache: RefCell::default(),
         };
         let point = |x, y, z| PathPoint {
             x,
