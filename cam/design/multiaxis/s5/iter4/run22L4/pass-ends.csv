@@ -1,0 +1,529 @@
+case,stage,tracker_attempt,end_cause,section_stock_removed,field_level,bracket_floor,sampled_peak_deg,leftover_stretches,boundary_slide_stretches
+l,Bisected base,1,open stock edge,,0.2624778116381799,,45.0,2,0
+l,Bisected base,2,open stock edge,,0.2931937439845829,,46.0,2,0
+l,Bisected base,3,stepper chord leaves the centre domain or protected clearance,,0.2774496342461995,,44.5,2,0
+l,Bisected base,4,stepper chord leaves the centre domain or protected clearance,,0.5529278271977013,,26.0,1,0
+l,Bisected base,5,stepper chord leaves the centre domain or protected clearance,,0.27744984613811347,,44.5,2,0
+l,Bisected base,6,stepper chord leaves the centre domain or protected clearance,,0.27742442143726,,44.5,2,0
+l,Bisected base,7,stepper chord leaves the centre domain or protected clearance,,0.794666932917278,,20.5,0,0
+l,Bisected base,8,stepper chord leaves the centre domain or protected clearance,,0.2773927673764235,,45.0,3,0
+l,Bisected base,9,stepper chord leaves the centre domain or protected clearance,,0.29203054277039586,,45.5,1,0
+l,Bisected base,10,stepper chord leaves the centre domain or protected clearance,,0.29202870432674244,,45.5,1,0
+l,Bisected base,11,stepper chord leaves the centre domain or protected clearance,,0.2920234085499256,,45.5,2,0
+l,Bisected base,12,stepper chord leaves the centre domain or protected clearance,,0.2919866240990914,,45.5,1,0
+l,Bisected base,13,stepper chord leaves the centre domain or protected clearance,,0.2917593396621392,,45.5,2,0
+l,Bisected base,14,stepper chord leaves the centre domain or protected clearance,,0.32084507804992113,,45.5,1,0
+l,Bisected base,15,lap,,0.32079431077351284,,45.5,2,0
+l,Bisected base,16,stepper chord leaves the centre domain or protected clearance,,0.4656022953380192,,42.5,1,0
+l,Bisected base,17,stepper chord leaves the centre domain or protected clearance,,0.4656022953380192,,42.5,2,0
+l,Bisected base,18,stepper chord leaves the centre domain or protected clearance,,0.4690930719233706,,43.0,2,0
+l,Bisected base,19,stepper chord leaves the centre domain or protected clearance,,0.8884656309191192,,19.5,0,0
+l,Bisected base,20,stepper chord leaves the centre domain or protected clearance,,0.364880914616004,,3.0,0,0
+l,Bisected base,21,stepper chord leaves the centre domain or protected clearance,,0.1842750084952195,,2.0,0,0
+l,Bisected base,22,stepper chord leaves the centre domain or protected clearance,,0.04481663072382929,,0.0,0,0
+l,Bisected base,23,stepper chord leaves the centre domain or protected clearance,,0.32826614694140954,,12.5,0,0
+l,Bisected base,24,stepper chord leaves the centre domain or protected clearance,,0.2526285807291666,,9.0,0,0
+l,Bisected base,25,stepper chord leaves the centre domain or protected clearance,,0.7879310319631501,,27.0,0,0
+l,Bisected base,26,stepper chord leaves the centre domain or protected clearance,,0.4875342486820989,,39.0,1,0
+n,Bisected base,1,lap,,0.12135420776577605,,46.0,1,0
+n,Bisected base,2,open stock edge,,0.16612063237699112,,46.5,2,0
+n,Bisected base,3,open stock edge,,0.16612062679361772,,46.5,2,0
+n,Bisected base,4,open stock edge,,0.16612062679361278,,46.5,1,0
+n,Bisected base,5,open stock edge,,0.16612047783846304,,46.5,2,0
+n,Bisected base,6,stepper chord leaves the centre domain or protected clearance,,0.8116541496418656,,47.5,1,0
+n,Bisected base,7,stepper chord leaves the centre domain or protected clearance,,0.19488240116533703,,45.0,2,0
+n,Bisected base,8,stepper chord leaves the centre domain or protected clearance,,0.25211864670424344,,45.0,1,0
+n,Bisected base,9,stepper chord leaves the centre domain or protected clearance,,0.3494680552927565,,46.0,2,0
+n,Bisected base,10,stepper chord leaves the centre domain or protected clearance,,0.5061974209628375,,44.5,2,0
+Bracket L0,Bisected base,1,lap,,0.015247211064168468,,39.5,8,0
+Bracket L0,Bisected base,2,stepper chord leaves the centre domain or protected clearance,,0.03048166892864983,,49.5,1,0
+Bracket L0,Bisected base,3,lap,,0.030481668928649744,,49.5,8,0
+Bracket L0,Bisected base,4,lap,,0.03045666777046705,,42.0,9,0
+Bracket L0,Bisected base,5,lap,,0.04564630785262092,,47.0,5,0
+Bracket L0,Bisected base,6,lap,,0.04558646876248702,,42.5,5,0
+Bracket L0,Bisected base,7,lap,,0.06069922995578161,,46.0,2,0
+Bracket L0,Bisected base,8,lap,,0.06058093491932032,,43.0,8,0
+Bracket L0,Bisected base,9,lap,,0.07556876779919489,,46.0,2,0
+Bracket L0,Bisected base,10,lap,,0.07535530282366142,,44.5,5,0
+Bracket L0,Bisected base,11,lap,,0.09015031207259347,,46.0,4,0
+Bracket L0,Bisected base,12,stepper chord leaves the centre domain or protected clearance,,0.08978342000091266,,44.5,3,0
+Bracket L0,Bisected base,13,stepper chord leaves the centre domain or protected clearance,,0.08978341527009405,,44.5,4,0
+Bracket L0,Bisected base,14,open stock edge,,0.10428841744531961,,45.5,2,0
+Bracket L0,Bisected base,15,open stock edge,,0.11851135717546822,,44.5,3,0
+Bracket L0,Bisected base,16,no exterior start,,0.64165919206557,,37.5,0,0
+Bracket L0,Bisected base,17,stepper chord leaves the centre domain or protected clearance,,0.13233147758122538,,44.5,2,0
+Bracket L0,Bisected base,18,stepper chord leaves the centre domain or protected clearance,,0.1601723595006474,,45.5,2,0
+Bracket L0,Bisected base,19,stepper chord leaves the centre domain or protected clearance,,0.1866149380775058,,45.0,3,0
+Bracket L0,Bisected base,20,stepper chord leaves the centre domain or protected clearance,,0.23892928405368227,,45.5,1,0
+Bracket L0,Bisected base,21,stepper chord leaves the centre domain or protected clearance,,0.31176330893589177,,45.5,1,0
+Bracket L0,Bisected base,22,stepper chord leaves the centre domain or protected clearance,,0.3418900923295455,,6.0,0,0
+Bracket L0,Bisected base,23,stepper chord leaves the centre domain or protected clearance,,0.283383571511448,,15.0,0,0
+Bracket L0,Bisected base,24,stepper chord leaves the centre domain or protected clearance,,0.5054016811201343,,48.0,1,0
+Bracket L0,Bisected base,25,no exterior start,,0.5962041203903916,,36.5,0,0
+Bracket L0,Bisected base,26,no exterior start,,0.596207243651202,,36.5,0,0
+Bracket L0,Bisected base,27,no exterior start,,0.5962072436513192,,36.5,0,0
+Bracket L5,Bisected base,1,stepper scheduled load exceeds the chord allowance,,0.015071724930395585,,86.5,0,0
+Mold L11,Bisected base,1,lap,,0.01562502843345352,,40.5,7,0
+Mold L11,Bisected base,2,open stock edge,,0.03125005762898733,,53.0,10,0
+Mold L11,Bisected base,3,open stock edge,,0.031250102922254705,,45.0,3,0
+Mold L11,Bisected base,4,open stock edge,,0.031250239809377314,,46.0,3,0
+Mold L11,Bisected base,5,open stock edge,,0.03125023556623549,,45.0,2,0
+Mold L11,Bisected base,6,open stock edge,,0.031250230522041046,,45.0,2,0
+Mold L11,Bisected base,7,open stock edge,,0.031250225855072665,,45.0,2,0
+Mold L11,Bisected base,8,open stock edge,,0.03125022309275282,,46.5,3,0
+Mold L11,Bisected base,9,open stock edge,,0.03125022149442203,,43.0,3,0
+Mold L11,Bisected base,10,open stock edge,,0.03125022038231561,,44.5,3,0
+Mold L11,Bisected base,11,open stock edge,,0.03125021641367651,,44.5,3,0
+Mold L11,Bisected base,12,open stock edge,,0.03125021192355897,,44.5,2,0
+Mold L11,Bisected base,13,open stock edge,,0.031250210373869464,,41.0,2,0
+Mold L11,Bisected base,14,open stock edge,,0.03125020875320824,,42.5,3,0
+Mold L11,Bisected base,15,no exterior start,,0.6118534195874895,,1.0,0,0
+Mold L11,Bisected base,16,no exterior start,,0.5738054600125014,,1.5,0,0
+Mold L11,Bisected base,17,open stock edge,,0.04687534538998908,,50.5,2,0
+Mold L11,Bisected base,18,open stock edge,,0.046875341628893494,,47.5,2,0
+Mold L11,Bisected base,19,open stock edge,,0.04687533914933876,,49.0,2,0
+Mold L11,Bisected base,20,open stock edge,,0.046875335273908844,,45.5,2,0
+Mold L11,Bisected base,21,open stock edge,,0.04687533343057342,,45.5,2,0
+Mold L11,Bisected base,22,open stock edge,,0.04687532949971995,,45.5,2,0
+Mold L11,Bisected base,23,open stock edge,,0.0625004350463315,,48.5,3,0
+Mold L11,Bisected base,24,open stock edge,,0.04687532008911511,,44.0,2,0
+Mold L11,Bisected base,25,open stock edge,,0.0625004208222308,,48.5,3,0
+Mold L11,Bisected base,26,open stock edge,,0.0625004175509052,,46.0,4,0
+Mold L11,Bisected base,27,open stock edge,,0.06250040854962959,,47.5,3,0
+Mold L11,Bisected base,28,open stock edge,,0.06250040341923072,,43.0,2,0
+Mold L11,Bisected base,29,open stock edge,,0.07812549769015043,,44.0,2,0
+Mold L11,Bisected base,30,stepper chord leaves the centre domain or protected clearance,,0.09375062220819977,,43.5,2,0
+Mold L11,Bisected base,31,stepper chord leaves the centre domain or protected clearance,,0.1093757762310867,,46.0,3,0
+Mold L11,Bisected base,32,stepper chord leaves the centre domain or protected clearance,,0.10937574856162478,,45.5,3,0
+Mold L11,Bisected base,33,stepper chord leaves the centre domain or protected clearance,,0.1093757792203161,,45.0,2,0
+Mold L11,Bisected base,34,stepper chord leaves the centre domain or protected clearance,,0.12500085003071498,,45.5,2,0
+Mold L11,Bisected base,35,stepper chord leaves the centre domain or protected clearance,,0.12500080077100353,,45.5,1,0
+Mold L11,Bisected base,36,stepper chord leaves the centre domain or protected clearance,,0.12500081845043207,,44.5,1,0
+Mold L11,Bisected base,37,stepper chord leaves the centre domain or protected clearance,,0.1406258674332811,,45.5,2,0
+Mold L11,Bisected base,38,no exterior start,,0.20312962462414452,,46.5,0,0
+Mold L11,Bisected base,39,no exterior start,,0.20312962461924935,,46.5,0,0
+Mold L11,Bisected base,40,no exterior start,,0.20314804326897395,,46.0,0,0
+Mold L11,Bisected base,41,no exterior start,,0.20314804326178193,,46.0,0,0
+Mold L11,Bisected base,42,no exterior start,,0.4818855410859012,,30.5,0,0
+Mold L11,Bisected base,43,no exterior start,,0.5402204030474254,,4.0,0,0
+Mold L11,Bisected base,44,no exterior start,,0.48794100920412614,,3.5,0,0
+Mold L11,Bisected base,45,no exterior start,,0.5044680142037147,,30.5,0,0
+Mold L11,Bisected base,46,no exterior start,,0.47062466283824794,,29.5,0,0
+Mold L11,Bisected base,47,no exterior start,,0.47049602489864467,,29.5,0,0
+Mold L11,Bisected base,48,no exterior start,,0.480077317324622,,27.5,0,0
+Mold L11,Bisected base,49,no exterior start,,0.5074227221756703,,6.0,0,0
+Mold L11,Bisected base,50,no exterior start,,0.5074227221756703,,6.0,0,0
+Mold L11,Bisected base,51,no exterior start,,0.5074227221756703,,5.5,0,0
+Mold L11,Bisected base,52,no exterior start,,0.5074227221756703,,5.0,0,0
+Mold L11,Bisected base,53,no exterior start,,0.5074227221756703,,5.0,0,0
+Mold L11,Bisected base,54,no exterior start,,0.5074227221756703,,5.0,0,0
+Mold L11,Bisected base,55,no exterior start,,0.5074227221756703,,4.5,0,0
+Mold L11,Bisected base,56,no exterior start,,0.4969519725758773,,21.0,0,0
+Mold L11,Bisected base,57,no exterior start,,0.6594689448922975,,20.0,0,0
+Mold L11,Bisected base,58,no exterior start,,0.6594689448922975,,16.0,0,0
+Mold L11,Bisected base,59,no exterior start,,0.8904355133465218,,44.5,0,0
+Mold L11,Bisected base,60,no exterior start,,0.5318730139812418,,10.5,0,0
+Mold L11,Bisected base,61,no exterior start,,0.5275690221561904,,9.0,0,0
+Mold L11,Bisected base,62,no exterior start,,0.9345378019565538,,36.5,0,0
+Mold L11,Bisected base,63,no exterior start,,0.8431976572422725,,33.0,0,0
+Mold L11,Bisected base,64,no exterior start,,0.8327449543662828,,28.5,0,0
+Mold L11,Bisected base,65,no exterior start,,0.7411418810464868,,11.0,0,0
+Mold L11,Bisected base,66,no exterior start,,0.7411418810464868,,9.5,0,0
+Mold L11,Bisected base,67,stepper chord leaves the centre domain or protected clearance,,0.1406274685070299,,45.0,3,0
+Mold L11,Bisected base,68,no exterior start,,0.3399703753081364,,0.0,0,0
+Mold L11,Bisected base,69,no exterior start,,0.4436843450949032,,2.0,0,0
+Mold L11,Bisected base,70,no exterior start,,0.14239056445190212,,0.0,0,0
+Mold L11,Bisected base,71,no exterior start,,0.07119528222595106,,0.0,0,0
+Mold L11,Bisected base,72,stepper chord leaves the centre domain or protected clearance,,0.15625338659747118,,45.5,1,0
+Mold L11,Bisected base,73,stepper chord leaves the centre domain or protected clearance,,0.15625283952356428,,44.0,1,0
+Mold L11,Bisected base,74,no exterior start,,0.4992776150473059,,15.5,0,0
+Mold L11,Bisected base,75,no exterior start,,0.5014755442683232,,19.5,0,0
+Mold L11,Bisected base,76,stepper chord leaves the centre domain or protected clearance,,0.1718797715009558,,46.5,1,0
+Mold L11,Bisected base,77,no exterior start,,0.8207168447765186,,15.0,0,0
+Mold L11,Bisected base,78,no exterior start,,0.7999885864813114,,11.0,0,0
+Mold L11,Bisected base,79,no exterior start,,0.7999885864813114,,7.0,0,0
+Mold L11,Bisected base,80,no exterior start,,0.6664629097941482,,0.0,0,0
+Mold L11,Bisected base,81,stepper chord leaves the centre domain or protected clearance,,0.1718824174898312,,46.5,1,0
+Mold L11,Bisected base,82,stepper chord leaves the centre domain or protected clearance,,0.1875080524239066,,46.5,1,0
+Mold L11,Bisected base,83,stepper chord leaves the centre domain or protected clearance,,0.17188247530838247,,45.0,1,0
+Mold L11,Bisected base,84,stepper chord leaves the centre domain or protected clearance,,0.18750608556200427,,44.5,1,0
+Mold L11,Bisected base,85,stepper chord leaves the centre domain or protected clearance,,0.20313102570039365,,45.0,0,0
+Mold L11,Bisected base,86,stepper chord leaves the centre domain or protected clearance,,0.20312956886354827,,45.5,1,0
+Mold L11,Bisected base,87,stepper chord leaves the centre domain or protected clearance,,0.1875045123334244,,46.0,1,0
+Mold L11,Bisected base,88,no exterior start,,0.8525493426435178,,17.0,0,0
+Mold L11,Bisected base,89,stepper chord leaves the centre domain or protected clearance,,0.1875049119588126,,46.5,1,0
+Mold L11,Bisected base,90,stepper chord leaves the centre domain or protected clearance,,0.1875053170110061,,45.0,2,0
+Mold L11,Bisected base,91,stepper chord leaves the centre domain or protected clearance,,0.171879383121815,,46.0,1,0
+Mold L11,Bisected base,92,stepper chord leaves the centre domain or protected clearance,,0.23438145865656523,,46.0,3,0
+Mold L11,Bisected base,93,stepper chord leaves the centre domain or protected clearance,,0.17188001997321334,,45.0,2,0
+Mold L11,Bisected base,94,no exterior start,,0.36464100096169366,,6.5,0,0
+Mold L11,Bisected base,95,stepper chord leaves the centre domain or protected clearance,,0.2031316937499692,,45.5,1,0
+Mold L11,Bisected base,96,no exterior start,,0.28126005775188795,,45.5,0,0
+l,Boundary walk,1,open stock edge,True,0.2624778116381799,,45.0,2,0
+l,Boundary walk,2,open stock edge,True,0.2931937439845829,,46.0,2,0
+l,Boundary walk,3,no forward chord in band,True,0.2774496342461995,,44.5,2,0
+l,Boundary walk,4,march budget,True,0.5529278271977013,,26.0,1,0
+l,Boundary walk,5,no forward chord in band,True,0.27744984613811347,,44.5,2,0
+l,Boundary walk,6,no forward chord in band,True,0.27742442143726,,44.5,2,0
+l,Boundary walk,7,march budget,True,0.794666932917278,,20.5,0,0
+l,Boundary walk,8,no forward chord in band,True,0.2773927673764235,,45.0,3,1
+l,Boundary walk,9,no forward chord in band,True,0.29203054277039586,,45.5,1,0
+l,Boundary walk,10,open stock edge,True,0.29202870432674244,,45.5,1,1
+l,Boundary walk,11,no forward chord in band,True,0.2920234085499256,,45.5,2,0
+l,Boundary walk,12,no forward chord in band,True,0.2919866240990914,,45.5,1,0
+l,Boundary walk,13,no forward chord in band,True,0.2917593396621392,,45.5,2,0
+l,Boundary walk,14,no forward chord in band,True,0.32084507804992113,,45.5,1,0
+l,Boundary walk,15,lap,True,0.32079431077351284,,45.5,2,0
+l,Boundary walk,16,clear contour loop,True,0.4656022953380192,,42.5,1,0
+l,Boundary walk,17,stepper section certificate found left-side load,True,0.4656022953380192,,42.5,2,0
+l,Boundary walk,18,no forward chord in band,True,0.4690930719233706,,43.0,2,1
+l,Boundary walk,19,march budget,True,0.8884656309191192,,19.0,0,0
+l,Boundary walk,20,march budget,True,0.364880914616004,,3.0,0,0
+l,Boundary walk,21,march budget,True,0.1842750084952195,,2.0,0,0
+l,Boundary walk,22,march budget,True,0.04481663072382929,,0.0,0,0
+l,Boundary walk,23,march budget,True,0.32826614694140954,,12.5,0,0
+l,Boundary walk,24,march budget,True,0.2526285807291666,,9.0,0,0
+l,Boundary walk,25,march budget,True,0.7879310319631501,,27.0,0,0
+l,Boundary walk,26,no forward chord in band,True,0.4875342486820989,,39.0,1,0
+n,Boundary walk,1,lap,True,0.12135420776577605,,46.0,1,0
+n,Boundary walk,2,open stock edge,True,0.16612063237699112,,46.5,2,0
+n,Boundary walk,3,open stock edge,True,0.16612062679361772,,46.5,2,0
+n,Boundary walk,4,open stock edge,True,0.16612062679361278,,46.5,1,0
+n,Boundary walk,5,open stock edge,True,0.16612047783846304,,46.5,2,0
+n,Boundary walk,6,march budget,True,0.8116541496418656,,47.5,1,1
+n,Boundary walk,7,no forward chord in band,True,0.19488240116533703,,45.0,2,1
+n,Boundary walk,8,open stock edge,True,0.25211864670424344,,45.0,2,1
+n,Boundary walk,9,no forward chord in band,True,0.3494680552927565,,46.0,2,0
+n,Boundary walk,10,no forward chord in band,True,0.5061974209628375,,44.5,2,0
+Bracket L0,Boundary walk,1,lap,True,0.015247211064168468,,39.5,8,0
+Bracket L0,Boundary walk,2,no forward chord in band,True,0.03048166892864983,,49.5,1,0
+Bracket L0,Boundary walk,3,lap,True,0.030481668928649744,,49.5,8,0
+Bracket L0,Boundary walk,4,lap,True,0.03045666777046705,,42.0,9,0
+Bracket L0,Boundary walk,5,lap,True,0.04564630785262092,,47.0,5,0
+Bracket L0,Boundary walk,6,lap,True,0.04558646876248702,,42.5,5,0
+Bracket L0,Boundary walk,7,lap,True,0.06069922995578161,,46.0,2,0
+Bracket L0,Boundary walk,8,lap,True,0.06058093491932032,,43.0,8,0
+Bracket L0,Boundary walk,9,lap,True,0.07556876779919489,,46.0,2,0
+Bracket L0,Boundary walk,10,lap,True,0.07535530282366142,,44.5,5,0
+Bracket L0,Boundary walk,11,lap,True,0.09015031207259347,,46.0,4,0
+Bracket L0,Boundary walk,12,clear contour loop,True,0.08978342000091266,,44.5,3,0
+Bracket L0,Boundary walk,13,no forward chord in band,True,0.08978341527009405,,44.5,4,0
+Bracket L0,Boundary walk,14,open stock edge,True,0.10428841744531961,,45.5,2,0
+Bracket L0,Boundary walk,15,open stock edge,True,0.11851135717546822,,44.5,3,0
+Bracket L0,Boundary walk,16,no exterior start,False,0.64165919206557,,37.5,0,0
+Bracket L0,Boundary walk,17,no forward chord in band,True,0.13233147758122538,,44.5,2,0
+Bracket L0,Boundary walk,18,no forward chord in band,True,0.1601723595006474,,45.5,2,0
+Bracket L0,Boundary walk,19,no forward chord in band,True,0.1866149380775058,,45.0,3,1
+Bracket L0,Boundary walk,20,no forward chord in band,True,0.23892928405368227,,45.5,1,1
+Bracket L0,Boundary walk,21,clear contour loop,True,0.31176330893589177,,45.5,1,1
+Bracket L0,Boundary walk,22,march budget,True,0.3418900923295455,,6.0,0,0
+Bracket L0,Boundary walk,23,march budget,True,0.283383571511448,,15.0,0,0
+Bracket L0,Boundary walk,24,no forward chord in band,True,0.5054016811201343,,48.0,1,0
+Bracket L0,Boundary walk,25,no exterior start,False,0.5962041203903916,,36.5,0,0
+Bracket L0,Boundary walk,26,no exterior start,False,0.596207243651202,,36.5,0,0
+Bracket L0,Boundary walk,27,no exterior start,False,0.5962072436513192,,36.5,0,0
+Bracket L5,Boundary walk,1,lap,True,0.12135420784154531,,46.0,2,0
+Bracket L5,Boundary walk,2,open stock edge,True,0.16612063242773678,,46.5,2,0
+Bracket L5,Boundary walk,3,open stock edge,True,0.18087950730559943,,45.5,2,0
+Bracket L5,Boundary walk,4,open stock edge,True,0.18087950730560262,,45.5,1,0
+Bracket L5,Boundary walk,5,open stock edge,True,0.1808790828583111,,45.5,2,0
+Bracket L5,Boundary walk,6,open stock edge,True,0.6030077431505798,,42.0,1,1
+Bracket L5,Boundary walk,7,open stock edge,True,0.20933505392097207,,45.0,2,0
+Bracket L5,Boundary walk,8,no forward chord in band,True,0.2806601834065285,,46.0,1,0
+Bracket L5,Boundary walk,9,no forward chord in band,True,0.40387604836741786,,46.0,3,1
+Bracket L5,Boundary walk,10,clear contour loop,True,0.5014802299404181,,40.0,1,1
+Mold L11,Boundary walk,1,lap,True,0.01562502843345352,,40.5,7,0
+Mold L11,Boundary walk,2,open stock edge,True,0.03125005762898733,,53.0,10,0
+Mold L11,Boundary walk,3,open stock edge,True,0.031250102922254705,,45.0,3,0
+Mold L11,Boundary walk,4,open stock edge,True,0.031250239809377314,,46.0,3,0
+Mold L11,Boundary walk,5,open stock edge,True,0.03125023556623549,,45.0,2,0
+Mold L11,Boundary walk,6,open stock edge,True,0.031250230522041046,,45.0,2,0
+Mold L11,Boundary walk,7,open stock edge,True,0.031250225855072665,,45.0,2,0
+Mold L11,Boundary walk,8,open stock edge,True,0.03125022309275282,,46.5,3,0
+Mold L11,Boundary walk,9,open stock edge,True,0.03125022149442203,,43.0,3,0
+Mold L11,Boundary walk,10,open stock edge,True,0.03125022038231561,,44.5,3,0
+Mold L11,Boundary walk,11,open stock edge,True,0.03125021641367651,,44.5,3,0
+Mold L11,Boundary walk,12,open stock edge,True,0.03125021192355897,,44.5,2,0
+Mold L11,Boundary walk,13,open stock edge,True,0.031250210373869464,,41.0,2,0
+Mold L11,Boundary walk,14,open stock edge,True,0.03125020875320824,,42.5,3,0
+Mold L11,Boundary walk,15,no exterior start,False,0.6118534195874895,,1.0,0,0
+Mold L11,Boundary walk,16,no exterior start,False,0.5738054600125014,,1.5,0,0
+Mold L11,Boundary walk,17,open stock edge,True,0.04687534538998908,,50.5,2,0
+Mold L11,Boundary walk,18,open stock edge,True,0.046875341628893494,,47.5,2,0
+Mold L11,Boundary walk,19,open stock edge,True,0.04687533914933876,,49.0,2,0
+Mold L11,Boundary walk,20,open stock edge,True,0.046875335273908844,,45.5,2,0
+Mold L11,Boundary walk,21,open stock edge,True,0.04687533343057342,,45.5,2,0
+Mold L11,Boundary walk,22,open stock edge,True,0.04687532949971995,,45.5,2,0
+Mold L11,Boundary walk,23,open stock edge,True,0.0625004350463315,,48.5,3,0
+Mold L11,Boundary walk,24,open stock edge,True,0.04687532008911511,,44.0,2,0
+Mold L11,Boundary walk,25,open stock edge,True,0.0625004208222308,,48.5,3,0
+Mold L11,Boundary walk,26,open stock edge,True,0.0625004175509052,,46.0,4,0
+Mold L11,Boundary walk,27,open stock edge,True,0.06250040854962959,,47.5,3,0
+Mold L11,Boundary walk,28,open stock edge,True,0.06250040341923072,,43.0,2,0
+Mold L11,Boundary walk,29,open stock edge,True,0.07812549769015043,,44.0,2,0
+Mold L11,Boundary walk,30,no forward chord in band,True,0.09375062220819977,,43.5,2,0
+Mold L11,Boundary walk,31,no forward chord in band,True,0.1093757762310867,,46.0,3,0
+Mold L11,Boundary walk,32,no forward chord in band,True,0.10937574856162478,,45.5,3,0
+Mold L11,Boundary walk,33,no forward chord in band,True,0.1093757792203161,,45.0,2,0
+Mold L11,Boundary walk,34,no forward chord in band,True,0.12500085003071498,,45.5,2,0
+Mold L11,Boundary walk,35,no forward chord in band,True,0.12500080077100353,,45.5,1,0
+Mold L11,Boundary walk,36,no forward chord in band,True,0.12500081845043207,,44.5,1,1
+Mold L11,Boundary walk,37,no forward chord in band,True,0.1406258674332811,,45.5,2,0
+Mold L11,Boundary walk,38,no exterior start,False,0.20312962462414452,,46.5,0,0
+Mold L11,Boundary walk,39,no exterior start,False,0.20312962461924935,,46.5,0,0
+Mold L11,Boundary walk,40,no exterior start,False,0.20314804326897395,,46.0,0,0
+Mold L11,Boundary walk,41,no exterior start,False,0.20314804326178193,,46.0,0,0
+Mold L11,Boundary walk,42,no exterior start,False,0.4818855410859012,,30.5,0,0
+Mold L11,Boundary walk,43,no exterior start,False,0.5402204030474254,,4.0,0,0
+Mold L11,Boundary walk,44,no exterior start,False,0.48794100920412614,,3.5,0,0
+Mold L11,Boundary walk,45,no exterior start,False,0.5044680142037147,,30.5,0,0
+Mold L11,Boundary walk,46,no exterior start,False,0.47062466283824794,,29.5,0,0
+Mold L11,Boundary walk,47,no exterior start,False,0.47049602489864467,,29.5,0,0
+Mold L11,Boundary walk,48,no exterior start,False,0.480077317324622,,27.5,0,0
+Mold L11,Boundary walk,49,no exterior start,False,0.5074227221756703,,6.0,0,0
+Mold L11,Boundary walk,50,no exterior start,False,0.5074227221756703,,6.0,0,0
+Mold L11,Boundary walk,51,no exterior start,False,0.5074227221756703,,5.5,0,0
+Mold L11,Boundary walk,52,no exterior start,False,0.5074227221756703,,5.0,0,0
+Mold L11,Boundary walk,53,no exterior start,False,0.5074227221756703,,5.0,0,0
+Mold L11,Boundary walk,54,no exterior start,False,0.5074227221756703,,5.0,0,0
+Mold L11,Boundary walk,55,no exterior start,False,0.5074227221756703,,4.5,0,0
+Mold L11,Boundary walk,56,no exterior start,False,0.4969519725758773,,21.0,0,0
+Mold L11,Boundary walk,57,no exterior start,False,0.6594689448922975,,20.0,0,0
+Mold L11,Boundary walk,58,no exterior start,False,0.6594689448922975,,16.0,0,0
+Mold L11,Boundary walk,59,no exterior start,False,0.8904355133465218,,44.5,0,0
+Mold L11,Boundary walk,60,no exterior start,False,0.5318730139812418,,10.5,0,0
+Mold L11,Boundary walk,61,no exterior start,False,0.5275690221561904,,9.0,0,0
+Mold L11,Boundary walk,62,no exterior start,False,0.9345378019565538,,36.5,0,0
+Mold L11,Boundary walk,63,no exterior start,False,0.8431976572422725,,33.0,0,0
+Mold L11,Boundary walk,64,no exterior start,False,0.8327449543662828,,28.5,0,0
+Mold L11,Boundary walk,65,no exterior start,False,0.7411418810464868,,11.0,0,0
+Mold L11,Boundary walk,66,no exterior start,False,0.7411418810464868,,9.5,0,0
+Mold L11,Boundary walk,67,no forward chord in band,True,0.1406274685070299,,45.0,3,1
+Mold L11,Boundary walk,68,no forward chord in band,True,0.1562533865974552,,45.5,1,0
+Mold L11,Boundary walk,69,no forward chord in band,True,0.15625283952354735,,44.0,1,0
+Mold L11,Boundary walk,70,no exterior start,False,0.5022112654289413,,15.5,0,0
+Mold L11,Boundary walk,71,no exterior start,False,0.5058128647849656,,22.5,0,0
+Mold L11,Boundary walk,72,no exterior start,False,0.37618536300944877,,0.0,0,0
+Mold L11,Boundary walk,73,no exterior start,False,0.37618536300944877,,0.0,0,0
+Mold L11,Boundary walk,74,no exterior start,False,0.37618536300944877,,0.0,0,0
+Mold L11,Boundary walk,75,no exterior start,False,0.39024794625035475,,0.0,0,0
+Mold L11,Boundary walk,76,no forward chord in band,True,0.17187977150094375,,46.5,1,1
+Mold L11,Boundary walk,77,no forward chord in band,True,0.1718824174902719,,46.5,1,0
+Mold L11,Boundary walk,78,no forward chord in band,True,0.187508052423976,,46.5,1,0
+Mold L11,Boundary walk,79,no forward chord in band,True,0.17188247530829676,,45.0,1,1
+Mold L11,Boundary walk,80,no forward chord in band,True,0.18750608556184883,,44.5,2,0
+Mold L11,Boundary walk,81,no forward chord in band,True,0.20313102570039326,,45.0,2,0
+Mold L11,Boundary walk,82,clear contour loop,True,0.2031295694555969,,45.5,1,0
+Mold L11,Boundary walk,83,no forward chord in band,True,0.18750451275004615,,46.0,2,1
+Mold L11,Boundary walk,84,no exterior start,False,0.8525493426435177,,17.0,0,0
+Mold L11,Boundary walk,85,no exterior start,False,0.545155265974329,,13.5,0,0
+Mold L11,Boundary walk,86,no exterior start,False,0.46975707778149633,,11.0,0,0
+Mold L11,Boundary walk,87,no exterior start,False,0.46975707778149633,,10.5,0,0
+Mold L11,Boundary walk,88,no forward chord in band,True,0.18750491253461032,,46.5,1,0
+Mold L11,Boundary walk,89,stepper scheduled certificate found left-side load,True,0.18750531701100606,,45.0,2,0
+Mold L11,Boundary walk,90,stepper scheduled certificate found left-side load,True,0.1718793831218141,,46.0,1,0
+Mold L11,Boundary walk,91,no exterior start,False,0.5779671150606105,,9.5,0,0
+Mold L11,Boundary walk,92,no forward chord in band,True,0.23438145865656512,,46.0,3,1
+Mold L11,Boundary walk,93,stepper scheduled certificate found left-side load,True,0.17188001997321345,,45.0,2,0
+Mold L11,Boundary walk,94,no exterior start,False,0.36464100096169366,,6.5,0,0
+Mold L11,Boundary walk,95,no forward chord in band,True,0.20313169374996926,,45.5,1,1
+Mold L11,Boundary walk,96,no exterior start,False,0.28126005775188795,,45.5,0,0
+Mold L11,Boundary walk,97,no exterior start,False,0.2500064208183141,,43.0,0,0
+Mold L11,Boundary walk,98,no exterior start,False,0.2500064208183141,,43.0,0,0
+Mold L11,Boundary walk,99,no exterior start,False,0.05621605762802137,,0.0,0,0
+Mold L11,Boundary walk,100,no exterior start,False,0.05621605762802137,,0.0,0,0
+Mold L11,Boundary walk,101,no exterior start,False,0.17189085908437507,,46.0,0,0
+Bracket L5,Floor bound,1,lap,True,0.11622262602626057,0.027814587746318998,45.0,2,0
+Bracket L5,Floor bound,2,open stock edge,True,0.16617332105104438,0.0,47.0,2,0
+Bracket L5,Floor bound,3,open stock edge,True,0.18093807490192682,0.0,45.5,2,0
+Bracket L5,Floor bound,4,open stock edge,True,0.18093808456863775,0.0,45.5,1,0
+Bracket L5,Floor bound,5,open stock edge,True,0.1809376122848838,0.0,45.5,2,1
+Bracket L5,Floor bound,6,march budget,True,0.8307645654045722,0.0,50.0,1,1
+Bracket L5,Floor bound,7,march budget,True,0.8943966381400561,0.0,29.5,1,1
+Bracket L5,Floor bound,8,march budget,True,0.5785767211082897,0.0,8.5,0,0
+Bracket L5,Floor bound,9,no forward chord in band,True,0.22438553068141637,0.0,46.0,2,1
+Bracket L5,Floor bound,10,no forward chord in band,True,0.28052311715568334,0.0,45.5,2,0
+Bracket L5,Floor bound,11,no forward chord in band,True,0.38989043563244385,0.0,45.5,3,1
+Bracket L5,Floor bound,12,march budget,True,0.4502345176730138,0.0,16.0,0,0
+Bracket L5,Floor bound,13,march budget,True,0.503020997438278,0.0,39.5,1,1
+l,Bridges,1,open stock edge,True,0.2624778116381799,0.0,45.0,2,0
+l,Bridges,2,open stock edge,True,0.2931937439845829,0.0,46.0,2,0
+l,Bridges,3,no forward chord in band,True,0.2774496342461995,0.0,44.5,2,0
+l,Bridges,4,march budget,True,0.5529278271977013,0.0,26.0,1,0
+l,Bridges,5,no forward chord in band,True,0.27744984613811347,0.0,44.5,2,0
+l,Bridges,6,no forward chord in band,True,0.27742442143726,0.0,44.5,2,0
+l,Bridges,7,march budget,True,0.794666932917278,0.0,20.5,0,0
+l,Bridges,8,no forward chord in band,True,0.2773927673764235,0.0,45.0,2,1
+l,Bridges,9,no forward chord in band,True,0.29203054277039586,0.0,45.5,1,0
+l,Bridges,10,open stock edge,True,0.29202870432674244,0.0,45.5,1,1
+l,Bridges,11,no forward chord in band,True,0.2920234085499256,0.0,45.5,1,0
+l,Bridges,12,no forward chord in band,True,0.2919866240990914,0.0,45.5,1,0
+l,Bridges,13,lap,True,0.2917593396621392,0.0,45.5,2,0
+l,Bridges,14,no forward chord in band,True,0.3208442606923363,0.0,45.5,1,0
+l,Bridges,15,no forward chord in band,True,0.3208404599954129,0.0,45.5,1,1
+l,Bridges,16,lap,True,0.3359346376806823,0.0,46.0,1,0
+l,Bridges,17,no forward chord in band,False,0.3196663696851665,0.0,45.5,1,0
+l,Bridges,18,open stock edge,True,0.31864178521206943,0.0,45.5,2,1
+l,Bridges,19,open stock edge,True,0.31864204667443635,0.0,45.5,1,1
+l,Bridges,20,no forward chord in band,True,0.34898924728613023,0.0,45.5,2,1
+l,Bridges,21,open stock edge,True,0.36416274902702905,0.0,46.0,2,1
+l,Bridges,22,no forward chord in band,True,0.3489899937833856,0.0,45.0,2,1
+l,Bridges,23,march budget,True,0.6717087412494767,0.0,6.5,0,0
+l,Bridges,24,no exterior start,False,0.6478242030412198,0.0,3.5,0,0
+l,Bridges,25,march budget,True,0.10236024183393833,0.0,2.0,0,0
+l,Bridges,26,march budget,True,0.42699439184586835,0.0,13.0,0,0
+l,Bridges,27,march budget,True,0.34937807490657957,0.0,12.5,0,0
+l,Bridges,28,march budget,True,0.13577020523895655,0.0,0.5,0,0
+l,Bridges,29,march budget,True,0.7950265841511868,0.0,28.0,0,0
+l,Bridges,30,march budget,True,0.47102553025105715,0.0,41.0,2,1
+n,Bridges,1,lap,True,0.12135420776577605,0.0,46.0,4,0
+n,Bridges,2,open stock edge,True,0.16612063233179283,0.0,46.5,2,0
+n,Bridges,3,open stock edge,True,0.166120626748414,0.0,46.5,1,1
+n,Bridges,4,open stock edge,True,0.16612062674840922,0.0,46.5,1,0
+n,Bridges,5,open stock edge,True,0.16612047779326056,0.0,46.5,2,0
+n,Bridges,6,march budget,True,0.8308770838937365,0.0,50.0,1,1
+n,Bridges,7,no forward chord in band,True,0.194882401165337,0.0,45.0,2,1
+n,Bridges,8,open stock edge,True,0.25211864670424333,0.0,45.0,2,1
+n,Bridges,9,no forward chord in band,True,0.3494680552927563,0.0,46.0,1,0
+n,Bridges,10,no forward chord in band,True,0.5061974209628374,0.0,44.5,1,0
+Bracket L0,Bridges,1,lap,True,0.015247211064168468,0.0,39.5,8,0
+Bracket L0,Bridges,2,no forward chord in band,True,0.03048166892864983,0.0,49.5,1,0
+Bracket L0,Bridges,3,lap,True,0.030481668928649744,0.0,49.5,8,0
+Bracket L0,Bridges,4,lap,True,0.03045666777046705,0.0,42.0,9,0
+Bracket L0,Bridges,5,lap,True,0.04564630785262092,0.0,47.0,4,0
+Bracket L0,Bridges,6,lap,True,0.04558646876248702,0.0,42.5,5,0
+Bracket L0,Bridges,7,lap,True,0.06069922995578161,0.0,46.0,2,0
+Bracket L0,Bridges,8,lap,True,0.06058093491932032,0.0,43.0,8,0
+Bracket L0,Bridges,9,lap,True,0.07556876779919489,0.0,46.0,2,0
+Bracket L0,Bridges,10,lap,True,0.07535530282366142,0.0,44.5,5,0
+Bracket L0,Bridges,11,lap,True,0.09015031207259347,0.0,46.0,3,0
+Bracket L0,Bridges,12,clear contour loop,True,0.08978342000091266,0.0,44.5,3,0
+Bracket L0,Bridges,13,no forward chord in band,True,0.08978341527009405,0.0,44.5,4,0
+Bracket L0,Bridges,14,open stock edge,True,0.10428841744531961,0.0,45.5,2,0
+Bracket L0,Bridges,15,open stock edge,True,0.11851135717546822,0.0,44.5,3,0
+Bracket L0,Bridges,16,no exterior start,False,0.64165919206557,0.0,37.5,0,0
+Bracket L0,Bridges,17,no forward chord in band,True,0.13233147758122538,0.0,44.5,2,0
+Bracket L0,Bridges,18,no forward chord in band,True,0.1601723595006474,0.0,45.5,2,0
+Bracket L0,Bridges,19,no forward chord in band,True,0.1866149380775058,0.0,45.0,3,1
+Bracket L0,Bridges,20,no forward chord in band,True,0.23892928405368227,0.0,45.5,1,1
+Bracket L0,Bridges,21,clear contour loop,True,0.31176330893589177,0.0,45.5,1,1
+Bracket L0,Bridges,22,march budget,True,0.3418900923295455,0.0,6.0,0,0
+Bracket L0,Bridges,23,march budget,True,0.283383571511448,0.0,15.0,0,0
+Bracket L0,Bridges,24,no forward chord in band,True,0.5054016811201343,0.0,48.0,1,0
+Bracket L0,Bridges,25,no exterior start,False,0.5962041203903916,0.0,36.5,0,0
+Bracket L0,Bridges,26,no exterior start,False,0.596207243651202,0.0,36.5,0,0
+Bracket L0,Bridges,27,no exterior start,False,0.5962072436513192,0.0,36.5,0,0
+Bracket L5,Bridges,1,lap,True,0.11622262602626057,0.027814587746318998,45.0,2,0
+Bracket L5,Bridges,2,open stock edge,True,0.16617332105104438,0.0,47.0,2,0
+Bracket L5,Bridges,3,open stock edge,True,0.18093807490192682,0.0,45.5,2,0
+Bracket L5,Bridges,4,open stock edge,True,0.18093808456863775,0.0,45.5,1,0
+Bracket L5,Bridges,5,open stock edge,True,0.1809376122848838,0.0,45.5,2,1
+Bracket L5,Bridges,6,march budget,True,0.8307645654045722,0.0,50.0,1,1
+Bracket L5,Bridges,7,march budget,True,0.8943966381400561,0.0,29.5,1,1
+Bracket L5,Bridges,8,march budget,True,0.5785767211082897,0.0,8.5,0,0
+Bracket L5,Bridges,9,no forward chord in band,True,0.22438553068141637,0.0,46.0,2,1
+Bracket L5,Bridges,10,no forward chord in band,True,0.28052311715568334,0.0,45.5,2,0
+Bracket L5,Bridges,11,no forward chord in band,True,0.38989043563244385,0.0,45.5,3,1
+Bracket L5,Bridges,12,march budget,True,0.4502345176730138,0.0,16.0,0,0
+Bracket L5,Bridges,13,march budget,True,0.503020997438278,0.0,39.5,1,1
+Mold L11,Bridges,1,lap,True,0.01562502843345352,0.0,40.5,7,0
+Mold L11,Bridges,2,open stock edge,True,0.03125005762898733,0.0,53.0,10,0
+Mold L11,Bridges,3,open stock edge,True,0.031250102922254705,0.0,45.0,3,0
+Mold L11,Bridges,4,open stock edge,True,0.031250239809377314,0.0,46.0,3,0
+Mold L11,Bridges,5,open stock edge,True,0.03125023556623549,0.0,45.0,2,0
+Mold L11,Bridges,6,open stock edge,True,0.031250230522041046,0.0,45.0,2,0
+Mold L11,Bridges,7,open stock edge,True,0.031250225855072665,0.0,45.0,2,0
+Mold L11,Bridges,8,open stock edge,True,0.03125022309275282,0.0,46.5,3,0
+Mold L11,Bridges,9,open stock edge,True,0.03125022149442203,0.0,43.0,3,0
+Mold L11,Bridges,10,open stock edge,True,0.03125022038231561,0.0,44.5,3,0
+Mold L11,Bridges,11,open stock edge,True,0.03125021641367651,0.0,44.5,3,0
+Mold L11,Bridges,12,open stock edge,True,0.03125021192355897,0.0,44.5,2,0
+Mold L11,Bridges,13,open stock edge,True,0.031250210373869464,0.0,41.0,2,0
+Mold L11,Bridges,14,open stock edge,True,0.03125020875320824,0.0,42.5,3,0
+Mold L11,Bridges,15,no exterior start,False,0.6118534195874895,0.0,1.0,0,0
+Mold L11,Bridges,16,no exterior start,False,0.5738054600125014,0.0,1.5,0,0
+Mold L11,Bridges,17,open stock edge,True,0.04687534538998908,0.0,50.5,2,0
+Mold L11,Bridges,18,open stock edge,True,0.046875341628893494,0.0,47.5,2,0
+Mold L11,Bridges,19,open stock edge,True,0.04687533914933876,0.0,49.0,2,0
+Mold L11,Bridges,20,open stock edge,True,0.046875335273908844,0.0,45.5,2,0
+Mold L11,Bridges,21,open stock edge,True,0.04687533343057342,0.0,45.5,2,0
+Mold L11,Bridges,22,open stock edge,True,0.04687532949971995,0.0,45.5,2,0
+Mold L11,Bridges,23,open stock edge,True,0.0625004350463315,0.0,48.5,3,0
+Mold L11,Bridges,24,open stock edge,True,0.04687532008911511,0.0,44.0,2,0
+Mold L11,Bridges,25,open stock edge,True,0.0625004208222308,0.0,48.5,2,0
+Mold L11,Bridges,26,open stock edge,True,0.0625004175509052,0.0,46.0,4,0
+Mold L11,Bridges,27,open stock edge,True,0.06250040854962959,0.0,47.5,3,0
+Mold L11,Bridges,28,open stock edge,True,0.06250040341923072,0.0,43.0,2,0
+Mold L11,Bridges,29,open stock edge,True,0.07812549769015043,0.0,44.0,2,0
+Mold L11,Bridges,30,no forward chord in band,True,0.09375062220819977,0.0,43.5,2,0
+Mold L11,Bridges,31,no forward chord in band,True,0.1093757762310867,0.0,46.0,3,0
+Mold L11,Bridges,32,no forward chord in band,True,0.10937574856162478,0.0,45.5,3,0
+Mold L11,Bridges,33,no forward chord in band,True,0.1093757792203161,0.0,45.0,4,1
+Mold L11,Bridges,34,no forward chord in band,True,0.12500085001806774,0.0,45.5,2,0
+Mold L11,Bridges,35,no forward chord in band,True,0.12500080075908113,0.0,45.5,1,0
+Mold L11,Bridges,36,stepper scheduled certificate found left-side load,True,0.12500081844268485,0.0,44.5,1,0
+Mold L11,Bridges,37,no forward chord in band,True,0.14062586743316097,0.0,45.5,2,0
+Mold L11,Bridges,38,no exterior start,False,0.20312962462314238,0.0,46.5,0,0
+Mold L11,Bridges,39,no exterior start,False,0.20312962461668477,0.0,46.5,0,0
+Mold L11,Bridges,40,no exterior start,False,0.2031480432690671,0.0,46.0,0,0
+Mold L11,Bridges,41,no exterior start,False,0.20314804325799196,0.0,46.0,0,0
+Mold L11,Bridges,42,no exterior start,False,0.48188554108586934,0.0,30.5,0,0
+Mold L11,Bridges,43,no exterior start,False,0.5402204030474254,0.0,4.0,0,0
+Mold L11,Bridges,44,no exterior start,False,0.48794100920412614,0.0,3.5,0,0
+Mold L11,Bridges,45,no exterior start,False,0.5044680142037146,0.0,30.5,0,0
+Mold L11,Bridges,46,no exterior start,False,0.47062466283824805,0.0,29.5,0,0
+Mold L11,Bridges,47,no exterior start,False,0.47049602489864467,0.0,29.5,0,0
+Mold L11,Bridges,48,no exterior start,False,0.480077317324622,0.0,27.5,0,0
+Mold L11,Bridges,49,no exterior start,False,0.5074227221756703,0.0,6.0,0,0
+Mold L11,Bridges,50,no exterior start,False,0.5074227221756703,0.0,6.0,0,0
+Mold L11,Bridges,51,no exterior start,False,0.5074227221756703,0.0,5.5,0,0
+Mold L11,Bridges,52,no exterior start,False,0.5074227221756703,0.0,5.0,0,0
+Mold L11,Bridges,53,no exterior start,False,0.5074227221756703,0.0,5.0,0,0
+Mold L11,Bridges,54,no exterior start,False,0.5074227221756703,0.0,5.0,0,0
+Mold L11,Bridges,55,no exterior start,False,0.5074227221756703,0.0,4.5,0,0
+Mold L11,Bridges,56,no exterior start,False,0.4969519725758773,0.0,21.0,0,0
+Mold L11,Bridges,57,no exterior start,False,0.6594689448922976,0.0,20.0,0,0
+Mold L11,Bridges,58,no exterior start,False,0.6594689448922976,0.0,16.0,0,0
+Mold L11,Bridges,59,no exterior start,False,0.8904355133465217,0.0,44.5,0,0
+Mold L11,Bridges,60,no exterior start,False,0.5318730139812415,0.0,10.5,0,0
+Mold L11,Bridges,61,no exterior start,False,0.5275690221561905,0.0,9.0,0,0
+Mold L11,Bridges,62,no exterior start,False,0.9345378019565537,0.0,36.5,0,0
+Mold L11,Bridges,63,no exterior start,False,0.8431976572422724,0.0,33.0,0,0
+Mold L11,Bridges,64,no exterior start,False,0.8327449543662829,0.0,28.5,0,0
+Mold L11,Bridges,65,no exterior start,False,0.7411418810464868,0.0,11.0,0,0
+Mold L11,Bridges,66,no exterior start,False,0.7411418810464868,0.0,9.5,0,0
+Mold L11,Bridges,67,no forward chord in band,True,0.1406274685070409,0.0,45.0,2,1
+Mold L11,Bridges,68,no forward chord in band,True,0.15625338659747362,0.0,45.5,1,0
+Mold L11,Bridges,69,no forward chord in band,True,0.15625283952356245,0.0,44.0,1,0
+Mold L11,Bridges,70,no exterior start,False,0.5022112654289413,0.0,15.5,0,0
+Mold L11,Bridges,71,no exterior start,False,0.5058128647849656,0.0,22.5,0,0
+Mold L11,Bridges,72,no exterior start,False,0.37618536300944877,0.0,0.0,0,0
+Mold L11,Bridges,73,no exterior start,False,0.37618536300944877,0.0,0.0,0,0
+Mold L11,Bridges,74,no exterior start,False,0.37618536300944877,0.0,0.0,0,0
+Mold L11,Bridges,75,no exterior start,False,0.39024794625035475,0.0,0.0,0,0
+Mold L11,Bridges,76,no forward chord in band,True,0.1718797715009451,0.0,46.5,1,1
+Mold L11,Bridges,77,no forward chord in band,True,0.1718824174902956,0.0,46.5,1,0
+Mold L11,Bridges,78,no forward chord in band,True,0.18750805242398402,0.0,46.5,1,0
+Mold L11,Bridges,79,no forward chord in band,True,0.17188247530829642,0.0,45.0,1,1
+Mold L11,Bridges,80,no forward chord in band,True,0.18750608556184856,0.0,44.5,2,0
+Mold L11,Bridges,81,no forward chord in band,True,0.20313102570039293,0.0,45.0,2,0
+Mold L11,Bridges,82,clear contour loop,True,0.20312956945559785,0.0,45.5,1,0
+Mold L11,Bridges,83,no forward chord in band,True,0.18750451275004623,0.0,46.0,2,1
+Mold L11,Bridges,84,no exterior start,False,0.8525493426435177,0.0,17.0,0,0
+Mold L11,Bridges,85,no exterior start,False,0.545155265974329,0.0,13.5,0,0
+Mold L11,Bridges,86,no exterior start,False,0.46975707778149633,0.0,11.0,0,0
+Mold L11,Bridges,87,no exterior start,False,0.46975707778149633,0.0,10.5,0,0
+Mold L11,Bridges,88,no forward chord in band,True,0.1875049125346105,0.0,46.5,1,0
+Mold L11,Bridges,89,stepper scheduled certificate found left-side load,True,0.18750531701100606,0.0,45.0,1,0
+Mold L11,Bridges,90,stepper scheduled certificate found left-side load,True,0.17187938312181414,0.0,46.0,1,0
+Mold L11,Bridges,91,no exterior start,False,0.5779671150606106,0.0,9.5,0,0
+Mold L11,Bridges,92,no forward chord in band,True,0.2343814586565653,0.0,46.0,3,1
+Mold L11,Bridges,93,stepper scheduled certificate found left-side load,True,0.17188001997321345,0.0,45.0,2,0
+Mold L11,Bridges,94,no exterior start,False,0.36464100096169366,0.0,6.5,0,0
+Mold L11,Bridges,95,no forward chord in band,True,0.20313169374996926,0.0,45.5,1,1
+Mold L11,Bridges,96,no exterior start,False,0.2812600577518878,0.0,45.5,0,0
+Mold L11,Bridges,97,no exterior start,False,0.2500064208183142,0.0,43.0,0,0
+Mold L11,Bridges,98,no exterior start,False,0.2500064208183142,0.0,43.0,0,0
+Mold L11,Bridges,99,no exterior start,False,0.05621605762802137,0.0,0.0,0,0
+Mold L11,Bridges,100,no exterior start,False,0.05621605762802137,0.0,0.0,0,0
+Mold L11,Bridges,101,no exterior start,False,0.17189085908438206,0.0,46.0,0,0

@@ -1,0 +1,21 @@
+case,stage,kind,cause,count
+l,Bridges,tracker,domain clearance,105
+l,Bridges,tracker,no forward removing continuation,37
+l,Bridges,tracker,stock clearance,86
+l,Bridges,leftover,domain clearance,53
+l,Bridges,leftover,stock clearance,14
+n,Bridges,tracker,domain clearance,1
+n,Bridges,tracker,length cap,3
+n,Bridges,tracker,lift faster,1
+n,Bridges,tracker,no forward removing continuation,22
+n,Bridges,tracker,stepper section certificate found left-side load,1
+n,Bridges,tracker,stock clearance,3
+Bracket L0,Bridges,tracker,domain clearance,136
+Bracket L0,Bridges,tracker,no forward removing continuation,25
+Bracket L0,Bridges,tracker,stock clearance,433
+Bracket L5,Bridges,tracker,domain clearance,2
+Bracket L5,Bridges,tracker,no forward removing continuation,18
+Mold L11,Bridges,tracker,domain clearance,54
+Mold L11,Bridges,tracker,no forward removing continuation,104
+Mold L11,Bridges,tracker,stock clearance,51
+Mold L11,Bridges,leftover,stock clearance,35
