@@ -13,6 +13,10 @@ python3 "$coverage/audit.py" --stage coupons --spike /path/to/frozen/s5 \
   --out /private/tmp/s5-cut-coverage
 ```
 
+For a local Cargo release test build, use `build_coupon_post.py --local-build`
+with the `release/deps/chipwise_cam-*` executable and its Cargo build metadata.
+The builder selects the libraries recorded for that executable.
+
 The default-path acceptance gate runs all 64 wavefront twins with bites
 disabled and returns a failing status if any cut is missing from the decoded
 program. It also accepts the pinned t/u fixture directory when those coupons
@@ -22,6 +26,17 @@ are outside the worktree.
 python3 cam/spikes/s5-front/run16.py posted-coupon-twins --bin /path/to/frozen/s5 \
   --coupon-poster /private/tmp/s5-coupon-post --coupon-dir /path/to/t-and-u-fixtures \
   --out /private/tmp/s5-default-posted-coupons
+```
+
+The level tracker runs the same strict verifier on Auto's full frozen coupon
+archive. The family comparison includes posting when it runs Auto coupons.
+Use `posted-coupons` to run the posting gate by itself.
+
+```sh
+python3 cam/design/multiaxis/s5/iter4/run22L6/compare_families.py \
+  --suite posted-coupons --binary /path/to/frozen/s5 \
+  --coupon-poster /path/to/s5-coupon-post --coupon-archive /path/to/run20w \
+  --scratch /tmp/s5-tracker-posted --output /tmp/s5-tracker-receipts
 ```
 
 For samples, collect both flags with `S5_TRACE_CUT_COVERAGE=1`. Run the cached production camcheck for cut coverage and a measured-only posted trace for any exact removal-free fed replays. Then audit those receipts without planning again.

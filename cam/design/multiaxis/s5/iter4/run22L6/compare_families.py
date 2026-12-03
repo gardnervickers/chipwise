@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the three tracked families on their own scheduled stock."""
+"""Compare tracked families and check Auto's scheduled coupon posting."""
 
 import argparse
 from collections import Counter
@@ -17,6 +17,12 @@ measure = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = measure
 spec.loader.exec_module(measure)
 
+post_spec = importlib.util.spec_from_file_location(
+    "s5_post_coverage", ROOT / "cam/spikes/s5-front/tests/post_coverage/audit.py"
+)
+post_coverage = importlib.util.module_from_spec(post_spec)
+post_spec.loader.exec_module(post_coverage)
+
 SCHEDULES = {"bracket": 6, "mold": 11}
 REPEATS = range(1, 4)
 
@@ -31,7 +37,7 @@ def inputs(args):
                 filename = f"level-{level}.json"
                 measure.link(source / filename, scope / filename)
             yield sample, scope, range(last_level + 1) if sample == "bracket" else [last_level]
-    if args.suite in ("coupons", "all"):
+    if args.suite in ("coupons", "posted-coupons", "all"):
         for base in sorted((args.coupon_archive / "final-inputs").glob("*/level-0.json")):
             name = base.parent.name
             for variant in measure.VARIANTS:
@@ -191,25 +197,7 @@ def gates(rows):
         }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, type=Path)
-    parser.add_argument("--scratch", required=True, type=Path,
-                        help="Use a fresh scratch directory for each candidate")
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--coupon-archive", type=Path, default=Path("/tmp/s5-run20w"))
-    parser.add_argument("--suite", choices=("samples", "coupons", "all"), default="all")
-    parser.add_argument("--arm", choices=FAMILIES, action="append")
-    parser.add_argument("--case", action="append", help="Run this sample or coupon key only")
-    parser.add_argument("--jobs", choices=(1, 2), type=int, default=1)
-    args = parser.parse_args()
-    args.binary = args.binary.resolve(strict=True)
-    args.scratch = args.scratch.resolve()
-    args.output.mkdir(parents=True, exist_ok=True)
-    tasks = [(family, key, source, levels) for key, source, levels in inputs(args)
-             if not args.case or key in args.case for family in args.arm or FAMILIES]
-    if not tasks:
-        parser.error("empty case selection")
+def compare(args, tasks):
     rows, decisions, errors = [], [], []
     with ThreadPoolExecutor(max_workers=args.jobs) as executor:
         pending = [(task, executor.submit(measure_case, args, task)) for task in tasks]
@@ -229,9 +217,50 @@ def main():
     measure.table(args.output / "family-decisions.csv", decisions)
     measure.table(args.output / "comparison-gates.csv", list(gates(rows)))
     measure.table(args.output / "comparison-errors.csv", errors)
-    if errors:
-        sys.exit(1)
+    return not errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--scratch", required=True, type=Path,
+                        help="Use a fresh scratch directory for each candidate")
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--coupon-archive", type=Path, default=Path("/tmp/s5-run20w"))
+    parser.add_argument("--coupon-poster", type=Path, help="native NC verifier for Auto coupon posting")
+    parser.add_argument("--suite", choices=("samples", "coupons", "posted-coupons", "all"), default="all",
+                        help="posted-coupons runs the strict Auto posting gate by itself")
+    parser.add_argument("--arm", choices=FAMILIES, action="append")
+    parser.add_argument("--case", action="append", help="Run this sample or coupon key only")
+    parser.add_argument("--jobs", choices=(1, 2), type=int, default=1)
+    args = parser.parse_args()
+    args.binary = args.binary.resolve(strict=True)
+    args.scratch = args.scratch.resolve()
+    if args.suite == "posted-coupons" and args.arm and set(args.arm) != {"auto"}:
+        parser.error("posted-coupons supports the auto arm")
+    selection = [(key, source, levels) for key, source, levels in inputs(args)
+                 if not args.case or key in args.case]
+    if not selection:
+        parser.error("empty case selection")
+    arms = args.arm or FAMILIES
+    posted_cases = [(post_coverage.TRACKER_AUTO, *key.split("/", 1), source.resolve())
+                    for key, source, _ in selection if "auto" in arms and key not in SCHEDULES]
+    if posted_cases:
+        if args.coupon_poster is None:
+            parser.error("--coupon-poster is required for Auto coupon cases")
+        args.coupon_poster = args.coupon_poster.resolve(strict=True)
+    args.output.mkdir(parents=True, exist_ok=True)
+    passed = True
+    if args.suite != "posted-coupons":
+        tasks = [(family, key, source, levels) for key, source, levels in selection for family in arms]
+        passed = compare(args, tasks)
+    if posted_cases:
+        passed &= post_coverage.coupon_matrix(
+            args.binary, args.coupon_poster, args.scratch / "posted", posted_cases,
+            args.jobs, args.output / "posted-coupon-coverage.json",
+        )
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -22,6 +22,8 @@ COUPONS = ("e", "o", "t", "u", "p", "r", "f", "d")
 VARIANTS = ("base", "rotate", "shift", "mirror", "double", "wall-plus", "wall-minus", "dump")
 SAMPLES = ("bracket", "mold", "manifold")
 MODES = ("flag-off", "flag-on")
+TRACKER_AUTO = "tracker-auto"
+COUPON_TIMEOUT_S = 300
 
 
 def read(path):
@@ -198,11 +200,12 @@ def result(planner, nc):
     )
 
 
-def exec_logged(argv, log, env):
+def exec_logged(argv, log, env, timeout=None):
     with log.open("ab") as output:
         output.write(("$ " + " ".join(map(str, argv)) + "\n").encode())
         output.flush()
-        proc = subprocess.run(argv, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
+        proc = subprocess.run(argv, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT,
+                              timeout=timeout)
         return proc.returncode
 
 
@@ -211,6 +214,9 @@ def post_environment(mode):
     env.update(RAYON_NUM_THREADS="1", RUST_TEST_THREADS="1", S5_TRACE_CUT_COVERAGE="1")
     if mode == "flag-on":
         env["S5_BITES"] = "1"
+    if mode == TRACKER_AUTO:
+        env.update(RAYON_NUM_THREADS="4", RUST_TEST_THREADS="8", S5_LEVEL_TRACK="1",
+                   S5_LEVEL_FAMILY="auto", S5_LEVEL_BRIDGES="1")
     return env
 
 
@@ -229,8 +235,8 @@ def coupon_model(input_file):
     }}
 
 
-def coupon_case(args, mode, name, variant, source):
-    folder = args.out / mode / "coupons" / name / variant
+def coupon_case(spike, poster, out, mode, name, variant, source):
+    folder = out / mode / "coupons" / name / variant
     folder.mkdir(parents=True, exist_ok=True)
     input_file = source / "level-0.json"
     state = {"mode": mode, "case": name, "variant": variant,
@@ -242,10 +248,12 @@ def coupon_case(args, mode, name, variant, source):
     nc = folder / "nc-coverage.json"
     write(model, coupon_model(input_file))
     env["S5_POST_MODEL"] = str(model)
-    state["plan_exit"] = exec_logged([args.spike, "plan", source, folder, "--fronts", "wavefront"], log, env)
+    state["plan_exit"] = exec_logged([spike, "plan", source, folder, "--fronts", "wavefront"],
+                                     log, env, timeout=COUPON_TIMEOUT_S)
     if not state["plan_exit"]:
         state["planner"] = artifact_coverage(after)
-        state["nc_exit"] = exec_logged([args.coupon_poster, after, model, nc], log, env)
+        state["nc_exit"] = exec_logged([poster, after, model, nc], log, env,
+                                       timeout=COUPON_TIMEOUT_S)
         if not state["nc_exit"]:
             state["nc"] = nc_coupon_coverage(nc, state["planner"])
             state["pass"] = bool(state["planner"]["matched_source_cut_chords"]) and result(
@@ -314,7 +322,8 @@ def build_matrix(args):
         twins = args.out / "inputs" / base.name
         twins.parent.mkdir(parents=True, exist_ok=True)
         code = exec_logged([args.spike, "coupons", "twins", base, twins],
-                           args.out / "twins.log", post_environment("flag-off"))
+                           args.out / "twins.log", post_environment("flag-off"),
+                           timeout=COUPON_TIMEOUT_S)
         require(not code, f"could not generate twins for {base}")
         for variant in args.variant:
             source = base if variant == "base" else twins / variant
@@ -329,7 +338,7 @@ def run_matrix(worker, cases, jobs, report):
     def guarded(case):
         try:
             state = worker(*case)
-        except (OSError, ValueError, KeyError, IndexError) as error:
+        except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as error:
             state = {"case": list(map(str, case)), "pass": False, "error": str(error)}
         return state
 
@@ -340,6 +349,10 @@ def run_matrix(worker, cases, jobs, report):
                   flush=True)
     write(report, states)
     return all(state.get("pass") for state in states)
+
+
+def coupon_matrix(spike, poster, out, cases, jobs, report):
+    return run_matrix(lambda *case: coupon_case(spike, poster, out, *case), cases, jobs, report)
 
 
 def main():
@@ -365,8 +378,8 @@ def main():
     if args.stage in ("coupons", "all"):
         if not args.coupon_poster:
             parser.error("--coupon-poster is required for coupons")
-        passed &= run_matrix(lambda *case: coupon_case(args, *case), build_matrix(args), args.jobs,
-                             args.out / "coupon-coverage.json")
+        passed &= coupon_matrix(args.spike, args.coupon_poster, args.out, build_matrix(args),
+                                args.jobs, args.out / "coupon-coverage.json")
     if args.stage in ("samples", "all"):
         if not args.camcheck or (not args.sections and not args.existing_sample_root):
             parser.error("--camcheck and either --sections or --existing-sample-root are required for samples")
