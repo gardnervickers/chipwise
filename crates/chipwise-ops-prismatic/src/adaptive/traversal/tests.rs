@@ -131,7 +131,7 @@ fn recovery_without_load_steering_fails_the_independent_engagement_gate() {
     let peak = (0..180)
         .filter(|&degree| {
             let angle = (f64::from(degree) + 0.5) * PI / 180.0 - PI / 2.0;
-            let (sin, cos) = angle.sin_cos();
+            let (sin, cos) = trig::sin_cos(angle);
             let contact = middle + radius * Point2::new(cos, sin);
             !history.removed_before(contact.extend(depth + 1e-4).to_array(), 1.5)
         })

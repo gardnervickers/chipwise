@@ -5,6 +5,7 @@
 //! zero contour. Entry and linking supply their accepted cutting sweeps in
 //! execution order.
 
+use chipwise_trig as trig;
 use std::{
     cell::Cell,
     f64::consts::{FRAC_PI_2, PI},
@@ -297,10 +298,10 @@ impl<'a> Raster<'a> {
             (spacing * scale).length() * (f64::from(CENTRE_TILE_CELLS) * 0.5) + roundoff;
         let arc = |i: usize, count: usize| {
             let angle = -FRAC_PI_2 + PI * i as f64 / count as f64;
-            let (sin, cos) = angle.sin_cos();
+            let (sin, cos) = trig::sin_cos(angle);
             Vec2::new(cos, sin)
         };
-        let step_angle = (1.0 - stepover / radius).clamp(-1.0, 1.0).acos();
+        let step_angle = trig::acos((1.0 - stepover / radius).clamp(-1.0, 1.0));
         let mut raster = Self {
             section: Box::new(section),
             scale,
@@ -972,7 +973,7 @@ impl<'a> Raster<'a> {
         length: f64,
         target: f64,
     ) -> Option<Candidate> {
-        let (sin, cos) = heading.sin_cos();
+        let (sin, cos) = trig::sin_cos(heading);
         let tangent = Vec2::new(cos, sin);
         let chord = tangent * length;
         if let Some(prior) = previous {
@@ -1077,7 +1078,7 @@ impl<'a> Raster<'a> {
         let prior = previous
             .map(|p| (from - p) * self.scale)
             .filter(|direction| direction.length() > self.min_length);
-        let base = prior.map_or(0.0, |p| p.y.atan2(p.x));
+        let base = prior.map_or(0.0, |p| trig::atan2(p.y, p.x));
         let aim = if recovery {
             self.preferred * 0.68
         } else {
@@ -1206,7 +1207,7 @@ impl<'a> Raster<'a> {
         if prior.length() <= self.min_length {
             return None;
         }
-        let base = prior.y.atan2(prior.x);
+        let base = trig::atan2(prior.y, prior.x);
         let target = self.preferred;
         let minimum = target * 0.12;
         let maximum = self.limit().min(target + 6.0_f64.to_radians());
@@ -1425,7 +1426,7 @@ mod tests {
         let centre_domain = rectangle([-25.0, 25.0], [-25.0, 10.0]);
         let mut raster =
             Raster::new(&stock, &centre_domain, radius, 2.0, angle, true, 0.01).unwrap();
-        let start = Point2::new(-5.0, radius * angle.cos());
+        let start = Point2::new(-5.0, radius * trig::cos(angle));
         let end = Point2::new(5.0, start.y);
         let measured = raster.engagement(start, end).unwrap();
         assert!((measured - angle).abs().to_degrees() < 0.05, "{measured}");
@@ -1465,7 +1466,7 @@ mod tests {
                 } else {
                     tracks
                         .iter()
-                        .map(|&y| dx.hypot(point.y - y) - radius)
+                        .map(|&y| trig::hypot(dx, point.y - y) - radius)
                         .fold(incoming, f64::min)
                 };
                 let measured = raster.exact_material(point);
@@ -1556,7 +1557,7 @@ mod tests {
         let track: Vec<_> = (0..=48)
             .map(|i| {
                 let angle = i as f64 * PI / 24.0;
-                centre + 0.70 * Vec2::new(angle.cos(), -angle.sin())
+                centre + 0.70 * Vec2::new(trig::cos(angle), -trig::sin(angle))
             })
             .collect();
         for chord in track.windows(2) {
@@ -1660,7 +1661,7 @@ mod tests {
                 0.01,
             )
             .unwrap();
-            let y = top + radius * angle.cos() / stretch;
+            let y = top + radius * trig::cos(angle) / stretch;
             let offset = y * Point2::Y;
             let measured = raster.engagement(start + offset, end + offset).unwrap();
             assert!((measured - angle).abs().to_degrees() < 0.1, "{measured}");
@@ -1690,7 +1691,8 @@ mod tests {
                 let mut occupied = 0;
                 for k in 0..720 {
                     let angle = -FRAC_PI_2 + PI * (k as f64 + 0.5) / 720.0;
-                    let q = centre + radius * (heading * angle.cos() + perp * angle.sin());
+                    let q =
+                        centre + radius * (heading * trig::cos(angle) + perp * trig::sin(angle));
                     if q.y >= material_top {
                         continue;
                     }
@@ -1726,7 +1728,7 @@ mod tests {
                 0.01,
             )
             .unwrap();
-            let at = Point2::new(-4.0, top + radius * target.cos());
+            let at = Point2::new(-4.0, top + radius * trig::cos(target));
             let previous = at - 0.25 * Point2::X;
             let mut points = vec![previous, at];
             raster.stamp(previous, at);

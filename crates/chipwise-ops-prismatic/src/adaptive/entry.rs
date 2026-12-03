@@ -3,6 +3,7 @@
 // Helical entry fitting adapted from camlib src/entry.rs at d05c0df.
 // See crates/chipwise-geom/src/plane2d/LICENSE.camlib.md.
 
+use chipwise_trig as trig;
 use std::f64::consts::{PI, TAU};
 
 use chipwise_camcore::pattern::{ChartPath, SegmentIntent};
@@ -95,9 +96,9 @@ impl Helix {
         if radius <= tolerance.max(1e-6) {
             return None;
         }
-        let advance = TAU * radius * RAMP_ANGLE.tan() * (1.0 - 128.0 * f64::EPSILON);
+        let advance = TAU * radius * trig::tan(RAMP_ANGLE) * (1.0 - 128.0 * f64::EPSILON);
         let turns = (descent / advance).ceil().max(1.0) as usize;
-        let max_angle = 2.0 * (1.0 - (tolerance / radius).min(0.5)).acos();
+        let max_angle = 2.0 * trig::acos(1.0 - (tolerance / radius).min(0.5));
         let segments_per_turn = (TAU / max_angle).ceil().max(24.0) as usize;
         Some(Self {
             center: best.1,
@@ -116,7 +117,7 @@ impl Helix {
         let vertex = vertex % self.segments_per_turn;
         let sweep = if self.clockwise { -TAU } else { TAU };
         let angle = sweep * vertex as f64 / self.segments_per_turn as f64;
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = trig::sin_cos(angle);
         self.center + Vec2::new(cos, sin) * self.radius
     }
 
@@ -209,7 +210,7 @@ pub(super) fn contour_ramp(
         if boundary.holes.is_empty() && length <= TAU * helix.radius {
             continue;
         }
-        let turns = (descent / (length * RAMP_ANGLE.tan())).ceil().max(1.0) as usize;
+        let turns = (descent / (length * trig::tan(RAMP_ANGLE))).ceil().max(1.0) as usize;
         if turns > MAX_TURNS || points.len().saturating_mul(turns + 1) > 200_000 {
             continue;
         }
@@ -242,7 +243,7 @@ mod tests {
 
         assert!(ramp.points.iter().any(|p| p.x >= 7.0));
         assert!(ramp.points.iter().any(|p| p.x <= -7.0));
-        assert!(descent / ramp.distance <= RAMP_ANGLE.tan());
+        assert!(descent / ramp.distance <= trig::tan(RAMP_ANGLE));
         assert!(ramp.turns < helix.turns / 10);
     }
 
@@ -259,7 +260,7 @@ mod tests {
         })
         .unwrap();
         assert!(ramp.turns < 20);
-        assert!(descent / ramp.distance <= RAMP_ANGLE.tan());
+        assert!(descent / ramp.distance <= trig::tan(RAMP_ANGLE));
     }
 
     #[test]
@@ -283,7 +284,7 @@ mod tests {
                 .all(|(arc, heights)| {
                     matches!(arc, Seg2::Arc { ccw: false, .. })
                         && heights[0] > heights[1]
-                        && (heights[0] - heights[1]) / arc.length() <= RAMP_ANGLE.tan()
+                        && (heights[0] - heights[1]) / arc.length() <= trig::tan(RAMP_ANGLE)
                 })
         );
     }
