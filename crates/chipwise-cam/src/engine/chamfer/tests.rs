@@ -637,3 +637,138 @@ fn default_bracket_job_chamfers_after_the_outside_profile() {
         assert!(path.cutting_length() > 0.0, "{name}");
     }
 }
+
+#[test]
+fn chamfer_parameter_errors() {
+    super::super::trace::params_tests::assert_param_errors(
+        &Planner,
+        &json!({
+            "top_z": 5.,
+            "chamfer_paths": [{"edge_id": "edge", "start": [0., 0.], "end": [10., 0.]}]
+        }),
+        &json!({"calculated": {
+            "feed_mm_min": 100., "plunge_mm_min": 50., "spindle_rpm": 1000.
+        }}),
+        &[
+            (
+                json!({"overrides": {"selection": "bad"}}),
+                "test-op (Chamfer setup): Chamfer geometry selection: invalid type: string \"bad\", expected struct Selection at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"width_mm": "bad"}}),
+                "test-op (Chamfer setup): width_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"width_mm": 0.}}),
+                "test-op (Chamfer setup): Chamfer width must be positive at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad"}}),
+                "test-op (Chamfer setup): feed_mm_min must be a positive number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"plunge_mm_min": "bad"}}),
+                "test-op (Chamfer setup): plunge_mm_min must be a positive number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": "bad"}}),
+                "test-op (Chamfer setup): spindle_rpm must be a positive number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": 0.}}),
+                "test-op (Chamfer setup): feed_mm_min must be a positive number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"plunge_mm_min": -1.}}),
+                "test-op (Chamfer setup): plunge_mm_min must be a positive number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"spindle_rpm": 0.}}),
+                "test-op (Chamfer setup): spindle_rpm must be a positive number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad", "spindle_rpm": "bad"}}),
+                "test-op (Chamfer setup): feed_mm_min must be a positive number at [0, 0, 0] mm",
+            ),
+            (
+                json!({
+                    "overrides": {"feed_mm_min": null},
+                    "calculated": {"notes": ["Use a different tool."]}
+                }),
+                "test-op (Chamfer setup): Use a different tool. at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"tip_offset_mm": "bad", "tipOffset": 0.}}),
+                "test-op (Chamfer setup): Chamfer tip offset must be finite and nonnegative. at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"tipOffset": "bad"}}),
+                "test-op (Chamfer setup): Chamfer tip offset must be finite and nonnegative. at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"tip_clearance_mm": "bad"}}),
+                "test-op (Chamfer setup): Chamfer tip offset must be finite and nonnegative. at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"tip_offset_mm": -1.}}),
+                "test-op (Chamfer setup): Chamfer tip offset must be finite and nonnegative. at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"passes": "bad"}}),
+                "test-op (Chamfer setup): passes must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"passes": 0.}}),
+                "test-op (Chamfer setup): Chamfer passes must be a whole number from 1 to 4096 at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"passes": 1.5}}),
+                "test-op (Chamfer setup): Chamfer passes must be a whole number from 1 to 4096 at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"width_step_mm": "bad", "max_pass_width_mm": 1.}}),
+                "test-op (Chamfer setup): width_step_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"max_pass_width_mm": "bad"}}),
+                "test-op (Chamfer setup): max_pass_width_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"width_step_mm": 0.}}),
+                "test-op (Chamfer setup): Chamfer pass width must be positive at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"stock_to_leave_mm": "bad", "radial_allowance_mm": 0.}}),
+                "test-op (Chamfer setup): stock_to_leave_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"radial_allowance_mm": "bad"}}),
+                "test-op (Chamfer setup): radial_allowance_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"leave": "bad"}}),
+                "test-op (Chamfer setup): leave must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"stock_to_leave_mm": -1.}}),
+                "test-op (Chamfer setup): Chamfer stock to leave must be nonnegative at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"lead_radius_mm": "bad"}}),
+                "test-op (Chamfer setup): lead_radius_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"lead_radius_mm": -1.}}),
+                "test-op (Chamfer setup): Chamfer lead radius must be nonnegative at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"clearance_z_mm": "bad"}}),
+                "test-op (Chamfer setup): clearance_z_mm must be a finite number at [0, 0, 0] mm",
+            ),
+            (
+                json!({"overrides": {"clearance_z_mm": 5.}}),
+                "test-op (Chamfer setup): Chamfer clearance must be above the setup stock at [0, 0, 0] mm",
+            ),
+        ],
+    );
+}

@@ -5,6 +5,8 @@ use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use super::*;
 use crate::{Job, Operation, analyse_step, effective_tool_library, engine};
 
+use super::super::trace::params_tests::assert_param_errors;
+
 const SAMPLES: [(&str, &[u8], usize, usize); 3] = [
     (
         "bracket",
@@ -25,6 +27,187 @@ const SAMPLES: [(&str, &[u8], usize, usize); 3] = [
         0,
     ),
 ];
+
+struct ParameterFixture {
+    has_tool: bool,
+}
+
+impl NextPlanner for ParameterFixture {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let tool = json!({
+            "id": "test-tool", "type": "end_mill", "diameter": 3.,
+            "flute_length": 5., "stickout": 6.,
+        });
+        Planner.plan(
+            NextPlanInput {
+                tool: self.has_tool.then_some(&tool),
+                ..input
+            },
+            chain,
+        )
+    }
+}
+
+#[test]
+fn wall_finish_parameter_errors() {
+    let geometry = json!({"wall_bands": [{
+        "profile": [[0., 0., 0.], [5., 0., 0.]], "closed": false,
+        "side": "inside", "top_z": 0., "floor_z": -2.,
+    }]});
+    let baseline = json!({
+        "params": {"feed_mm_min": {"value": 100.}},
+        "calculated": {
+            "feed_mm_min": 90., "plunge_mm_min": 50., "spindle_rpm": 1000.,
+            "stepover_mm": 0.1, "stepdown_mm": 0.5, "bottom_allowance_mm": 0.05,
+            "radial_allowance_mm": 0.1, "spring_passes": 0., "cut_direction": "climb",
+        },
+    });
+    assert_param_errors(
+        &ParameterFixture { has_tool: true },
+        &geometry,
+        &baseline,
+        &[
+            (
+                json!({"calculated": {"stickout_mm": "bad"}}),
+                "test-op: Mounted stickout must be positive.",
+            ),
+            (
+                json!({"calculated": {"stickout_mm": 0.}}),
+                "test-op: Mounted stickout must be positive.",
+            ),
+            (
+                json!({"overrides": {"floor_z_mm": "bad"}}),
+                "test-op: Floor depth must be finite.",
+            ),
+            (
+                json!({"overrides": {"floor_z_mm": 0.}}),
+                "test-op: The wall depth limit leaves no wall band to finish.",
+            ),
+            (
+                json!({"calculated": {"cut_direction": "unknown"}}),
+                "test-op: Choose climb or conventional for wall finishing.",
+            ),
+            (
+                json!({"calculated": {"spring_passes": "bad"}}),
+                "test-op: Wall finishing supports zero or one spring pass.",
+            ),
+            (
+                json!({"calculated": {"spring_passes": -1.}}),
+                "test-op: Wall finishing supports zero or one spring pass.",
+            ),
+            (
+                json!({"calculated": {"spring_passes": 0.5}}),
+                "test-op: Wall finishing supports zero or one spring pass.",
+            ),
+            (
+                json!({"calculated": {"spring_passes": 2.}}),
+                "test-op: Wall finishing supports zero or one spring pass.",
+            ),
+            (
+                json!({"calculated": {"stepover_mm": "bad"}}),
+                "test-op: stepover_mm must be positive.",
+            ),
+            (
+                json!({"calculated": {"stepover_mm": 0.}}),
+                "test-op: stepover_mm must be positive.",
+            ),
+            (
+                json!({"calculated": {"bottom_allowance_mm": "bad"}}),
+                "test-op: bottom_allowance_mm must be finite and nonnegative.",
+            ),
+            (
+                json!({"calculated": {"bottom_allowance_mm": -1.}}),
+                "test-op: bottom_allowance_mm must be finite and nonnegative.",
+            ),
+            (
+                json!({"params": {"stepdown_mm": {"value": "bad"}}}),
+                "test-op: stepdown_mm must be positive.",
+            ),
+            (
+                json!({"overrides": {"stepdown_mm": -1.}}),
+                "test-op: stepdown_mm must be positive.",
+            ),
+            (
+                json!({"calculated": {"radial_allowance_mm": "bad"}}),
+                "test-op: radial_allowance_mm must be finite and nonnegative.",
+            ),
+            (
+                json!({"calculated": {"radial_allowance_mm": -1.}}),
+                "test-op: radial_allowance_mm must be finite and nonnegative.",
+            ),
+            (
+                json!({"overrides": {"clearance_z_mm": "bad"}}),
+                "test-op: Clearance Z must be finite.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad"}}),
+                "test-op: feed_mm_min must be positive.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": 0.}}),
+                "test-op: feed_mm_min must be positive.",
+            ),
+            (
+                json!({"calculated": {"plunge_mm_min": "bad"}}),
+                "test-op: plunge_mm_min must be positive.",
+            ),
+            (
+                json!({"calculated": {"plunge_mm_min": -1.}}),
+                "test-op: plunge_mm_min must be positive.",
+            ),
+            (
+                json!({"calculated": {"spindle_rpm": "bad"}}),
+                "test-op: spindle_rpm must be positive.",
+            ),
+            (
+                json!({"calculated": {"spindle_rpm": 0.}}),
+                "test-op: spindle_rpm must be positive.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": "bad", "spindle_rpm": "bad"}}),
+                "test-op: feed_mm_min must be positive.",
+            ),
+            (
+                json!({"overrides": {"feed_mm_min": null, "spindle_rpm": "bad"}}),
+                "test-op: feed_mm_min must be positive.",
+            ),
+            (
+                json!({
+                    "overrides": {"feed_mm_min": 100., "spindle_rpm": "bad"},
+                    "params": {"feed_mm_min": {"value": "bad"}},
+                }),
+                "test-op: spindle_rpm must be positive.",
+            ),
+            (
+                json!({"overrides": {
+                    "cut_direction": false, "spring_passes": null,
+                    "bottom_allowance_mm": null, "radial_allowance_mm": null,
+                    "feed_mm_min": "bad",
+                }}),
+                "test-op: feed_mm_min must be positive.",
+            ),
+        ],
+    );
+    assert_param_errors(
+        &ParameterFixture { has_tool: false },
+        &geometry,
+        &baseline,
+        &[
+            (
+                json!({"calculated": {"notes": [false], "stickout_mm": "bad"}}),
+                "test-op: Select a flat end mill that reaches the wall band.",
+            ),
+            (
+                json!({"calculated": {"notes": ["The wall needs a longer tool."], "stickout_mm": "bad"}}),
+                "test-op: The wall needs a longer tool.",
+            ),
+        ],
+    );
+}
 
 #[test]
 fn wall_finish_default_sample_operations_on_precleared_stock() {
@@ -47,7 +230,8 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
         let mut generated = 0;
         for setup in default_job.plan["setups"].as_array().unwrap() {
             for target in setup["operations"].as_array().unwrap() {
-                if target["kind"] != "wall_finish" || target["enabled"] != true {
+                if target["kind"] != crate::spec::targets::WALL_FINISH || target["enabled"] != true
+                {
                     continue;
                 }
                 count += 1;
