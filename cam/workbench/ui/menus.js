@@ -65,7 +65,8 @@ function issueRow(i, k, all) {
   const count = (i.count ?? 1) > 1 && !(i.items?.length) ? ` <span class="count">×${i.count}</span>` : '';
   const items = (i.items ?? []).map((it, j) =>
     `<li><button class="link" data-menu="issue-item" data-index="${k}" data-item="${j}">${h(it.text)}</button>${
-      (it.fixes ?? []).length ? ` <button class="btn small fix" data-menu="item-fix" data-index="${k}" data-item="${j}">${h(it.fixes[0].label)}</button>` : ''}</li>`).join('');
+      (it.fixes ?? []).length ? ` <button class="btn small fix" data-menu="item-fix" data-index="${k}" data-item="${j}">${h(it.fixes[0].label)}</button>` : ''}${
+      it.accept != null && !i.acceptable ? ` <button class="link" data-menu="item-accept" data-index="${k}" data-item="${j}" title="Mark it reviewed. It stays in the setup sheet.">Accept</button>` : ''}</li>`).join('');
   const fixes = fixButtons(i.fixes, k);
   const accept = i.acceptable ? `<button class="link" data-menu="accept" data-index="${k}" title="Mark it reviewed. It stays in the setup sheet.">Accept</button>`
     : i.accepted ? '<span class="note">accepted</span>' : '';

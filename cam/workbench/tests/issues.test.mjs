@@ -28,6 +28,12 @@ test('blockers lead, notes fold, causes link back', () => {
   assert.doesNotMatch(html, /Post G-code/);
 });
 
+test('grouped findings accept one at a time', () => {
+  const html = issuesMenu({issues:[{id:'e', severity:'info', title:'Inside corners stay round (5 mm radius)', acceptable:false,
+    items:[{text:'Slot corner 1', accept:1}, {text:'Slot corner 2', accept:2}]}], state:'incomplete'});
+  assert.match(html, /data-menu="item-accept" data-index="0" data-item="1"/);
+});
+
 test('nothing blocking offers posting', () => {
   const html = issuesMenu({issues:list.slice(2), state:'incomplete'});
   assert.match(html, /<h3>Nothing blocks posting<\/h3>/);

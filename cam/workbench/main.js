@@ -885,6 +885,11 @@ $('#menu').addEventListener('click', async (e) => {
     if (fix.field) setTimeout(() => document.querySelector(`#right [data-field="${CSS.escape(fix.field)}"]`)?.focus(), 60);
     return;
   }
+  if (b.dataset.menu === 'item-accept') {
+    const item = S.issues.issues[Number(b.dataset.index)].items[Number(b.dataset.item)];
+    enqueue('Accept finding', (id) => api.accept(id, item.accept));
+    return;
+  }
   if (b.dataset.menu === 'accept') {
     const issue = S.issues.issues[Number(b.dataset.index)];
     enqueue('Accept finding', (id) => api.accept(id, issue.accept));
