@@ -1,0 +1,41 @@
+case,cause,residue_mm2,excess_wall_mm,peak_excess_mm
+Bracket L3,Opposite-wall meeting,0.0,0,0
+Bracket L3,Converging gap,0.0,0,0
+Bracket L3,No legal normal centre,0.0,0.093677,0.351562
+Bracket L3,Clipped at cleared bank,0.949219,3.357493,0.351562
+Bracket L3,Start or arrival refusal,0.131836,0.843093,0.257812
+Bracket L3,No remaining field site,21.181641,75.665322,0.351562
+Bracket L3,Field handoff retired,0.0,0,0
+Bracket L3,Unresolved,0.0,0,0
+Bracket L4,Opposite-wall meeting,0.0,0,0
+Bracket L4,Converging gap,0.0,0,0
+Bracket L4,No legal normal centre,0.0,0,0
+Bracket L4,Clipped at cleared bank,0.949219,3.535104,0.351562
+Bracket L4,Start or arrival refusal,0.158203,1.030447,0.257812
+Bracket L4,No remaining field site,21.146484,75.316306,0.351562
+Bracket L4,Field handoff retired,0.0,0,0
+Bracket L4,Unresolved,0.0,0,0
+Bracket L5,Opposite-wall meeting,0.0,0,0
+Bracket L5,Converging gap,0.0,0,0
+Bracket L5,No legal normal centre,0.0,0,0
+Bracket L5,Clipped at cleared bank,0.834961,2.903987,0.351562
+Bracket L5,Start or arrival refusal,0.369141,1.217801,0.351562
+Bracket L5,No remaining field site,21.313477,75.878368,0.351562
+Bracket L5,Field handoff retired,0.0,0,0
+Bracket L5,Unresolved,0.0,0,0
+Bracket L6,Opposite-wall meeting,0.0,0,0
+Bracket L6,Converging gap,0.0,0,0
+Bracket L6,No legal normal centre,0.219727,4.008821,0.445312
+Bracket L6,Clipped at cleared bank,0.729492,4.49799,0.304688
+Bracket L6,Start or arrival refusal,5.958984,27.045372,0.539062
+Bracket L6,No remaining field site,0.18457,1.395259,0.210938
+Bracket L6,Field handoff retired,0.0,0,0
+Bracket L6,Unresolved,0.0,0,0
+Mold L11,Opposite-wall meeting,10.195312,0.468382,32.367188
+Mold L11,Converging gap,209.118164,48.096528,38.648438
+Mold L11,No legal normal centre,31.579102,11.952033,1.007812
+Mold L11,Clipped at cleared bank,5.422852,0,0
+Mold L11,Start or arrival refusal,0.0,0,0
+Mold L11,No remaining field site,120.005859,52.960109,1.664062
+Mold L11,Field handoff retired,1314.667969,148.936102,40.429688
+Mold L11,Unresolved,0.0,0,0

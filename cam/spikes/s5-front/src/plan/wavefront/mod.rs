@@ -65,6 +65,29 @@ pub(super) struct Stats {
     stepper: Option<stepper::Counts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     level_track: Option<level_track::Counts>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    residue_sites: Vec<Point>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    trace_walls: Vec<Vec<Point>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_pitch_r: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wall_refusals: Vec<WallRefusal>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    field_retirements: Vec<FieldRetirement>,
+}
+
+#[derive(Serialize)]
+struct WallRefusal {
+    at: Point,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+struct FieldRetirement {
+    reason: &'static str,
+    stage: &'static str,
+    sites: Vec<Point>,
 }
 
 #[derive(Default, Serialize)]
@@ -79,6 +102,29 @@ struct EndingCounts {
 }
 
 impl Stats {
+    pub(super) fn map_trace(&mut self, map: impl Fn(Point) -> Point) {
+        for point in self
+            .residue_sites
+            .iter_mut()
+            .chain(self.trace_walls.iter_mut().flatten())
+        {
+            *point = map(*point);
+        }
+        if let Some(tracker) = &mut self.level_track {
+            tracker.map_trace(&map);
+        }
+        for refusal in &mut self.wall_refusals {
+            refusal.at = map(refusal.at);
+        }
+        for point in self
+            .field_retirements
+            .iter_mut()
+            .flat_map(|entry| &mut entry.sites)
+        {
+            *point = map(*point);
+        }
+    }
+
     pub(super) fn stepper_access_blocked(&self) -> bool {
         self.stepper
             .as_ref()
@@ -172,6 +218,7 @@ impl Planner<'_> {
             return stats;
         };
         let mut tracker = level_track::Tracker::new(self, &mut grid);
+        let trace_geometry = tracking && level_track::trace_geometry();
         stats.closed_regions = grid.enclosed;
         let interior = wall::interior_boundary(self);
         let walls = wall::contours(self);
@@ -310,7 +357,15 @@ impl Planner<'_> {
                         finishing_tips = false;
                         continue;
                     }
-                    Err(_) => wall_refused_at = Some(remaining),
+                    Err(block) => {
+                        wall_refused_at = Some(remaining);
+                        if trace_geometry {
+                            stats.wall_refusals.push(WallRefusal {
+                                at: block.at,
+                                reason: block.reason,
+                            });
+                        }
+                    }
                 }
             }
             if let (Some(search), Some(track_counts), Some(bite_counts)) =
@@ -327,6 +382,7 @@ impl Planner<'_> {
                 stats.solves +=
                     usize::from(component.touches_clear && family != level_track::Family::Wall);
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                let mut stage = "bite handoff";
                 let result = if solved && visits <= COMPONENT_ITERATION_LIMIT {
                     *track_counts.field_attempts.entry(family).or_default() += 1;
                     tracker
@@ -338,6 +394,7 @@ impl Planner<'_> {
                                 stats.solves += 1;
                                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                                 if !solved {
+                                    stage = "Poisson solve for Wall handoff";
                                     return Err(stepper::Refusal::Field);
                                 }
                             }
@@ -351,6 +408,13 @@ impl Planner<'_> {
                             )
                         })
                 } else {
+                    stage = if !component.touches_clear {
+                        "no adjoining cleared face"
+                    } else if !solved {
+                        "Poisson solve before tracking"
+                    } else {
+                        "component visit budget"
+                    };
                     Err(stepper::Refusal::Field)
                 };
                 match result {
@@ -359,6 +423,13 @@ impl Planner<'_> {
                         grid.update(self, &sweep);
                     }
                     Err(refusal) => {
+                        if trace_geometry {
+                            stats.field_retirements.push(FieldRetirement {
+                                reason: refusal.description(),
+                                stage,
+                                sites: component.points.clone(),
+                            });
+                        }
                         bite_counts.retire(refusal);
                         grid.retire(&component);
                         self.stops.extend(component.points.iter().map(|&at| Block {
@@ -536,6 +607,11 @@ impl Planner<'_> {
         if !tracking {
             stats.exterior_rim = closed::finish_walls(self, grid.frame);
             closed_entry::recover_thin_floor(self);
+        }
+        if trace_geometry {
+            stats.residue_sites = grid.residue_sites(&self.material);
+            stats.trace_walls = self.level.section.wall_offset_polylines.clone();
+            stats.trace_pitch_r = Some(grid.pitch() / self.radius);
         }
         self.drop_terminal_wall_travel();
         stats

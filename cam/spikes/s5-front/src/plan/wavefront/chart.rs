@@ -80,6 +80,9 @@ pub(in super::super) fn plan_in_chart(
         finish.length_mm *= chart.units;
     }
     plan.finish_stretch_mm *= chart.units;
+    if let Some(stats) = &mut plan.wavefront {
+        stats.map_trace(|point| chart.world(point));
+    }
     Ok(plan)
 }
 

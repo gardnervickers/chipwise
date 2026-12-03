@@ -307,6 +307,18 @@ impl Grid {
         }
     }
 
+    pub(super) fn residue_sites(&self, material: &Material) -> Vec<Point> {
+        self.cells
+            .iter()
+            .zip(&self.points)
+            .filter_map(|(&cell, &point)| {
+                (matches!(cell, Cell::Active | Cell::Retired)
+                    && !material.clear_capsule(point, point, material.radius))
+                .then_some(point)
+            })
+            .collect()
+    }
+
     pub(super) fn update(&mut self, planner: &Planner<'_>, chain: &[Point]) {
         // A centre at distance greater than 2R from the new sweep
         // cannot have lost any stock from its cutter disc.

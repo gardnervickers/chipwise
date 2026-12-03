@@ -35,6 +35,10 @@ pub(super) fn bridges_enabled() -> bool {
     !std::env::var_os("S5_LEVEL_BRIDGES").is_some_and(|value| value == "0")
 }
 
+pub(super) fn trace_geometry() -> bool {
+    std::env::var_os("S5_TRACE_LEVEL_GEOMETRY").is_some_and(|value| value == "1")
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Family {
@@ -72,6 +76,16 @@ impl Counts {
     pub(super) fn needs_open_floor(&self) -> bool {
         self.passes == 0 && self.bite_handoffs > 0
     }
+
+    pub(super) fn map_trace(&mut self, map: impl Fn(Point) -> Point) {
+        for log in &mut self.pass_log {
+            if let Some(trace) = &mut log.geometry {
+                trace.seed = map(trace.seed);
+                trace.start = trace.start.map(&map);
+                trace.end = log.end_point.map(&map);
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -87,6 +101,15 @@ struct PassLog {
     end: &'static str,
     removed: bool,
     end_point: Option<Point>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry: Option<PassGeometry>,
+}
+
+#[derive(Serialize)]
+struct PassGeometry {
+    seed: Point,
+    start: Option<Point>,
+    end: Option<Point>,
 }
 
 #[derive(Default, Serialize)]
@@ -1285,6 +1308,11 @@ impl Tracker {
             end: "no exterior start",
             removed: false,
             end_point: None,
+            geometry: trace_geometry().then_some(PassGeometry {
+                seed: component.seed,
+                start: None,
+                end: None,
+            }),
         };
         let Some(start) = start(planner, search, grid, &field, &faces, target, continuation) else {
             counts.buried_starts += 1;
@@ -1292,6 +1320,9 @@ impl Tracker {
             counts.pass_log.push(log);
             return Err(Refusal::Station);
         };
+        if let Some(trace) = &mut log.geometry {
+            trace.start = Some(start.point);
+        }
         let limit = 8 * component.points.len().max(1);
         let mut access = Some(start.access);
         let mut chain = vec![start.point];

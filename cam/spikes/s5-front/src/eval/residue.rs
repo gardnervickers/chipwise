@@ -93,7 +93,10 @@ pub(crate) fn receipt(
             )
         })
         .collect();
-    Ok(json!({
+    let world_chart = std::env::var_os("S5_TRACE_LEVEL_GEOMETRY")
+        .is_some_and(|v| v == "1")
+        .then(|| [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(in_radii));
+    let mut receipt = json!({
         "level": level.level,
         "radius_mm": level.tool_radius,
         "pitch_r": CELLS_PER_RADIUS.recip(),
@@ -105,5 +108,9 @@ pub(crate) fn receipt(
         "edges_r": edges,
         "kernel": path_data(kernel)?,
         "patched": path_data(patched)?,
-    }))
+    });
+    if let Some(chart) = world_chart {
+        receipt["world_chart"] = json!(chart);
+    }
+    Ok(receipt)
 }

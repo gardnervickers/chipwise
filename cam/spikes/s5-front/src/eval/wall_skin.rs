@@ -25,6 +25,16 @@ pub(crate) struct Report {
     over_tolerance_mm: f64,
     reachable_mm: f64,
     unreachable_mm: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    excess_samples: Vec<ExcessSample>,
+}
+
+#[derive(Serialize)]
+struct ExcessSample {
+    surface_r: Point,
+    normal: Point,
+    length_mm: f64,
+    excess_mm: f64,
 }
 
 pub(super) fn measure(
@@ -51,6 +61,7 @@ pub(super) fn measure(
     // A ray through the stock must leave its bounding box by this distance.
     let ray_steps = (((high[0] - low[0]).hypot(high[1] - low[1]) + pitch) / stride).ceil() as usize;
     let mut samples = Vec::new();
+    let trace_geometry = std::env::var_os("S5_TRACE_LEVEL_GEOMETRY").is_some_and(|v| v == "1");
     for edge in section
         .edges
         .iter()
@@ -114,6 +125,14 @@ pub(super) fn measure(
                 };
                 if excess_mm > tolerance_mm {
                     report.over_tolerance_mm += weight;
+                    if trace_geometry {
+                        report.excess_samples.push(ExcessSample {
+                            surface_r: surface.map(|v| v / level.tool_radius),
+                            normal: normal.map(|v| sign * v),
+                            length_mm: weight,
+                            excess_mm,
+                        });
+                    }
                 }
                 samples.push((excess_mm, weight));
             }
