@@ -203,7 +203,9 @@ fn floor_for(loaded: &LoadedPart, analysis: &Analysis, f: &Feature) -> Option<us
                 && face.direction.and_then(Direction::aligned) == Some(dir)
                 && (face.centroid[dir.axis()] - level).abs() <= 0.025
         })
-        .max_by(|a, b| a.area.total_cmp(&b.area))
+        .fold(None, |widest, face| {
+            last_largest(widest, face, |face| face.area)
+        })
         .map(|face| face.id)
 }
 
@@ -964,7 +966,9 @@ pub(crate) fn inventory(
                 *f.approach_directions.first()?,
             ))
         })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .fold(None, |deepest, pocket| {
+            last_largest(deepest, pocket, |pocket| pocket.1)
+        })
         .map(|(f, depth, width, dir)| DeepestPocket {
             feature_id: f.id.clone(),
             depth_mm: depth,
@@ -1059,4 +1063,44 @@ pub(crate) fn finishing_summary(loaded: &LoadedPart, features: &[Feature]) -> Op
         );
     }
     Some(message)
+}
+
+/// A `max_by` fold step that treats keys within a relative 1e-9 as tied, so
+/// last-bit differences between platforms cannot change the pick: the later
+/// of tied items wins, as `max_by` picks on exact ties.
+fn last_largest<T>(best: Option<T>, item: T, key: impl Fn(&T) -> f64) -> Option<T> {
+    match best {
+        Some(best) => {
+            let (current, candidate) = (key(&best), key(&item));
+            let tied = current == candidate
+                || (current - candidate).abs()
+                    <= 1e-9 * current.abs().max(candidate.abs()).max(1.0);
+            Some(if tied || candidate > current {
+                item
+            } else {
+                best
+            })
+        }
+        None => Some(item),
+    }
+}
+
+#[cfg(test)]
+mod tie_tests {
+    use super::last_largest;
+
+    #[test]
+    fn near_equal_largest_keys_pick_the_later_item() {
+        let pick = |values: &[f64]| {
+            values
+                .iter()
+                .enumerate()
+                .fold(None, |best, item| last_largest(best, item, |(_, v)| **v))
+                .map(|(index, _)| index)
+        };
+        assert_eq!(pick(&[2.0, 5.0, 5.0 - 1e-12, 1.0]), Some(2));
+        assert_eq!(pick(&[2.0, 5.0, 5.0]), Some(2));
+        assert_eq!(pick(&[2.0, 5.0, 5.0 - 1e-6]), Some(1));
+        assert_eq!(pick(&[]), None);
+    }
 }

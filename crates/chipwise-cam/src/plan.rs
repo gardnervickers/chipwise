@@ -1443,15 +1443,17 @@ fn slice_with_gap(triangles: &[Tri], ranges: &[Value], z: f64, meet: f64) -> Opt
         let mut chain = vec![cuts[first]];
         loop {
             let end = chain.last()?.1;
-            let next = (0..cuts.len())
-                .filter(|i| !used[*i])
-                .map(|i| {
-                    let a = distance(cuts[i].0, end);
-                    let b = distance(cuts[i].1, end);
-                    (i, a.min(b), a <= b)
-                })
-                .filter(|(_, gap, _)| *gap <= meet)
-                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let next = crate::ties::first_min(
+                (0..cuts.len())
+                    .filter(|i| !used[*i])
+                    .map(|i| {
+                        let a = distance(cuts[i].0, end);
+                        let b = distance(cuts[i].1, end);
+                        (i, a.min(b), a <= b)
+                    })
+                    .filter(|(_, gap, _)| *gap <= meet),
+                |(_, gap, _)| *gap,
+            );
             let closure = distance(end, chain[0].0);
             // A cut a little above a tessellation vertex can produce short
             // fragments. Prefer the coincident endpoint over a near closure.
