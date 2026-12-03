@@ -511,10 +511,6 @@ impl Grid {
         self.pitch
     }
 
-    pub(super) fn span(&self) -> f64 {
-        (self.width as f64).hypot(self.height as f64) * self.pitch
-    }
-
     pub(super) fn cleared_faces(&self, component: &Component) -> Vec<(Point, Point)> {
         let mut faces = Vec::new();
         for &i in component.indices() {

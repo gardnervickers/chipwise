@@ -50,20 +50,41 @@ pub(super) enum Family {
 #[derive(Clone, Copy)]
 enum Selection {
     Pure(Family),
-    Auto,
+    Rate,
 }
 
 #[derive(Serialize)]
 struct FamilyDecision {
     seed: Point,
     sites: usize,
-    family: Family,
-    advance_r: f64,
-    min_width_r: Option<f64>,
-    max_width_r: Option<f64>,
-    paired_stations: usize,
+    family: Option<Family>,
+    poisson: RateOffer,
+    wall: RateOffer,
     pass_log_index: Option<usize>,
     outcome: &'static str,
+}
+
+#[derive(Serialize)]
+struct RateOffer {
+    status: &'static str,
+    sampled_area: f64,
+    cut_seconds: f64,
+    access_seconds: f64,
+    area_per_second: f64,
+    load_samples: usize,
+}
+
+impl RateOffer {
+    fn unavailable(status: &'static str) -> Self {
+        Self {
+            status,
+            sampled_area: 0.0,
+            cut_seconds: 0.0,
+            access_seconds: 0.0,
+            area_per_second: 0.0,
+            load_samples: 0,
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -275,6 +296,7 @@ enum Lookahead {
     Aim,
     Finish,
     Split,
+    Veto,
 }
 
 struct CandidateLevel {
@@ -282,6 +304,34 @@ struct CandidateLevel {
     stations: Vec<(Point, Point)>,
     peak: f64,
     lookahead: Lookahead,
+}
+
+pub(super) struct PreparedLevel {
+    values: Vec<f64>,
+    peak: f64,
+    floor: f64,
+    choice: CandidateLevel,
+}
+
+fn level_sample<'a>(
+    grid: &'a Grid,
+    values: &'a [f64],
+    wall: Option<&'a WallDistance>,
+    peak: f64,
+    radius: f64,
+) -> impl Fn(Point) -> Sample + 'a {
+    let interpolated = grid.level_field(values);
+    move |point| {
+        if let Some(wall) = wall {
+            let (nearest, gap) = wall.nearest(point);
+            Some((
+                peak - gap / radius,
+                scale(unit(sub(nearest, point)), radius.recip()),
+            ))
+        } else {
+            interpolated(point)
+        }
+    }
 }
 
 struct Level<'a, F> {
@@ -497,7 +547,10 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
             half.lookahead = Lookahead::Split;
             return half;
         }
-        candidate
+        CandidateLevel {
+            lookahead: Lookahead::Veto,
+            ..candidate
+        }
     }
 }
 
@@ -942,13 +995,28 @@ fn start<F: Fn(Point) -> Sample>(
     faces: &[(Point, Point)],
     target: f64,
     continuation: Option<Seam>,
+    preview: bool,
 ) -> Option<Start> {
+    let access = |to, outside| {
+        if preview {
+            search.sampled_access(planner, to, outside)
+        } else {
+            search.access(planner, to, outside)
+        }
+    };
+    let clear = |point| {
+        if preview {
+            search.sampled_clear(planner, point, point)
+        } else {
+            search.clear_move(planner, point, point)
+        }
+    };
     if let Some(seam) = continuation
         && let Some(lane) = field.project(seam.point, target)
         && let Some(tangent) = field.tangent(lane)
         && dot(tangent, seam.tangent) > 0.5
         && distance(lane, seam.point) <= 2.0 * planner.step
-        && let Some(access) = search.access(planner, seam.point, None)
+        && let Some(access) = access(seam.point, None)
     {
         return Some(Start {
             point: seam.point,
@@ -970,7 +1038,7 @@ fn start<F: Fn(Point) -> Sample>(
     let spacing = radius / 4.0;
     let incoming = planner.wavefront_pose();
     if field.wall_offset
-        && let Some(start) = wall_arc_start(planner, search, grid, field, faces, target)
+        && let Some(start) = wall_arc_start(planner, grid, field, faces, target, clear, access)
     {
         return Some(start);
     }
@@ -990,8 +1058,8 @@ fn start<F: Fn(Point) -> Sample>(
                 break;
             }
             if (field.wall_offset || open_air(planner, &stock, &open_edges, point))
-                && search.clear_move(planner, point, point)
-                && let Some(access) = search.access(planner, point, Some(point))
+                && clear(point)
+                && let Some(access) = access(point, Some(point))
             {
                 offers.push(Start {
                     point,
@@ -1022,8 +1090,8 @@ fn start<F: Fn(Point) -> Sample>(
         // open bank and blend in with the lap's tangent.
         let air = sub(bank, scale(unit(sub(active, bank)), spacing));
         if (field.wall_offset || open_air(planner, &stock, &open_edges, air))
-            && search.clear_move(planner, air, air)
-            && let Some(access) = search.access(planner, air, Some(air))
+            && clear(air)
+            && let Some(access) = access(air, Some(air))
         {
             offers.push(Start {
                 point: air,
@@ -1056,7 +1124,7 @@ fn start<F: Fn(Point) -> Sample>(
             .then_with(|| lead_key(a).cmp(&lead_key(b)))
             .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
     });
-    if !search.has_scheduled_stock() {
+    if preview || !search.has_scheduled_stock() {
         return offers.into_iter().next();
     }
     for offer in offers.iter_mut().take(12) {
@@ -1072,11 +1140,12 @@ fn start<F: Fn(Point) -> Sample>(
 
 fn wall_arc_start<F: Fn(Point) -> Sample>(
     planner: &Planner<'_>,
-    search: &Search,
     grid: &Grid,
     field: &Level<'_, F>,
     faces: &[(Point, Point)],
     target: f64,
+    clear: impl Fn(Point) -> bool,
+    access: impl Fn(Point, Option<Point>) -> Option<Access>,
 ) -> Option<Start> {
     let step = (grid.pitch() * 0.5).min(planner.radius / 8.0);
     let reference = planner.wavefront_pose().unwrap_or(grid.frame.centre);
@@ -1096,7 +1165,7 @@ fn wall_arc_start<F: Fn(Point) -> Sample>(
                     field.project(add(lane, scale(tangent, f64::from(i) * step)), target)?;
                 let tangent = field.tangent(point)?;
                 let ahead = field.project(add(point, scale(tangent, 2.0 * step)), target)?;
-                if !search.clear_move(planner, point, point)
+                if !clear(point)
                     || !Search::legal(planner, point, ahead)
                     || !stepper::removes(&planner.material, point, ahead)
                 {
@@ -1105,7 +1174,7 @@ fn wall_arc_start<F: Fn(Point) -> Sample>(
                 Some(Start {
                     point,
                     tangent,
-                    access: search.access(planner, point, Some(point))?,
+                    access: access(point, Some(point))?,
                     blend: false,
                     on_level: true,
                     continuation: false,
@@ -1195,60 +1264,12 @@ fn exterior_lead(
     None
 }
 
-/// Measure to the first live clear centre on the wall normal. A ray that
-/// leaves the legal centre domain before seeing the bank supplies no width.
-fn wall_bank_width(
-    planner: &Planner<'_>,
-    walls: &WallDistance,
-    contact: Point,
-    active: Point,
-    stride: f64,
-    limit: usize,
-) -> Option<f64> {
-    let (wall, _, edge) = walls.nearest_edge(contact);
-    let left_normal = left(unit(edge));
-    let projection = dot(sub(active, wall), left_normal);
-    if projection.abs() <= crate::tolerance::chart_roundoff(planner.radius) {
-        return None;
-    }
-    let normal = scale(left_normal, projection.signum());
-    let at = |width| add(wall, scale(normal, width));
-    let clear = |p| planner.material.clear_capsule(p, p, planner.radius);
-    if clear(wall) {
-        return None;
-    }
-    let mut before = 0.0;
-    let mut previous = active;
-    for i in 0..limit {
-        let width = (i as f64 + 0.5) * stride;
-        let p = at(width);
-        if !planner.field.legal(previous, p) {
-            return None;
-        }
-        if clear(p) {
-            let mut after = width;
-            for _ in 0..LEVEL_BISECTIONS {
-                let mid = (before + after) * 0.5;
-                if clear(at(mid)) {
-                    after = mid;
-                } else {
-                    before = mid;
-                }
-            }
-            return Some(after);
-        }
-        before = width;
-        previous = p;
-    }
-    None
-}
-
 impl Tracker {
     pub(super) fn new(planner: &Planner<'_>, grid: &mut Grid) -> Self {
         let selection = if enabled() {
             match std::env::var("S5_LEVEL_FAMILY").as_deref() {
                 Ok("wall") => Selection::Pure(Family::Wall),
-                Ok("auto") => Selection::Auto,
+                Ok("auto" | "rate") => Selection::Rate,
                 _ => Selection::Pure(Family::Poisson),
             }
         } else {
@@ -1269,64 +1290,241 @@ impl Tracker {
         }
     }
 
-    pub(super) fn family(
+    pub(super) fn chooses_by_rate(&self) -> bool {
+        matches!(self.selection, Selection::Rate)
+    }
+
+    pub(super) fn family(&self, grid: &Grid, component: &Component) -> Family {
+        if matches!(self.selection, Selection::Pure(Family::Wall))
+            && grid.wall_contacts(component).next().is_some()
+        {
+            Family::Wall
+        } else {
+            Family::Poisson
+        }
+    }
+
+    pub(super) fn choose_rate(
         &self,
         planner: &Planner<'_>,
+        search: &mut Search,
         grid: &Grid,
         component: &Component,
+        poisson_solved: bool,
         counts: &mut Counts,
-    ) -> Family {
-        match self.selection {
-            Selection::Pure(Family::Poisson) => return Family::Poisson,
-            Selection::Pure(Family::Wall) => {
-                return if grid.wall_contacts(component).next().is_some() {
-                    Family::Wall
-                } else {
-                    Family::Poisson
-                };
+    ) -> Option<(Family, PreparedLevel)> {
+        search.sync(planner);
+        let faces = if component.touches_clear {
+            grid.cleared_faces(component)
+        } else {
+            Vec::new()
+        };
+        let mut offer = |family, available: bool| {
+            if !available {
+                return (None, RateOffer::unavailable("no field"));
             }
-            Selection::Auto => {}
-        }
-        let advance = planner.step.min(Search::aim_advance(planner));
-        let mut decision = FamilyDecision {
+            let samples_before = counts.cheap_load_samples;
+            let level =
+                self.prepare_level(planner, search, grid, component, &faces, family, counts);
+            let mut rate = match &level {
+                None => RateOffer::unavailable("no bracketed level"),
+                Some(level) if matches!(level.choice.lookahead, Lookahead::Veto) => {
+                    RateOffer::unavailable("sliver veto")
+                }
+                Some(level) => self.preview(
+                    planner, search, grid, component, &faces, family, level, counts,
+                ),
+            };
+            rate.load_samples = counts.cheap_load_samples - samples_before;
+            (level.filter(|_| rate.area_per_second > 0.0), rate)
+        };
+        let (poisson_level, poisson) = offer(Family::Poisson, poisson_solved);
+        let (wall_level, wall) = offer(
+            Family::Wall,
+            component.touches_clear
+                && self.walls.is_some()
+                && grid.wall_contacts(component).next().is_some(),
+        );
+        let chosen = if wall.area_per_second >= poisson.area_per_second && wall_level.is_some() {
+            wall_level.map(|level| (Family::Wall, level))
+        } else {
+            poisson_level.map(|level| (Family::Poisson, level))
+        };
+        counts.family_decisions.push(FamilyDecision {
             seed: component.seed,
             sites: component.points.len(),
-            family: Family::Poisson,
-            advance_r: advance / planner.radius,
-            min_width_r: None,
-            max_width_r: None,
-            paired_stations: 0,
-            pass_log_index: Some(counts.pass_log.len()),
+            family: chosen.as_ref().map(|(family, _)| *family),
+            poisson,
+            wall,
+            pass_log_index: chosen.as_ref().map(|_| counts.pass_log.len()),
             outcome: "unresolved",
+        });
+        chosen
+    }
+
+    fn prepare_level(
+        &self,
+        planner: &Planner<'_>,
+        search: &Search,
+        grid: &Grid,
+        component: &Component,
+        faces: &[(Point, Point)],
+        family: Family,
+        counts: &mut Counts,
+    ) -> Option<PreparedLevel> {
+        let aim = Search::aim_advance(planner);
+        let radius = planner.radius;
+        let wall = self.walls.as_ref().filter(|_| family == Family::Wall);
+        let (values, initial, peak) = if let Some(wall) = wall {
+            let (values, peak) = grid.wall_levels(component, wall, faces, radius);
+            (values, aim / radius, peak)
+        } else {
+            let (initial, peak) = grid.levels(component, aim);
+            (grid.trace_values(component), initial, peak)
         };
-        if component.touches_clear
-            && let Some(walls) = &self.walls
-        {
-            let stride = planner.material.pitch;
-            let limit = (grid.span() / stride).ceil() as usize;
-            let widths = grid
-                .wall_contacts(component)
-                .filter_map(|(contact, active)| {
-                    wall_bank_width(planner, walls, contact, active, stride, limit)
-                });
-            let mut min = f64::INFINITY;
-            let mut max: f64 = 0.0;
-            for width in widths {
-                min = min.min(width);
-                max = max.max(width);
-                decision.paired_stations += 1;
-            }
-            if decision.paired_stations > 0 {
-                decision.min_width_r = Some(min / planner.radius);
-                decision.max_width_r = Some(max / planner.radius);
-                if min < advance && advance < max {
-                    decision.family = Family::Wall;
-                }
-            }
+        if !peak.is_finite() || peak <= EPS || faces.is_empty() {
+            return None;
         }
-        let family = decision.family;
-        counts.family_decisions.push(decision);
-        family
+        let sample = level_sample(grid, &values, wall, peak, radius);
+        let field = Level {
+            sample: &sample,
+            pitch: grid.pitch(),
+            tolerance: super::retessellate::toolpath_tolerance(planner) * 0.25,
+            wall_offset: wall.is_some(),
+        };
+        let edges = grid.probe_edges(component, &values, radius / 2.0);
+        // Start above the newly admitted exterior approach on an open-floor retry.
+        let floor = if planner.front_mode.open_floor_retry && counts.passes == 0 {
+            initial.clamp(0.0, peak)
+        } else {
+            0.0
+        };
+        let choice = field.bracket_level(planner, search, &edges, [floor, peak], counts)?;
+        drop(sample);
+        Some(PreparedLevel {
+            values,
+            peak,
+            floor,
+            choice,
+        })
+    }
+
+    fn preview(
+        &self,
+        planner: &Planner<'_>,
+        search: &Search,
+        grid: &Grid,
+        component: &Component,
+        faces: &[(Point, Point)],
+        family: Family,
+        level: &PreparedLevel,
+        counts: &mut Counts,
+    ) -> RateOffer {
+        let radius = planner.radius;
+        let target = level.choice.level;
+        let wall = self.walls.as_ref().filter(|_| family == Family::Wall);
+        let sample = level_sample(grid, &level.values, wall, level.peak, radius);
+        let field = Level {
+            sample: &sample,
+            pitch: grid.pitch(),
+            tolerance: super::retessellate::toolpath_tolerance(planner) * 0.25,
+            wall_offset: wall.is_some(),
+        };
+        let continuation = self
+            .seam
+            .filter(|seam| planner.current() == Some(seam.point));
+        let Some(start) = start(
+            planner,
+            search,
+            grid,
+            &field,
+            faces,
+            target,
+            continuation,
+            true,
+        ) else {
+            return RateOffer::unavailable("no sampled start");
+        };
+        let chord = (grid.pitch() * 0.5).min(radius / 8.0);
+        let stride = (radius / 2.0).min(grid.pitch());
+        let mut rate = RateOffer::unavailable("no sampled removal");
+        rate.access_seconds = search.estimated_access_seconds(planner, &start.access, start.point)
+            + search.estimated_cut_seconds(planner, start.point, start.lane, chord);
+        let mut at = start.lane;
+        let mut heading = field.tangent(at).unwrap_or(start.tangent);
+        let mut visited = HashSet::new();
+        let mut removed = false;
+        let mut travel = 0.0;
+        for _ in 0..8 * component.points.len().max(1) {
+            // March one connected offer. Stop on a repeated station/heading,
+            // so a loop or a stalled projection cannot multiply estimated area.
+            let site = [
+                at[0] / (stride / 2.0),
+                at[1] / (stride / 2.0),
+                heading[0] * 4.0,
+                heading[1] * 4.0,
+            ]
+            .map(|value| value.round() as i64);
+            if !visited.insert(site) {
+                break;
+            }
+            let mut next_sample = None;
+            for length in [stride, stride * 0.5] {
+                let predicted = add(at, scale(heading, length));
+                let Some(next) = field.project(predicted, target) else {
+                    continue;
+                };
+                let span = distance(at, next);
+                let direction = unit(sub(next, at));
+                if span < length * 0.5
+                    || span > length * 1.5
+                    || dot(direction, heading) <= 0.5
+                    || !Search::legal(planner, at, next)
+                {
+                    continue;
+                }
+                counts.cheap_load_samples += 1;
+                let (section, peak) = search.sample_load(planner, lerp(at, next, 0.5), direction);
+                next_sample = Some((next, span, direction, section, peak));
+                break;
+            }
+            let Some((next, span, direction, section, peak)) = next_sample else {
+                break;
+            };
+            rate.cut_seconds += search.estimated_cut_seconds(planner, at, next, chord);
+            // The angular probe gives effective radial engagement at this station.
+            // Scheduled load limits the predicted removal when the pass has to lower.
+            let width = |degrees: f64| radius * (1.0 - degrees.min(180.0).to_radians().cos());
+            let advance = width(section).min(width(planner.aim));
+            let retained = if peak > planner.aim {
+                width(planner.aim) / width(peak)
+            } else {
+                1.0
+            };
+            rate.sampled_area += span * advance * retained;
+            if wall.is_some() && removed && section <= 0.0 {
+                break;
+            }
+            removed |= advance > 0.0;
+            travel += span;
+            if travel > 2.0 * radius
+                && distance(next, start.lane) <= stride
+                && dot(sub(start.lane, at), start.tangent) > 0.0
+                && dot(sub(next, start.lane), start.tangent) >= 0.0
+            {
+                break;
+            }
+            at = next;
+            heading = field
+                .tangent(at)
+                .filter(|&aim| dot(aim, direction) > 0.25)
+                .unwrap_or(direction);
+        }
+        if rate.sampled_area > 0.0 && rate.cut_seconds > 0.0 {
+            rate.status = "priced";
+            rate.area_per_second = rate.sampled_area / (rate.cut_seconds + rate.access_seconds);
+        }
+        rate
     }
 
     pub(super) fn wall_strip(planner: &Planner<'_>, component: &Component, grid: &Grid) -> bool {
@@ -1402,58 +1600,33 @@ impl Tracker {
         component: &Component,
         family: Family,
         counts: &mut Counts,
+        prepared: Option<PreparedLevel>,
     ) -> Result<Vec<Point>, Refusal> {
         search.sync(planner);
         let faces = grid.cleared_faces(component);
-        let aim = Search::aim_advance(planner);
-        let radius = planner.radius;
+        let continuation = self
+            .seam
+            .take()
+            .filter(|seam| planner.current() == Some(seam.point));
+        let Some(PreparedLevel {
+            values,
+            peak,
+            floor,
+            choice,
+        }) = prepared.or_else(|| {
+            self.prepare_level(planner, search, grid, component, &faces, family, counts)
+        })
+        else {
+            counts.bite_handoffs += 1;
+            return Err(Refusal::Field);
+        };
         let wall = self.walls.as_ref().filter(|_| family == Family::Wall);
-        let (values, initial, peak) = if let Some(wall) = wall {
-            let (values, peak) = grid.wall_levels(component, wall, &faces, radius);
-            (values, aim / radius, peak)
-        } else {
-            let (initial, peak) = grid.levels(component, aim);
-            (grid.trace_values(component), initial, peak)
-        };
-        let interpolated = grid.level_field(&values);
-        let sample = |point| {
-            if let Some(wall) = wall {
-                let (nearest, gap) = wall.nearest(point);
-                Some((
-                    peak - gap / radius,
-                    scale(unit(sub(nearest, point)), radius.recip()),
-                ))
-            } else {
-                interpolated(point)
-            }
-        };
+        let sample = level_sample(grid, &values, wall, peak, planner.radius);
         let field = Level {
             sample: &sample,
             pitch: grid.pitch(),
             tolerance: super::retessellate::toolpath_tolerance(planner) * 0.25,
             wall_offset: wall.is_some(),
-        };
-        let continuation = self
-            .seam
-            .take()
-            .filter(|seam| planner.current() == Some(seam.point));
-        if !peak.is_finite() || peak <= EPS || faces.is_empty() {
-            counts.bite_handoffs += 1;
-            return Err(Refusal::Field);
-        }
-        let edges = grid.probe_edges(component, &values, planner.radius / 2.0);
-        // The admitted floor has a new exterior approach. Seed its first
-        // lane with the normal advance from the newly cleared bank, so a
-        // load probe on the bank cannot select the approach itself.
-        let floor = if planner.front_mode.open_floor_retry && counts.passes == 0 {
-            initial.clamp(0.0, peak)
-        } else {
-            0.0
-        };
-        let Some(choice) = field.bracket_level(planner, search, &edges, [floor, peak], counts)
-        else {
-            counts.bite_handoffs += 1;
-            return Err(Refusal::Field);
         };
         let target = choice.level;
         let mut log = PassLog {
@@ -1474,7 +1647,16 @@ impl Tracker {
                 end: None,
             }),
         };
-        let Some(start) = start(planner, search, grid, &field, &faces, target, continuation) else {
+        let Some(start) = start(
+            planner,
+            search,
+            grid,
+            &field,
+            &faces,
+            target,
+            continuation,
+            false,
+        ) else {
             counts.buried_starts += 1;
             counts.bite_handoffs += 1;
             counts.pass_log.push(log);

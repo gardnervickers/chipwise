@@ -463,46 +463,73 @@ impl Planner<'_> {
             if let (Some(search), Some(track_counts), Some(bite_counts)) =
                 (&mut stepper, &mut stats.level_track, &mut stats.stepper)
             {
-                let time = Instant::now();
-                let family = tracker.family(self, &grid, &component, track_counts);
+                let rate = tracker.chooses_by_rate();
+                let mut family = tracker.family(&grid, &component);
+                let poisson_solved = component.touches_clear
+                    && (rate || family == level_track::Family::Poisson)
+                    && {
+                        let time = Instant::now();
+                        let solved = grid.solve(&component);
+                        stats.solves += 1;
+                        stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                        solved
+                    };
+                let prepared = if rate {
+                    tracker
+                        .choose_rate(
+                            self,
+                            search,
+                            &grid,
+                            &component,
+                            poisson_solved,
+                            track_counts,
+                        )
+                        .map(|(selected, level)| {
+                            family = selected;
+                            level
+                        })
+                } else {
+                    None
+                };
                 let solved = component.touches_clear
-                    && (family == level_track::Family::Wall || grid.solve(&component));
-                stats.solves +=
-                    usize::from(component.touches_clear && family != level_track::Family::Wall);
-                stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                    && (family == level_track::Family::Wall || poisson_solved);
                 let mut stage = "bite handoff";
                 let mut tracker_refusal = None;
                 let mut outcome = "tracked";
                 let first = self.path.len().saturating_sub(1);
                 let result = if solved {
-                    *track_counts.field_attempts.entry(family).or_default() += 1;
-                    tracker
-                        .pass(self, search, &grid, &component, family, track_counts)
-                        .or_else(|refusal| {
-                            tracker_refusal = Some(refusal);
-                            if self.material.residue_cells().count() < remaining {
-                                return Ok(self.path[first..].iter().map(|p| p.xy()).collect());
+                    let tracked = if rate && prepared.is_none() {
+                        Err(stepper::Refusal::Field)
+                    } else {
+                        *track_counts.field_attempts.entry(family).or_default() += 1;
+                        tracker.pass(
+                            self,
+                            search,
+                            &grid,
+                            &component,
+                            family,
+                            track_counts,
+                            prepared,
+                        )
+                    };
+                    tracked.or_else(|refusal| {
+                        tracker_refusal = Some(refusal);
+                        if self.material.residue_cells().count() < remaining {
+                            return Ok(self.path[first..].iter().map(|p| p.xy()).collect());
+                        }
+                        outcome = "bite";
+                        if family == level_track::Family::Wall && !poisson_solved {
+                            let time = Instant::now();
+                            let solved = grid.solve(&component);
+                            stats.solves += 1;
+                            stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                            if !solved {
+                                stage = "Poisson solve for Wall handoff";
+                                return Err(stepper::Refusal::Field);
                             }
-                            outcome = "bite";
-                            if family != level_track::Family::Poisson {
-                                let time = Instant::now();
-                                let solved = grid.solve(&component);
-                                stats.solves += 1;
-                                stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
-                                if !solved {
-                                    stage = "Poisson solve for Wall handoff";
-                                    return Err(stepper::Refusal::Field);
-                                }
-                            }
-                            tracker.bites(
-                                self,
-                                search,
-                                &grid,
-                                &component,
-                                track_counts,
-                                bite_counts,
-                            )
-                        })
+                        }
+                        tracker.bites(self, search, &grid, &component, track_counts, bite_counts)
+                    })
                 } else {
                     stage = if !component.touches_clear {
                         "no adjoining cleared face"
