@@ -301,13 +301,20 @@ impl NextPlanner for FinishingPlanner {
                 1
             };
             let tuned = ridge::tune(cusp, cusp, 1.0, plans, plan)?;
-            let ((mut planned, diagnostics), attempt) = (tuned.plan, &tuned.attempts[tuned.chosen]);
+            let Tuned {
+                plan: (mut planned, diagnostics),
+                chosen,
+                attempts,
+                outcome,
+            } = tuned;
+            let attempt = &attempts[chosen];
             let execution = planned.execution.get_or_insert_with(|| OperationExecution {
                 readouts: json!({}),
                 notes: Vec::new(),
             });
+            let readout = &mut execution.readouts["scallop"];
             if let Some(diagnostics) = diagnostics {
-                execution.readouts["scallop"] = json!({
+                *readout = json!({
                     "requestedCuspMm": cusp,
                     "guideCoverage": diagnostics.coverage,
                     "workingTriangles": diagnostics.triangles,
@@ -315,18 +322,18 @@ impl NextPlanner for FinishingPlanner {
                 execution.notes.extend(diagnostics.notes());
             }
             if let Some(ridge) = &attempt.ridge {
-                execution.readouts["scallop"]["autoTune"] = json!({
+                readout["autoTune"] = json!({
                     "targetCuspMm": attempt.parameter,
                     "worstRidgeMm": ridge.worst_mm,
                     "maxRidgeMm": ridge.max_mm,
                     "meanRidgeMm": ridge.mean_mm,
                     "crests": ridge.crests,
-                    "plans": tuned.attempts.len(),
-                    "inBand": tuned.outcome == TuneOutcome::InBand,
+                    "plans": attempts.len(),
+                    "inBand": outcome == TuneOutcome::InBand,
                 });
                 execution
                     .notes
-                    .extend(tune_note(cusp, attempt.parameter, ridge, &tuned));
+                    .extend(tune_note(cusp, attempt.parameter, ridge, attempts.len()));
             }
             planned
         } else if kind == FinishKind::Parallel {
@@ -414,7 +421,7 @@ impl NextPlanner for FinishingPlanner {
     }
 }
 
-fn tune_note<T>(limit: f64, target: f64, ridge: &RidgeReport, tuned: &Tuned<T>) -> Option<String> {
+fn tune_note(limit: f64, target: f64, ridge: &RidgeReport, plans: usize) -> Option<String> {
     let measured = format!(
         "the worst measured ridge is {:.4} mm against the {limit:.4} mm limit ({} crests checked)",
         ridge.worst_mm, ridge.crests
@@ -427,8 +434,7 @@ fn tune_note<T>(limit: f64, target: f64, ridge: &RidgeReport, tuned: &Tuned<T>) 
         None
     } else {
         Some(format!(
-            "Scallop spacing auto-tuned over {} plans: {measured}.",
-            tuned.attempts.len()
+            "Scallop spacing auto-tuned over {plans} plans: {measured}."
         ))
     }
 }
