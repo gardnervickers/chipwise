@@ -259,3 +259,25 @@ fn protected_chord(edges: &[(Point, Point)], a: Point, b: Point, radius: f64) ->
                 || point_segment_distance(d, a, b) < radius)
         })
 }
+
+/// Exact section geometry gate for new stay-down routes.
+pub(crate) struct TravelDomain {
+    domain: Vec<(Point, Point)>,
+    protected: Vec<(Point, Point)>,
+    radius: f64,
+}
+
+impl TravelDomain {
+    pub(crate) fn new(section: &Section, radius: f64) -> Self {
+        Self {
+            domain: segments(&section.centre_domain_polylines).collect(),
+            protected: segments(&section.protected_polylines).collect(),
+            radius,
+        }
+    }
+
+    pub(crate) fn legal(&self, a: Point, b: Point) -> bool {
+        outside_chord(&self.domain, a, b).is_none()
+            && !protected_chord(&self.protected, a, b, self.radius)
+    }
+}

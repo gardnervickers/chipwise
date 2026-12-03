@@ -157,3 +157,54 @@ pub(super) fn timed(path: &[PathPoint]) -> Vec<Motion> {
     }
     motions
 }
+
+thread_local! {
+    static POSTED_MODEL: std::cell::Cell<Option<crate::clearance::PostedModel>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
+pub(crate) fn with_posted_model<T>(
+    model: Option<crate::clearance::PostedModel>,
+    plan: impl FnOnce() -> T,
+) -> T {
+    let old = POSTED_MODEL.replace(model);
+    let result = plan();
+    POSTED_MODEL.set(old);
+    result
+}
+
+/// Exact-stop linear-block cost for the bundled XYZ profile used by camcheck.
+/// Match its axis-wise 300 mm/s and 1000 mm/s² limits. The model uses the
+/// operation's actual commanded feeds and omits post coordinate rounding.
+pub(super) fn posted_seconds(path: &[PathPoint]) -> Option<f64> {
+    let model = POSTED_MODEL.get()?;
+    Some(
+        path.windows(2)
+            .map(|w| linear_block_seconds(w[0], w[1], model))
+            .sum(),
+    )
+}
+
+fn linear_block_seconds(a: PathPoint, b: PathPoint, model: crate::clearance::PostedModel) -> f64 {
+    let delta = [
+        (b.x - a.x).abs(),
+        (b.y - a.y).abs(),
+        (b.z_chart_depth - a.z_chart_depth).abs(),
+    ];
+    let travel = delta[0].hypot(delta[1]).hypot(delta[2]);
+    if travel <= EPS {
+        return 0.0;
+    }
+    let max_axis = delta.into_iter().fold(0.0, f64::max);
+    let acceleration = 1000.0 / max_axis;
+    let feed = if rapid(b.kind) {
+        f64::INFINITY
+    } else if b.kind.is_entry() {
+        model.entry_feed_mm_min / (60.0 * travel)
+    } else {
+        model.cut_feed_mm_min / (60.0 * travel)
+    };
+    let peak = (300.0 / max_axis).min(feed).min(acceleration.sqrt());
+    1.0 / peak + peak / acceleration
+}

@@ -1,3 +1,5 @@
+#[path = "plan/entry/clearance.rs"]
+mod clearance;
 mod compare;
 mod eval;
 mod plan;
@@ -29,6 +31,7 @@ struct LevelDump {
     /// The dump repeats the entire operation's planner time in each level.
     plan_wall_ms: Option<f64>,
     section_wall_ms: Option<f64>,
+    section_source: Option<String>,
     kernel_level_ms: Option<f64>,
     kernel_total_ms: Option<f64>,
     #[serde(flatten)]
@@ -139,14 +142,59 @@ fn run() -> Result<(), Box<dyn Error>> {
 fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(), Box<dyn Error>> {
     let files = level_files(input)?;
     fs::create_dir_all(out)?;
+    #[derive(Deserialize)]
+    struct ReplayModel {
+        planner_model: clearance::PostedModel,
+    }
+    let model = env::var_os("S5_POST_MODEL")
+        .map(|file| read_json::<ReplayModel>(Path::new(&file)).map(|m| m.planner_model))
+        .transpose()?;
+    let mut stock = None;
+    let mut deepest_prior = f64::INFINITY;
     for (index, file) in &files {
-        let dump = read_level(*index, file)?;
-        let planned = plan::plan_with_fronts(&dump.level, mode)
-            .map_err(|err| format!("{}: {err}", file.display()))?;
-        let link_tags = classify_links(&planned.after_path, &planned.lead_tags, dump.level.depth);
+        let mut dump = read_level(*index, file)?;
+        if stock.is_none()
+            && let Some(model) = model
+        {
+            stock = clearance::ClearedColumns::new(&dump.level, model);
+        }
+        let unswept_entry_cavities =
+            if stock.is_some() && dump.section_source.as_deref() == Some("floor") {
+                clearance::admit_unswept_entry_cavities(&mut dump.level, deepest_prior)
+            } else {
+                0
+            };
+        let mut planned =
+            eval::with_posted_model(model, || plan::plan_with_fronts(&dump.level, mode))
+                .map_err(|err| format!("{}: {err}", file.display()))?;
+        let link_checks = stock
+            .as_mut()
+            .map(|stock| planned.certify_links(&dump.level, stock));
+        for point in &planned.after_path {
+            if point.kind.is_entry() || point.kind.is_cut_pass() {
+                deepest_prior = deepest_prior.min(point.z_chart_depth);
+            }
+        }
+        let uncertified = link_checks
+            .as_ref()
+            .map_or(&[][..], |checks| &checks.uncertified_chords);
+        let link_tags = classify_links(
+            &planned.after_path,
+            &planned.lead_tags,
+            dump.level.depth,
+            link_checks.is_some(),
+            uncertified,
+        );
+        let link_checks = link_checks.map(serde_json::to_value).transpose()?;
         write_json(
             &after_file(out, *index),
-            &PlanArtifact { planned, link_tags },
+            &PlanArtifact {
+                planned,
+                link_tags,
+                link_checks,
+                replay_source_entries: model.is_some(),
+                unswept_entry_cavities,
+            },
         )?;
         println!("Planned level {index}");
     }
@@ -159,6 +207,10 @@ struct PlanArtifact {
     #[serde(flatten)]
     planned: plan::Planned,
     link_tags: Vec<LinkTag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_checks: Option<serde_json::Value>,
+    replay_source_entries: bool,
+    unswept_entry_cavities: usize,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
@@ -185,7 +237,13 @@ struct LinkCertificate {
     stock_margin_mm: f64,
 }
 
-fn classify_links(path: &[PathPoint], leads: &[LeadTag], depth: f64) -> Vec<LinkTag> {
+fn classify_links(
+    path: &[PathPoint],
+    leads: &[LeadTag],
+    depth: f64,
+    physical: bool,
+    uncertified: &[usize],
+) -> Vec<LinkTag> {
     let mut lead_chords = vec![false; path.len()];
     for lead in leads {
         lead_chords[lead.first_chord..=lead.last_chord].fill(true);
@@ -201,18 +259,26 @@ fn classify_links(path: &[PathPoint], leads: &[LeadTag], depth: f64) -> Vec<Link
             MoveKind::Link | MoveKind::Lead if at_floor => LinkKind::StayDownFed,
             _ => continue,
         };
-        if let Some(tag) = tags
-            .last_mut()
-            .filter(|tag| tag.kind == kind && tag.last_chord + 1 == chord)
-        {
+        let certified = (kind == LinkKind::StayDownRapid
+            || (physical && kind == LinkKind::StayDownFed))
+            && uncertified.binary_search(&chord).is_err();
+        if let Some(tag) = tags.last_mut().filter(|tag| {
+            tag.kind == kind
+                && tag.last_chord + 1 == chord
+                && tag.certificate.is_some() == certified
+        }) {
             tag.last_chord = chord;
         } else {
             tags.push(LinkTag {
                 first_chord: chord,
                 last_chord: chord,
                 kind,
-                certificate: (kind == LinkKind::StayDownRapid).then_some(LinkCertificate {
-                    checker: "planner_centre_chord_and_live_stock_capsule",
+                certificate: certified.then_some(LinkCertificate {
+                    checker: if physical {
+                        "centre_chord_and_committed_stock_columns"
+                    } else {
+                        "centre_chord_and_planar_live_stock_capsule"
+                    },
                     stock_margin_mm: plan::LINK_MARGIN,
                 }),
             });

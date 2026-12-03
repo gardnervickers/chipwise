@@ -27,6 +27,98 @@ struct AfterPath {
     finish_stretch_mm: f64,
     spiral_revolutions: Option<usize>,
     reused_entry_chords: Option<usize>,
+    link_checks: Option<LinkChecks>,
+}
+
+#[derive(Deserialize)]
+struct LinkChecks {
+    uncertified_chords: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct Cycle {
+    cutting_s: f64,
+    fed_links_s: f64,
+    rapid_s: f64,
+    entry_s: f64,
+    other_s: f64,
+}
+
+impl Cycle {
+    fn total(self) -> f64 {
+        self.cutting_s + self.fed_links_s + self.rapid_s + self.entry_s + self.other_s
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+struct PostedLevel {
+    level: usize,
+    cycle_split: Cycle,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+struct PostedContact {
+    wrong_direction_mm: f64,
+    engaged_link_mm: f64,
+    wrong_direction_moves: usize,
+    engaged_link_moves: usize,
+}
+
+#[derive(Deserialize)]
+struct ContactAtLevel {
+    level: usize,
+    #[serde(flatten)]
+    contact: PostedContact,
+}
+
+#[derive(Deserialize)]
+struct PostedComparison {
+    cycle_split: Cycle,
+    baseline_cycle_split: Cycle,
+    cutting_quality: PostedContact,
+    baseline_cutting_quality: PostedContact,
+    levels: Vec<PostedLevel>,
+    baseline_levels: Vec<PostedLevel>,
+    chord_contacts: Vec<ContactAtLevel>,
+}
+
+impl PostedComparison {
+    fn at_level(&self, level: usize) -> Option<(Cycle, Cycle, PostedContact)> {
+        let before = self
+            .baseline_levels
+            .get(level)
+            .filter(|row| row.level == level)?;
+        let after = self.levels.get(level).filter(|row| row.level == level)?;
+        let mut contact = PostedContact::default();
+        for row in self.chord_contacts.iter().filter(|row| row.level == level) {
+            contact.wrong_direction_mm += row.contact.wrong_direction_mm;
+            contact.engaged_link_mm += row.contact.engaged_link_mm;
+            contact.wrong_direction_moves += row.contact.wrong_direction_moves;
+            contact.engaged_link_moves += row.contact.engaged_link_moves;
+        }
+        Some((before.cycle_split, after.cycle_split, contact))
+    }
+}
+
+#[derive(Serialize)]
+struct PostedMetrics {
+    cycle: Cycle,
+    total_s: f64,
+    estimate_delta_s: f64,
+    entry_estimate_delta_s: f64,
+    contact: PostedContact,
+}
+
+impl PostedMetrics {
+    fn new(cycle: Cycle, metrics: &eval::Metrics, contact: PostedContact) -> Self {
+        Self {
+            cycle,
+            total_s: cycle.total(),
+            estimate_delta_s: metrics.est_cycle_s - cycle.total(),
+            entry_estimate_delta_s: metrics.est_entry_s - cycle.entry_s,
+            contact,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -98,6 +190,8 @@ struct TimedMetrics {
     verification: Option<eval::Verification>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rapid_certificate_replay: Option<eval::RapidChecks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    posted: Option<PostedMetrics>,
 }
 
 #[derive(Serialize)]
@@ -113,6 +207,7 @@ struct LevelComparison {
     depth: f64,
     local_refinement: bool,
     legacy_gate_misses: Vec<&'static str>,
+    legacy_gates_not_applicable: Vec<&'static str>,
     #[serde(flatten)]
     comparison: Comparison,
 }
@@ -135,6 +230,11 @@ pub(super) fn run(
     gate: bool,
 ) -> Result<(), Box<dyn Error>> {
     let files = level_files(input)?;
+    let replay_path = out.join("after-camcheck.json");
+    let posted = replay_path
+        .try_exists()?
+        .then(|| read_json::<PostedComparison>(&replay_path))
+        .transpose()?;
     for &level in requested {
         if !files.iter().any(|(index, _)| *index == level) {
             return Err(format!("{}: no dump for requested level {level}", input.display()).into());
@@ -178,6 +278,9 @@ pub(super) fn run(
         render::render_pair(&level, &before, &after, &before_dir, &after_dir)?;
         render::render_machinist(&level, &planned.after_path, &after, out)?;
         let kernel_ms = dump.kernel_level_ms.or(dump.plan_wall_ms);
+        let posted_level = posted.as_ref().and_then(|replay| replay.at_level(index));
+        let empty_scope =
+            level.section.centre_domain_polylines.is_empty() && level.before_path.is_empty();
         let mut misses = legacy_gate(
             &before.metrics,
             &after.metrics,
@@ -185,6 +288,8 @@ pub(super) fn run(
             &planned,
             kernel_timing.as_ref().unwrap(),
             &verification,
+            posted_level,
+            empty_scope,
         );
         if sample == "mold" && after.metrics.lifts > before.metrics.lifts {
             misses.push("Mold lifts");
@@ -195,8 +300,16 @@ pub(super) fn run(
             depth: level.depth,
             local_refinement: level.section.local_refinement,
             legacy_gate_misses: misses,
+            legacy_gates_not_applicable: if empty_scope {
+                vec!["lateral p95", "plan time"]
+            } else {
+                Vec::new()
+            },
             comparison: Comparison {
                 before: TimedMetrics {
+                    posted: posted_level.map(|(cycle, _, _)| {
+                        PostedMetrics::new(cycle, &before.metrics, PostedContact::default())
+                    }),
                     metrics: before.metrics,
                     orderliness: Some(std::mem::take(&mut before.orderliness)),
                     plan_wall_ms: kernel_ms,
@@ -211,6 +324,9 @@ pub(super) fn run(
                     ..TimedMetrics::default()
                 },
                 after: TimedMetrics {
+                    posted: posted_level.map(|(_, cycle, contact)| {
+                        PostedMetrics::new(cycle, &after.metrics, contact)
+                    }),
                     metrics: after.metrics,
                     orderliness: Some(std::mem::take(&mut after.orderliness)),
                     plan_wall_ms: Some(planned.plan_wall_ms),
@@ -279,14 +395,25 @@ pub(super) fn run(
         .iter()
         .map(|level| level.comparison.after.finish_stretch_mm)
         .sum();
+    let before = eval::totals(&before_evaluations);
     let totals = Comparison {
         before: TimedMetrics {
-            metrics: eval::totals(&before_evaluations),
+            posted: posted.as_ref().map(|replay| {
+                PostedMetrics::new(
+                    replay.baseline_cycle_split,
+                    &before,
+                    replay.baseline_cutting_quality,
+                )
+            }),
+            metrics: before,
             plan_wall_ms: kernel_total_ms,
             kernel_total_ms,
             ..TimedMetrics::default()
         },
         after: TimedMetrics {
+            posted: posted.as_ref().map(|replay| {
+                PostedMetrics::new(replay.cycle_split, &after, replay.cutting_quality)
+            }),
             metrics: after,
             plan_wall_ms: levels
                 .iter()
@@ -349,11 +476,29 @@ fn legacy_gate(
     plan: &AfterPath,
     kernel_timing: &KernelTiming,
     verification: &eval::Verification,
+    posted: Option<(Cycle, Cycle, PostedContact)>,
+    empty_scope: bool,
 ) -> Vec<&'static str> {
     [
         (after.in_cut_reversals != 0, "reversals"),
         (after.short_passes > before.short_passes / 2, "short passes"),
-        (after.est_cycle_s > before.est_cycle_s * 0.8, "cycle"),
+        (posted.is_none(), "posted replay unavailable"),
+        (
+            posted.is_some_and(|(b, a, _)| a.total() > b.total() * 0.8),
+            "posted cycle",
+        ),
+        (
+            posted.is_some_and(|(b, a, _)| a.entry_s > b.entry_s + 1e-6),
+            "posted entry",
+        ),
+        (
+            posted.is_some_and(|(_, _, c)| c.wrong_direction_mm > 0.05),
+            "posted direction",
+        ),
+        (
+            posted.is_some_and(|(_, _, c)| c.engaged_link_mm > 0.05),
+            "posted fed-link contact",
+        ),
         (
             after.reachable_residue_mm2 > before.reachable_residue_mm2 + 1e-8,
             "reachable residue",
@@ -367,11 +512,11 @@ fn legacy_gate(
             "total residue",
         ),
         (
-            (after.engagement_p95_deg - after.aim_deg).abs() > 5.0,
+            !empty_scope && (after.engagement_p95_deg - after.aim_deg).abs() > 5.0,
             "lateral p95",
         ),
         (
-            kernel_level_ms.is_none_or(|ms| plan.plan_wall_ms > ms),
+            !empty_scope && kernel_level_ms.is_none_or(|ms| plan.plan_wall_ms > ms),
             "plan time",
         ),
         (
@@ -382,6 +527,12 @@ fn legacy_gate(
             "release, one thread",
         ),
         (!verification.passed(), "independent replay"),
+        (
+            plan.link_checks
+                .as_ref()
+                .is_some_and(|checks| !checks.uncertified_chords.is_empty()),
+            "uncertified stay-down travel",
+        ),
     ]
     .into_iter()
     .filter_map(|(failed, name)| failed.then_some(name))

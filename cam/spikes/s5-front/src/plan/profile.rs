@@ -18,7 +18,7 @@ pub(super) struct Profile {
     times: [Cell<f64>; 5],
     children: Cell<f64>,
     pub(super) link_nodes: Cell<usize>,
-    work: [Cell<usize>; 11],
+    work: [Cell<usize>; 14],
     pub(super) last_guard: Cell<Option<GuardCheck>>,
 }
 
@@ -35,6 +35,9 @@ pub(super) enum Work {
     LatticeLinks,
     BlockedLinkEndpoints,
     SlowerLinks,
+    OrderEdges,
+    SourceEntryGroups,
+    SourceEntryChords,
 }
 
 #[derive(Serialize)]
@@ -51,6 +54,9 @@ pub(super) struct Counters {
     blocked_link_endpoints: usize,
     slower_links: usize,
     link_nodes: usize,
+    order_edges: usize,
+    source_entry_groups: usize,
+    source_entry_chords: usize,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -72,8 +78,12 @@ pub(super) struct StageMs {
 
 impl Profile {
     pub(super) fn count(&self, work: Work) {
+        self.add(work, 1);
+    }
+
+    pub(super) fn add(&self, work: Work, n: usize) {
         let counter = &self.work[work as usize];
-        counter.set(counter.get() + 1);
+        counter.set(counter.get() + n);
     }
 
     pub(super) fn guard(&self, check: &'static str, at: Point, measured: f64, limit: f64) {
@@ -98,6 +108,9 @@ impl Profile {
             lattice_links,
             blocked_link_endpoints,
             slower_links,
+            order_edges,
+            source_entry_groups,
+            source_entry_chords,
         ] = std::array::from_fn(|i| self.work[i].get());
         Counters {
             distance_updates,
@@ -111,6 +124,9 @@ impl Profile {
             lattice_links,
             blocked_link_endpoints,
             slower_links,
+            order_edges,
+            source_entry_groups,
+            source_entry_chords,
             link_nodes: self.link_nodes.get(),
         }
     }

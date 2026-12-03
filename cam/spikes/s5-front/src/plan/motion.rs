@@ -1,4 +1,6 @@
 //! Tangential joins, seam blending, and transactional chord verification.
+use crate::section::{LeadTag, PathPoint};
+
 use crate::{
     eval::engagement_degrees,
     section::{MoveKind, Point},
@@ -551,4 +553,196 @@ pub(super) fn roll(p: Point, heading: Point, r: f64, angle: f64, spacing: f64) -
             )
         })
         .collect()
+}
+
+/// Final route certificate, based on the emitted sweep history rather than
+/// the stock that the kernel expected at the start of an isolated level.
+#[derive(Default, serde::Serialize)]
+pub(crate) struct LinkChecks {
+    pub wall_ms: f64,
+    checked_routes: usize,
+    shortened_descents: usize,
+    direct_returns: usize,
+    lifted_blocked_routes: usize,
+    pub(crate) uncertified_chords: Vec<usize>,
+}
+
+impl super::Planned {
+    pub(crate) fn certify_links(
+        &mut self,
+        level: &crate::section::Level,
+        stock: &mut crate::clearance::ClearedColumns,
+    ) -> LinkChecks {
+        let started = std::time::Instant::now();
+        let mut stats = LinkChecks::default();
+        let original = std::mem::take(&mut self.after_path);
+        let Some(&anchor) = original.first() else {
+            return stats;
+        };
+        let mut output = vec![anchor];
+        let mut remap = vec![0; original.len()];
+        let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
+        let safe = original
+            .iter()
+            .map(|p| p.z_chart_depth)
+            .fold(stock.model.blank_max[2], f64::max);
+        let on_floor = |p: PathPoint| (p.z_chart_depth - level.depth).abs() <= EPS;
+        let at = |xy: Point, z_chart_depth, kind| PathPoint {
+            x: xy[0],
+            y: xy[1],
+            z_chart_depth,
+            kind,
+        };
+        let planar_link = |a: PathPoint, b: PathPoint| {
+            on_floor(a)
+                && on_floor(b)
+                && matches!(b.kind, MoveKind::Link | MoveKind::Rapid)
+                && a.xy() != b.xy()
+        };
+        let mut cut_stations = crate::clearance::FloorStations::new(level.tool_radius);
+        let flute_reaches_top =
+            level.depth + stock.model.flute_length_mm > stock.model.blank_max[2] + 0.0001;
+        let mut i = 1;
+        while i < original.len() {
+            let a = original[i - 1];
+            let b = original[i];
+            if on_floor(a)
+                && b.kind == MoveKind::Retract
+                && let Some([across, down]) = original.get(i + 1..i + 3)
+                && across.kind == MoveKind::Rapid
+                && down.kind == MoveKind::Plunge
+                && on_floor(*down)
+                && b.z_chart_depth == across.z_chart_depth
+                && across.xy() == down.xy()
+                && domain.legal(a.xy(), down.xy())
+                && stock.clear_link(a.xy(), down.xy(), level.depth)
+            {
+                output.push(at(down.xy(), level.depth, MoveKind::Rapid));
+                remap[i..i + 3].fill(output.len() - 1);
+                stats.direct_returns += 1;
+                i += 3;
+                continue;
+            }
+            if planar_link(a, b) {
+                let start = i;
+                while i < original.len() && planar_link(original[i - 1], original[i]) {
+                    i += 1;
+                }
+                stats.checked_routes += 1;
+                if original[start - 1..i]
+                    .windows(2)
+                    .all(|p| stock.clear_link(p[0].xy(), p[1].xy(), level.depth))
+                {
+                    for j in start..i {
+                        remap[j] = output.len();
+                        output.push(original[j]);
+                    }
+                } else {
+                    let end = original[i - 1];
+                    if domain.legal(a.xy(), end.xy())
+                        && stock.clear_link(a.xy(), end.xy(), level.depth)
+                    {
+                        output.push(at(end.xy(), level.depth, MoveKind::Rapid));
+                        stats.direct_returns += 1;
+                    } else if stock.clear_height(end.xy(), end.xy(), 0.0) <= level.depth + EPS
+                        || (flute_reaches_top && cut_stations.covers(end.xy()))
+                    {
+                        stats.lifted_blocked_routes += 1;
+                        let transit = (stock.clear_height(a.xy(), end.xy(), LINK_MARGIN) + 0.0001)
+                            .clamp(level.depth + 0.001, safe);
+                        output.extend([
+                            at(a.xy(), transit, MoveKind::Retract),
+                            at(end.xy(), transit, MoveKind::Rapid),
+                            at(end.xy(), level.depth, MoveKind::Rapid),
+                        ]);
+                    } else {
+                        // Preserve the witness for comparison when lifting would
+                        // require a new entry into a footprint we cannot clear.
+                        for j in start..i {
+                            remap[j] = output.len();
+                            stats.uncertified_chords.push(output.len());
+                            output.push(original[j]);
+                        }
+                        continue;
+                    }
+                    remap[start..i].fill(output.len() - 1);
+                }
+                continue;
+            }
+            if b.kind == MoveKind::Plunge
+                && a.xy() == b.xy()
+                && b.z_chart_depth < a.z_chart_depth - EPS
+            {
+                let clear = if on_floor(b) && flute_reaches_top && cut_stations.covers(b.xy()) {
+                    b.z_chart_depth
+                } else {
+                    stock
+                        .clear_height(b.xy(), b.xy(), 0.0)
+                        .clamp(b.z_chart_depth, a.z_chart_depth)
+                };
+                if clear < a.z_chart_depth - EPS {
+                    stats.shortened_descents += 1;
+                    let rapid = at(b.xy(), clear, MoveKind::Rapid);
+                    output.push(rapid);
+                    if clear > b.z_chart_depth + EPS {
+                        stock.stamp(rapid, b);
+                        output.push(b);
+                    }
+                    remap[i] = output.len() - 1;
+                    i += 1;
+                    continue;
+                }
+            }
+            if b.kind.is_cut_pass() || b.kind.is_entry() || b.kind == MoveKind::Lead {
+                stock.stamp(a, b);
+                if on_floor(a) && on_floor(b) {
+                    cut_stations.insert(a.xy());
+                } else {
+                    stock.stamp(b, b);
+                }
+                if on_floor(b) {
+                    cut_stations.insert(b.xy());
+                }
+            }
+            remap[i] = output.len();
+            output.push(b);
+            i += 1;
+        }
+        for tag in &mut self.pass_tags {
+            tag.first_chord = remap[tag.first_chord];
+            tag.last_chord = remap[tag.last_chord];
+        }
+        let mut leads = Vec::new();
+        for tag in &self.lead_tags {
+            let first = remap[tag.first_chord];
+            let last = remap[tag.last_chord];
+            let mut run = None;
+            for chord in first..=last + 1 {
+                if chord <= last
+                    && chord > 0
+                    && on_floor(output[chord - 1])
+                    && on_floor(output[chord])
+                    && (output[chord].kind.is_cut_pass()
+                        || matches!(output[chord].kind, MoveKind::Link | MoveKind::Lead))
+                    && output[chord - 1].xy() != output[chord].xy()
+                {
+                    run.get_or_insert(chord);
+                } else if let Some(first_chord) = run.take() {
+                    leads.push(LeadTag {
+                        first_chord,
+                        last_chord: chord - 1,
+                    });
+                }
+            }
+        }
+        self.lead_tags = leads;
+        for tag in &mut self.path_exceptions {
+            tag.first_chord = remap[tag.first_chord];
+            tag.last_chord = remap[tag.last_chord];
+        }
+        self.after_path = output;
+        stats.wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+        self.plan_wall_ms += stats.wall_ms;
+        stats
+    }
 }
