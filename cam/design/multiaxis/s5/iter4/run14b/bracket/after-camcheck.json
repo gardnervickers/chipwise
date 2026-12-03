@@ -1,0 +1,3388 @@
+{
+  "cycle_split": {
+    "cutting_s": 367.6823061697504,
+    "fed_links_s": 0.0,
+    "rapid_s": 82.1177434346125,
+    "entry_s": 0.0,
+    "other_s": 1.4210854715202004e-14
+  },
+  "cutting_quality": {
+    "cut_distance_mm": 9957.644099116891,
+    "cut_time_s": 367.68230616975035,
+    "air_cut_distance_mm": 684.5401537937472,
+    "air_cut_time_s": 67.77608418764062,
+    "engaged_cut_moves": 5675,
+    "wrong_direction_moves": 0,
+    "wrong_direction_mm": 0.0,
+    "balanced_engagement_mm": 132.90515971117767,
+    "substantially_balanced_engagement_mm": 82.11180389775167,
+    "engaged_link_moves": 0,
+    "engaged_link_mm": 0.0,
+    "engaged_link_location": null,
+    "wrong_direction_location": null
+  },
+  "direction_gate": {
+    "name": "cut-direction",
+    "metric": "wrong_direction_mm",
+    "value": 0.0,
+    "limit": 0.05,
+    "pass": true,
+    "location": null
+  },
+  "link_gate": {
+    "name": "link-through-stock",
+    "metric": "engaged_link_mm",
+    "value": 0.0,
+    "limit": 0.05,
+    "pass": true,
+    "location": null
+  },
+  "entry_violations": 0,
+  "enclosed_ramps": 0,
+  "levels": [
+    {
+      "level": 0,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 100.11834105451663,
+      "cycle_split": {
+        "cutting_s": 80.5338104933495,
+        "fed_links_s": 0.0,
+        "rapid_s": 19.58453056116713,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 1,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 102.26593851394873,
+      "cycle_split": {
+        "cutting_s": 80.53388751453285,
+        "fed_links_s": 0.0,
+        "rapid_s": 21.732050999415875,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 2,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 47.21177944877823,
+      "cycle_split": {
+        "cutting_s": 36.09288622743537,
+        "fed_links_s": 0.0,
+        "rapid_s": 11.118893221342859,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 3,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 52.21421315312972,
+      "cycle_split": {
+        "cutting_s": 43.721934433150494,
+        "fed_links_s": 0.0,
+        "rapid_s": 8.492278719979225,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 4,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 52.574300089193116,
+      "cycle_split": {
+        "cutting_s": 43.72203832408968,
+        "fed_links_s": 0.0,
+        "rapid_s": 8.852261765103435,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 5,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 52.34887143909356,
+      "cycle_split": {
+        "cutting_s": 43.7220882314154,
+        "fed_links_s": 0.0,
+        "rapid_s": 8.626783207678159,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 6,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 43.06660590570294,
+      "cycle_split": {
+        "cutting_s": 39.35566094577712,
+        "fed_links_s": 0.0,
+        "rapid_s": 3.7109449599258255,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    }
+  ],
+  "unassigned_cycle_split": {
+    "cutting_s": 0.0,
+    "fed_links_s": 0.0,
+    "rapid_s": 0.0,
+    "entry_s": 0.0,
+    "other_s": 0.0
+  },
+  "level_stock": [
+    {
+      "level": 0,
+      "depth": -4.199999999999999,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 1684,
+      "cut_length_mm": 2212.8238075919903,
+      "removed_area_mm2": 3169.5625,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -4.1998999999999995,
+      "retract_groups": 15,
+      "station_returns": 0,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            126.9444,
+            92.4365,
+            10.099999999999994
+          ],
+          "to_chart": [
+            126.9444,
+            92.4365,
+            -4.200000000000003
+          ],
+          "time_s": 0.23916521486202794,
+          "first_nc_line": 8,
+          "last_nc_line": 8,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            124.971,
+            92.8408,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            124.971,
+            92.8408,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247243,
+          "first_nc_line": 68,
+          "last_nc_line": 68,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            123.1728,
+            92.6725,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            123.1728,
+            92.6725,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 129,
+          "last_nc_line": 129,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            121.2924,
+            92.71,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            121.2924,
+            92.71,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 190,
+          "last_nc_line": 190,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            109.5484,
+            92.8442,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            109.5484,
+            92.8442,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 565,
+          "last_nc_line": 565,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            107.3871,
+            92.9257,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            107.3871,
+            92.9257,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 628,
+          "last_nc_line": 628,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            100.1792,
+            92.8705,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            100.1792,
+            92.8705,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 826,
+          "last_nc_line": 826,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            96.9805,
+            90.7915,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            96.9805,
+            90.7915,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 966,
+          "last_nc_line": 966,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -4.362099999999998,
+            37.5342,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -4.362099999999998,
+            37.5342,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1618,
+          "last_nc_line": 1618,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -4.370599999999996,
+            37.5373,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -4.370599999999996,
+            37.5373,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1643,
+          "last_nc_line": 1643,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            -6.049999999999997,
+            39.818,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -6.049999999999997,
+            39.818,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1665,
+          "last_nc_line": 1665,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -4.667199999999994,
+            37.7237,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -4.667199999999994,
+            37.7237,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1671,
+          "last_nc_line": 1671,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -3.353499999999997,
+            43.7363,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -3.353499999999997,
+            43.7363,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1677,
+          "last_nc_line": 1677,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -3.3682000000000016,
+            43.732,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -3.3682000000000016,
+            43.732,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1682,
+          "last_nc_line": 1682,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -3.418199999999999,
+            43.7275,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -3.418199999999999,
+            43.7275,
+            -4.200000000000003
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1687,
+          "last_nc_line": 1687,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 1,
+      "depth": -8.399999999999999,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 1689,
+      "cut_length_mm": 2212.8246633080803,
+      "removed_area_mm2": 3169.5,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -8.399899999999999,
+      "retract_groups": 16,
+      "station_returns": 0,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            126.9444,
+            92.4367,
+            10.099999999999994
+          ],
+          "to_chart": [
+            126.9444,
+            92.4367,
+            -8.400000000000006
+          ],
+          "time_s": 0.3841987703501246,
+          "first_nc_line": 1693,
+          "last_nc_line": 1694,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            124.971,
+            92.8409,
+            -4.1998999999999995
+          ],
+          "to_chart": [
+            124.971,
+            92.8409,
+            -8.400000000000006
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1754,
+          "last_nc_line": 1754,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            123.1728,
+            92.6726,
+            -4.1998999999999995
+          ],
+          "to_chart": [
+            123.1728,
+            92.6726,
+            -8.400000000000006
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1815,
+          "last_nc_line": 1815,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            121.2924,
+            92.7101,
+            -4.1998999999999995
+          ],
+          "to_chart": [
+            121.2924,
+            92.7101,
+            -8.400000000000006
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 1876,
+          "last_nc_line": 1876,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            109.5483,
+            92.8442,
+            -4.1998999999999995
+          ],
+          "to_chart": [
+            109.5483,
+            92.8442,
+            -8.400000000000006
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 2251,
+          "last_nc_line": 2251,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            107.3871,
+            92.9257,
+            -4.1998999999999995
+          ],
+          "to_chart": [
+            107.3871,
+            92.9257,
+            -8.400000000000006
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 2314,
+          "last_nc_line": 2314,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            100.1792,
+            92.8705,
+            -4.1998999999999995
+          ],
+          "to_chart": [
+            100.1792,
+            92.8705,
+            -8.400000000000006
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 2512,
+          "last_nc_line": 2512,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            96.9805,
+            90.7915,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            96.9805,
+            90.7915,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 2652,
+          "last_nc_line": 2652,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -4.532300000000006,
+            36.228,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -4.532300000000006,
+            36.228,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 3304,
+          "last_nc_line": 3304,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -4.362099999999998,
+            37.534,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -4.362099999999998,
+            37.534,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 3307,
+          "last_nc_line": 3307,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -4.370599999999996,
+            37.5372,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -4.370599999999996,
+            37.5372,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 3332,
+          "last_nc_line": 3332,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            -6.049999999999997,
+            39.8179,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -6.049999999999997,
+            39.8179,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 3354,
+          "last_nc_line": 3354,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -4.667100000000005,
+            37.7236,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -4.667100000000005,
+            37.7236,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 3360,
+          "last_nc_line": 3360,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -3.353499999999997,
+            43.7362,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -3.353499999999997,
+            43.7362,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 3366,
+          "last_nc_line": 3366,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -3.3680999999999983,
+            43.7319,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -3.3680999999999983,
+            43.7319,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 3371,
+          "last_nc_line": 3371,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            -3.4180999999999955,
+            43.7274,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            -3.4180999999999955,
+            43.7274,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330411888445042,
+          "first_nc_line": 3376,
+          "last_nc_line": 3376,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 2,
+      "depth": -10.8,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 689,
+      "cut_length_mm": 1174.5297957301698,
+      "removed_area_mm2": 2652.5,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -10.799900000000001,
+      "retract_groups": 8,
+      "station_returns": 0,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            115.6901,
+            92.6584,
+            10.099999999999994
+          ],
+          "to_chart": [
+            115.6901,
+            92.6584,
+            -10.799999999999997
+          ],
+          "time_s": 0.40881749153084,
+          "first_nc_line": 3383,
+          "last_nc_line": 3384,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            113.5696,
+            92.9977,
+            -8.399900000000002
+          ],
+          "to_chart": [
+            113.5696,
+            92.9977,
+            -10.799999999999997
+          ],
+          "time_s": 0.09798163093151402,
+          "first_nc_line": 3431,
+          "last_nc_line": 3431,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            109.5746,
+            92.901,
+            -8.399900000000002
+          ],
+          "to_chart": [
+            109.5746,
+            92.901,
+            -10.799999999999997
+          ],
+          "time_s": 0.09798163093151402,
+          "first_nc_line": 3544,
+          "last_nc_line": 3544,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            107.5044,
+            92.8368,
+            -8.399900000000002
+          ],
+          "to_chart": [
+            107.5044,
+            92.8368,
+            -10.799999999999997
+          ],
+          "time_s": 0.09798163093151402,
+          "first_nc_line": 3602,
+          "last_nc_line": 3602,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            105.2715,
+            92.8669,
+            -8.399900000000002
+          ],
+          "to_chart": [
+            105.2715,
+            92.8669,
+            -10.799999999999997
+          ],
+          "time_s": 0.09798163093151402,
+          "first_nc_line": 3660,
+          "last_nc_line": 3660,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "inside_cleared",
+          "from_chart": [
+            99.2113,
+            89.8918,
+            -8.399900000000002
+          ],
+          "to_chart": [
+            99.2113,
+            89.8918,
+            -10.799999999999997
+          ],
+          "time_s": 0.09798163093151402,
+          "first_nc_line": 3903,
+          "last_nc_line": 3903,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            95.4602,
+            91.1939,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            95.4602,
+            91.1939,
+            -10.799999999999997
+          ],
+          "time_s": 0.20784705915647805,
+          "first_nc_line": 3952,
+          "last_nc_line": 3952,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            90.0656,
+            90.0564,
+            0.00010000000000331966
+          ],
+          "to_chart": [
+            90.0656,
+            90.0564,
+            -10.799999999999997
+          ],
+          "time_s": 0.20784705915647805,
+          "first_nc_line": 4003,
+          "last_nc_line": 4003,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 3,
+      "depth": -12.599999999999998,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 960,
+      "cut_length_mm": 1133.2506277058053,
+      "removed_area_mm2": 1547.625,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -12.599899999999998,
+      "retract_groups": 4,
+      "station_returns": 0,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            124.7715,
+            92.7246,
+            10.099999999999994
+          ],
+          "to_chart": [
+            124.7715,
+            92.7246,
+            -12.599999999999994
+          ],
+          "time_s": 0.42541954019523587,
+          "first_nc_line": 4072,
+          "last_nc_line": 4073,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            122.4101,
+            92.7922,
+            -10.799899999999994
+          ],
+          "to_chart": [
+            122.4101,
+            92.7922,
+            -12.599999999999994
+          ],
+          "time_s": 0.08485517073225424,
+          "first_nc_line": 4138,
+          "last_nc_line": 4138,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            119.5159,
+            92.9886,
+            -10.799899999999994
+          ],
+          "to_chart": [
+            119.5159,
+            92.9886,
+            -12.599999999999994
+          ],
+          "time_s": 0.08485517073222582,
+          "first_nc_line": 4205,
+          "last_nc_line": 4205,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            116.0789,
+            92.8963,
+            -10.799899999999994
+          ],
+          "to_chart": [
+            116.0789,
+            92.8963,
+            -12.599999999999994
+          ],
+          "time_s": 0.08485517073222582,
+          "first_nc_line": 4274,
+          "last_nc_line": 4274,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 4,
+      "depth": -16.799999999999997,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 960,
+      "cut_length_mm": 1133.2513141214492,
+      "removed_area_mm2": 1547.5,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -16.799899999999997,
+      "retract_groups": 4,
+      "station_returns": 0,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            124.7718,
+            92.7243,
+            10.099999999999994
+          ],
+          "to_chart": [
+            124.7718,
+            92.7243,
+            -16.799999999999997
+          ],
+          "time_s": 0.46006387288923634,
+          "first_nc_line": 5032,
+          "last_nc_line": 5033,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            122.4104,
+            92.7919,
+            -12.599900000000005
+          ],
+          "to_chart": [
+            122.4104,
+            92.7919,
+            -16.799999999999997
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 5098,
+          "last_nc_line": 5098,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            119.516,
+            92.9886,
+            -12.599900000000005
+          ],
+          "to_chart": [
+            119.516,
+            92.9886,
+            -16.799999999999997
+          ],
+          "time_s": 0.12961635699247154,
+          "first_nc_line": 5165,
+          "last_nc_line": 5165,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            116.0788,
+            92.8964,
+            -10.799899999999994
+          ],
+          "to_chart": [
+            116.0788,
+            92.8964,
+            -16.799999999999997
+          ],
+          "time_s": 0.15492062483735936,
+          "first_nc_line": 5234,
+          "last_nc_line": 5234,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 5,
+      "depth": -17.8,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 960,
+      "cut_length_mm": 1133.2514387979481,
+      "removed_area_mm2": 1547.5,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -17.7999,
+      "retract_groups": 4,
+      "station_returns": 0,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            124.7719,
+            92.7242,
+            10.099999999999994
+          ],
+          "to_chart": [
+            124.7719,
+            92.7242,
+            -17.799999999999997
+          ],
+          "time_s": 0.467651702567764,
+          "first_nc_line": 5992,
+          "last_nc_line": 5993,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            122.4105,
+            92.7918,
+            -16.799900000000008
+          ],
+          "to_chart": [
+            122.4105,
+            92.7918,
+            -17.799999999999997
+          ],
+          "time_s": 0.06324871540198274,
+          "first_nc_line": 6058,
+          "last_nc_line": 6058,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            119.5162,
+            92.9885,
+            -16.799900000000008
+          ],
+          "to_chart": [
+            119.5162,
+            92.9885,
+            -17.799999999999997
+          ],
+          "time_s": 0.06324871540198274,
+          "first_nc_line": 6125,
+          "last_nc_line": 6125,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        },
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            116.0789,
+            92.8963,
+            -10.799899999999994
+          ],
+          "to_chart": [
+            116.0789,
+            92.8963,
+            -17.799999999999997
+          ],
+          "time_s": 0.16733320053117495,
+          "first_nc_line": 6194,
+          "last_nc_line": 6194,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 6,
+      "depth": -19.8,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 858,
+      "cut_length_mm": 957.7124518613862,
+      "removed_area_mm2": 769.5625,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -19.7999,
+      "retract_groups": 1,
+      "station_returns": 0,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            119.2717,
+            90.6085,
+            10.099999999999994
+          ],
+          "to_chart": [
+            119.2717,
+            90.6085,
+            -19.799999999999997
+          ],
+          "time_s": 0.3458323293157832,
+          "first_nc_line": 6952,
+          "last_nc_line": 6952,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    }
+  ],
+  "omitted_cut_chords": [
+    61,
+    61,
+    79,
+    0,
+    0,
+    0,
+    0
+  ],
+  "omitted_entry_chords": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "swept_link_certificate_required": true,
+  "chord_contacts": [],
+  "link_times": [
+    {
+      "level": 0,
+      "first_chord": 1,
+      "kind": "lift",
+      "time_s": 0.23916521486202794
+    },
+    {
+      "level": 0,
+      "first_chord": 2,
+      "kind": "tangent_lead",
+      "time_s": 0.14091567696804538
+    },
+    {
+      "level": 0,
+      "first_chord": 263,
+      "kind": "tangent_lead",
+      "time_s": 0.14141524110947223
+    },
+    {
+      "level": 0,
+      "first_chord": 267,
+      "kind": "lift",
+      "time_s": 0.8895897139849445
+    },
+    {
+      "level": 0,
+      "first_chord": 270,
+      "kind": "tangent_lead",
+      "time_s": 0.14061959797983903
+    },
+    {
+      "level": 0,
+      "first_chord": 532,
+      "kind": "tangent_lead",
+      "time_s": 0.14137558152373053
+    },
+    {
+      "level": 0,
+      "first_chord": 536,
+      "kind": "lift",
+      "time_s": 0.8886950473182766
+    },
+    {
+      "level": 0,
+      "first_chord": 539,
+      "kind": "tangent_lead",
+      "time_s": 0.14051702088694284
+    },
+    {
+      "level": 0,
+      "first_chord": 800,
+      "kind": "tangent_lead",
+      "time_s": 0.14133587724291985
+    },
+    {
+      "level": 0,
+      "first_chord": 804,
+      "kind": "lift",
+      "time_s": 0.8881977139849422
+    },
+    {
+      "level": 0,
+      "first_chord": 807,
+      "kind": "tangent_lead",
+      "time_s": 0.1402658264318184
+    },
+    {
+      "level": 0,
+      "first_chord": 1069,
+      "kind": "tangent_lead",
+      "time_s": 0.14118271706780483
+    },
+    {
+      "level": 0,
+      "first_chord": 1073,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8500562464784469
+    },
+    {
+      "level": 0,
+      "first_chord": 1076,
+      "kind": "tangent_lead",
+      "time_s": 0.13983666918223392
+    },
+    {
+      "level": 0,
+      "first_chord": 1338,
+      "kind": "tangent_lead",
+      "time_s": 0.14112025156231311
+    },
+    {
+      "level": 0,
+      "first_chord": 1342,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8515624549164471
+    },
+    {
+      "level": 0,
+      "first_chord": 1345,
+      "kind": "tangent_lead",
+      "time_s": 0.13945214456253652
+    },
+    {
+      "level": 0,
+      "first_chord": 1608,
+      "kind": "tangent_lead",
+      "time_s": 0.14088156529458473
+    },
+    {
+      "level": 0,
+      "first_chord": 1612,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8507647669984308
+    },
+    {
+      "level": 0,
+      "first_chord": 1615,
+      "kind": "tangent_lead",
+      "time_s": 0.13912992777899547
+    },
+    {
+      "level": 0,
+      "first_chord": 1878,
+      "kind": "tangent_lead",
+      "time_s": 0.14060254547869988
+    },
+    {
+      "level": 0,
+      "first_chord": 1882,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8519769569822273
+    },
+    {
+      "level": 0,
+      "first_chord": 1885,
+      "kind": "tangent_lead",
+      "time_s": 0.1385295331651477
+    },
+    {
+      "level": 0,
+      "first_chord": 2148,
+      "kind": "tangent_lead",
+      "time_s": 0.14039148628521758
+    },
+    {
+      "level": 0,
+      "first_chord": 2152,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8553913364223149
+    },
+    {
+      "level": 0,
+      "first_chord": 2155,
+      "kind": "tangent_lead",
+      "time_s": 0.13758332738296275
+    },
+    {
+      "level": 0,
+      "first_chord": 2419,
+      "kind": "tangent_lead",
+      "time_s": 0.13992261090548652
+    },
+    {
+      "level": 0,
+      "first_chord": 2423,
+      "kind": "lift",
+      "time_s": 0.890444047318276
+    },
+    {
+      "level": 0,
+      "first_chord": 2426,
+      "kind": "tangent_lead",
+      "time_s": 0.13653659379693295
+    },
+    {
+      "level": 0,
+      "first_chord": 2690,
+      "kind": "tangent_lead",
+      "time_s": 0.13953258386593603
+    },
+    {
+      "level": 0,
+      "first_chord": 2694,
+      "kind": "lift",
+      "time_s": 0.8903063806516087
+    },
+    {
+      "level": 0,
+      "first_chord": 2697,
+      "kind": "tangent_lead",
+      "time_s": 0.13485928120962853
+    },
+    {
+      "level": 0,
+      "first_chord": 2962,
+      "kind": "tangent_lead",
+      "time_s": 0.13871459722111013
+    },
+    {
+      "level": 0,
+      "first_chord": 2966,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8953772196210181
+    },
+    {
+      "level": 0,
+      "first_chord": 2969,
+      "kind": "tangent_lead",
+      "time_s": 0.13248453085608247
+    },
+    {
+      "level": 0,
+      "first_chord": 3235,
+      "kind": "tangent_lead",
+      "time_s": 0.13754842139870505
+    },
+    {
+      "level": 0,
+      "first_chord": 3239,
+      "kind": "stay_down_rapid",
+      "time_s": 0.897145951988108
+    },
+    {
+      "level": 0,
+      "first_chord": 3242,
+      "kind": "tangent_lead",
+      "time_s": 0.12951677994833943
+    },
+    {
+      "level": 0,
+      "first_chord": 3509,
+      "kind": "tangent_lead",
+      "time_s": 0.13564730750797338
+    },
+    {
+      "level": 0,
+      "first_chord": 3513,
+      "kind": "lift",
+      "time_s": 0.8913953806516091
+    },
+    {
+      "level": 0,
+      "first_chord": 3516,
+      "kind": "tangent_lead",
+      "time_s": 0.1232952693403675
+    },
+    {
+      "level": 0,
+      "first_chord": 3785,
+      "kind": "tangent_lead",
+      "time_s": 0.13298581500536955
+    },
+    {
+      "level": 0,
+      "first_chord": 3789,
+      "kind": "stay_down_rapid",
+      "time_s": 0.9453693658442148
+    },
+    {
+      "level": 0,
+      "first_chord": 3792,
+      "kind": "tangent_lead",
+      "time_s": 0.12729392999922595
+    },
+    {
+      "level": 0,
+      "first_chord": 4065,
+      "kind": "tangent_lead",
+      "time_s": 0.12841030847393142
+    },
+    {
+      "level": 0,
+      "first_chord": 4069,
+      "kind": "lift",
+      "time_s": 0.8844193806516074
+    },
+    {
+      "level": 0,
+      "first_chord": 4072,
+      "kind": "tangent_lead",
+      "time_s": 0.1221785628834482
+    },
+    {
+      "level": 0,
+      "first_chord": 4339,
+      "kind": "tangent_lead",
+      "time_s": 0.12263212550010394
+    },
+    {
+      "level": 0,
+      "first_chord": 4343,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6123680000000036
+    },
+    {
+      "level": 0,
+      "first_chord": 4344,
+      "kind": "tangent_lead",
+      "time_s": 0.12959113366994757
+    },
+    {
+      "level": 0,
+      "first_chord": 4379,
+      "kind": "tangent_lead",
+      "time_s": 0.12970235101516892
+    },
+    {
+      "level": 0,
+      "first_chord": 4383,
+      "kind": "stay_down_rapid",
+      "time_s": 0.557040034467903
+    },
+    {
+      "level": 0,
+      "first_chord": 4384,
+      "kind": "tangent_lead",
+      "time_s": 0.13015266054198094
+    },
+    {
+      "level": 0,
+      "first_chord": 4420,
+      "kind": "tangent_lead",
+      "time_s": 0.1301402595990453
+    },
+    {
+      "level": 0,
+      "first_chord": 4424,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5958382330800873
+    },
+    {
+      "level": 0,
+      "first_chord": 4425,
+      "kind": "tangent_lead",
+      "time_s": 0.13884742917812787
+    },
+    {
+      "level": 0,
+      "first_chord": 4703,
+      "kind": "tangent_lead",
+      "time_s": 0.13799052339193452
+    },
+    {
+      "level": 0,
+      "first_chord": 4707,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5775700823276821
+    },
+    {
+      "level": 0,
+      "first_chord": 4708,
+      "kind": "tangent_lead",
+      "time_s": 0.1393083763340286
+    },
+    {
+      "level": 0,
+      "first_chord": 4768,
+      "kind": "tangent_lead",
+      "time_s": 0.13957855852908096
+    },
+    {
+      "level": 0,
+      "first_chord": 4772,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5128680142102837
+    },
+    {
+      "level": 0,
+      "first_chord": 4773,
+      "kind": "tangent_lead",
+      "time_s": 0.13950389789974338
+    },
+    {
+      "level": 0,
+      "first_chord": 5893,
+      "kind": "tangent_lead",
+      "time_s": 0.3285611936536128
+    },
+    {
+      "level": 0,
+      "first_chord": 5902,
+      "kind": "lift",
+      "time_s": 0.7136453018387527
+    },
+    {
+      "level": 0,
+      "first_chord": 5928,
+      "kind": "lift",
+      "time_s": 0.44144138556782764
+    },
+    {
+      "level": 0,
+      "first_chord": 5951,
+      "kind": "lift",
+      "time_s": 0.3996278705965608
+    },
+    {
+      "level": 0,
+      "first_chord": 5957,
+      "kind": "lift",
+      "time_s": 0.42682746330604004
+    },
+    {
+      "level": 0,
+      "first_chord": 5964,
+      "kind": "lift",
+      "time_s": 0.38123107462966743
+    },
+    {
+      "level": 0,
+      "first_chord": 5969,
+      "kind": "lift",
+      "time_s": 0.33346478252677514
+    },
+    {
+      "level": 0,
+      "first_chord": 5974,
+      "kind": "lift",
+      "time_s": 0.33358592507902074
+    },
+    {
+      "level": 0,
+      "first_chord": 5979,
+      "kind": "tangent_lead",
+      "time_s": 0.03247152598815717
+    },
+    {
+      "level": 0,
+      "first_chord": 5980,
+      "kind": "lift",
+      "time_s": 0.2391652148620267
+    },
+    {
+      "level": 1,
+      "first_chord": 1,
+      "kind": "lift",
+      "time_s": 0.20199009876724006
+    },
+    {
+      "level": 1,
+      "first_chord": 2,
+      "kind": "tangent_lead",
+      "time_s": 0.1409213252434398
+    },
+    {
+      "level": 1,
+      "first_chord": 263,
+      "kind": "tangent_lead",
+      "time_s": 0.14140956103301505
+    },
+    {
+      "level": 1,
+      "first_chord": 267,
+      "kind": "lift",
+      "time_s": 0.8895897139849467
+    },
+    {
+      "level": 1,
+      "first_chord": 270,
+      "kind": "tangent_lead",
+      "time_s": 0.14061961523472633
+    },
+    {
+      "level": 1,
+      "first_chord": 532,
+      "kind": "tangent_lead",
+      "time_s": 0.14137554697181542
+    },
+    {
+      "level": 1,
+      "first_chord": 536,
+      "kind": "lift",
+      "time_s": 0.8886953806516118
+    },
+    {
+      "level": 1,
+      "first_chord": 539,
+      "kind": "tangent_lead",
+      "time_s": 0.1405170208869322
+    },
+    {
+      "level": 1,
+      "first_chord": 800,
+      "kind": "tangent_lead",
+      "time_s": 0.1413415565257452
+    },
+    {
+      "level": 1,
+      "first_chord": 804,
+      "kind": "lift",
+      "time_s": 0.8881980473182693
+    },
+    {
+      "level": 1,
+      "first_chord": 807,
+      "kind": "tangent_lead",
+      "time_s": 0.14026582643181484
+    },
+    {
+      "level": 1,
+      "first_chord": 1069,
+      "kind": "tangent_lead",
+      "time_s": 0.1411826741150577
+    },
+    {
+      "level": 1,
+      "first_chord": 1073,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8500565798117776
+    },
+    {
+      "level": 1,
+      "first_chord": 1076,
+      "kind": "tangent_lead",
+      "time_s": 0.13983666918224458
+    },
+    {
+      "level": 1,
+      "first_chord": 1338,
+      "kind": "tangent_lead",
+      "time_s": 0.14112025156231311
+    },
+    {
+      "level": 1,
+      "first_chord": 1342,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8515639166407709
+    },
+    {
+      "level": 1,
+      "first_chord": 1345,
+      "kind": "tangent_lead",
+      "time_s": 0.13945214456254007
+    },
+    {
+      "level": 1,
+      "first_chord": 1608,
+      "kind": "tangent_lead",
+      "time_s": 0.14088152024611134
+    },
+    {
+      "level": 1,
+      "first_chord": 1612,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8507651003317562
+    },
+    {
+      "level": 1,
+      "first_chord": 1615,
+      "kind": "tangent_lead",
+      "time_s": 0.13913570379894225
+    },
+    {
+      "level": 1,
+      "first_chord": 1878,
+      "kind": "tangent_lead",
+      "time_s": 0.1405968390987482
+    },
+    {
+      "level": 1,
+      "first_chord": 1882,
+      "kind": "stay_down_rapid",
+      "time_s": 0.851975732741522
+    },
+    {
+      "level": 1,
+      "first_chord": 1885,
+      "kind": "tangent_lead",
+      "time_s": 0.1385238226075387
+    },
+    {
+      "level": 1,
+      "first_chord": 2148,
+      "kind": "tangent_lead",
+      "time_s": 0.14039145766540173
+    },
+    {
+      "level": 1,
+      "first_chord": 2152,
+      "kind": "stay_down_rapid",
+      "time_s": 0.855391669755619
+    },
+    {
+      "level": 1,
+      "first_chord": 2155,
+      "kind": "tangent_lead",
+      "time_s": 0.1375891110159273
+    },
+    {
+      "level": 1,
+      "first_chord": 2419,
+      "kind": "tangent_lead",
+      "time_s": 0.13991687145411902
+    },
+    {
+      "level": 1,
+      "first_chord": 2423,
+      "kind": "lift",
+      "time_s": 0.8904437139849506
+    },
+    {
+      "level": 1,
+      "first_chord": 2426,
+      "kind": "tangent_lead",
+      "time_s": 0.13653075955082272
+    },
+    {
+      "level": 1,
+      "first_chord": 2690,
+      "kind": "tangent_lead",
+      "time_s": 0.1395268643428551
+    },
+    {
+      "level": 1,
+      "first_chord": 2694,
+      "kind": "lift",
+      "time_s": 0.8903060473182904
+    },
+    {
+      "level": 1,
+      "first_chord": 2697,
+      "kind": "tangent_lead",
+      "time_s": 0.13485323391623183
+    },
+    {
+      "level": 1,
+      "first_chord": 2962,
+      "kind": "tangent_lead",
+      "time_s": 0.1387145972210817
+    },
+    {
+      "level": 1,
+      "first_chord": 2966,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8953784708581907
+    },
+    {
+      "level": 1,
+      "first_chord": 2969,
+      "kind": "tangent_lead",
+      "time_s": 0.1324785402539419
+    },
+    {
+      "level": 1,
+      "first_chord": 3235,
+      "kind": "tangent_lead",
+      "time_s": 0.1375483674229372
+    },
+    {
+      "level": 1,
+      "first_chord": 3239,
+      "kind": "stay_down_rapid",
+      "time_s": 0.89714752131718
+    },
+    {
+      "level": 1,
+      "first_chord": 3242,
+      "kind": "tangent_lead",
+      "time_s": 0.12951658121662035
+    },
+    {
+      "level": 1,
+      "first_chord": 3509,
+      "kind": "tangent_lead",
+      "time_s": 0.13564730750795206
+    },
+    {
+      "level": 1,
+      "first_chord": 3513,
+      "kind": "lift",
+      "time_s": 0.891395380651602
+    },
+    {
+      "level": 1,
+      "first_chord": 3516,
+      "kind": "tangent_lead",
+      "time_s": 0.12329526934036039
+    },
+    {
+      "level": 1,
+      "first_chord": 3785,
+      "kind": "tangent_lead",
+      "time_s": 0.13298581500535533
+    },
+    {
+      "level": 1,
+      "first_chord": 3789,
+      "kind": "stay_down_rapid",
+      "time_s": 0.9453714374878359
+    },
+    {
+      "level": 1,
+      "first_chord": 3792,
+      "kind": "tangent_lead",
+      "time_s": 0.12730040591713987
+    },
+    {
+      "level": 1,
+      "first_chord": 4065,
+      "kind": "tangent_lead",
+      "time_s": 0.1284100797814176
+    },
+    {
+      "level": 1,
+      "first_chord": 4069,
+      "kind": "lift",
+      "time_s": 0.9917949044355794
+    },
+    {
+      "level": 1,
+      "first_chord": 4072,
+      "kind": "tangent_lead",
+      "time_s": 0.12217858065869791
+    },
+    {
+      "level": 1,
+      "first_chord": 4339,
+      "kind": "tangent_lead",
+      "time_s": 0.12263212550010394
+    },
+    {
+      "level": 1,
+      "first_chord": 4343,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6123680000000036
+    },
+    {
+      "level": 1,
+      "first_chord": 4344,
+      "kind": "tangent_lead",
+      "time_s": 0.12959113366994757
+    },
+    {
+      "level": 1,
+      "first_chord": 4379,
+      "kind": "tangent_lead",
+      "time_s": 0.12970235101519734
+    },
+    {
+      "level": 1,
+      "first_chord": 4383,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5570400344678887
+    },
+    {
+      "level": 1,
+      "first_chord": 4384,
+      "kind": "tangent_lead",
+      "time_s": 0.13015885335323674
+    },
+    {
+      "level": 1,
+      "first_chord": 4420,
+      "kind": "tangent_lead",
+      "time_s": 0.13015896934501825
+    },
+    {
+      "level": 1,
+      "first_chord": 4424,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5958372260945168
+    },
+    {
+      "level": 1,
+      "first_chord": 4425,
+      "kind": "tangent_lead",
+      "time_s": 0.13884738527568175
+    },
+    {
+      "level": 1,
+      "first_chord": 4703,
+      "kind": "tangent_lead",
+      "time_s": 0.13799052339197715
+    },
+    {
+      "level": 1,
+      "first_chord": 4707,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5775697360492416
+    },
+    {
+      "level": 1,
+      "first_chord": 4708,
+      "kind": "tangent_lead",
+      "time_s": 0.1393084643673035
+    },
+    {
+      "level": 1,
+      "first_chord": 4768,
+      "kind": "tangent_lead",
+      "time_s": 0.1395785585291094
+    },
+    {
+      "level": 1,
+      "first_chord": 4772,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5128691841005946
+    },
+    {
+      "level": 1,
+      "first_chord": 4773,
+      "kind": "tangent_lead",
+      "time_s": 0.13949235157943463
+    },
+    {
+      "level": 1,
+      "first_chord": 5893,
+      "kind": "tangent_lead",
+      "time_s": 0.32856119365357017
+    },
+    {
+      "level": 1,
+      "first_chord": 5902,
+      "kind": "lift",
+      "time_s": 1.2656193545533938
+    },
+    {
+      "level": 1,
+      "first_chord": 5931,
+      "kind": "lift",
+      "time_s": 0.5488169093517854
+    },
+    {
+      "level": 1,
+      "first_chord": 5954,
+      "kind": "lift",
+      "time_s": 0.5070033943805186
+    },
+    {
+      "level": 1,
+      "first_chord": 5960,
+      "kind": "lift",
+      "time_s": 0.5342029870899978
+    },
+    {
+      "level": 1,
+      "first_chord": 5967,
+      "kind": "lift",
+      "time_s": 0.488606598413611
+    },
+    {
+      "level": 1,
+      "first_chord": 5972,
+      "kind": "lift",
+      "time_s": 0.4408403063107471
+    },
+    {
+      "level": 1,
+      "first_chord": 5977,
+      "kind": "lift",
+      "time_s": 0.4409614488629643
+    },
+    {
+      "level": 1,
+      "first_chord": 5982,
+      "kind": "tangent_lead",
+      "time_s": 0.03247152598817138
+    },
+    {
+      "level": 1,
+      "first_chord": 5983,
+      "kind": "lift",
+      "time_s": 0.20199009876725427
+    },
+    {
+      "level": 2,
+      "first_chord": 1,
+      "kind": "lift",
+      "time_s": 0.20853968447275406
+    },
+    {
+      "level": 2,
+      "first_chord": 2,
+      "kind": "tangent_lead",
+      "time_s": 0.13921057467982223
+    },
+    {
+      "level": 2,
+      "first_chord": 250,
+      "kind": "tangent_lead",
+      "time_s": 0.14160211271175172
+    },
+    {
+      "level": 2,
+      "first_chord": 254,
+      "kind": "lift",
+      "time_s": 0.809501595196366
+    },
+    {
+      "level": 2,
+      "first_chord": 257,
+      "kind": "tangent_lead",
+      "time_s": 0.13829799102984452
+    },
+    {
+      "level": 2,
+      "first_chord": 514,
+      "kind": "tangent_lead",
+      "time_s": 0.1414208830885002
+    },
+    {
+      "level": 2,
+      "first_chord": 518,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8194204768681459
+    },
+    {
+      "level": 2,
+      "first_chord": 521,
+      "kind": "tangent_lead",
+      "time_s": 0.13771724859847723
+    },
+    {
+      "level": 2,
+      "first_chord": 778,
+      "kind": "tangent_lead",
+      "time_s": 0.14126213412413335
+    },
+    {
+      "level": 2,
+      "first_chord": 782,
+      "kind": "lift",
+      "time_s": 0.8193369285297081
+    },
+    {
+      "level": 2,
+      "first_chord": 785,
+      "kind": "tangent_lead",
+      "time_s": 0.13648374574498234
+    },
+    {
+      "level": 2,
+      "first_chord": 1043,
+      "kind": "tangent_lead",
+      "time_s": 0.14102366450944714
+    },
+    {
+      "level": 2,
+      "first_chord": 1047,
+      "kind": "lift",
+      "time_s": 0.8196972618630411
+    },
+    {
+      "level": 2,
+      "first_chord": 1050,
+      "kind": "tangent_lead",
+      "time_s": 0.1350670395118243
+    },
+    {
+      "level": 2,
+      "first_chord": 1308,
+      "kind": "tangent_lead",
+      "time_s": 0.14084739931482204
+    },
+    {
+      "level": 2,
+      "first_chord": 1312,
+      "kind": "lift",
+      "time_s": 0.8194405951963688
+    },
+    {
+      "level": 2,
+      "first_chord": 1315,
+      "kind": "tangent_lead",
+      "time_s": 0.1327807199199924
+    },
+    {
+      "level": 2,
+      "first_chord": 1574,
+      "kind": "tangent_lead",
+      "time_s": 0.14038577758896054
+    },
+    {
+      "level": 2,
+      "first_chord": 1578,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8736229681089185
+    },
+    {
+      "level": 2,
+      "first_chord": 1581,
+      "kind": "tangent_lead",
+      "time_s": 0.12946111018601414
+    },
+    {
+      "level": 2,
+      "first_chord": 1840,
+      "kind": "tangent_lead",
+      "time_s": 0.1400657235143683
+    },
+    {
+      "level": 2,
+      "first_chord": 1844,
+      "kind": "stay_down_rapid",
+      "time_s": 0.8821580676654435
+    },
+    {
+      "level": 2,
+      "first_chord": 1847,
+      "kind": "tangent_lead",
+      "time_s": 0.12367740883544798
+    },
+    {
+      "level": 2,
+      "first_chord": 2108,
+      "kind": "tangent_lead",
+      "time_s": 0.13899168267235495
+    },
+    {
+      "level": 2,
+      "first_chord": 2112,
+      "kind": "stay_down_rapid",
+      "time_s": 0.9008489818394025
+    },
+    {
+      "level": 2,
+      "first_chord": 2115,
+      "kind": "tangent_lead",
+      "time_s": 0.12732541565810607
+    },
+    {
+      "level": 2,
+      "first_chord": 2380,
+      "kind": "tangent_lead",
+      "time_s": 0.13735013602817503
+    },
+    {
+      "level": 2,
+      "first_chord": 2384,
+      "kind": "lift",
+      "time_s": 0.8104219285297063
+    },
+    {
+      "level": 2,
+      "first_chord": 2388,
+      "kind": "tangent_lead",
+      "time_s": 0.13440078772413244
+    },
+    {
+      "level": 2,
+      "first_chord": 2636,
+      "kind": "tangent_lead",
+      "time_s": 0.1341858298427212
+    },
+    {
+      "level": 2,
+      "first_chord": 2640,
+      "kind": "lift",
+      "time_s": 1.0348351183129694
+    },
+    {
+      "level": 2,
+      "first_chord": 2644,
+      "kind": "tangent_lead",
+      "time_s": 0.12668791021840775
+    },
+    {
+      "level": 2,
+      "first_chord": 2895,
+      "kind": "tangent_lead",
+      "time_s": 0.1264220330244541
+    },
+    {
+      "level": 2,
+      "first_chord": 2899,
+      "kind": "lift",
+      "time_s": 1.031504451646299
+    },
+    {
+      "level": 2,
+      "first_chord": 2903,
+      "kind": "tangent_lead",
+      "time_s": 0.135150092571223
+    },
+    {
+      "level": 2,
+      "first_chord": 3163,
+      "kind": "tangent_lead",
+      "time_s": 0.13386304222999001
+    },
+    {
+      "level": 2,
+      "first_chord": 3167,
+      "kind": "lift",
+      "time_s": 0.20853968447275406
+    },
+    {
+      "level": 3,
+      "first_chord": 1,
+      "kind": "lift",
+      "time_s": 0.2251417331371499
+    },
+    {
+      "level": 3,
+      "first_chord": 2,
+      "kind": "tangent_lead",
+      "time_s": 0.1324179472154583
+    },
+    {
+      "level": 3,
+      "first_chord": 267,
+      "kind": "tangent_lead",
+      "time_s": 0.13753095768223034
+    },
+    {
+      "level": 3,
+      "first_chord": 271,
+      "kind": "lift",
+      "time_s": 0.8005436747978365
+    },
+    {
+      "level": 3,
+      "first_chord": 274,
+      "kind": "tangent_lead",
+      "time_s": 0.1285598037754596
+    },
+    {
+      "level": 3,
+      "first_chord": 541,
+      "kind": "tangent_lead",
+      "time_s": 0.13548764920290068
+    },
+    {
+      "level": 3,
+      "first_chord": 545,
+      "kind": "lift",
+      "time_s": 0.8018830081311421
+    },
+    {
+      "level": 3,
+      "first_chord": 548,
+      "kind": "tangent_lead",
+      "time_s": 0.12218938682076441
+    },
+    {
+      "level": 3,
+      "first_chord": 818,
+      "kind": "tangent_lead",
+      "time_s": 0.13239384867165427
+    },
+    {
+      "level": 3,
+      "first_chord": 822,
+      "kind": "lift",
+      "time_s": 0.8019896747977668
+    },
+    {
+      "level": 3,
+      "first_chord": 825,
+      "kind": "tangent_lead",
+      "time_s": 0.1292563644906295
+    },
+    {
+      "level": 3,
+      "first_chord": 1099,
+      "kind": "tangent_lead",
+      "time_s": 0.12734458132285909
+    },
+    {
+      "level": 3,
+      "first_chord": 1103,
+      "kind": "stay_down_rapid",
+      "time_s": 1.5728241142613228
+    },
+    {
+      "level": 3,
+      "first_chord": 1125,
+      "kind": "tangent_lead",
+      "time_s": 0.12359301146733515
+    },
+    {
+      "level": 3,
+      "first_chord": 1393,
+      "kind": "tangent_lead",
+      "time_s": 0.12268999549741011
+    },
+    {
+      "level": 3,
+      "first_chord": 1397,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6771989999999732
+    },
+    {
+      "level": 3,
+      "first_chord": 1398,
+      "kind": "tangent_lead",
+      "time_s": 0.13091409018960576
+    },
+    {
+      "level": 3,
+      "first_chord": 1435,
+      "kind": "tangent_lead",
+      "time_s": 0.13118325091244287
+    },
+    {
+      "level": 3,
+      "first_chord": 1439,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5542721353270395
+    },
+    {
+      "level": 3,
+      "first_chord": 1440,
+      "kind": "tangent_lead",
+      "time_s": 0.1308099766090436
+    },
+    {
+      "level": 3,
+      "first_chord": 1477,
+      "kind": "tangent_lead",
+      "time_s": 0.1308039999323114
+    },
+    {
+      "level": 3,
+      "first_chord": 1481,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6608526666666421
+    },
+    {
+      "level": 3,
+      "first_chord": 1482,
+      "kind": "tangent_lead",
+      "time_s": 0.13930265737781156
+    },
+    {
+      "level": 3,
+      "first_chord": 1761,
+      "kind": "tangent_lead",
+      "time_s": 0.13911270127323405
+    },
+    {
+      "level": 3,
+      "first_chord": 1765,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6405216666666433
+    },
+    {
+      "level": 3,
+      "first_chord": 1766,
+      "kind": "tangent_lead",
+      "time_s": 0.1403229712711891
+    },
+    {
+      "level": 3,
+      "first_chord": 1830,
+      "kind": "tangent_lead",
+      "time_s": 0.1405170208869322
+    },
+    {
+      "level": 3,
+      "first_chord": 1834,
+      "kind": "stay_down_rapid",
+      "time_s": 0.507035698940399
+    },
+    {
+      "level": 3,
+      "first_chord": 1835,
+      "kind": "tangent_lead",
+      "time_s": 0.14008287788988127
+    },
+    {
+      "level": 3,
+      "first_chord": 3065,
+      "kind": "tangent_lead",
+      "time_s": 0.328561193653627
+    },
+    {
+      "level": 3,
+      "first_chord": 3074,
+      "kind": "lift",
+      "time_s": 0.2251417331371499
+    },
+    {
+      "level": 4,
+      "first_chord": 1,
+      "kind": "lift",
+      "time_s": 0.25978606583112196
+    },
+    {
+      "level": 4,
+      "first_chord": 2,
+      "kind": "tangent_lead",
+      "time_s": 0.13241802322318108
+    },
+    {
+      "level": 4,
+      "first_chord": 267,
+      "kind": "tangent_lead",
+      "time_s": 0.13753083992321535
+    },
+    {
+      "level": 4,
+      "first_chord": 271,
+      "kind": "lift",
+      "time_s": 0.8900653806516061
+    },
+    {
+      "level": 4,
+      "first_chord": 274,
+      "kind": "tangent_lead",
+      "time_s": 0.12856014101561186
+    },
+    {
+      "level": 4,
+      "first_chord": 541,
+      "kind": "tangent_lead",
+      "time_s": 0.1354877867491382
+    },
+    {
+      "level": 4,
+      "first_chord": 545,
+      "kind": "lift",
+      "time_s": 0.8914053806516335
+    },
+    {
+      "level": 4,
+      "first_chord": 548,
+      "kind": "tangent_lead",
+      "time_s": 0.12220264080309562
+    },
+    {
+      "level": 4,
+      "first_chord": 818,
+      "kind": "tangent_lead",
+      "time_s": 0.13239384867165427
+    },
+    {
+      "level": 4,
+      "first_chord": 822,
+      "kind": "lift",
+      "time_s": 0.9421209163413664
+    },
+    {
+      "level": 4,
+      "first_chord": 825,
+      "kind": "tangent_lead",
+      "time_s": 0.12925645904164185
+    },
+    {
+      "level": 4,
+      "first_chord": 1099,
+      "kind": "tangent_lead",
+      "time_s": 0.12734458132285909
+    },
+    {
+      "level": 4,
+      "first_chord": 1103,
+      "kind": "stay_down_rapid",
+      "time_s": 1.572825583365045
+    },
+    {
+      "level": 4,
+      "first_chord": 1125,
+      "kind": "tangent_lead",
+      "time_s": 0.1235867424600201
+    },
+    {
+      "level": 4,
+      "first_chord": 1393,
+      "kind": "tangent_lead",
+      "time_s": 0.12269673760664546
+    },
+    {
+      "level": 4,
+      "first_chord": 1397,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6771993333333057
+    },
+    {
+      "level": 4,
+      "first_chord": 1398,
+      "kind": "tangent_lead",
+      "time_s": 0.13090185123314768
+    },
+    {
+      "level": 4,
+      "first_chord": 1435,
+      "kind": "tangent_lead",
+      "time_s": 0.13117124187658646
+    },
+    {
+      "level": 4,
+      "first_chord": 1439,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5542717744933157
+    },
+    {
+      "level": 4,
+      "first_chord": 1440,
+      "kind": "tangent_lead",
+      "time_s": 0.130816333124244
+    },
+    {
+      "level": 4,
+      "first_chord": 1477,
+      "kind": "tangent_lead",
+      "time_s": 0.1308468741351021
+    },
+    {
+      "level": 4,
+      "first_chord": 1481,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6608509999999796
+    },
+    {
+      "level": 4,
+      "first_chord": 1482,
+      "kind": "tangent_lead",
+      "time_s": 0.13930837633398596
+    },
+    {
+      "level": 4,
+      "first_chord": 1761,
+      "kind": "tangent_lead",
+      "time_s": 0.13911270127323405
+    },
+    {
+      "level": 4,
+      "first_chord": 1765,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6405216666666433
+    },
+    {
+      "level": 4,
+      "first_chord": 1766,
+      "kind": "tangent_lead",
+      "time_s": 0.14032863220279523
+    },
+    {
+      "level": 4,
+      "first_chord": 1830,
+      "kind": "tangent_lead",
+      "time_s": 0.14051128218909525
+    },
+    {
+      "level": 4,
+      "first_chord": 1834,
+      "kind": "stay_down_rapid",
+      "time_s": 0.507036093389786
+    },
+    {
+      "level": 4,
+      "first_chord": 1835,
+      "kind": "tangent_lead",
+      "time_s": 0.14008856899380362
+    },
+    {
+      "level": 4,
+      "first_chord": 3065,
+      "kind": "tangent_lead",
+      "time_s": 0.3285613000757053
+    },
+    {
+      "level": 4,
+      "first_chord": 3074,
+      "kind": "lift",
+      "time_s": 0.25978606583112196
+    },
+    {
+      "level": 5,
+      "first_chord": 1,
+      "kind": "lift",
+      "time_s": 0.26737389550964963
+    },
+    {
+      "level": 5,
+      "first_chord": 2,
+      "kind": "tangent_lead",
+      "time_s": 0.13242402795651742
+    },
+    {
+      "level": 5,
+      "first_chord": 267,
+      "kind": "tangent_lead",
+      "time_s": 0.13753089392628226
+    },
+    {
+      "level": 5,
+      "first_chord": 271,
+      "kind": "lift",
+      "time_s": 0.757329764137296
+    },
+    {
+      "level": 5,
+      "first_chord": 274,
+      "kind": "tangent_lead",
+      "time_s": 0.12855991555079527
+    },
+    {
+      "level": 5,
+      "first_chord": 541,
+      "kind": "tangent_lead",
+      "time_s": 0.135481773445008
+    },
+    {
+      "level": 5,
+      "first_chord": 545,
+      "kind": "lift",
+      "time_s": 0.7586697641373235
+    },
+    {
+      "level": 5,
+      "first_chord": 548,
+      "kind": "tangent_lead",
+      "time_s": 0.12219592891972297
+    },
+    {
+      "level": 5,
+      "first_chord": 818,
+      "kind": "tangent_lead",
+      "time_s": 0.1323997664530907
+    },
+    {
+      "level": 5,
+      "first_chord": 822,
+      "kind": "lift",
+      "time_s": 0.9669460677289976
+    },
+    {
+      "level": 5,
+      "first_chord": 825,
+      "kind": "tangent_lead",
+      "time_s": 0.12925658152266806
+    },
+    {
+      "level": 5,
+      "first_chord": 1099,
+      "kind": "tangent_lead",
+      "time_s": 0.12734458132285909
+    },
+    {
+      "level": 5,
+      "first_chord": 1103,
+      "kind": "stay_down_rapid",
+      "time_s": 1.5728211760064141
+    },
+    {
+      "level": 5,
+      "first_chord": 1125,
+      "kind": "tangent_lead",
+      "time_s": 0.1235867424600201
+    },
+    {
+      "level": 5,
+      "first_chord": 1393,
+      "kind": "tangent_lead",
+      "time_s": 0.12268999549741011
+    },
+    {
+      "level": 5,
+      "first_chord": 1397,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6771989999999732
+    },
+    {
+      "level": 5,
+      "first_chord": 1398,
+      "kind": "tangent_lead",
+      "time_s": 0.13090205939693078
+    },
+    {
+      "level": 5,
+      "first_chord": 1435,
+      "kind": "tangent_lead",
+      "time_s": 0.13118345533496267
+    },
+    {
+      "level": 5,
+      "first_chord": 1439,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5542717744933157
+    },
+    {
+      "level": 5,
+      "first_chord": 1440,
+      "kind": "tangent_lead",
+      "time_s": 0.1308101597589939
+    },
+    {
+      "level": 5,
+      "first_chord": 1477,
+      "kind": "tangent_lead",
+      "time_s": 0.130858909284143
+    },
+    {
+      "level": 5,
+      "first_chord": 1481,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6608483333333197
+    },
+    {
+      "level": 5,
+      "first_chord": 1482,
+      "kind": "tangent_lead",
+      "time_s": 0.13930846436727506
+    },
+    {
+      "level": 5,
+      "first_chord": 1761,
+      "kind": "tangent_lead",
+      "time_s": 0.13911270127323405
+    },
+    {
+      "level": 5,
+      "first_chord": 1765,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6405213333333108
+    },
+    {
+      "level": 5,
+      "first_chord": 1766,
+      "kind": "tangent_lead",
+      "time_s": 0.14032865318114318
+    },
+    {
+      "level": 5,
+      "first_chord": 1830,
+      "kind": "tangent_lead",
+      "time_s": 0.1405055790659162
+    },
+    {
+      "level": 5,
+      "first_chord": 1834,
+      "kind": "stay_down_rapid",
+      "time_s": 0.507035698940399
+    },
+    {
+      "level": 5,
+      "first_chord": 1835,
+      "kind": "tangent_lead",
+      "time_s": 0.14009433241932356
+    },
+    {
+      "level": 5,
+      "first_chord": 3065,
+      "kind": "tangent_lead",
+      "time_s": 0.3285613000757053
+    },
+    {
+      "level": 5,
+      "first_chord": 3074,
+      "kind": "lift",
+      "time_s": 0.26737389550964963
+    },
+    {
+      "level": 6,
+      "first_chord": 1,
+      "kind": "lift",
+      "time_s": 0.3458323293157832
+    },
+    {
+      "level": 6,
+      "first_chord": 2,
+      "kind": "tangent_lead",
+      "time_s": 0.1329256179039362
+    },
+    {
+      "level": 6,
+      "first_chord": 44,
+      "kind": "tangent_lead",
+      "time_s": 0.13311836765740281
+    },
+    {
+      "level": 6,
+      "first_chord": 48,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5451590593578999
+    },
+    {
+      "level": 6,
+      "first_chord": 49,
+      "kind": "tangent_lead",
+      "time_s": 0.13294953743411497
+    },
+    {
+      "level": 6,
+      "first_chord": 91,
+      "kind": "tangent_lead",
+      "time_s": 0.13308819955625495
+    },
+    {
+      "level": 6,
+      "first_chord": 95,
+      "kind": "stay_down_rapid",
+      "time_s": 0.6812916666666524
+    },
+    {
+      "level": 6,
+      "first_chord": 96,
+      "kind": "tangent_lead",
+      "time_s": 0.13295559248257405
+    },
+    {
+      "level": 6,
+      "first_chord": 137,
+      "kind": "tangent_lead",
+      "time_s": 0.13285320123509337
+    },
+    {
+      "level": 6,
+      "first_chord": 141,
+      "kind": "stay_down_rapid",
+      "time_s": 0.5464664674067308
+    },
+    {
+      "level": 6,
+      "first_chord": 142,
+      "kind": "tangent_lead",
+      "time_s": 0.1328591757780373
+    },
+    {
+      "level": 6,
+      "first_chord": 184,
+      "kind": "tangent_lead",
+      "time_s": 0.13304605775158507
+    },
+    {
+      "level": 6,
+      "first_chord": 188,
+      "kind": "stay_down_rapid",
+      "time_s": 0.4690057568943189
+    },
+    {
+      "level": 6,
+      "first_chord": 189,
+      "kind": "tangent_lead",
+      "time_s": 0.2219206371786413
+    },
+    {
+      "level": 6,
+      "first_chord": 2558,
+      "kind": "tangent_lead",
+      "time_s": 0.3285613179054394
+    },
+    {
+      "level": 6,
+      "first_chord": 2567,
+      "kind": "lift",
+      "time_s": 0.3458323293157832
+    }
+  ],
+  "first_wrong_direction_chart": null,
+  "first_engaged_link_chart": null,
+  "chart_to_part": {
+    "rotation": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "translation": [
+      -62.0,
+      -42.0,
+      26.0
+    ]
+  },
+  "planner_model": {
+    "cut_feed_mm_min": 4999.995202677086,
+    "entry_feed_mm_min": 714.1415624331206,
+    "flute_length_mm": 40.0,
+    "blank_min": [
+      0.0,
+      0.0,
+      -27.0
+    ],
+    "blank_max": [
+      124.0,
+      84.0,
+      0.0
+    ]
+  },
+  "posted_representation": {
+    "native_source_entry_blocks": 0,
+    "merged_collinear_cut_chords": 19135
+  },
+  "inter_level_replay_rapids": {
+    "chords": 16,
+    "distance_mm": 727.7072385874651,
+    "source_clearance_chart_z": 10.100000000007547
+  },
+  "baseline_cycle_split": {
+    "cutting_s": 718.4691054527445,
+    "fed_links_s": 478.3220890405273,
+    "rapid_s": 144.29490318426332,
+    "entry_s": 1.2133448263155373,
+    "other_s": 2.55351295663786e-14
+  },
+  "baseline_cutting_quality": {
+    "cut_distance_mm": 13251.270903408542,
+    "cut_time_s": 716.805090126072,
+    "air_cut_distance_mm": 677.4718013253981,
+    "air_cut_time_s": 49.5988877748949,
+    "engaged_cut_moves": 12134,
+    "wrong_direction_moves": 0,
+    "wrong_direction_mm": 0.0,
+    "balanced_engagement_mm": 194.67174495854732,
+    "substantially_balanced_engagement_mm": 1.9476829595445362,
+    "engaged_link_moves": 0,
+    "engaged_link_mm": 0.0,
+    "engaged_link_location": null,
+    "wrong_direction_location": null
+  },
+  "baseline_levels": [
+    {
+      "level": 0,
+      "entry_s": 1.2133448263155373,
+      "entry_count": 1,
+      "entries": [
+        {
+          "from_chart": [
+            -4.368799999999993,
+            -4.677900000000001,
+            10.099999999999994
+          ],
+          "to_chart": [
+            -4.368799999999993,
+            -4.677900000000001,
+            -4.200000000000003
+          ],
+          "types": [
+            "plunge"
+          ],
+          "native_kernel_moves": [
+            [
+              2,
+              0
+            ]
+          ],
+          "first_nc_line": 10,
+          "last_nc_line": 10,
+          "stock_checked": true,
+          "removed_mm3": 0.0,
+          "stock_collisions": 0,
+          "ramp_s": 0.0,
+          "plunge_s": 1.2133448263155373
+        }
+      ],
+      "total_s": 234.50442431073776,
+      "cycle_split": {
+        "cutting_s": 141.76589220480273,
+        "fed_links_s": 60.713606450655675,
+        "rapid_s": 30.811580828963816,
+        "entry_s": 1.2133448263155373,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 1,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 249.00729830040518,
+      "cycle_split": {
+        "cutting_s": 143.10900903586497,
+        "fed_links_s": 77.94313488759875,
+        "rapid_s": 27.955154376941465,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 2,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 248.0347268900038,
+      "cycle_split": {
+        "cutting_s": 150.12956838007966,
+        "fed_links_s": 73.25167678542562,
+        "rapid_s": 24.653481724498533,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 3,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 167.18535504453325,
+      "cycle_split": {
+        "cutting_s": 74.14644568863014,
+        "fed_links_s": 73.66543755123723,
+        "rapid_s": 19.373471804665883,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 4,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 193.95507173928718,
+      "cycle_split": {
+        "cutting_s": 84.34901688437049,
+        "fed_links_s": 90.3768601367367,
+        "rapid_s": 19.229194718179997,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 5,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 159.72904371823302,
+      "cycle_split": {
+        "cutting_s": 78.55569881939823,
+        "fed_links_s": 64.48010709183745,
+        "rapid_s": 16.69323780699733,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    },
+    {
+      "level": 6,
+      "entry_s": 0.0,
+      "entry_count": 0,
+      "entries": [],
+      "total_s": 89.88352250065054,
+      "cycle_split": {
+        "cutting_s": 46.4134744395983,
+        "fed_links_s": 37.89126613703593,
+        "rapid_s": 5.578781924016312,
+        "entry_s": 0.0,
+        "other_s": 0.0
+      }
+    }
+  ],
+  "baseline_level_stock": [
+    {
+      "level": 0,
+      "depth": -4.199999999999999,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": true,
+      "posted_move_count": 3601,
+      "cut_length_mm": 2648.6196600279554,
+      "removed_area_mm2": 3175.75,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -4.1998999999999995,
+      "retract_groups": 0,
+      "station_returns": 169,
+      "rapid_approaches": [],
+      "rapid_collisions": []
+    },
+    {
+      "level": 1,
+      "depth": -8.399999999999999,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 3756,
+      "cut_length_mm": 2662.8410466437335,
+      "removed_area_mm2": 3178.0,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -8.399899999999999,
+      "retract_groups": 0,
+      "station_returns": 186,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            -4.368799999999993,
+            -4.677900000000001,
+            0.0
+          ],
+          "to_chart": [
+            -4.368799999999993,
+            -4.677900000000001,
+            -8.400000000000006
+          ],
+          "time_s": 0.18330302779824592,
+          "first_nc_line": 3613,
+          "last_nc_line": 3613,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 2,
+      "depth": -10.8,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 3955,
+      "cut_length_mm": 2604.2641277626653,
+      "removed_area_mm2": 3173.3125,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -10.799900000000001,
+      "retract_groups": 0,
+      "station_returns": 57,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            -4.368799999999993,
+            -4.677900000000001,
+            0.0
+          ],
+          "to_chart": [
+            -4.368799999999993,
+            -4.677900000000001,
+            -10.799999999999997
+          ],
+          "time_s": 0.20784609690826983,
+          "first_nc_line": 7369,
+          "last_nc_line": 7369,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 3,
+      "depth": -12.599999999999998,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 2296,
+      "cut_length_mm": 1449.4389065256748,
+      "removed_area_mm2": 1547.9375,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -12.599899999999998,
+      "retract_groups": 0,
+      "station_returns": 91,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            -4.682000000000002,
+            88.3686,
+            0.0
+          ],
+          "to_chart": [
+            -4.682000000000002,
+            88.3686,
+            -12.599999999999994
+          ],
+          "time_s": 0.22449944320646864,
+          "first_nc_line": 11324,
+          "last_nc_line": 11324,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 4,
+      "depth": -16.799999999999997,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 2733,
+      "cut_length_mm": 1559.5624943062903,
+      "removed_area_mm2": 1547.8125,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -16.799899999999997,
+      "retract_groups": 0,
+      "station_returns": 101,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            -4.368600000000001,
+            -4.677900000000001,
+            0.0
+          ],
+          "to_chart": [
+            -4.368600000000001,
+            -4.677900000000001,
+            -16.799999999999997
+          ],
+          "time_s": 0.2592296279362927,
+          "first_nc_line": 13620,
+          "last_nc_line": 13620,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 5,
+      "depth": -17.8,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 2086,
+      "cut_length_mm": 1404.460868154882,
+      "removed_area_mm2": 1539.5625,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -17.7999,
+      "retract_groups": 0,
+      "station_returns": 53,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            130.4001,
+            16.0608,
+            0.0
+          ],
+          "to_chart": [
+            130.4001,
+            16.0608,
+            -17.799999999999997
+          ],
+          "time_s": 0.2668332812825156,
+          "first_nc_line": 16353,
+          "last_nc_line": 16353,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    },
+    {
+      "level": 6,
+      "depth": -19.8,
+      "level_present": true,
+      "floor_cut": true,
+      "floor_entry": false,
+      "posted_move_count": 1485,
+      "cut_length_mm": 922.0837999873245,
+      "removed_area_mm2": 769.75,
+      "removed_area_pitch_mm": 0.25,
+      "removed_area_chart_z": -19.7999,
+      "retract_groups": 1,
+      "station_returns": 137,
+      "rapid_approaches": [
+        {
+          "kind": "open_edge",
+          "from_chart": [
+            -4.368799999999993,
+            -4.677900000000001,
+            0.0
+          ],
+          "to_chart": [
+            -4.368799999999993,
+            -4.677900000000001,
+            -19.799999999999997
+          ],
+          "time_s": 0.2814249455893787,
+          "first_nc_line": 18439,
+          "last_nc_line": 18439,
+          "stock_checked": true,
+          "stock_collision_count": 0
+        }
+      ],
+      "rapid_collisions": []
+    }
+  ],
+  "baseline_entry_violations": 0,
+  "sample": "bracket"
+}

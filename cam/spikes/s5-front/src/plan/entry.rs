@@ -133,6 +133,8 @@ impl Planner<'_> {
     }
 
     fn reuse_entry(&mut self, entry: &[PathPoint], unified: bool) -> Option<EntryFloor> {
+        let profile = std::rc::Rc::clone(&self.profile);
+        let _entries = profile.measure(super::Stage::Entries);
         let start = entry[0];
         if self.field.stock_clear(start.xy(), start.xy(), self.radius)
             || self.field.near_open(start.xy(), self.radius)
@@ -302,7 +304,7 @@ impl Planner<'_> {
         };
         let a = limit(self, middle, across, self.radius);
         let b = limit(self, middle, scale(across, -1.0), self.radius);
-        if a + b >= self.step || a.min(b) <= self.material.pitch {
+        if a + b >= self.step || a.min(b) <= 0.012 {
             return;
         }
         self.record_pocket_exception(
@@ -323,7 +325,7 @@ impl Planner<'_> {
             let stop = add(section[1 - i], ridge);
             let heading = unit(sub(stop, from));
             let outward = scale(left(heading), -1.0);
-            let Some(start) = [0.0, 0.05, 0.15, 0.3]
+            let Some(start) = [0.05, 0.15, 0.3, 0.0]
                 .into_iter()
                 .map(|f| add(from, scale(heading, self.radius * f)))
                 .find(|&p| self.legal(p, p) && self.clear_between(p, p, self.radius))

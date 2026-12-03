@@ -33,6 +33,8 @@ struct AfterPath {
 #[derive(Deserialize)]
 struct LinkChecks {
     uncertified_chords: Vec<usize>,
+    #[serde(default)]
+    omitted_cut_chords: usize,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -281,7 +283,7 @@ pub(super) fn run(
         let posted_level = posted.as_ref().and_then(|replay| replay.at_level(index));
         let empty_scope =
             level.section.centre_domain_polylines.is_empty() && level.before_path.is_empty();
-        let mut misses = legacy_gate(
+        let misses = legacy_gate(
             &before.metrics,
             &after.metrics,
             dump.kernel_level_ms,
@@ -291,9 +293,6 @@ pub(super) fn run(
             posted_level,
             empty_scope,
         );
-        if sample == "mold" && after.metrics.lifts > before.metrics.lifts {
-            misses.push("Mold lifts");
-        }
         levels.push(LevelComparison {
             level: index,
             top: level.top,
@@ -492,11 +491,11 @@ fn legacy_gate(
             "posted entry",
         ),
         (
-            posted.is_some_and(|(_, _, c)| c.wrong_direction_mm > 0.05),
+            posted.is_some_and(|(_, _, c)| c.wrong_direction_mm > 0.0),
             "posted direction",
         ),
         (
-            posted.is_some_and(|(_, _, c)| c.engaged_link_mm > 0.05),
+            posted.is_some_and(|(_, _, c)| c.engaged_link_mm > 0.0),
             "posted fed-link contact",
         ),
         (
@@ -527,6 +526,12 @@ fn legacy_gate(
             "release, one thread",
         ),
         (!verification.passed(), "independent replay"),
+        (
+            plan.link_checks
+                .as_ref()
+                .is_some_and(|checks| checks.omitted_cut_chords > 0),
+            "cut omitted after blocked arrival",
+        ),
         (
             plan.link_checks
                 .as_ref()

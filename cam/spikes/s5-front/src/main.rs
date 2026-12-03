@@ -156,20 +156,69 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
         if stock.is_none()
             && let Some(model) = model
         {
-            stock = clearance::ClearedColumns::new(&dump.level, model);
+            stock = Some(
+                clearance::ClearedColumns::new(&dump.level, model)
+                    .ok_or("posted stock model exceeds the clearance raster limits")?,
+            );
         }
+        let preparation = std::time::Instant::now();
         let unswept_entry_cavities =
             if stock.is_some() && dump.section_source.as_deref() == Some("floor") {
                 clearance::admit_unswept_entry_cavities(&mut dump.level, deepest_prior)
             } else {
                 0
             };
-        let mut planned =
-            eval::with_posted_model(model, || plan::plan_with_fronts(&dump.level, mode))
-                .map_err(|err| format!("{}: {err}", file.display()))?;
-        let link_checks = stock
+        let plan = |level: &Level| {
+            eval::with_posted_model(model, || plan::plan_with_fronts(level, mode))
+                .map_err(|err| format!("{}: {err}", file.display()))
+        };
+        let retry_stock = stock
+            .as_ref()
+            .filter(|stock| {
+                dump.section_source.as_deref() == Some("floor")
+                    && clearance::can_approach_open_floor(&dump.level, stock.model, deepest_prior)
+            })
+            .cloned();
+        let preparation_ms = preparation.elapsed().as_secs_f64() * 1000.0;
+        let mut planned = plan(&dump.level)?;
+        let mut link_checks = stock
             .as_mut()
-            .map(|stock| planned.certify_links(&dump.level, stock));
+            .map(|stock| planned.certify_links(&dump.level, stock))
+            .transpose()?;
+        let mut open_floor_stock_admitted = false;
+        let mut discarded_plan_ms = 0.0;
+        if let Some(mut prior_stock) = retry_stock
+            && let Some(current) = &link_checks
+            && current.omitted_cut_mm > dump.level.tool_radius
+            && current.omitted_cut_chords * 9
+                > planned
+                    .after_path
+                    .iter()
+                    .filter(|p| p.kind.is_cut_pass())
+                    .count()
+        {
+            // Keep the frozen front input unless stock prevents access to a
+            // substantial part of its output and the kernel has an open entry.
+            let retry = std::time::Instant::now();
+            clearance::admit_open_floor_stock(&mut dump.level, prior_stock.model);
+            let mut alternate = plan(&dump.level)?;
+            let alternate_checks = alternate.certify_links(&dump.level, &mut prior_stock)?;
+            let retry_ms = retry.elapsed().as_secs_f64() * 1000.0;
+            if alternate_checks.omitted_cut_mm < current.omitted_cut_mm
+                && alternate_checks.omitted_entry_chords == 0
+                && alternate.after_path.iter().any(|p| p.kind.is_cut_pass())
+            {
+                discarded_plan_ms = planned.plan_wall_ms();
+                alternate.add_preparation_time((retry_ms - alternate.plan_wall_ms()).max(0.0));
+                planned = alternate;
+                link_checks = Some(alternate_checks);
+                stock = Some(prior_stock);
+                open_floor_stock_admitted = true;
+            } else {
+                discarded_plan_ms = retry_ms;
+            }
+        }
+        planned.add_preparation_time(preparation_ms + discarded_plan_ms);
         for point in &planned.after_path {
             if point.kind.is_entry() || point.kind.is_cut_pass() {
                 deepest_prior = deepest_prior.min(point.z_chart_depth);
@@ -193,7 +242,11 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
                 link_tags,
                 link_checks,
                 replay_source_entries: model.is_some(),
+                swept_link_certificate_required: model.is_some(),
                 unswept_entry_cavities,
+                open_floor_stock_admitted,
+                preparation_ms,
+                discarded_plan_ms,
             },
         )?;
         println!("Planned level {index}");
@@ -210,7 +263,12 @@ struct PlanArtifact {
     #[serde(skip_serializing_if = "Option::is_none")]
     link_checks: Option<serde_json::Value>,
     replay_source_entries: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    swept_link_certificate_required: bool,
     unswept_entry_cavities: usize,
+    open_floor_stock_admitted: bool,
+    preparation_ms: f64,
+    discarded_plan_ms: f64,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
@@ -260,7 +318,7 @@ fn classify_links(
             _ => continue,
         };
         let certified = (kind == LinkKind::StayDownRapid
-            || (physical && kind == LinkKind::StayDownFed))
+            || (physical && matches!(pair[1].kind, MoveKind::Link | MoveKind::Lead)))
             && uncertified.binary_search(&chord).is_err();
         if let Some(tag) = tags.last_mut().filter(|tag| {
             tag.kind == kind
@@ -275,7 +333,7 @@ fn classify_links(
                 kind,
                 certificate: certified.then_some(LinkCertificate {
                     checker: if physical {
-                        "centre_chord_and_committed_stock_columns"
+                        "centre_chord_and_committed_cutter_sweeps"
                     } else {
                         "centre_chord_and_planar_live_stock_capsule"
                     },

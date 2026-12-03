@@ -18,7 +18,7 @@ pub(super) struct RegionPose {
 
 impl Planner<'_> {
     pub(super) fn region_order(&self, regions: &[RegionPose]) -> Vec<usize> {
-        let _timer = self.profile.measure(Stage::Links);
+        let _timer = self.profile.measure(Stage::Order);
         let n = regions.len();
         if n < 2 || legacy_links() {
             return (0..n).collect();
@@ -59,6 +59,7 @@ impl Planner<'_> {
     }
 
     pub(super) fn stock_region_order(&self) -> Vec<usize> {
+        let _timer = self.profile.measure(Stage::Order);
         let mut centres = vec![([0.0, 0.0], 0); self.components];
         for (i, &id) in self.labels.iter().enumerate() {
             if id < centres.len() && self.field.remaining[i] {

@@ -7,15 +7,19 @@ use crate::section::Point;
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
     Fields,
+    FieldSolve,
     Tracing,
     EngagementControl,
     Checks,
+    EngagementReplay,
     Links,
+    Entries,
+    Order,
 }
 
 #[derive(Default)]
 pub(super) struct Profile {
-    times: [Cell<f64>; 5],
+    times: [Cell<f64>; 9],
     children: Cell<f64>,
     pub(super) link_nodes: Cell<usize>,
     work: [Cell<usize>; 14],
@@ -70,10 +74,14 @@ pub(super) struct GuardCheck {
 #[derive(Serialize)]
 pub(super) struct StageMs {
     fields: f64,
+    field_solve: f64,
     tracing: f64,
     engagement_control: f64,
     checks: f64,
+    engagement_replay: f64,
     links: f64,
+    entries: f64,
+    order: f64,
 }
 
 impl Profile {
@@ -131,7 +139,20 @@ impl Profile {
         }
     }
 
+    #[track_caller]
     pub(super) fn measure(&self, stage: Stage) -> Timer<'_> {
+        // Front construction already wraps its solves in Fields spans.
+        // Attribute those spans without adding timers to the front files.
+        let caller = std::panic::Location::caller().file();
+        let stage = if matches!(stage, Stage::Fields)
+            && ["/solved_front.rs", "/fronts_pde.rs"]
+                .iter()
+                .any(|suffix| caller.ends_with(suffix))
+        {
+            Stage::FieldSolve
+        } else {
+            stage
+        };
         Timer {
             profile: self,
             stage,
@@ -141,14 +162,27 @@ impl Profile {
     }
 
     pub(super) fn report(&self) -> StageMs {
-        let [fields, tracing, engagement_control, checks, links] =
-            std::array::from_fn(|i| self.times[i].get());
-        StageMs {
+        let [
             fields,
+            field_solve,
             tracing,
             engagement_control,
             checks,
+            engagement_replay,
             links,
+            entries,
+            order,
+        ] = std::array::from_fn(|i| self.times[i].get());
+        StageMs {
+            fields: fields + field_solve,
+            field_solve,
+            tracing,
+            engagement_control,
+            checks,
+            engagement_replay,
+            links,
+            entries,
+            order,
         }
     }
 }

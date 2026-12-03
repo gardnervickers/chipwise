@@ -459,6 +459,7 @@ impl Planner<'_> {
             self.profile.count(Work::ClearChords);
         }
         if !clear {
+            let _timer = self.profile.measure(Stage::EngagementReplay);
             trial.material.try_sweep(a, points, |material, p| {
                 if !probe {
                     return Ok(());
@@ -555,6 +556,177 @@ pub(super) fn roll(p: Point, heading: Point, r: f64, angle: f64, spacing: f64) -
         .collect()
 }
 
+/// Section stock used to recheck a cut after a failed predecessor or a new
+/// lead-in. A rejected chord is rolled back before another start is tried.
+struct CutReplay {
+    material: super::Material,
+    angles: crate::eval::EngagementAngles,
+    aim: f64,
+}
+
+impl CutReplay {
+    fn new(level: &crate::section::Level) -> Result<Self, String> {
+        Ok(Self {
+            material: super::Material::new(level)?,
+            angles: crate::eval::engagement_angles(),
+            aim: level.max_engagement_rad.to_degrees(),
+        })
+    }
+
+    fn sweep(&mut self, a: Point, b: Point, check: bool, finishing: bool) -> bool {
+        let length = distance(a, b);
+        if length <= EPS {
+            return true;
+        }
+        let pitch = self.material.pitch;
+        let radius = self.material.radius;
+        let n = (length / pitch).ceil() as usize;
+        let points = (1..=n).map(|i| lerp(a, b, i as f64 / n as f64));
+        let heading = unit(sub(b, a));
+        if !check || !self.material.may_probe(a, b, heading) {
+            self.material.stamp(a);
+            for point in points {
+                self.material.stamp(point);
+            }
+            return true;
+        }
+        let limit = self.aim * if finishing { 1.25 } else { 1.10 };
+        self.material
+            .try_sweep(a, points, |stock, p| {
+                let sides = crate::eval::forward_engagement(
+                    |q| stock.occupied(q),
+                    p,
+                    heading,
+                    &self.angles,
+                    radius,
+                    pitch,
+                );
+                (sides[1] == 0 && engagement_degrees(sides) <= limit)
+                    .then_some(())
+                    .ok_or(())
+            })
+            .is_ok()
+    }
+
+    fn stamp_entry(&mut self, a: PathPoint, b: PathPoint, depth: f64) {
+        let plane = depth + 0.001;
+        let at = if a.z_chart_depth <= plane {
+            a.xy()
+        } else if b.z_chart_depth < plane {
+            let fraction = (a.z_chart_depth - plane) / (a.z_chart_depth - b.z_chart_depth);
+            lerp(a.xy(), b.xy(), fraction)
+        } else {
+            return;
+        };
+        self.sweep(at, b.xy(), false, false);
+    }
+}
+
+fn recover_open_lead(
+    output: &mut Vec<PathPoint>,
+    end: PathPoint,
+    next: PathPoint,
+    stock: &mut crate::clearance::ClearedColumns,
+    domain: &crate::eval::TravelDomain,
+    replay: &mut CutReplay,
+    safe: f64,
+) -> bool {
+    let heading = unit(sub(next.xy(), end.xy()));
+    let radius = replay.material.radius;
+    let depth = end.z_chart_depth;
+    let nearby = [
+        (0.05, 0.0),
+        (0.10, 0.0),
+        (0.25, 0.0),
+        (0.50, 0.0),
+        (1.0, 0.0),
+        (0.50, 0.06),
+        (0.90, 0.12),
+        (1.35, 0.25),
+        (1.8, 0.35),
+        (0.15, 0.08),
+        (0.4, 0.20),
+        (0.8, 0.38),
+        (1.4, 0.68),
+        (2.5, 1.0),
+    ];
+    let candidates = nearby.into_iter().map(|(back, side)| {
+        add(
+            sub(end.xy(), scale(heading, back * radius)),
+            scale(left(heading), side * radius),
+        )
+    });
+    let rails = stock.rail_arrivals(end.xy(), depth);
+    let model = stock.model;
+    let edge_starts = (0..2).flat_map(|axis| {
+        let along = 1 - axis;
+        [
+            model.blank_min[axis] - radius - LINK_MARGIN,
+            model.blank_max[axis] + radius + LINK_MARGIN,
+        ]
+        .into_iter()
+        .filter(move |&boundary| (boundary - end.xy()[axis]).abs() <= 1.5 * radius)
+        .flat_map(move |boundary| {
+            [0.35, 0.7, 1.25, 2.0].into_iter().map(move |back| {
+                let mut start = end.xy();
+                start[axis] = boundary;
+                start[along] -= heading[along].signum() * back * radius;
+                start
+            })
+        })
+    });
+    let starts = rails.into_iter().chain(candidates).chain(edge_starts);
+    for start in starts {
+        let advance = sub(end.xy(), start);
+        let length = distance(start, end.xy());
+        if length < EPS
+            || dot(heading, unit(advance)) < -0.05
+            || !domain.legal(start, end.xy())
+            || !stock.clear_arrival(start, depth)
+        {
+            continue;
+        }
+        let heading = unit(advance);
+        let count = (length / replay.material.pitch).ceil() as usize;
+        let z = depth + 0.0001;
+        let mut engaged = false;
+        let is_climb_cut = (1..=count).all(|i| {
+            let previous = lerp(start, end.xy(), (i - 1) as f64 / count as f64);
+            let centre = lerp(start, end.xy(), i as f64 / count as f64);
+            let sides = crate::eval::forward_engagement(
+                |q| distance(q, previous) >= radius - 0.0001 && !stock.point_clear(q, z),
+                centre,
+                heading,
+                &replay.angles,
+                radius,
+                replay.material.pitch,
+            );
+            engaged |= sides[0] > 0;
+            sides[1] == 0 && engagement_degrees(sides) <= 1.10 * replay.aim
+        });
+        if !is_climb_cut {
+            continue;
+        }
+        let start = at(start, depth, MoveKind::Rapid);
+        if !engaged {
+            if stock.clear_link(start.xy(), end.xy(), depth) {
+                assert!(lift_to(output, start, stock, safe));
+                output.push(at(end.xy(), depth, MoveKind::Rapid));
+                return true;
+            }
+            continue;
+        }
+        replay.sweep(start.xy(), end.xy(), false, false);
+        let arrival = lift_to(output, start, stock, safe);
+        assert!(arrival);
+        let cut = at(end.xy(), depth, MoveKind::Cut);
+        stock.stamp(start, cut);
+        output.push(cut);
+        return true;
+    }
+    false
+}
+
 /// Final route certificate, based on the emitted sweep history rather than
 /// the stock that the kernel expected at the start of an isolated level.
 #[derive(Default, serde::Serialize)]
@@ -565,184 +737,370 @@ pub(crate) struct LinkChecks {
     direct_returns: usize,
     lifted_blocked_routes: usize,
     pub(crate) uncertified_chords: Vec<usize>,
+    blocked_arrivals: Vec<BlockedArrival>,
+    pub(crate) omitted_cut_mm: f64,
+    pub(crate) omitted_cut_chords: usize,
+    pub(crate) omitted_entry_chords: usize,
+    reentered_cut_runs: usize,
+    open_edge_leads: usize,
+    rejected_cut_chords: usize,
+    cut_replay_ms: f64,
+    entry_ms: f64,
+}
+
+#[derive(serde::Serialize)]
+struct BlockedArrival {
+    source_chord: usize,
+    destination: Point,
+    depth: f64,
+}
+
+fn at(xy: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
+    PathPoint {
+        x: xy[0],
+        y: xy[1],
+        z_chart_depth,
+        kind,
+    }
+}
+
+fn same_pose(a: PathPoint, b: PathPoint) -> bool {
+    a.xy() == b.xy() && (a.z_chart_depth - b.z_chart_depth).abs() <= EPS
+}
+
+fn lift_to(
+    output: &mut Vec<PathPoint>,
+    target: PathPoint,
+    stock: &crate::clearance::ClearedColumns,
+    safe: f64,
+) -> bool {
+    let from = *output.last().unwrap();
+    if same_pose(from, target) {
+        return true;
+    }
+    if !stock.clear_arrival(target.xy(), target.z_chart_depth) {
+        return false;
+    }
+    let transit = (stock.clear_height(from.xy(), target.xy(), LINK_MARGIN) + 0.0001)
+        .max(from.z_chart_depth)
+        .max(target.z_chart_depth)
+        .min(safe);
+    for point in [
+        at(from.xy(), transit, MoveKind::Retract),
+        at(target.xy(), transit, MoveKind::Rapid),
+        at(target.xy(), target.z_chart_depth, MoveKind::Rapid),
+    ] {
+        if !same_pose(*output.last().unwrap(), point) {
+            output.push(point);
+        }
+    }
+    true
 }
 
 impl super::Planned {
+    pub(crate) fn plan_wall_ms(&self) -> f64 {
+        self.plan_wall_ms
+    }
+
+    pub(crate) fn add_preparation_time(&mut self, elapsed_ms: f64) {
+        self.plan_wall_ms += elapsed_ms;
+    }
+
     pub(crate) fn certify_links(
         &mut self,
         level: &crate::section::Level,
         stock: &mut crate::clearance::ClearedColumns,
-    ) -> LinkChecks {
+    ) -> Result<LinkChecks, String> {
         let started = std::time::Instant::now();
         let mut stats = LinkChecks::default();
         let original = std::mem::take(&mut self.after_path);
         let Some(&anchor) = original.first() else {
-            return stats;
+            return Ok(stats);
         };
+        let mut replay = CutReplay::new(level)?;
         let mut output = vec![anchor];
         let mut remap = vec![0; original.len()];
         let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
         let safe = original
             .iter()
             .map(|p| p.z_chart_depth)
-            .fold(stock.model.blank_max[2], f64::max);
+            .fold(stock.model.blank_max[2] + 0.001, f64::max);
         let on_floor = |p: PathPoint| (p.z_chart_depth - level.depth).abs() <= EPS;
-        let at = |xy: Point, z_chart_depth, kind| PathPoint {
-            x: xy[0],
-            y: xy[1],
-            z_chart_depth,
-            kind,
-        };
         let planar_link = |a: PathPoint, b: PathPoint| {
             on_floor(a)
                 && on_floor(b)
-                && matches!(b.kind, MoveKind::Link | MoveKind::Rapid)
+                && matches!(b.kind, MoveKind::Link | MoveKind::Rapid | MoveKind::Lead)
                 && a.xy() != b.xy()
         };
-        let mut cut_stations = crate::clearance::FloorStations::new(level.tool_radius);
-        let flute_reaches_top =
-            level.depth + stock.model.flute_length_mm > stock.model.blank_max[2] + 0.0001;
+        let mut kept = vec![false; original.len()];
+        let mut changed_cut_history = false;
+        let mut pending_cut_start = 0;
+        let finishes = self
+            .finish_stretches
+            .iter()
+            .map(|s| (s.from.map(f64::to_bits), s.to.map(f64::to_bits)))
+            .collect::<std::collections::BTreeSet<_>>();
+        let recheck = |a: PathPoint, b: PathPoint| {
+            finishes.contains(&(a.xy().map(f64::to_bits), b.xy().map(f64::to_bits)))
+        };
         let mut i = 1;
         while i < original.len() {
             let a = original[i - 1];
             let b = original[i];
-            if on_floor(a)
-                && b.kind == MoveKind::Retract
+            let current = *output.last().unwrap();
+            let adjacent = same_pose(current, a);
+            if b.kind == MoveKind::Retract
                 && let Some([across, down]) = original.get(i + 1..i + 3)
                 && across.kind == MoveKind::Rapid
                 && down.kind == MoveKind::Plunge
-                && on_floor(*down)
                 && b.z_chart_depth == across.z_chart_depth
                 && across.xy() == down.xy()
-                && domain.legal(a.xy(), down.xy())
-                && stock.clear_link(a.xy(), down.xy(), level.depth)
             {
-                output.push(at(down.xy(), level.depth, MoveKind::Rapid));
+                let started = std::time::Instant::now();
+                if on_floor(current)
+                    && on_floor(*down)
+                    && domain.legal(current.xy(), down.xy())
+                    && stock.clear_link(current.xy(), down.xy(), level.depth)
+                {
+                    output.push(at(down.xy(), level.depth, MoveKind::Rapid));
+                    stats.direct_returns += 1;
+                } else if lift_to(&mut output, *down, stock, safe) {
+                    stats.shortened_descents += 1;
+                } else if let Some(&next) = original.get(i + 3)
+                    && down.z_chart_depth == level.depth
+                    && next.kind.is_cut_pass()
+                    && recover_open_lead(
+                        &mut output,
+                        *down,
+                        next,
+                        stock,
+                        &domain,
+                        &mut replay,
+                        safe,
+                    )
+                {
+                    stats.open_edge_leads += 1;
+                    changed_cut_history = true;
+                } else {
+                    stats.blocked_arrivals.push(BlockedArrival {
+                        source_chord: i + 2,
+                        destination: down.xy(),
+                        depth: down.z_chart_depth,
+                    });
+                }
+                stats.entry_ms += started.elapsed().as_secs_f64() * 1000.0;
                 remap[i..i + 3].fill(output.len() - 1);
-                stats.direct_returns += 1;
                 i += 3;
                 continue;
             }
-            if planar_link(a, b) {
+            if b.kind == MoveKind::Retract {
+                let z = b.z_chart_depth.max(current.z_chart_depth);
+                let point = at(current.xy(), z, b.kind);
+                if !same_pose(current, point) {
+                    output.push(point);
+                }
+            } else if planar_link(a, b) {
                 let start = i;
                 while i < original.len() && planar_link(original[i - 1], original[i]) {
                     i += 1;
                 }
+                let end = original[i - 1];
+                let route = &original[start - 1..i];
+                let clear = |from, to| {
+                    stock.clear_link(from, to, level.depth)
+                        && replay
+                            .material
+                            .clear_capsule(from, to, level.tool_radius + LINK_MARGIN)
+                };
                 stats.checked_routes += 1;
-                if original[start - 1..i]
-                    .windows(2)
-                    .all(|p| stock.clear_link(p[0].xy(), p[1].xy(), level.depth))
-                {
+                if adjacent && route.windows(2).all(|p| clear(p[0].xy(), p[1].xy())) {
                     for j in start..i {
+                        if original[j].kind != MoveKind::Rapid {
+                            stock.stamp(original[j - 1], original[j]);
+                        }
                         remap[j] = output.len();
                         output.push(original[j]);
+                        kept[j] = true;
                     }
-                } else {
-                    let end = original[i - 1];
-                    if domain.legal(a.xy(), end.xy())
-                        && stock.clear_link(a.xy(), end.xy(), level.depth)
-                    {
-                        output.push(at(end.xy(), level.depth, MoveKind::Rapid));
-                        stats.direct_returns += 1;
-                    } else if stock.clear_height(end.xy(), end.xy(), 0.0) <= level.depth + EPS
-                        || (flute_reaches_top && cut_stations.covers(end.xy()))
-                    {
-                        stats.lifted_blocked_routes += 1;
-                        let transit = (stock.clear_height(a.xy(), end.xy(), LINK_MARGIN) + 0.0001)
-                            .clamp(level.depth + 0.001, safe);
-                        output.extend([
-                            at(a.xy(), transit, MoveKind::Retract),
-                            at(end.xy(), transit, MoveKind::Rapid),
-                            at(end.xy(), level.depth, MoveKind::Rapid),
-                        ]);
-                    } else {
-                        // Preserve the witness for comparison when lifting would
-                        // require a new entry into a footprint we cannot clear.
-                        for j in start..i {
-                            remap[j] = output.len();
-                            stats.uncertified_chords.push(output.len());
-                            output.push(original[j]);
-                        }
-                        continue;
-                    }
-                    remap[start..i].fill(output.len() - 1);
-                }
-                continue;
-            }
-            if b.kind == MoveKind::Plunge
-                && a.xy() == b.xy()
-                && b.z_chart_depth < a.z_chart_depth - EPS
-            {
-                let clear = if on_floor(b) && flute_reaches_top && cut_stations.covers(b.xy()) {
-                    b.z_chart_depth
-                } else {
-                    stock
-                        .clear_height(b.xy(), b.xy(), 0.0)
-                        .clamp(b.z_chart_depth, a.z_chart_depth)
-                };
-                if clear < a.z_chart_depth - EPS {
-                    stats.shortened_descents += 1;
-                    let rapid = at(b.xy(), clear, MoveKind::Rapid);
-                    output.push(rapid);
-                    if clear > b.z_chart_depth + EPS {
-                        stock.stamp(rapid, b);
-                        output.push(b);
-                    }
-                    remap[i] = output.len() - 1;
-                    i += 1;
                     continue;
                 }
-            }
-            if b.kind.is_cut_pass() || b.kind.is_entry() || b.kind == MoveKind::Lead {
-                stock.stamp(a, b);
-                if on_floor(a) && on_floor(b) {
-                    cut_stations.insert(a.xy());
-                } else {
-                    stock.stamp(b, b);
-                }
-                if on_floor(b) {
-                    cut_stations.insert(b.xy());
-                }
-            }
-            remap[i] = output.len();
-            output.push(b);
-            i += 1;
-        }
-        for tag in &mut self.pass_tags {
-            tag.first_chord = remap[tag.first_chord];
-            tag.last_chord = remap[tag.last_chord];
-        }
-        let mut leads = Vec::new();
-        for tag in &self.lead_tags {
-            let first = remap[tag.first_chord];
-            let last = remap[tag.last_chord];
-            let mut run = None;
-            for chord in first..=last + 1 {
-                if chord <= last
-                    && chord > 0
-                    && on_floor(output[chord - 1])
-                    && on_floor(output[chord])
-                    && (output[chord].kind.is_cut_pass()
-                        || matches!(output[chord].kind, MoveKind::Link | MoveKind::Lead))
-                    && output[chord - 1].xy() != output[chord].xy()
+                if on_floor(current)
+                    && clear(current.xy(), end.xy())
+                    && domain.legal(current.xy(), end.xy())
                 {
-                    run.get_or_insert(chord);
-                } else if let Some(first_chord) = run.take() {
-                    leads.push(LeadTag {
-                        first_chord,
-                        last_chord: chord - 1,
+                    output.push(at(end.xy(), level.depth, MoveKind::Rapid));
+                    stats.direct_returns += 1;
+                } else if original.get(i).is_some_and(|p| p.kind == MoveKind::Retract) {
+                    // Vacate from the actual station.
+                } else if lift_to(&mut output, end, stock, safe) {
+                    stats.lifted_blocked_routes += 1;
+                } else if let Some(&next) = original.get(i)
+                    && next.kind.is_cut_pass()
+                    && recover_open_lead(&mut output, end, next, stock, &domain, &mut replay, safe)
+                {
+                    stats.open_edge_leads += 1;
+                    changed_cut_history = true;
+                } else {
+                    stats.blocked_arrivals.push(BlockedArrival {
+                        source_chord: i - 1,
+                        destination: end.xy(),
+                        depth: end.z_chart_depth,
                     });
                 }
+                remap[start..i].fill(output.len() - 1);
+                continue;
+            } else if matches!(
+                b.kind,
+                MoveKind::Rapid | MoveKind::Plunge | MoveKind::Link | MoveKind::Lead
+            ) {
+                let started = std::time::Instant::now();
+                let same_xy = current.xy() == b.xy();
+                if same_xy && current.z_chart_depth <= b.z_chart_depth {
+                    if !same_pose(current, b) {
+                        output.push(at(b.xy(), b.z_chart_depth, MoveKind::Rapid));
+                    }
+                } else if current.z_chart_depth == b.z_chart_depth
+                    && stock.clear_link(current.xy(), b.xy(), b.z_chart_depth)
+                    && (!on_floor(b) || domain.legal(current.xy(), b.xy()))
+                {
+                    output.push(at(b.xy(), b.z_chart_depth, MoveKind::Rapid));
+                } else if lift_to(&mut output, b, stock, safe) {
+                    stats.shortened_descents += usize::from(b.kind == MoveKind::Plunge);
+                } else if let Some(&next) = original.get(i + 1)
+                    && on_floor(b)
+                    && next.kind.is_cut_pass()
+                    && recover_open_lead(&mut output, b, next, stock, &domain, &mut replay, safe)
+                {
+                    stats.open_edge_leads += 1;
+                    changed_cut_history = true;
+                } else {
+                    stats.blocked_arrivals.push(BlockedArrival {
+                        source_chord: i,
+                        destination: b.xy(),
+                        depth: b.z_chart_depth,
+                    });
+                }
+                stats.entry_ms += started.elapsed().as_secs_f64() * 1000.0;
+            } else if b.kind.is_cut_pass() {
+                if !a.kind.is_cut_pass() {
+                    pending_cut_start = i;
+                }
+                let try_reconnect = !adjacent && (i - pending_cut_start).is_multiple_of(8);
+                let reconnect = try_reconnect
+                    && domain.legal(a.xy(), a.xy())
+                    && stock.clear_arrival(a.xy(), a.z_chart_depth);
+                let recovered = try_reconnect
+                    && !reconnect
+                    && recover_open_lead(&mut output, a, b, stock, &domain, &mut replay, safe);
+                if recovered {
+                    stats.open_edge_leads += 1;
+                    changed_cut_history = true;
+                }
+                if adjacent || reconnect || recovered {
+                    let started = std::time::Instant::now();
+                    let accept = replay.sweep(a.xy(), b.xy(), changed_cut_history, recheck(a, b));
+                    stats.cut_replay_ms += started.elapsed().as_secs_f64() * 1000.0;
+                    if accept {
+                        if reconnect {
+                            assert!(lift_to(&mut output, a, stock, safe));
+                            stats.reentered_cut_runs += 1;
+                        }
+                        stock.stamp(a, b);
+                        output.push(b);
+                        kept[i] = true;
+                    } else {
+                        stats.rejected_cut_chords += 1;
+                    }
+                }
+                if !kept[i] {
+                    stats.omitted_cut_mm += distance(a.xy(), b.xy());
+                    stats.omitted_cut_chords += 1;
+                    changed_cut_history = true;
+                }
+            } else if b.kind.is_entry() && (adjacent || lift_to(&mut output, a, stock, safe)) {
+                replay.stamp_entry(a, b, level.depth);
+                stock.stamp(a, b);
+                output.push(b);
+                kept[i] = true;
+                if original.get(i + 1).is_none_or(|next| !next.kind.is_entry()) {
+                    let endpoint = at(b.xy(), b.z_chart_depth, MoveKind::Cut);
+                    stock.stamp(endpoint, endpoint);
+                }
+            } else if b.kind.is_entry() {
+                stats.omitted_entry_chords += 1;
             }
+            remap[i] = output.len() - 1;
+            i += 1;
         }
-        self.lead_tags = leads;
-        for tag in &mut self.path_exceptions {
-            tag.first_chord = remap[tag.first_chord];
-            tag.last_chord = remap[tag.last_chord];
-        }
+        let runs = |first: usize, last: usize| {
+            let mut spans = Vec::new();
+            let mut run = None;
+            for i in first..=last {
+                if kept[i] {
+                    let first = run.get_or_insert(remap[i]);
+                    if i == last || !kept[i + 1] {
+                        spans.push((*first, remap[i]));
+                        run = None;
+                    }
+                }
+            }
+            spans
+        };
+        self.pass_tags = self
+            .pass_tags
+            .iter()
+            .flat_map(|tag| {
+                runs(tag.first_chord, tag.last_chord).into_iter().map(
+                    |(first_chord, last_chord)| crate::section::PassTag {
+                        first_chord,
+                        last_chord,
+                        family: tag.family,
+                    },
+                )
+            })
+            .collect();
+        self.lead_tags = self
+            .lead_tags
+            .iter()
+            .flat_map(|tag| {
+                runs(tag.first_chord, tag.last_chord)
+                    .into_iter()
+                    .filter_map(|(first_chord, last_chord)| {
+                        (on_floor(output[first_chord - 1]) && on_floor(output[last_chord]))
+                            .then_some(LeadTag {
+                                first_chord,
+                                last_chord,
+                            })
+                    })
+            })
+            .collect();
+        self.path_exceptions = self
+            .path_exceptions
+            .iter()
+            .flat_map(|tag| {
+                runs(tag.first_chord, tag.last_chord).into_iter().map(
+                    |(first_chord, last_chord)| {
+                        let mut tag = tag.clone();
+                        tag.first_chord = first_chord;
+                        tag.last_chord = last_chord;
+                        tag
+                    },
+                )
+            })
+            .collect();
+        self.finish_stretches.retain(|stretch| {
+            original.windows(2).enumerate().any(|(i, pair)| {
+                kept[i + 1] && pair[0].xy() == stretch.from && pair[1].xy() == stretch.to
+            })
+        });
+        self.finish_stretch_mm = self
+            .finish_stretches
+            .iter()
+            .map(|stretch| stretch.length_mm)
+            .sum();
         self.after_path = output;
         stats.wall_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.plan_wall_ms += stats.wall_ms;
-        stats
+        Ok(stats)
     }
 }
