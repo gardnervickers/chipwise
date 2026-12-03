@@ -9,6 +9,7 @@ use super::super::{
     contour::{Contour, marching_squares},
     geometry::{add, distance, dot, left, lerp, scale, sub, unit},
     material::Material,
+    wall_distance::field::WallDistance,
 };
 use super::frame::Frame;
 
@@ -31,6 +32,8 @@ pub(super) struct Grid {
     values: Vec<f64>,
     clear_faces: Vec<[Option<f64>; 4]>,
     wall_faces: Vec<[Option<(usize, f64)>; 4]>,
+    physical_walls: Vec<[bool; 4]>,
+    wall_distances: Vec<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,6 +204,8 @@ impl Grid {
             values: vec![0.0; size],
             clear_faces: vec![[None; 4]; size],
             wall_faces,
+            physical_walls: Vec::new(),
+            wall_distances: Vec::new(),
         };
         grid.update_faces(planner, &[]);
         Some(grid)
@@ -350,6 +355,76 @@ impl Grid {
     }
 
     pub(super) fn solve(&mut self, component: &Component) -> bool {
+        self.solve_field(component, false)
+    }
+
+    pub(super) fn set_walls(
+        &mut self,
+        planner: &Planner<'_>,
+        walls: &WallDistance,
+        sample_distance: bool,
+    ) {
+        let band = crate::tolerance::band(&planner.level.section, planner.radius);
+        self.physical_walls = self
+            .wall_faces
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                row.map(|face| {
+                    face.is_some_and(|(j, _)| {
+                        // The face fraction is found by six binary subdivisions.
+                        let fraction = interface_fraction(|t| {
+                            planner
+                                .field
+                                .legal(self.points[i], lerp(self.points[i], self.points[j], t))
+                        });
+                        let contact = lerp(self.points[i], self.points[j], fraction);
+                        walls.nearest(contact).1 <= band + self.pitch / 64.0
+                    })
+                })
+            })
+            .collect();
+        if sample_distance {
+            self.wall_distances = self.points.iter().map(|&p| walls.nearest(p).1).collect();
+        }
+    }
+
+    pub(super) fn has_wall(&self, component: &Component) -> bool {
+        !self.physical_walls.is_empty()
+            && component
+                .indices
+                .iter()
+                .any(|&i| self.physical_walls[i].contains(&true))
+    }
+
+    pub(super) fn wall_levels(
+        &self,
+        component: &Component,
+        walls: &WallDistance,
+        faces: &[(Point, Point)],
+        radius: f64,
+    ) -> (Vec<f64>, f64) {
+        // Anchor zero on the outside of this live band. Recomputing this
+        // origin as the bank advances changes the label, not the iso-curves.
+        let outer = component
+            .indices
+            .iter()
+            .map(|&i| self.wall_distances[i])
+            .chain(faces.iter().map(|&(bank, _)| walls.nearest(bank).1))
+            .fold(0.0, f64::max);
+        let values = self
+            .wall_distances
+            .iter()
+            .map(|&gap| (outer - gap) / radius)
+            .collect();
+        (values, outer / radius)
+    }
+
+    pub(super) fn solve_harmonic(&mut self, component: &Component) -> bool {
+        self.solve_field(component, true)
+    }
+
+    fn solve_field(&mut self, component: &Component, harmonic: bool) -> bool {
         let ids = &component.indices;
         let mut local = vec![None; self.cells.len()];
         for (row, &i) in ids.iter().enumerate() {
@@ -361,10 +436,9 @@ impl Grid {
             .iter()
             .map(|&i| {
                 let interior = self.neighbors[i].map(|j| j.and_then(|k| local[k]));
-                let wall_weight: f64 = self.wall_faces[i]
-                    .iter()
-                    .flatten()
-                    .map(|(_, d)| d.recip())
+                let wall_weight: f64 = (0..4)
+                    .filter(|&side| !harmonic || self.physical_walls[i][side])
+                    .filter_map(|side| self.wall_faces[i][side].map(|(_, d)| d.recip()))
                     .sum();
                 let clear_weight: f64 = self.clear_faces[i]
                     .iter()
@@ -394,7 +468,8 @@ impl Grid {
             .iter()
             .map(|&p| distance(p, component.seed))
             .fold(self.pitch, f64::max);
-        let source = SOURCE_STRENGTH * (self.pitch / extent).powi(2);
+        let source_scale = SOURCE_STRENGTH * (self.pitch / extent).powi(2);
+        let source = if harmonic { 0.0 } else { source_scale };
         let mut residual: Vec<_> = rows
             .iter()
             .zip(&product)
@@ -402,11 +477,15 @@ impl Grid {
             .collect();
         let mut direction = residual.clone();
         let mut squared = inner(&residual, &residual);
-        let tolerance = ids.len() as f64 * (source * RESIDUAL_RATIO).powi(2);
+        let tolerance = ids.len() as f64 * (source_scale * RESIDUAL_RATIO).powi(2);
         for _ in 0..=ITERATION_LIMIT {
             if squared <= tolerance {
                 for (&index, value) in ids.iter().zip(values) {
-                    self.values[index] = value.max(0.0);
+                    self.values[index] = if harmonic {
+                        value.clamp(0.0, WALL_VALUE)
+                    } else {
+                        value.max(0.0)
+                    };
                 }
                 return true;
             }
@@ -601,6 +680,14 @@ impl Grid {
     }
 
     pub(super) fn trace_values(&self, component: &Component) -> Vec<f64> {
+        self.trace_field(component, false)
+    }
+
+    pub(super) fn harmonic_values(&self, component: &Component) -> Vec<f64> {
+        self.trace_field(component, true)
+    }
+
+    fn trace_field(&self, component: &Component, harmonic: bool) -> Vec<f64> {
         let mut values = vec![0.0; self.values.len()];
         let mut count = vec![0_u8; values.len()];
         let mut wall_values = vec![0.0_f64; values.len()];
@@ -612,12 +699,17 @@ impl Grid {
                     count[j] += 1;
                 }
             }
-            for &(j, fraction) in self.wall_faces[i].iter().flatten() {
+            for (side, face) in self.wall_faces[i].iter().enumerate() {
+                let Some((j, fraction)) = *face else { continue };
                 if self.cells[j] == Cell::Wall {
                     // Extend through the sampled wall along the same arm
                     // used by the solve. A wall next to cleared centres alone
                     // has no high-value extension from this component.
-                    let ghost = self.values[i] + (WALL_VALUE - self.values[i]) / fraction;
+                    let ghost = if harmonic && !self.physical_walls[i][side] {
+                        self.values[i]
+                    } else {
+                        self.values[i] + (WALL_VALUE - self.values[i]) / fraction
+                    };
                     wall_values[j] = wall_values[j].max(ghost);
                 }
             }
@@ -630,7 +722,7 @@ impl Grid {
         for (value, ghost) in values.iter_mut().zip(wall_values) {
             *value += ghost;
         }
-        if self.enclosed {
+        if self.enclosed && !harmonic {
             // The illegal side of an enclosing wall stays on the high side
             // even between raster samples that do not share a stencil arm.
             for (value, cell) in values.iter_mut().zip(&self.cells) {

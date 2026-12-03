@@ -8,7 +8,7 @@ use super::{EPS, Planner, WALL_MARGIN};
 use crate::plan::{
     contour::{Contour, marching_squares},
     fronts_pde::area,
-    geometry::{distance, segment_distance},
+    geometry::{distance, dot, lerp, segment_distance, sub},
     pocket::contains,
 };
 
@@ -103,26 +103,19 @@ impl DistanceGrid {
         let y0 = index(lo[1], 1).saturating_sub(2);
         let x1 = (index(hi[0], 0) + 4).min(field.width);
         let y1 = (index(hi[1], 1) + 4).min(field.height);
-        let mut edges = region
-            .walls
-            .iter()
-            .flat_map(|ring| {
-                ring.iter()
-                    .copied()
-                    .zip(ring.iter().copied().cycle().skip(1))
-                    .take(ring.len())
-                    .filter(|&(a, b)| distance(a, b) > EPS)
-                    .map(|(a, b)| WallEdge { a, b })
-            })
-            .collect::<Vec<_>>();
-        let tree = WallTree::new(&mut edges)?;
+        let walls = WallDistance::new(region.walls.iter().flat_map(|ring| {
+            ring.iter()
+                .copied()
+                .zip(ring.iter().copied().cycle().skip(1))
+                .take(ring.len())
+        }))?;
         let wall_mask = field.wall_mask(&region.walls);
         let mut values = Vec::with_capacity((x1 - x0) * (y1 - y0));
         let mut loaded_width = 0.0_f64;
         for y in y0..y1 {
             for x in x0..x1 {
                 let p = field.point(x, y);
-                let d = tree.nearest(&edges, p, f64::INFINITY);
+                let (_, d) = walls.nearest(p);
                 // A nearest-wall segment cannot cross another wall of this
                 // component. The open stock envelope is a convex crop.
                 let cell = y * field.width + x;
@@ -150,6 +143,27 @@ impl DistanceGrid {
         marching_squares(self.width, self.height, &self.values, d, |x, y| {
             planner.field.point(x0 + x, y0 + y)
         })
+    }
+}
+
+pub(in crate::plan) struct WallDistance {
+    edges: Vec<WallEdge>,
+    tree: WallTree,
+}
+
+impl WallDistance {
+    pub(in crate::plan) fn new(edges: impl Iterator<Item = (Point, Point)>) -> Option<Self> {
+        let mut edges = edges
+            .filter(|&(a, b)| distance(a, b) > EPS)
+            .map(|(a, b)| WallEdge { a, b })
+            .collect::<Vec<_>>();
+        let tree = WallTree::new(&mut edges)?;
+        Some(Self { edges, tree })
+    }
+
+    pub(in crate::plan) fn nearest(&self, point: Point) -> (Point, f64) {
+        self.tree
+            .nearest(&self.edges, point, (point, f64::INFINITY))
     }
 }
 
@@ -203,8 +217,8 @@ impl WallTree {
         )
     }
 
-    fn nearest(&self, edges: &[WallEdge], p: Point, mut best: f64) -> f64 {
-        if self.bound(p) >= best {
+    fn nearest(&self, edges: &[WallEdge], p: Point, mut best: (Point, f64)) -> (Point, f64) {
+        if self.bound(p) >= best.1 {
             return best;
         }
         if let Some(children) = &self.split {
@@ -214,9 +228,17 @@ impl WallTree {
             best = children[order].nearest(halves[order], p, best);
             children[1 - order].nearest(halves[1 - order], p, best)
         } else {
-            edges
-                .iter()
-                .fold(best, |best, e| best.min(segment_distance(p, e.a, e.b)))
+            edges.iter().fold(best, |best, e| {
+                let edge = sub(e.b, e.a);
+                let squared = dot(edge, edge);
+                let closest = if squared < 1e-16 {
+                    e.a
+                } else {
+                    lerp(e.a, e.b, (dot(sub(p, e.a), edge) / squared).clamp(0.0, 1.0))
+                };
+                let gap = distance(p, closest);
+                if gap < best.1 { (closest, gap) } else { best }
+            })
         }
     }
 }

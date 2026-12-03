@@ -1094,7 +1094,8 @@ impl Search {
                 let Some((start, approach)) = offsets.into_iter().find_map(|offset| {
                     let point = sub(start, scale(heading, offset));
                     let landing = if offset == 0.0 { air } else { point };
-                    if !leftovers.is_empty()
+                    if super::level_track::bridges_enabled()
+                        && !leftovers.is_empty()
                         && let Some(from) = planner.path.last().filter(|pose| {
                             (pose.z_chart_depth - planner.level.depth).abs() <= EPS
                                 && distance(pose.xy(), point) > EPS

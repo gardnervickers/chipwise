@@ -157,7 +157,6 @@ impl Planner<'_> {
     pub(super) fn clear_wavefront(&mut self, mut stepper: Option<stepper::Search>) -> Stats {
         let mut stats = Stats::default();
         let tracking = level_track::enabled();
-        let mut tracker = level_track::Tracker::default();
         if tracking {
             stats.level_track = Some(level_track::Counts::default());
         }
@@ -172,6 +171,7 @@ impl Planner<'_> {
             });
             return stats;
         };
+        let mut tracker = level_track::Tracker::new(self, &mut grid);
         stats.closed_regions = grid.enclosed;
         let interior = wall::interior_boundary(self);
         let walls = wall::contours(self);
@@ -317,13 +317,30 @@ impl Planner<'_> {
                 (&mut stepper, &mut stats.level_track, &mut stats.stepper)
             {
                 let time = Instant::now();
-                let solved = component.touches_clear && grid.solve(&component);
-                stats.solves += usize::from(component.touches_clear);
+                let family = tracker.family(&grid, &component);
+                let solved = component.touches_clear
+                    && match family {
+                        level_track::Family::Poisson => grid.solve(&component),
+                        level_track::Family::Harmonic => grid.solve_harmonic(&component),
+                        level_track::Family::Wall => true,
+                    };
+                stats.solves +=
+                    usize::from(component.touches_clear && family != level_track::Family::Wall);
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 let result = if solved && visits <= COMPONENT_ITERATION_LIMIT {
+                    *track_counts.field_attempts.entry(family).or_default() += 1;
                     tracker
-                        .pass(self, search, &grid, &component, track_counts)
+                        .pass(self, search, &grid, &component, family, track_counts)
                         .or_else(|_| {
+                            if family != level_track::Family::Poisson {
+                                let time = Instant::now();
+                                let solved = grid.solve(&component);
+                                stats.solves += 1;
+                                stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                                if !solved {
+                                    return Err(stepper::Refusal::Field);
+                                }
+                            }
                             tracker.bites(
                                 self,
                                 search,

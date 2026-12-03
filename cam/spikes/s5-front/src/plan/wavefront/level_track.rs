@@ -1,4 +1,4 @@
-//! March a single bracketed level through a frozen Poisson field. The field
+//! March a single bracketed level through a frozen field. The field
 //! proposes geometry. Each accepted chord advances the live stock certificate.
 
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,7 @@ use crate::plan::{
     EPS,
     field::Polygon,
     geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
+    wall_distance::field::WallDistance,
 };
 
 const LEVEL_CHANGE_PER_RADIUS: f64 = 0.25;
@@ -30,8 +31,22 @@ pub(super) fn enabled() -> bool {
     std::env::var_os("S5_LEVEL_TRACK").is_some_and(|value| value == "1")
 }
 
+pub(super) fn bridges_enabled() -> bool {
+    !std::env::var_os("S5_LEVEL_BRIDGES").is_some_and(|value| value == "0")
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Family {
+    #[default]
+    Poisson,
+    Wall,
+    Harmonic,
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Counts {
+    pub(super) field_attempts: std::collections::BTreeMap<Family, usize>,
     passes: usize,
     laps: usize,
     spiral_continuations: usize,
@@ -61,15 +76,40 @@ impl Counts {
 
 #[derive(Serialize)]
 struct PassLog {
+    scalar_family: Family,
     level: f64,
     bracket_floor: f64,
     sampled_peak_degrees: f64,
     lookahead: Lookahead,
+    load: LoadLength,
     local_drops: Vec<LevelDrop>,
     leftovers: Vec<Leftover>,
     end: &'static str,
     removed: bool,
     end_point: Option<Point>,
+}
+
+#[derive(Default, Serialize)]
+struct LoadLength {
+    cut_length: f64,
+    under_half_aim_length: f64,
+    nominal_sampled_cut_length: f64,
+    nominal_over_ceiling_length: f64,
+}
+
+impl LoadLength {
+    fn record(&mut self, length: f64, actual: f64, nominal: Option<f64>, aim: f64) {
+        self.cut_length += length;
+        if actual < aim * 0.5 {
+            self.under_half_aim_length += length;
+        }
+        if let Some(peak) = nominal {
+            self.nominal_sampled_cut_length += length;
+            if peak > 1.10 * aim {
+                self.nominal_over_ceiling_length += length;
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -153,12 +193,14 @@ struct Chord {
     tracking: bool,
     removing: bool,
     clear: bool,
-    finishing: bool,
+    peak: f64,
     boundary_heading: Option<Point>,
 }
 
-#[derive(Default)]
 pub(super) struct Tracker {
+    family: Family,
+    walls: Option<WallDistance>,
+    bridges: bool,
     seam: Option<Seam>,
     leftovers: Vec<Leftover>,
 }
@@ -191,6 +233,7 @@ struct Level<'a, F> {
     sample: &'a F,
     pitch: f64,
     tolerance: f64,
+    wall_offset: bool,
 }
 
 impl<F: Fn(Point) -> Sample> Level<'_, F> {
@@ -278,6 +321,11 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
                     return None;
                 }
                 let point = lerp(a, b, (level - u) / (v - u));
+                let point = if self.wall_offset {
+                    self.project(point, level)?
+                } else {
+                    point
+                };
                 if !Search::legal(planner, point, point) {
                     return None;
                 }
@@ -403,6 +451,7 @@ struct Start {
     tangent: Point,
     access: Access,
     blend: bool,
+    on_level: bool,
     continuation: bool,
     incidence: f64,
     run_in_peak: f64,
@@ -501,11 +550,11 @@ fn certify_chord<F: Fn(Point) -> Sample>(
     }
     let removing = stepper::removes(&planner.material, at, next);
     let clear = !removing && search.clear_floor_chord(planner, at, next);
-    let finishing = if clear {
-        false
+    let peak = if clear {
+        0.0
     } else {
         counts.certificates += 1;
-        search.check(planner, at, next, false)?
+        search.check_peak(planner, at, next, 1.10 * planner.aim)?
     };
     Ok(Chord {
         end: next,
@@ -513,7 +562,7 @@ fn certify_chord<F: Fn(Point) -> Sample>(
         tracking,
         removing,
         clear,
-        finishing,
+        peak,
         boundary_heading: None,
     })
 }
@@ -824,6 +873,7 @@ fn start<F: Fn(Point) -> Sample>(
             tangent: seam.tangent,
             access,
             blend: true,
+            on_level: false,
             continuation: true,
             incidence: 0.0,
             run_in_peak: 0.0,
@@ -837,6 +887,11 @@ fn start<F: Fn(Point) -> Sample>(
     let radius = planner.radius;
     let spacing = radius / 4.0;
     let incoming = planner.wavefront_pose();
+    if field.wall_offset
+        && let Some(start) = wall_arc_start(planner, search, grid, field, faces, target)
+    {
+        return Some(start);
+    }
     let open = field.meets_boundary(planner, target);
     let mut offers = Vec::new();
     for &(bank, active) in faces {
@@ -852,7 +907,7 @@ fn start<F: Fn(Point) -> Sample>(
             if !Search::legal(planner, point, prior) {
                 break;
             }
-            if open_air(planner, &stock, &open_edges, point)
+            if (field.wall_offset || open_air(planner, &stock, &open_edges, point))
                 && search.clear_move(planner, point, point)
                 && let Some(access) = search.access(planner, point, Some(point))
             {
@@ -861,6 +916,7 @@ fn start<F: Fn(Point) -> Sample>(
                     tangent,
                     access,
                     blend: false,
+                    on_level: false,
                     continuation: false,
                     incidence: if open {
                         edge_incidence(planner, point, tangent, grid.frame.tolerance())
@@ -883,7 +939,7 @@ fn start<F: Fn(Point) -> Sample>(
         // tangent intersection with exterior air. Enter from that same
         // open bank and blend in with the lap's tangent.
         let air = sub(bank, scale(unit(sub(active, bank)), spacing));
-        if open_air(planner, &stock, &open_edges, air)
+        if (field.wall_offset || open_air(planner, &stock, &open_edges, air))
             && search.clear_move(planner, air, air)
             && let Some(access) = search.access(planner, air, Some(air))
         {
@@ -892,6 +948,7 @@ fn start<F: Fn(Point) -> Sample>(
                 tangent,
                 access,
                 blend: true,
+                on_level: false,
                 continuation: false,
                 incidence: 0.0,
                 run_in_peak: planner.aim,
@@ -926,6 +983,59 @@ fn start<F: Fn(Point) -> Sample>(
         }
     }
     offers.into_iter().next()
+}
+
+fn wall_arc_start<F: Fn(Point) -> Sample>(
+    planner: &Planner<'_>,
+    search: &Search,
+    grid: &Grid,
+    field: &Level<'_, F>,
+    faces: &[(Point, Point)],
+    target: f64,
+) -> Option<Start> {
+    let step = (grid.pitch() * 0.5).min(planner.radius / 8.0);
+    let reference = planner.wavefront_pose().unwrap_or(grid.frame.centre);
+    faces
+        .iter()
+        .filter_map(|&(bank, _)| {
+            let lane = field.project(bank, target)?;
+            // A cleared-face crossing samples the live entrance to this
+            // offset. The tangent run-in must start on the clear side of
+            // that entrance, or it can split one arc into two tagged passes.
+            if distance(bank, lane) > grid.pitch() {
+                return None;
+            }
+            let tangent = field.tangent(lane)?;
+            (-2..=2).find_map(|i| {
+                let point =
+                    field.project(add(lane, scale(tangent, f64::from(i) * step)), target)?;
+                let tangent = field.tangent(point)?;
+                let ahead = field.project(add(point, scale(tangent, 2.0 * step)), target)?;
+                if !search.clear_move(planner, point, point)
+                    || !Search::legal(planner, point, ahead)
+                    || !stepper::removes(&planner.material, point, ahead)
+                {
+                    return None;
+                }
+                Some(Start {
+                    point,
+                    tangent,
+                    access: search.access(planner, point, Some(point))?,
+                    blend: false,
+                    on_level: true,
+                    continuation: false,
+                    incidence: 0.0,
+                    run_in_peak: 0.0,
+                    lane: point,
+                    lead: Vec::new(),
+                })
+            })
+        })
+        .min_by(|a, b| {
+            distance(reference, a.point)
+                .total_cmp(&distance(reference, b.point))
+                .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
+        })
 }
 
 // A straight extension only adds air. Move the earlier tangent into the
@@ -983,6 +1093,7 @@ fn exterior_lead(
                 tangent: start.tangent,
                 access,
                 blend: false,
+                on_level: false,
                 continuation: false,
                 incidence: start.incidence,
                 run_in_peak: start.run_in_peak,
@@ -995,6 +1106,39 @@ fn exterior_lead(
 }
 
 impl Tracker {
+    pub(super) fn new(planner: &Planner<'_>, grid: &mut Grid) -> Self {
+        let family = if enabled() {
+            match std::env::var("S5_LEVEL_FAMILY").as_deref() {
+                Ok("wall") => Family::Wall,
+                Ok("harmonic") => Family::Harmonic,
+                _ => Family::Poisson,
+            }
+        } else {
+            Family::Poisson
+        };
+        let walls = (family != Family::Poisson)
+            .then(|| WallDistance::new(segments(&planner.level.section.wall_offset_polylines)))
+            .flatten();
+        if let Some(walls) = &walls {
+            grid.set_walls(planner, walls, family == Family::Wall);
+        }
+        Self {
+            family,
+            walls,
+            bridges: bridges_enabled(),
+            seam: None,
+            leftovers: Vec::new(),
+        }
+    }
+
+    pub(super) fn family(&self, grid: &Grid, component: &Component) -> Family {
+        if grid.has_wall(component) {
+            self.family
+        } else {
+            Family::Poisson
+        }
+    }
+
     pub(super) fn wall_strip(planner: &Planner<'_>, component: &Component, grid: &Grid) -> bool {
         let width = planner.step + grid.pitch();
         let walls = segments(&planner.level.section.wall_offset_polylines);
@@ -1038,18 +1182,44 @@ impl Tracker {
         search: &mut Search,
         grid: &Grid,
         component: &Component,
+        family: Family,
         counts: &mut Counts,
     ) -> Result<Vec<Point>, Refusal> {
         search.sync(planner);
-        let values = grid.trace_values(component);
-        let sample = grid.level_field(&values);
+        let faces = grid.cleared_faces(component);
+        let aim = Search::aim_advance(planner);
+        let radius = planner.radius;
+        let wall = self.walls.as_ref().filter(|_| family == Family::Wall);
+        let (values, initial, peak) = if let Some(wall) = wall {
+            let (values, peak) = grid.wall_levels(component, wall, &faces, radius);
+            (values, aim / radius, peak)
+        } else {
+            let (initial, peak) = grid.levels(component, aim);
+            let values = if family == Family::Harmonic {
+                grid.harmonic_values(component)
+            } else {
+                grid.trace_values(component)
+            };
+            (values, initial, peak)
+        };
+        let interpolated = grid.level_field(&values);
+        let sample = |point| {
+            if let Some(wall) = wall {
+                let (nearest, gap) = wall.nearest(point);
+                Some((
+                    peak - gap / radius,
+                    scale(unit(sub(nearest, point)), radius.recip()),
+                ))
+            } else {
+                interpolated(point)
+            }
+        };
         let field = Level {
             sample: &sample,
             pitch: grid.pitch(),
             tolerance: super::retessellate::toolpath_tolerance(planner) * 0.25,
+            wall_offset: wall.is_some(),
         };
-        let (initial, peak) = grid.levels(component, Search::aim_advance(planner));
-        let faces = grid.cleared_faces(component);
         let continuation = self
             .seam
             .take()
@@ -1074,10 +1244,12 @@ impl Tracker {
         };
         let target = choice.level;
         let mut log = PassLog {
+            scalar_family: family,
             level: target,
             bracket_floor: floor,
             sampled_peak_degrees: choice.peak,
             lookahead: choice.lookahead,
+            load: LoadLength::default(),
             local_drops: Vec::new(),
             leftovers: Vec::new(),
             end: "no exterior start",
@@ -1106,8 +1278,8 @@ impl Tracker {
         let mut closed = false;
         let mut removed = false;
         let mut first_chord = planner.path.len();
-        let mut tangent_only = !start.blend;
-        let mut on_level = false;
+        let mut tangent_only = !start.blend && !start.on_level;
+        let mut on_level = start.on_level;
         let extended = !start.lead.is_empty();
         counts.extended_starts += usize::from(extended);
         let mut incomplete_lead = false;
@@ -1128,7 +1300,13 @@ impl Tracker {
             if chord.clear {
                 planner.emit(chord.end, planner.level.depth, MoveKind::Link);
             } else {
-                Search::emit_cut(planner, at, chord.end, chord.finishing);
+                log.load.record(
+                    distance(at, chord.end),
+                    chord.peak,
+                    Some(chord.peak),
+                    planner.aim,
+                );
+                Search::emit_cut(planner, at, chord.end, false);
                 counts.emitted_chords += 1;
             }
             removed |= chord.removing;
@@ -1148,12 +1326,14 @@ impl Tracker {
         let mut at_open_edge = false;
         let mut exhausted = true;
         let mut clear_loop = false;
+        let mut cleared_bank = false;
         let mut clear_visits = HashMap::new();
         let mut following_boundary = false;
         let mut bridge_tried = false;
         for _ in 0..limit {
             let mut accepted = None;
             let mut drop_cause = None;
+            let mut nominal_load = None;
             for division in 0..=CHORD_DIVISIONS {
                 let length = chord / f64::from(1_u32 << division);
                 let predicted = add(at, scale(tangent, length));
@@ -1175,6 +1355,19 @@ impl Tracker {
                 let next = projected.or_else(|| (!on_level).then_some(predicted));
                 reason = Refusal::Geometry;
                 if let Some(next) = next {
+                    if nominal_load.is_none()
+                        && distance(at, next) <= 1.5 * length
+                        && dot(sub(next, at), tangent) >= 0.5 * length
+                        && Search::legal(planner, at, next)
+                    {
+                        // One read-only probe on the primary offer, using the
+                        // section and scheduled stock before any trial stamps.
+                        nominal_load = Some(search.estimate_load(
+                            planner,
+                            lerp(at, next, 0.5),
+                            unit(sub(next, at)),
+                        ));
+                    }
                     match certify_chord(
                         planner,
                         search,
@@ -1188,7 +1381,7 @@ impl Tracker {
                         counts,
                     ) {
                         Ok(chord) => {
-                            if trace_causes && chord.level < nominal - EPS {
+                            if chord.level < nominal - EPS {
                                 let cause = Cause::at_chord(removed, Some(Refusal::Geometry));
                                 drop_cause = Some(cause);
                                 log.local_drops.push(LevelDrop {
@@ -1196,7 +1389,7 @@ impl Tracker {
                                     from: nominal,
                                     to: chord.level,
                                     refusal: Refusal::Geometry,
-                                    trace: Some(CauseTrace {
+                                    trace: trace_causes.then(|| CauseTrace {
                                         cause,
                                         area_radius2: missed_cells(
                                             planner, &field, at, chord.end, nominal,
@@ -1315,7 +1508,8 @@ impl Tracker {
                     Err(error) => reason = error,
                 }
             }
-            if on_level
+            if self.bridges
+                && on_level
                 && removed
                 && (accepted.is_none()
                     || (!bridge_tried && accepted.is_some_and(|chord| chord.clear)))
@@ -1331,6 +1525,7 @@ impl Tracker {
                         at = next;
                     }
                     counts.air_bridges.take(bridge.receipt);
+                    nominal_load = Some(bridge.restart.peak);
                     accepted = Some(bridge.restart);
                     tangent = field.tangent(at).unwrap_or(tangent);
                     drop_cause = None;
@@ -1346,7 +1541,7 @@ impl Tracker {
                 tracking,
                 removing,
                 clear,
-                finishing,
+                peak,
                 boundary_heading,
             } = chord_step;
             following_boundary = boundary_heading.is_some();
@@ -1383,7 +1578,9 @@ impl Tracker {
             if clear {
                 planner.emit(next, planner.level.depth, MoveKind::Link);
             } else {
-                Search::emit_cut(planner, at, next, finishing);
+                log.load
+                    .record(distance(at, next), peak, nominal_load, planner.aim);
+                Search::emit_cut(planner, at, next, false);
                 counts.emitted_chords += 1;
             }
             chain.push(next);
@@ -1432,6 +1629,14 @@ impl Tracker {
             if closed {
                 break;
             }
+            // Stock clips a wall offset into arcs. A certified clear chord
+            // marks the other bank once the existing bridge search has had
+            // the opportunity to join a later arc on this offset.
+            if field.wall_offset && on_level && removed && clear && (level - target).abs() <= EPS {
+                cleared_bank = true;
+                exhausted = false;
+                break;
+            }
             if removing || (!clear && search.has_scheduled_stock()) {
                 clear_visits.clear();
             } else if on_level {
@@ -1468,6 +1673,8 @@ impl Tracker {
                 "march budget"
             } else if clear_loop {
                 "clear contour loop"
+            } else if cleared_bank {
+                "cleared bank"
             } else if at_open_edge {
                 "open stock edge"
             } else if on_level && matches!(reason, Refusal::Geometry) {
@@ -1476,7 +1683,7 @@ impl Tracker {
                 reason.description()
             };
             let (exited, departure_removed) = if access.is_none() {
-                self.tangent_exit(planner, search, &mut chain, tangent, counts)
+                self.tangent_exit(planner, search, &mut chain, tangent, counts, &mut log.load)
             } else {
                 (false, false)
             };
@@ -1533,6 +1740,7 @@ impl Tracker {
         chain: &mut Vec<Point>,
         tangent: Point,
         counts: &mut Counts,
+        load: &mut LoadLength,
     ) -> (bool, bool) {
         let Some(&at) = chain.last() else {
             return (false, false);
@@ -1553,12 +1761,14 @@ impl Tracker {
                 planner.emit(next, planner.level.depth, MoveKind::Link);
             } else {
                 counts.certificates += 1;
-                let Ok(finish) = search.check(planner, previous, next, false) else {
+                let Ok(peak) = search.check_peak(planner, previous, next, 1.10 * planner.aim)
+                else {
                     planner.field.update();
                     return (false, removed);
                 };
                 removed |= stepper::removes(&planner.material, previous, next);
-                Search::emit_cut(planner, previous, next, finish);
+                load.record(distance(previous, next), peak, Some(peak), planner.aim);
+                Search::emit_cut(planner, previous, next, false);
                 counts.emitted_chords += 1;
             }
             chain.push(next);
