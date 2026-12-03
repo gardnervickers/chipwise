@@ -3,7 +3,11 @@
 //! the successor stock key, so edits that generate identical paths and tool
 //! assemblies reuse the same sweep.
 
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque, hash_map::Entry},
+    sync::Arc,
+    time::Instant,
+};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -21,7 +25,7 @@ pub(crate) type Key = [u8; 32];
 
 // Keep paths from the original plan and intervening revisions of the same part.
 const MAX_PATH_ENTRIES: usize = 48;
-const MAX_COMMIT_ENTRIES: usize = 24;
+const MAX_COMMIT_ENTRIES: usize = 96;
 // Keep the roughing path and its neighboring paths resident through local edits.
 const MAX_PATH_BYTES: usize = 96 * 1024 * 1024;
 const MAX_COMMIT_BYTES: usize = 352 * 1024 * 1024;
@@ -117,35 +121,127 @@ impl Default for OperationCache {
         Self {
             paths: Lru::new(MAX_PATH_ENTRIES, MAX_PATH_BYTES),
             path_store: None,
-            commits: CommitCache(Lru::new(MAX_COMMIT_ENTRIES, MAX_COMMIT_BYTES)),
+            commits: CommitCache::default(),
         }
     }
 }
 
-pub(crate) struct CommitCache(Lru<StockKey, Result<Committed, String>>);
+type CommitEntry = (StockKey, Result<Committed, String>);
+
+#[derive(Default)]
+pub(crate) struct CommitCache {
+    entries: VecDeque<CommitEntry>,
+    // References from retained states and history blocks. A shared parent
+    // contributes its own child references only once.
+    allocations: HashMap<usize, usize>,
+    bytes: usize,
+    #[cfg(test)]
+    misses: Vec<String>,
+}
 
 impl CommitCache {
     pub(super) fn get_or_commit(
         &mut self,
         key: StockKey,
+        operation: &str,
         commit: impl FnOnce() -> Result<Committed, String>,
     ) -> Result<Committed, String> {
-        if let Some((result, bytes)) = self.0.take(key) {
-            self.0.insert(key, result.clone(), bytes);
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(candidate, _)| *candidate == key)
+        {
+            let entry = self.entries.remove(index).expect("located cache entry");
+            let result = entry.1.clone();
+            self.entries.push_back(entry);
             return result;
         }
+        #[cfg(test)]
+        self.misses.push(operation.to_owned());
         let result = commit();
-        let bytes = size_of::<(StockKey, Result<Committed, String>, usize)>()
-            + result
-                .as_ref()
-                .map_or_else(String::len, |stock| stock.dexels.estimated_bytes());
-        self.0.insert(key, result.clone(), bytes);
+        let cached = result.clone();
+        self.retain(&cached);
+        self.entries.push_back((key, cached));
+        let before_eviction = self.bytes;
+        while self.entries.len() > MAX_COMMIT_ENTRIES || self.bytes > MAX_COMMIT_BYTES {
+            let (_, oldest) = self.entries.pop_front().expect("cache budget exceeded");
+            self.release(&oldest);
+        }
+        if crate::timing::enabled() {
+            eprintln!(
+                "chipwise-cam timing: {operation} commit cache miss ({} entries, {} bytes, {before_eviction} before eviction)",
+                self.entries.len(),
+                self.bytes,
+            );
+        }
         result
+    }
+
+    fn retain(&mut self, entry: &Result<Committed, String>) {
+        self.bytes += size_of::<CommitEntry>();
+        match entry {
+            Ok(stock) => stock.dexels.visit_replay_allocations(|address, bytes| {
+                let count = self.allocations.entry(address).or_default();
+                *count += 1;
+                if *count == 1 {
+                    self.bytes += bytes;
+                    true
+                } else {
+                    false
+                }
+            }),
+            Err(error) => self.bytes += error.capacity(),
+        }
+    }
+
+    fn release(&mut self, entry: &Result<Committed, String>) {
+        self.bytes -= size_of::<CommitEntry>();
+        match entry {
+            Ok(stock) => stock.dexels.visit_replay_allocations(|address, bytes| {
+                let Entry::Occupied(mut count) = self.allocations.entry(address) else {
+                    unreachable!("retained replay allocation");
+                };
+                if *count.get() == 1 {
+                    count.remove();
+                    self.bytes -= bytes;
+                    true
+                } else {
+                    *count.get_mut() -= 1;
+                    false
+                }
+            }),
+            Err(error) => self.bytes -= error.capacity(),
+        }
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.0.entries.len()
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn report_storage(&self, sample: &str) {
+        let old_charge = self
+            .entries
+            .iter()
+            .map(|(_, result)| {
+                size_of::<CommitEntry>()
+                    + size_of::<usize>()
+                    + result
+                        .as_ref()
+                        .map_or_else(String::len, |stock| stock.dexels.estimated_bytes())
+            })
+            .sum::<usize>();
+        // A hash table slot stores a key, count and a control byte. The
+        // maximum occupied fraction is 7/8 for the maps used here.
+        let index_bytes =
+            self.allocations.capacity().div_ceil(7) * 8 * (size_of::<(usize, usize)>() + 1);
+        eprintln!(
+            "{sample} commit cache: {} entries, {} misses, {} replay bytes, ~{index_bytes} index bytes, {old_charge} bytes charging each ray and snapshot separately",
+            self.entries.len(),
+            self.misses.len(),
+            self.bytes,
+        );
     }
 }
 

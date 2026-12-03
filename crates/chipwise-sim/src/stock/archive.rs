@@ -1,6 +1,7 @@
 //! Lossless dexel histories. A contiguous run needs just its first lower
 //! endpoint, then an upper endpoint and source per interval.
 use super::{Interval, Range, UNCUT};
+use std::hash::{Hash, Hasher};
 
 fn endpoint(bits: [u32; 3]) -> f64 {
     f64::from_bits(u64::from(bits[0]) | (u64::from(bits[1]) << 32))
@@ -10,6 +11,41 @@ fn endpoint(bits: [u32; 3]) -> f64 {
 pub(super) enum Archive {
     Plain(Vec<Interval>),
     Contiguous { low: f64, entries: Box<[[u32; 3]]> },
+}
+
+impl PartialEq for Archive {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Plain(a), Self::Plain(b)) => a.iter().map(key).eq(b.iter().map(key)),
+            (Self::Contiguous { low: a, entries: x }, Self::Contiguous { low: b, entries: y }) => {
+                a.to_bits() == b.to_bits() && x == y
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Archive {}
+
+fn key(interval: &Interval) -> (u64, u64, u32) {
+    (
+        interval.range.low.to_bits(),
+        interval.range.high.to_bits(),
+        interval.source,
+    )
+}
+
+impl Hash for Archive {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Plain(entries) => entries.iter().map(key).for_each(|entry| entry.hash(state)),
+            Self::Contiguous { low, entries } => {
+                low.to_bits().hash(state);
+                entries.hash(state);
+            }
+        }
+    }
 }
 
 impl Default for Archive {

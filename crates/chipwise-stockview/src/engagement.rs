@@ -186,7 +186,7 @@ impl Prepared {
     }
 
     pub(crate) fn at(&self, model: &impl Model, pose: Pose, heading: Unit3) -> Result<Engagement> {
-        self.at_with::<false, true>(model, pose, heading)
+        self.at_with::<false, true>(model, pose, heading, None)
             .map(Evaluated::into_full)
     }
 
@@ -196,8 +196,19 @@ impl Prepared {
         pose: Pose,
         heading: Unit3,
     ) -> Result<EngagementSummary> {
-        self.at_with::<true, false>(model, pose, heading)
+        self.at_with::<true, false>(model, pose, heading, None)
             .map(|result| result.summary)
+    }
+
+    pub(crate) fn engaged_flanks_above(
+        &self,
+        model: &impl Model,
+        pose: Pose,
+        heading: Unit3,
+        height: f64,
+    ) -> Result<Vec<EngagementBand>> {
+        self.at_with::<true, true>(model, pose, heading, Some(height))
+            .map(|result| result.bands)
     }
 
     fn at_with<const BATCH: bool, const BANDS: bool>(
@@ -205,11 +216,13 @@ impl Prepared {
         model: &impl Model,
         pose: Pose,
         heading: Unit3,
+        flank_height: Option<f64>,
     ) -> Result<Evaluated> {
         self.evaluate::<BATCH, BANDS>(
             pose,
             heading.get(),
             Vec3::ZERO,
+            flank_height,
             model.analytic(),
             model
                 .dexel_blank()
@@ -282,6 +295,7 @@ impl Prepared {
         pose: Pose,
         velocity: Vec3,
         axis_velocity: Vec3,
+        flank_height: Option<f64>,
         analytic: Option<&AnalyticStock>,
         dexel: Option<(f64, StockBlank)>,
         probes: Probes<impl Fn(Point3) -> bool, impl Fn(&[Point3], &mut [bool])>,
@@ -325,6 +339,12 @@ impl Prepared {
         } else {
             Vec::new()
         };
+        if flank_height.is_some() && result.ae_mm.is_none() {
+            return Ok(Evaluated {
+                summary: result,
+                bands,
+            });
+        }
         let u = forward.get();
         let v = axis.cross(u);
         let threshold = 64.0
@@ -340,6 +360,10 @@ impl Prepared {
         };
         let mut ring_scratch = (BATCH && analytic.is_none()).then(probes::Scratch::default);
         for &ring in &self.rings {
+            if flank_height.is_some_and(|height| ring.z <= height || ring.axial[0] >= ring.axial[1])
+            {
+                continue;
+            }
             let center = pose.tip + axis * ring.z;
             // Normal of r(z) is (radial - r'(z)*axis). Rotation also
             // changes the axial velocity of an off-axis point.
@@ -354,24 +378,6 @@ impl Prepared {
             let b = vector.dot(v);
             let forward_test = |sin: f64, cos: f64| constant + a * cos + b * sin > threshold;
             let on_ring = |sin: f64, cos: f64| center + ring.r * (cos * u + sin * v);
-            let resolution = if dexel.is_some_and(|(axial_resolution, blank)| {
-                let offset = axis * axial_resolution;
-                // The lower probe is only needed after an empty upper probe.
-                // One occupied lower probe ends the ring resolution search.
-                ring.z - self.lowest <= axial_resolution
-                    || self.angles.iter().any(|&(_, sin, cos)| {
-                        if !forward_test(sin, cos) {
-                            return false;
-                        }
-                        let point = on_ring(sin, cos);
-                        let upper = point + offset;
-                        blank.contains(upper) && !occupied(upper) && occupied(point - offset)
-                    })
-            }) {
-                BandResolution::Unresolved
-            } else {
-                BandResolution::Resolved
-            };
             let mut intervals = Intervals::default();
             if constant + a.hypot(b) <= threshold {
                 // No leading surface at this ring.
@@ -452,6 +458,27 @@ impl Prepared {
                     intervals.append::<BANDS>(start, PI);
                 }
             }
+            if flank_height.is_some() && intervals.pending.is_none() {
+                continue;
+            }
+            let resolution = if dexel.is_some_and(|(axial_resolution, blank)| {
+                let offset = axis * axial_resolution;
+                // The lower probe is only needed after an empty upper probe.
+                // One occupied lower probe ends the ring resolution search.
+                ring.z - self.lowest <= axial_resolution
+                    || self.angles.iter().any(|&(_, sin, cos)| {
+                        if !forward_test(sin, cos) {
+                            return false;
+                        }
+                        let point = on_ring(sin, cos);
+                        let upper = point + offset;
+                        blank.contains(upper) && !occupied(upper) && occupied(point - offset)
+                    })
+            }) {
+                BandResolution::Unresolved
+            } else {
+                BandResolution::Resolved
+            };
             if intervals.pending.is_some() {
                 intervals.finish::<BANDS>();
                 let span = intervals.width;
@@ -778,6 +805,7 @@ fn along_with<const BATCH: bool, const BANDS: bool, T: Send>(
                             pose,
                             translation / travel,
                             omega.cross(axis.get()) / travel,
+                            None,
                             None,
                             Some((axial_resolution, blank)),
                             Probes {

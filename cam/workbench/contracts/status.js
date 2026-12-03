@@ -18,6 +18,8 @@ export function pill(job, {planning, offline, error} = {}) {
   if (offline) return {tone:'bad', text:offline};
   if (error) return {tone:'bad', text:error};
   if (!job) return {tone:'', text:'Open a part'};
+  // A plan being made outranks what the last plan said.
+  if (planning) return {tone:'busy', text:'Planning toolpaths'};
   const state = job.readiness?.state;
   if (state) return stated(job, state, planning);
   if (planning || job.planning || job.planRevision !== job.rev) return {tone:'busy', text:'Planning toolpaths'};

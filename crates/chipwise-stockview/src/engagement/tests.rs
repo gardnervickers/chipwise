@@ -269,7 +269,7 @@ fn engagement_batches_match_point_probes() {
         assert_eq!(results.len(), queries.len());
         for (&(pose, heading), batched) in queries.iter().zip(results) {
             let packet = prepared
-                .at_with::<true, true>(&stock, pose, heading)
+                .at_with::<true, true>(&stock, pose, heading, None)
                 .map(Evaluated::into_full);
             assert_eq!(packet, batched);
             if let (Ok(scalar), Ok(batched)) = (batched, packet) {
@@ -467,6 +467,50 @@ fn stock_batch_timing() {
 }
 
 #[test]
+fn engaged_flanks_match_filtered_full_engagement() {
+    let stock = DexelStock::new(StockBlank::Box(BLANK), settings(0.25)).unwrap();
+    let tool = flat(2.0, 4.0);
+    let profile = tool.cutter().profile();
+    let queries: Vec<_> = (0..64)
+        .map(|i| {
+            let pose = Pose {
+                tip: p(8.2 - f64::from(i) * 0.30, 0.0, -1.0),
+                axis: Unit3::Z,
+            };
+            let heading = if i % 2 == 0 { Unit3::X } else { Unit3::Z };
+            (pose, heading)
+        })
+        .collect();
+    let expected = stock.engagement_batch(profile, &queries, DENSITY);
+    for height in [0.0, 0.51, 2.0] {
+        let filtered: Vec<_> = expected
+            .iter()
+            .map(|result| {
+                let engagement = result.as_ref().unwrap();
+                engagement
+                    .bands
+                    .iter()
+                    .filter(|band| {
+                        engagement.ae_mm.is_some()
+                            && band.sample_z_mm > height
+                            && band.axial_mm[0] < band.axial_mm[1]
+                            && !band.angles.is_empty()
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(filtered.iter().any(|bands| !bands.is_empty()));
+        let actual: Vec<_> = stock
+            .engaged_flanks_above(profile, &queries, DENSITY, height)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(actual, filtered);
+    }
+}
+
+#[test]
 #[ignore = "release timing of stock snapshot pose queries"]
 fn stock_pose_backend_timing() {
     let stock = DexelStock::new(StockBlank::Box(BLANK), settings(0.25)).unwrap();
@@ -538,7 +582,7 @@ fn stock_summary_batch_timing() {
         let full = || stock.engagement_batch(profile, &queries, DENSITY);
         let summary = || stock.engagement_summary_batch(profile, &queries, DENSITY);
         let packet_full = || Prepared::batch(&stock, profile, &queries, DENSITY, |prepared, pose, heading| {
-            prepared.at_with::<true, true>(&stock, pose, heading).map(Evaluated::into_full)
+            prepared.at_with::<true, true>(&stock, pose, heading, None).map(Evaluated::into_full)
         });
         let expected: Vec<_> = full().into_iter().map(|full| full.map(|full| EngagementSummary::from(&full))).collect();
         assert_eq!(summary(), expected);
