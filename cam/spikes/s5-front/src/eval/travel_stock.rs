@@ -21,7 +21,10 @@ pub(crate) struct SectionTravelStock {
 
 impl SectionTravelStock {
     pub(crate) fn new(level: &Level, path: &[PathPoint]) -> Result<Self, String> {
-        let frame = Frame::new(level, path)?;
+        Self::with_frame(level, Frame::new(level, path)?)
+    }
+
+    pub(crate) fn with_frame(level: &Level, frame: Frame) -> Result<Self, String> {
         let (local, _) = frame.inputs(level, &[])?;
         let section = &local.section;
         let radius = local.tool_radius;

@@ -154,7 +154,7 @@ fn tentative_floor_chords_match_section_verification_in_rotated_and_mirrored_fra
                 let actual = if direction && load {
                     result.is_err()
                 } else if direction {
-                    matches!(result, Err(AngularRefusal::Direction))
+                    matches!(result, Err(AngularRefusal::Direction { .. }))
                 } else if load {
                     matches!(result, Err(AngularRefusal::Load { .. }))
                 } else {

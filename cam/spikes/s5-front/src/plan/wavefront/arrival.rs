@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 use super::inventory::mark;
 use crate::{
     clearance::ClearedColumns,
-    eval::{FinishStretch, SectionTravelStock, TravelDomain, angular::AngularReplay},
+    eval::{FinishStretch, SectionTravelStock, TravelDomain},
     section::{Level, MoveKind, PassFamily, PathPoint, Point},
 };
 
@@ -29,6 +29,7 @@ fn exterior_departure(stock: &ClearedColumns, from: Point, to: Point) -> bool {
 
 pub(in super::super) struct PlanarTransfer {
     material: Material,
+    intrinsic: Option<SectionTravelStock>,
     depth: f64,
     consumed: usize,
 }
@@ -37,12 +38,24 @@ impl PlanarTransfer {
     pub(in super::super) fn new(level: &Level) -> Result<Self, String> {
         Ok(Self {
             material: Material::new(level, false)?,
+            intrinsic: super::bites::enabled()
+                .then(|| super::certificate_frame(level))
+                .flatten()
+                .map(|frame| SectionTravelStock::with_frame(level, frame))
+                .transpose()?,
             depth: level.depth,
             consumed: 1,
         })
     }
 
     pub(in super::super) fn sync(&mut self, output: &[PathPoint]) {
+        if let Some(stock) = &mut self.intrinsic {
+            for i in self.consumed..output.len() {
+                stock.stamp(output[i - 1], output[i]);
+            }
+            self.consumed = output.len().max(1);
+            return;
+        }
         for i in self.consumed..output.len() {
             let [a, b] = [output[i - 1], output[i]];
             if !b.kind.is_cut_pass() && !b.kind.is_entry() {
@@ -72,9 +85,16 @@ impl PlanarTransfer {
 
     pub(in super::super) fn allows(&self, stock: &ClearedColumns, from: Point, to: Point) -> bool {
         !exterior_departure(stock, from, to)
-            || self
-                .material
-                .clear_capsule(from, to, self.material.radius * (1.0 + 1.0 / 120.0))
+            || self.intrinsic.as_ref().map_or_else(
+                || {
+                    self.material.clear_capsule(
+                        from,
+                        to,
+                        self.material.radius * (1.0 + 1.0 / 120.0),
+                    )
+                },
+                |section| section.clear(from, to),
+            )
     }
 }
 
@@ -90,7 +110,6 @@ pub(in super::super) struct Replay {
     consumed: usize,
     entries: Vec<std::ops::Range<usize>>,
     bite_level: Option<Rc<Level>>,
-    bite_angular: Option<(usize, AngularReplay)>,
 }
 
 impl Replay {
@@ -100,15 +119,19 @@ impl Replay {
         chart: Chart,
         wall_retry: bool,
     ) -> Result<Self, String> {
+        let frame = super::bites::enabled().then(|| chart.certificate_frame());
         Ok(Self {
             chart,
             depth: level.depth,
             wall_retry,
             stock: stock.cloned(),
             section: (stock.is_some() || super::bites::enabled())
-                .then(|| CutReplay::new(level))
+                .then(|| CutReplay::new(level, frame))
                 .transpose()?,
-            travel: SectionTravelStock::new(level, &level.before_path)?,
+            travel: match frame {
+                Some(frame) => SectionTravelStock::with_frame(level, frame)?,
+                None => SectionTravelStock::new(level, &level.before_path)?,
+            },
             routes: stock.map(|_| Routes {
                 domain: Rc::new(TravelDomain::new(&level.section, level.tool_radius)),
                 router: RefCell::default(),
@@ -117,7 +140,6 @@ impl Replay {
             consumed: 1,
             entries: Vec::new(),
             bite_level: super::bites::enabled().then(|| Rc::new(level.clone())),
-            bite_angular: None,
         })
     }
 
@@ -147,21 +169,10 @@ impl Replay {
 
     pub(super) fn bite_state(&mut self, path: &[PathPoint]) -> Option<super::bites::Stock> {
         self.sync(path);
-        let level = self.bite_level.as_ref()?;
-        if self.bite_angular.is_none() {
-            let prefix: Vec<_> = path.iter().map(|&p| self.chart.world_pose(p)).collect();
-            self.bite_angular = Some((1, AngularReplay::new(level, &prefix).ok()?));
-        }
-        let (consumed, angular) = self.bite_angular.as_mut()?;
-        for i in *consumed..path.len() {
-            let [a, b] = [path[i - 1], path[i]].map(|p| self.chart.world_pose(p));
-            angular.stamp(a, b).ok()?;
-            *consumed = i + 1;
-        }
+        self.bite_level.as_ref()?;
         Some(super::bites::Stock::new(
             self.chart,
             self.section.clone()?,
-            angular.clone(),
             self.stock.clone(),
             self.routes.as_ref().map(|routes| routes.domain.clone()),
             self.depth,
@@ -281,9 +292,6 @@ pub(super) fn split_load(planner: &mut Planner<'_>) -> Option<SplitLoad> {
 pub(super) fn rewind_trailing_travel(planner: &mut Planner<'_>) {
     if let Some(replay) = &mut planner.closed_arrivals {
         replay.consumed = replay.consumed.min(planner.path.len());
-        if let Some((consumed, _)) = &mut replay.bite_angular {
-            *consumed = (*consumed).min(planner.path.len().max(1));
-        }
     }
 }
 
@@ -483,13 +491,32 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
         });
     }
     let mut section = section.clone();
+    let mut wall_stock = (super::bites::enabled()
+        && trial.wall_contour_start.is_some()
+        && trial.clear_chords.contains(&true))
+    .then(|| stock.clone());
+    if let Some(stock) = &mut wall_stock {
+        for pair in trial.lead.windows(2) {
+            let [a, b] = [pair[0], pair[1]].map(world);
+            stock.stamp(a, b);
+        }
+    }
     for (index, pair) in trial.chain.windows(2).enumerate() {
+        let [a, b] = [pair[0], pair[1]].map(world);
         // The scheduler certifies transfers separately. They do not stamp
         // stock ahead of the next loaded chord.
         if trial.wall_contour_start.is_some() && trial.clear_chords.get(index) == Some(&true) {
+            if wall_stock.as_ref().is_some_and(|stock| {
+                !stock.clear_link(a.xy(), b.xy(), replay.depth)
+                    && !stock.clear_arrival(b.xy(), replay.depth)
+            }) {
+                return Err(Block {
+                    at: pair[1],
+                    reason: "wall air span has no scheduled transfer to its cut station",
+                });
+            }
             continue;
         }
-        let [a, b] = [pair[0], pair[1]].map(world);
         let finishing = trial
             .finish
             .iter()
@@ -500,6 +527,9 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
                 at: pair[1],
                 reason: "pass exceeds climb or engagement in the posted section chart",
             });
+        }
+        if let Some(stock) = &mut wall_stock {
+            stock.stamp(a, b);
         }
     }
     mark("arrival.posted_pass_accepted");

@@ -9,10 +9,7 @@ use std::{
 
 use crate::{
     clearance::ClearedColumns,
-    eval::{
-        TravelDomain,
-        angular::{AngularRefusal, AngularReplay},
-    },
+    eval::{TravelDomain, angular::AngularRefusal},
     section::{Level, MoveKind, Point, segments},
     tolerance,
 };
@@ -28,7 +25,6 @@ use super::{bite_mask::Mask, chart::Chart};
 pub(super) struct Stock {
     chart: Chart,
     section: CutReplay,
-    angular: Option<AngularReplay>,
     scheduled: Option<ClearedColumns>,
     world_domain: Option<Rc<TravelDomain>>,
     depth: f64,
@@ -36,10 +32,12 @@ pub(super) struct Stock {
 }
 
 impl Stock {
+    pub(super) fn world(&self, point: Point) -> Point {
+        self.chart.world(point)
+    }
     pub(super) fn new(
         chart: Chart,
         section: CutReplay,
-        angular: AngularReplay,
         scheduled: Option<ClearedColumns>,
         world_domain: Option<Rc<TravelDomain>>,
         depth: f64,
@@ -47,7 +45,6 @@ impl Stock {
         Self {
             chart,
             section,
-            angular: Some(angular),
             scheduled,
             world_domain,
             depth,
@@ -63,13 +60,6 @@ impl Stock {
         let [a, b] = [a, b].map(|p| self.chart.world(p));
         let _ = self.section.sweep(a, b, false, false);
         let [from, to] = [a, b].map(|p| at(p, self.depth, MoveKind::Cut));
-        if self
-            .angular
-            .as_mut()
-            .is_some_and(|angular| angular.stamp(from, to).is_err())
-        {
-            self.angular = None;
-        }
         if let Some(stock) = &mut self.scheduled {
             stock.stamp(from, to);
         }
@@ -115,11 +105,12 @@ pub(super) enum Refusal {
     Budget,
     WorkLimit,
     Sliver,
-    UnforcedShort,
+    ShortStroke,
+    Family,
 }
 
 impl Refusal {
-    pub(super) const ALL: [Self; 11] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::NoRemoval,
         Self::Centre,
         Self::Protected,
@@ -130,7 +121,8 @@ impl Refusal {
         Self::Budget,
         Self::WorkLimit,
         Self::Sliver,
-        Self::UnforcedShort,
+        Self::ShortStroke,
+        Self::Family,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -141,11 +133,12 @@ impl Refusal {
             Self::Direction => "direction",
             Self::Load => "load",
             Self::Aim => "above first-chord aim",
-            Self::Minimum => "termination minimum",
+            Self::Minimum => "stroke removal below R²/20",
             Self::Budget => "finishing length budget",
             Self::WorkLimit => "bite heading search limit",
             Self::Sliver => "new thin reachable stock",
-            Self::UnforcedShort => "single chord without a load limit",
+            Self::ShortStroke => "stroke length below R/2",
+            Self::Family => "stroke leaves the nested family",
         }
     }
 }
@@ -242,17 +235,6 @@ impl<'a> Search<'a> {
         }
     }
 
-    pub(super) fn certificate(
-        &mut self,
-        stock: &Stock,
-        mask: &Mask,
-        a: Point,
-        b: Point,
-        allowance: bool,
-    ) -> Result<f64, Refusal> {
-        self.probe(stock, Some(mask), a, b, allowance)
-    }
-
     fn probe(
         &mut self,
         stock: &Stock,
@@ -286,16 +268,15 @@ impl<'a> Search<'a> {
         }
         stock.legal_world(a, b)?;
         let [a, b] = [a, b].map(|p| stock.chart.world(p));
-        let section = stock
-            .angular
-            .as_ref()
-            .ok_or(Refusal::WorkLimit)?
-            .certify(a, b, allowance)
-            .map_err(|reason| match reason {
-                AngularRefusal::Direction => Refusal::Direction,
-                AngularRefusal::Load { .. } => Refusal::Load,
-                AngularRefusal::Sampling => Refusal::WorkLimit,
-            })?;
+        let section =
+            stock
+                .section
+                .intrinsic_peak(a, b, allowance)
+                .map_err(|reason| match reason {
+                    AngularRefusal::Direction { .. } => Refusal::Direction,
+                    AngularRefusal::Load { .. } => Refusal::Load,
+                    AngularRefusal::Sampling => Refusal::WorkLimit,
+                })?;
         let scheduled = stock.scheduled.as_ref().map_or(Ok(0.0), |scheduled| {
             stock
                 .section

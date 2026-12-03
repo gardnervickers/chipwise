@@ -113,8 +113,13 @@ impl<'a> Probe<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum AngularRefusal {
     Sampling,
-    Direction,
+    Direction {
+        at: Point,
+        right_deg: f64,
+        left_deg: f64,
+    },
     Load {
+        at: Point,
         binned_deg: f64,
         measured_deg: f64,
         limit_deg: f64,
@@ -133,8 +138,12 @@ pub(crate) struct AngularReplay {
 }
 
 impl AngularReplay {
+    #[cfg(test)]
     pub(crate) fn new(level: &Level, path: &[PathPoint]) -> Result<Self, String> {
-        let frame = Frame::new(level, path)?;
+        Self::with_frame(level, Frame::new(level, path)?)
+    }
+
+    pub(crate) fn with_frame(level: &Level, frame: Frame) -> Result<Self, String> {
         let world_depth = level.depth;
         let (level, _) = frame.inputs(level, &[])?;
         let radius = level.tool_radius;
@@ -225,7 +234,16 @@ impl AngularReplay {
             let sides =
                 forward_engagement(|p| probe.occupied(p), point, heading, angles, radius, inset);
             if sides[usize::from(!self.frame.reflected)] > 0 {
-                return Err(AngularRefusal::Direction);
+                let [right, left] = if self.frame.reflected {
+                    [sides[1], sides[0]]
+                } else {
+                    sides
+                };
+                return Err(AngularRefusal::Direction {
+                    at: self.frame.world(point),
+                    right_deg: engagement_degrees([right, 0]),
+                    left_deg: engagement_degrees([0, left]),
+                });
             }
             let binned = engagement_degrees(sides);
             let measured = verification_angle(binned, self.aim, || {
@@ -233,6 +251,7 @@ impl AngularReplay {
             });
             if measured > limit {
                 return Err(AngularRefusal::Load {
+                    at: self.frame.world(point),
                     binned_deg: binned,
                     measured_deg: measured,
                     limit_deg: limit,

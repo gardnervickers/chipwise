@@ -57,20 +57,6 @@ impl Shape {
         self.aim
     }
 
-    /// If widening fails, leave at least a whole ordinary bite worth of
-    /// stock rather than clipping just enough to keep a thin remnant.
-    pub(super) fn narrow_aim_degrees(
-        &self,
-        mask: &Mask,
-        pose: Point,
-        heading: Point,
-    ) -> Option<f64> {
-        let depth = self.depth_ahead(mask, pose, heading)?;
-        let reserve = self.width.max(self.radius / 4.0);
-        let width = depth - reserve;
-        (width > mask.pitch() && width < self.width).then(|| self.angle(width))
-    }
-
     fn angle(&self, width: f64) -> f64 {
         (1.0 - width / self.radius)
             .clamp(-1.0, 1.0)
@@ -134,29 +120,6 @@ impl Shape {
                         touches_removed_thin(*cell, before_thin, &after_thin)
                     })
         })
-    }
-
-    /// Admit only a connector whose two actual turns meet the cutter's R/4
-    /// curvature limit. These checks supplement the stock certificate.
-    pub(super) fn can_join(&self, a: Point, b: Point, c: Point, d: Point) -> bool {
-        let out = sub(b, a);
-        let connector = sub(c, b);
-        let next = sub(d, c);
-        let length = dot(connector, connector).sqrt();
-        if length > self.radius / 16.0 {
-            return false;
-        }
-        let allows = |u: Point, v: Point| {
-            let step = dot(u, u).sqrt().min(dot(v, v).sqrt());
-            step > 0.0
-                && dot(unit(u), unit(v)) + 1e-10
-                    >= (2.0 * (2.0 * step / self.radius).min(1.0).asin()).cos()
-        };
-        if length <= 1e-10 {
-            allows(out, next)
-        } else {
-            allows(out, connector) && allows(connector, next)
-        }
     }
 }
 

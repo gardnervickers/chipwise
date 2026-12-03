@@ -17,6 +17,7 @@ pub(crate) struct Frame {
     y: Point,
     pub(super) mm_per_unit: f64,
     pub(super) reflected: bool,
+    quantum: f64,
 }
 
 impl Frame {
@@ -132,10 +133,27 @@ impl Frame {
             y,
             mm_per_unit,
             reflected,
+            quantum: QUANTUM,
         })
     }
 
+    pub(crate) fn intrinsic(origin: Point, x: Point, mm_per_unit: f64, quantum: f64) -> Self {
+        Self {
+            origin,
+            x,
+            y: [-x[1], x[0]],
+            mm_per_unit,
+            reflected: false,
+            quantum,
+        }
+    }
+
     pub(crate) fn local(self, p: Point) -> Point {
+        if self.quantum != QUANTUM {
+            let offset = [p[0] - self.origin[0], p[1] - self.origin[1]];
+            return [dot(offset, self.x), dot(offset, self.y)]
+                .map(|value| (value / self.mm_per_unit / self.quantum).round() * self.quantum);
+        }
         let d = [
             (p[0] - self.origin[0]) / self.mm_per_unit,
             (p[1] - self.origin[1]) / self.mm_per_unit,

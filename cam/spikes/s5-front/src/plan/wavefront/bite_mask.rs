@@ -175,6 +175,47 @@ impl Mask {
         self.geometry.pitch
     }
 
+    pub(super) fn area(&self) -> f64 {
+        self.count as f64 * self.pitch().powi(2)
+    }
+
+    pub(super) fn retain(&mut self, mut occupied: impl FnMut(Point) -> bool) {
+        let mut cleared = Vec::new();
+        for (word, &bits) in self.live.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let index = word * 64 + bit;
+                if !occupied(self.geometry.points[index]) {
+                    cleared.push(index);
+                }
+            }
+        }
+        self.remove(&cleared);
+    }
+
+    pub(super) fn removed_points<'a>(
+        &'a self,
+        after: &'a Self,
+    ) -> impl Iterator<Item = Point> + 'a {
+        self.live
+            .iter()
+            .zip(after.live.iter())
+            .enumerate()
+            .flat_map(move |(word, (&before, &after))| {
+                let mut removed = before & !after;
+                std::iter::from_fn(move || {
+                    if removed == 0 {
+                        return None;
+                    }
+                    let bit = removed.trailing_zeros() as usize;
+                    removed &= removed - 1;
+                    self.geometry.points.get(word * 64 + bit).copied()
+                })
+            })
+    }
+
     pub(super) fn points(&self) -> impl Iterator<Item = Point> + '_ {
         self.live.iter().enumerate().flat_map(move |(word, &bits)| {
             let mut bits = bits;
@@ -231,18 +272,6 @@ impl Mask {
         } else {
             self.sum.map(|v| v / self.count as f64)
         }
-    }
-
-    /// Return whether the new cut removed every target cell removed by the
-    /// earlier trial. Both masks must use the same original patch geometry.
-    pub(super) fn covers(&self, other: &Self) -> bool {
-        (Rc::ptr_eq(&self.geometry, &other.geometry)
-            || self.geometry.points == other.geometry.points)
-            && self
-                .live
-                .iter()
-                .zip(other.live.iter())
-                .all(|(&after, &prior)| after & !prior == 0)
     }
 
     pub(super) fn border(&self, a: Point, reach: f64) -> bool {

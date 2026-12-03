@@ -2,7 +2,11 @@
 use crate::section::{LeadTag, PathPoint};
 
 use crate::{
-    eval::{angular::AngularReplay, engagement_degrees},
+    eval::{
+        Frame,
+        angular::{AngularRefusal, AngularReplay},
+        engagement_degrees,
+    },
     section::{MoveKind, Point},
 };
 
@@ -564,6 +568,8 @@ pub(super) struct CutReplay {
     material: super::Material,
     angles: crate::eval::EngagementAngles,
     aim: f64,
+    depth: f64,
+    intrinsic: Option<AngularReplay>,
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -589,12 +595,28 @@ impl CutRejection {
 }
 
 impl CutReplay {
-    pub(super) fn new(level: &crate::section::Level) -> Result<Self, String> {
+    pub(super) fn new(level: &crate::section::Level, frame: Option<Frame>) -> Result<Self, String> {
         Ok(Self {
             material: super::Material::new(level, false)?,
             angles: crate::eval::engagement_angles(),
             aim: level.max_engagement_rad.to_degrees(),
+            depth: level.depth,
+            intrinsic: frame
+                .map(|frame| AngularReplay::with_frame(level, frame))
+                .transpose()?,
         })
+    }
+
+    pub(super) fn intrinsic_peak(
+        &self,
+        a: Point,
+        b: Point,
+        finishing: bool,
+    ) -> Result<f64, AngularRefusal> {
+        self.intrinsic
+            .as_ref()
+            .ok_or(AngularRefusal::Sampling)?
+            .certify(a, b, finishing)
     }
 
     pub(super) fn sweep(
@@ -608,6 +630,58 @@ impl CutReplay {
     }
 
     pub(super) fn sweep_peak(
+        &mut self,
+        a: Point,
+        b: Point,
+        check: bool,
+        finishing: bool,
+    ) -> Result<f64, CutRejection> {
+        if let Some(certificate) = &mut self.intrinsic {
+            let limit_deg = self.aim * if finishing { 1.25 } else { 1.10 };
+            let rejected = |failure| match failure {
+                AngularRefusal::Direction {
+                    at,
+                    right_deg,
+                    left_deg,
+                } => CutRejection {
+                    at,
+                    right_deg,
+                    left_deg,
+                    limit_deg,
+                },
+                AngularRefusal::Load {
+                    at, measured_deg, ..
+                } => CutRejection {
+                    at,
+                    right_deg: measured_deg,
+                    left_deg: 0.0,
+                    limit_deg,
+                },
+                AngularRefusal::Sampling => CutRejection {
+                    at: b,
+                    right_deg: 0.0,
+                    left_deg: 0.0,
+                    limit_deg,
+                },
+            };
+            let peak = if check {
+                certificate.certify(a, b, finishing).map_err(rejected)?
+            } else {
+                0.0
+            };
+            let [from, to] = [a, b].map(|p| at(p, self.depth, MoveKind::Cut));
+            certificate
+                .stamp(from, to)
+                .map_err(|_| rejected(AngularRefusal::Sampling))?;
+            // Keep the world-space material for telemetry and legacy stock
+            // helpers. It cannot veto the intrinsic section certificate.
+            let _ = self.sweep_world(a, b, false, finishing);
+            return Ok(peak);
+        }
+        self.sweep_world(a, b, check, finishing)
+    }
+
+    fn sweep_world(
         &mut self,
         a: Point,
         b: Point,
@@ -648,6 +722,9 @@ impl CutReplay {
     }
 
     pub(super) fn stamp_entry(&mut self, a: PathPoint, b: PathPoint, depth: f64) {
+        if let Some(certificate) = &mut self.intrinsic {
+            let _ = certificate.stamp(a, b);
+        }
         let plane = depth + 0.001;
         let at = if a.z_chart_depth <= plane {
             a.xy()
@@ -657,7 +734,7 @@ impl CutReplay {
         } else {
             return;
         };
-        let _ = self.sweep(at, b.xy(), false, false);
+        let _ = self.sweep_world(at, b.xy(), false, false);
     }
 
     pub(super) fn committed_climb(
@@ -977,6 +1054,12 @@ pub(crate) struct LinkChecks {
     departures: Vec<super::wavefront::departure::Receipt>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     bite_blocks: Vec<PostedBiteBlock>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    input_cut_edges: Vec<SourceCutEdge>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    posted_cut_map: Vec<PostedCutEdge>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    posted_noncuts_map: Vec<PostedNonCutEdge>,
     departure_ms: f64,
     tangent_connections: usize,
     lower_shelf_lifts: usize,
@@ -1003,6 +1086,26 @@ struct PostedBiteBlock {
     first_chord: Option<usize>,
     last_chord: Option<usize>,
     refusal: Option<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+struct SourceCutEdge {
+    source_chord: usize,
+    from: PathPoint,
+    to: PathPoint,
+}
+
+#[derive(serde::Serialize)]
+struct PostedCutEdge {
+    source_chord: usize,
+    posted_chord: usize,
+}
+
+#[derive(serde::Serialize)]
+struct PostedNonCutEdge {
+    source_chord: usize,
+    posted_chord: usize,
+    reason: &'static str,
 }
 
 #[derive(serde::Serialize)]
@@ -1121,19 +1224,16 @@ fn replay_bite_block(
     output: &[PathPoint],
     stock: &crate::clearance::ClearedColumns,
     section: &CutReplay,
-    angular: &AngularReplay,
+    travel: Option<&crate::eval::SectionTravelStock>,
     domain: &crate::eval::TravelDomain,
     depth: f64,
     finishing: impl Fn(PathPoint, PathPoint) -> bool,
 ) -> Result<(crate::clearance::ClearedColumns, CutReplay), &'static str> {
-    let (Some(&start), Some(&end), Some(&current)) = (block.first(), block.last(), output.last())
-    else {
+    let (Some(&start), Some(&end)) = (block.first(), block.last()) else {
         return Err("empty bite replay");
     };
-    let same_station =
-        |point: PathPoint| point.xy() == start.xy() && point.z_chart_depth == start.z_chart_depth;
-    if !same_station(end) || !same_station(current) {
-        return Err("bite no longer starts and ends at its committed station");
+    if !same_pose(start, end) {
+        return Err("bite does not return to its committed station");
     }
     let on_floor = |point: PathPoint| (point.z_chart_depth - depth).abs() <= EPS;
     let needed: std::collections::HashSet<_> = block
@@ -1158,7 +1258,7 @@ fn replay_bite_block(
         .collect();
     let mut trial_stock = stock.clone();
     let mut trial_section = section.clone();
-    let mut trial_angular = angular.clone();
+    let mut trial_travel = travel.cloned();
     for pair in block.windows(2) {
         let [a, b] = [pair[0], pair[1]];
         if !on_floor(a) || !on_floor(b) || !domain.legal(a.xy(), b.xy()) {
@@ -1166,22 +1266,28 @@ fn replay_bite_block(
         }
         if b.kind.is_cut_pass() {
             let finishing = finishing(a, b);
-            trial_angular
-                .certify(a.xy(), b.xy(), finishing)
-                .map_err(|_| "bite failed the seam-frame section cut certificate")?;
+            trial_section
+                .sweep(a.xy(), b.xy(), true, finishing)
+                .map_err(|_| "bite failed the intrinsic section cut certificate")?;
             trial_section
                 .committed_climb(&trial_stock, a.xy(), b.xy(), depth, finishing)
                 .map_err(|_| "bite failed the posted scheduled-stock cut certificate")?;
-            trial_angular
-                .stamp(a, b)
-                .map_err(|_| "bite exceeded the section sampling range")?;
-            let _ = trial_section.sweep(a.xy(), b.xy(), false, finishing);
             trial_stock.stamp(a, b);
+            if let Some(section) = &mut trial_travel {
+                section.stamp(a, b);
+            }
             let edge = swept_edge(a, b);
             if needed.contains(&edge) && full_sweep(a, b) {
                 swept.insert(edge);
             }
-        } else if b.kind != MoveKind::Link || !swept.contains(&swept_edge(a, b)) {
+        } else if b.kind != MoveKind::Link
+            || !(swept.contains(&swept_edge(a, b))
+                || trial_travel.as_ref().is_some_and(|section| {
+                    section.fed_travel_clear_at_true_radius(a.xy(), b.xy())
+                        && (trial_stock.retraces_cut(a.xy(), b.xy(), depth)
+                            || trial_stock.clear_fed_strip(a.xy(), b.xy(), depth))
+                }))
+        {
             return Err("bite travel has no previously emitted exact floor sweep");
         }
     }
@@ -1670,6 +1776,20 @@ impl super::Planned {
         let Some(&anchor) = source_path.first() else {
             return Ok(stats);
         };
+        let trace_cut_coverage = std::env::var_os("S5_TRACE_CUT_COVERAGE").is_some();
+        if trace_cut_coverage {
+            stats.input_cut_edges = source_path
+                .windows(2)
+                .enumerate()
+                .filter_map(|(i, pair)| {
+                    pair[1].kind.is_cut_pass().then_some(SourceCutEdge {
+                        source_chord: i + 1,
+                        from: pair[0],
+                        to: pair[1],
+                    })
+                })
+                .collect();
+        }
         let order_started = std::time::Instant::now();
         let schedule = if self.bite_receipts.is_empty() {
             super::order::family::arrange(
@@ -1695,7 +1815,12 @@ impl super::Planned {
             .iter()
             .filter(|p| p.kind.is_cut_pass())
             .count();
-        let mut replay = CutReplay::new(level)?;
+        let frame = if self.wavefront.is_some() && super::wavefront::bites_enabled() {
+            super::wavefront::certificate_frame(level)
+        } else {
+            None
+        };
+        let mut replay = CutReplay::new(level, frame)?;
         let mut output = vec![anchor];
         let mut remap = vec![0_usize; original.len()];
         let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
@@ -1704,7 +1829,10 @@ impl super::Planned {
             travel_stock: self
                 .wavefront
                 .as_ref()
-                .map(|_| crate::eval::SectionTravelStock::new(level, &original))
+                .map(|_| match frame {
+                    Some(frame) => crate::eval::SectionTravelStock::with_frame(level, frame),
+                    None => crate::eval::SectionTravelStock::new(level, &original),
+                })
                 .transpose()?,
             travel_stock_cursor: 0,
             require_clear_capsule: self
@@ -1776,12 +1904,16 @@ impl super::Planned {
                     .partition_point(|block| block.landing_chord < index),
             )
         };
-        let mut bite_angular = if self.bite_receipts.is_empty() {
-            None
-        } else {
-            AngularReplay::new(level, &original).ok()
-        };
-        let mut angular_cursor = 1;
+        // A subsequent bite is allowed to reuse the emitted swath of these
+        // cuts. Preserve their source motions during the ordinary air-cut pass.
+        let bite_support: std::collections::HashSet<_> = self
+            .bite_receipts
+            .iter()
+            .filter_map(|bite| original.get(bite.source_chord..=bite.landing_chord))
+            .flat_map(|block| block.windows(2))
+            .filter(|pair| pair[1].kind == MoveKind::Link)
+            .map(|pair| swept_edge(pair[0], pair[1]))
+            .collect();
         let mut i = 1;
         while i < original.len() {
             if let Some(bite) = next_bite(i).filter(|bite| bite.source_chord < i) {
@@ -1789,28 +1921,36 @@ impl super::Planned {
                 let route = &original[i - 1..=end];
                 let checked = if bite.source_chord != i - 1 || end != bite.landing_chord {
                     Err("bite replay does not cover its whole committed block")
-                } else if let Some(angular) = &mut bite_angular {
-                    let synced = (angular_cursor..output.len()).try_for_each(|j| {
-                        angular.stamp(output[j - 1], output[j])?;
-                        angular_cursor = j + 1;
-                        Ok::<_, String>(())
-                    });
-                    match synced {
-                        Ok(()) => replay_bite_block(
-                            route,
-                            &output,
-                            stock,
-                            &replay,
-                            angular,
-                            &domain,
-                            level.depth,
-                            recheck,
-                        ),
-                        Err(_) => Err("posted prefix exceeded the section sampling range"),
-                    }
+                } else if frame.is_some() {
+                    connections.record_travel_stock(&output);
+                    replay_bite_block(
+                        route,
+                        &output,
+                        stock,
+                        &replay,
+                        connections.travel_stock.as_ref(),
+                        &domain,
+                        level.depth,
+                        recheck,
+                    )
                 } else {
                     Err("posted section cut replay unavailable")
                 };
+                let checked = checked.and_then(|trial| {
+                    let anchor = route[0];
+                    if output.last().is_some_and(|&p| same_pose(p, anchor))
+                        || connections.connect(
+                            &mut output,
+                            at(anchor.xy(), anchor.z_chart_depth, MoveKind::Link),
+                            stock,
+                            bite.source_chord,
+                        )
+                    {
+                        Ok(trial)
+                    } else {
+                        Err("bite has no certified connection to its committed station")
+                    }
+                });
                 let mut receipt = PostedBiteBlock {
                     source_chord: bite.source_chord,
                     first_chord: None,
@@ -2150,9 +2290,12 @@ impl super::Planned {
                 let clear = |from, to| {
                     stock.clear_link(from, to, level.depth)
                         && connections.section_clear(from, to)
-                        && replay
-                            .material
-                            .clear_capsule(from, to, level.tool_radius + LINK_MARGIN)
+                        && (frame.is_some()
+                            || replay.material.clear_capsule(
+                                from,
+                                to,
+                                level.tool_radius + LINK_MARGIN,
+                            ))
                 };
                 stats.checked_routes += 1;
                 let keeps_inline_retrace =
@@ -2277,6 +2420,7 @@ impl super::Planned {
             } else if b.kind.is_cut_pass() {
                 if adjacent
                     && open_front(i)
+                    && !bite_support.contains(&swept_edge(a, b))
                     && on_floor(a)
                     && on_floor(b)
                     && domain.legal(a.xy(), b.xy())
@@ -2290,6 +2434,13 @@ impl super::Planned {
                         if clear_capsule || clear_fed {
                             if !clear_capsule {
                                 connections.boundary_fed_chords.push(output.len());
+                            }
+                            if trace_cut_coverage && let Some(source_chord) = to_source(i) {
+                                stats.posted_noncuts_map.push(PostedNonCutEdge {
+                                    source_chord,
+                                    posted_chord: output.len(),
+                                    reason: "certified_removal_free_feed",
+                                });
                             }
                             output.push(PathPoint {
                                 kind: MoveKind::Link,
@@ -2428,6 +2579,22 @@ impl super::Planned {
             if retained && let Some(source) = to_source(index) {
                 destinations[source] = Some(remap[index]);
             }
+        }
+        if trace_cut_coverage {
+            stats.posted_cut_map = stats
+                .input_cut_edges
+                .iter()
+                .filter_map(|edge| {
+                    let posted_chord = destinations.get(edge.source_chord).copied().flatten()?;
+                    let from = *output.get(posted_chord.checked_sub(1)?)?;
+                    let to = *output.get(posted_chord)?;
+                    (to.kind.is_cut_pass() && same_pose(from, edge.from) && same_pose(to, edge.to))
+                        .then_some(PostedCutEdge {
+                            source_chord: edge.source_chord,
+                            posted_chord,
+                        })
+                })
+                .collect();
         }
         let source = |index| to_source(index).unwrap();
         stats.recorded_gaps = recorded_gaps(

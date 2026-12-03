@@ -87,7 +87,15 @@ pub(super) fn intrinsic_axis(level: &Level) -> Option<Point> {
     Chart::new(level).map(|chart| chart.axis)
 }
 
+pub(in crate::plan) fn certificate_frame(level: &Level) -> Option<crate::eval::Frame> {
+    Chart::new(level).map(Chart::certificate_frame)
+}
+
 impl Chart {
+    pub(super) fn certificate_frame(self) -> crate::eval::Frame {
+        crate::eval::Frame::intrinsic(self.origin, self.axis, self.units, QUANTUM)
+    }
+
     fn new(level: &Level) -> Option<Self> {
         let section = &level.section;
         let units = level.tool_radius / CERTIFICATE_RADIUS;
