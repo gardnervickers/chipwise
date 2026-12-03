@@ -76,7 +76,7 @@ export function renderField(field, state, ctx) {
 }
 
 function extras(field, state, unit) {
-  let out = '';
+  let out = field.hint ? `<p class="note">${h(field.hint)}</p>` : '';
   const off = state.unsupported?.[state.value];
   if (off) out += `<div class="msg">${h(off)}. Choose a supported option.</div>`;
   if (state.valid === false) {

@@ -160,7 +160,12 @@ export class Inspector {
     const {manifest} = ctx;
     this.target = {type:entity.type, id:entity.id, entity};
     this.title(entity.label + (entity.type === 'setup' ? ` · ${entity.record.name}` : ''));
-    const fields = manifest.entity(entity.type).fields;
+    // A setup may accept only some of its own settings (the server lists them).
+    const {settable, settableReasons} = entity.record;
+    const fields = manifest.entity(entity.type).fields.map((f) => {
+      const head = f.write?.route === 'command' ? f.write.path.split('.')[0] : null;
+      return Array.isArray(settable) && head && !settable.includes(head) ? {...f, editable:false, hint:settableReasons?.[head]} : f;
+    });
     this.fields = new Map(fields.map((f) => [f.key, f]));
     const values = Object.fromEntries(fields.map((f) => {
       const raw = get(entity.record, f.read);
