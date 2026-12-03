@@ -1638,7 +1638,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_edit_stops_the_running_plan_and_only_the_latest_is_published() {
-        let app = App::open(None, None, None).unwrap();
+        // The live channel keeps only the newest events, and a loaded host
+        // emits more progress than it holds, so the outcome is read from the
+        // lossless event log instead.
+        let root = tempfile::tempdir().unwrap();
+        let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
         let bytes = include_bytes!("../../../cam/samples/bracket.step");
         let job = app.create("bracket.step", bytes.to_vec()).unwrap();
         let (past, mut live) = job.subscribe().unwrap();
@@ -1664,19 +1668,27 @@ mod tests {
         let snapshot = third.await.unwrap().unwrap();
         assert_eq!(snapshot["planRevision"], 3);
         assert_eq!(snapshot["outline"], false);
-        while let Ok(event) = live.try_recv() {
-            events.push(event);
-        }
-        let ready: Vec<_> = events.iter().filter(|e| e["state"] == "ready").collect();
-        assert_eq!(ready.len(), 1);
-        assert_eq!(ready[0]["rev"], 3);
+        let rows = fs::read_to_string(root.path().join(&job.id).join("events.jsonl")).unwrap();
+        let rows: Vec<Value> = rows
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let published = |state: &str| {
+            rows.iter()
+                .filter(|row| row["event"] == "job_state_published" && row["state"] == state)
+                .map(|row| row["revision"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(published("ready"), [3]);
+        assert_eq!(published("error"), Vec::<u64>::new());
         // Nothing was planned for the revision that was replaced while it settled.
-        assert!(
-            !events
-                .iter()
-                .any(|e| e["rev"] == 2 && e["phase"] == "planning")
-        );
-        assert!(!events.iter().any(|e| e["state"] == "error"));
+        let started = rows
+            .iter()
+            .filter(|row| row["event"] == "plan_started")
+            .map(|row| row["revision"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert!(!started.contains(&2), "{started:?}");
+        assert!(started.contains(&3), "{started:?}");
     }
 
     fn kinds(snapshot: &Value) -> Vec<String> {
