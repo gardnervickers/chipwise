@@ -1,0 +1,1842 @@
+diff --git a/cam/spikes/s5-front/README.md b/cam/spikes/s5-front/README.md
+index 6cf7f053..9cab0cd8 100644
+--- a/cam/spikes/s5-front/README.md
++++ b/cam/spikes/s5-front/README.md
+@@ -1,5 +1,53 @@
+ # S5 front-following spike
+ 
++## Run 10
++
++The default wall-distance ladder divides each region's measured width by
++`ceil(width / stepover)`. The primary family has no intermediate rungs.
++An exterior guide can pass along the air side of the dumped centre envelope
++when the exact offset extends beyond it. The certifier tries the longest
++clear seams first and keeps both cutting spans in the same tagged pass when
++the intervening travel can stay down. It times fed air against a lift,
++checks a 5% allowance for the proposed feed span, and records the chosen
++feed, rapid or lift. Returns try checked direct, outside-stock, or
++swept-stock routes against the lift time.
++
++The medial guide retains fixed centres. For the chart's positive wall
++distance `D`, the tangent radius is `rho_0 - D`. The cutter approaches the
++wall by decreasing `D`, so the radius grows by one regional stepover each
++rung. The smallest ideal full-step radius comes from bisection using the
++engagement sampler. When the guide fits, locally checked concentric peels
++continue toward the true corner. The report gives both the guide radius
++and the ideal bound, and measures local reachable stock after the peels.
++
++Enclosed entries try an engagement-bisected blend to the first full
++wall-distance lap, using normalized arc length from a common seam. The
++prior cleared footprint and committed-crossing checks remain in force. The
++planner retains the existing checked pocket continuation when the blend
++cannot finish a lap. The [run 10 report](out/run10/report.md) records where
++that happens, with the per-level gates and independent replay.
++
++Run from the workspace root with the existing section dumps.
++
++```sh
++export XDG_CACHE_HOME=/private/tmp/chipwise-s5-nix-cache
++export RAYON_NUM_THREADS=1 RUST_TEST_THREADS=1
++manifest=cam/spikes/s5-front/Cargo.toml
++nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" plan::
++nix develop --offline -c cargo test --release --offline -j 6 --manifest-path "$manifest" eval::
++nix develop --offline -c cargo build --release --offline -j 6 --manifest-path "$manifest"
++s5=cam/spikes/s5-front/target/release/s5
++out=cam/spikes/s5-front/out/run10
++for sample in bracket manifold mold; do
++  "$s5" plan "target/s5/$sample" "$out/$sample"
++done
++"$s5" compare target/s5/bracket "$out/bracket"
++"$s5" compare target/s5/manifold "$out/manifold" --levels 5
++"$s5" compare target/s5/mold "$out/mold" --levels 11
++nix develop --offline -c python "$out/report.py" "$out" bracket manifold mold \
++  --notes "$out/diagnosis.md" > "$out/report.md"
++```
++
+ ## Run 9
+ 
+ The default traces successive distances from the protected-side cutter-centre
+diff --git a/cam/spikes/s5-front/src/plan/entry.rs b/cam/spikes/s5-front/src/plan/entry.rs
+index 93ab6f0c..700468c4 100644
+--- a/cam/spikes/s5-front/src/plan/entry.rs
++++ b/cam/spikes/s5-front/src/plan/entry.rs
+@@ -72,6 +72,7 @@ impl Planner<'_> {
+ 
+     fn clear_entered_wall_region(&mut self, index: usize, floor: EntryFloor) {
+         let checkpoint = super::wall_distance::RungCheckpoint::save(self);
++        let first_notice = self.fallbacks.len();
+         let core = floor.core;
+         self.clear_wall_distance(index, core);
+         // A few cells can survive tessellation and wall clearance. A
+@@ -101,8 +102,23 @@ impl Planner<'_> {
+         if self.level.section.local_refinement {
+             return;
+         }
++        let mut finish_joins = false;
+         if let Some(core) = core {
++            let notices = &self.fallbacks[first_notice..];
++            if notices
++                .iter()
++                .any(|notice| notice.kind == "wall_distance_core_complete")
++            {
++                return;
++            }
++            let rejected: Vec<_> = notices
++                .iter()
++                .filter(|notice| notice.kind == "wall_distance_core_blocked")
++                .cloned()
++                .collect();
++            finish_joins = !rejected.is_empty();
+             checkpoint.restore(self);
++            self.fallbacks.extend(rejected);
+             self.fallbacks.push(Notice { kind:"wall_distance_entry_fallback", location:at,
+                 reason:"the entry could not complete enough wall-distance fronts to cover the pocket"});
+             if !self.morph_pocket(core.seed, core.radius) {
+@@ -116,6 +132,9 @@ impl Planner<'_> {
+             });
+         }
+         self.finish_entry_pocket(index);
++        if finish_joins {
++            self.finish_wall_region_joins(index);
++        }
+     }
+ 
+     fn reuse_entry(&mut self, entry: &[PathPoint], unified: bool) -> Option<EntryFloor> {
+diff --git a/cam/spikes/s5-front/src/plan/link.rs b/cam/spikes/s5-front/src/plan/link.rs
+index 2727c9b1..cb8fcc41 100644
+--- a/cam/spikes/s5-front/src/plan/link.rs
++++ b/cam/spikes/s5-front/src/plan/link.rs
+@@ -4,7 +4,7 @@ use std::{cmp::Reverse, collections::BinaryHeap, sync::OnceLock};
+ 
+ use crate::{
+     eval::path_seconds,
+-    section::{MoveKind, PathPoint, Point},
++    section::{MoveKind, PathPoint, Point, bounds},
+ };
+ 
+ use super::{
+@@ -84,6 +84,10 @@ impl Planner<'_> {
+         let _timer = self.profile.measure(Stage::Links);
+         let (mut route, work) = if self.pocket_link_clear(from, start) {
+             (vec![start], Work::DirectLinks)
++        } else if trial.open_rung.is_some()
++            && let Some(route) = self.open_air_return(from, start)
++        {
++            (route, Work::DirectLinks)
+         } else if let Some(route) = self
+             .lattice_link(from, start, self.radius * 0.5, 750)
+             .or_else(|| self.lattice_link(from, start, self.radius / 8.0, 1_500))
+@@ -109,6 +113,44 @@ impl Planner<'_> {
+         self.profile.count(work);
+     }
+ 
++    fn open_air_return(&self, from: Point, to: Point) -> Option<Vec<Point>> {
++        let (lo, hi) = bounds(&self.level.section.stock_polylines)?;
++        let margin = self.radius + 2.0 * LINK_MARGIN;
++        let sides: Vec<_> = (0..2)
++            .flat_map(|axis| [(axis, lo[axis] - margin), (axis, hi[axis] + margin)])
++            .collect();
++        let project = |mut point: Point, (axis, side)| {
++            point[axis] = side;
++            point
++        };
++        let mut best = None;
++        let mut consider = |route: Vec<Point>| {
++            let edges = std::iter::once(from)
++                .chain(route.iter().copied())
++                .zip(route.iter().copied());
++            let length = edges.clone().map(|(a, b)| distance(a, b)).sum::<f64>();
++            if best.as_ref().is_none_or(|(old, _)| length < *old)
++                && edges.into_iter().all(|(a, b)| self.pocket_link_clear(a, b))
++            {
++                best = Some((length, route));
++            }
++        };
++        for &(axis, side) in &sides {
++            let outside = (axis, side);
++            let a = project(from, outside);
++            let b = project(to, outside);
++            consider(vec![a, b, to]);
++            for &start in sides.iter().filter(|&&(i, _)| i != axis) {
++                for &end in sides.iter().filter(|&&(i, _)| i != axis) {
++                    let a = project(from, start);
++                    let b = project(to, end);
++                    consider(vec![a, project(a, outside), project(b, outside), b, to]);
++                }
++            }
++        }
++        best.map(|(_, route)| route)
++    }
++
+     fn down_is_faster(&self, route: &[Point], next: Option<Point>, kind: MoveKind) -> bool {
+         let p = |[x, y]: Point, z_chart_depth, kind| PathPoint {
+             x,
+diff --git a/cam/spikes/s5-front/src/plan/mod.rs b/cam/spikes/s5-front/src/plan/mod.rs
+index 9d26bc0f..524bee39 100644
+--- a/cam/spikes/s5-front/src/plan/mod.rs
++++ b/cam/spikes/s5-front/src/plan/mod.rs
+@@ -62,6 +62,9 @@ pub(crate) struct Planned {
+     counters: profile::Counters,
+     pocket_checks: Vec<TipCheck>,
+     wall_regions: Vec<WallStats>,
++    wall_rungs: Vec<WallRung>,
++    wall_air: Vec<WallAir>,
++    wall_joins: Vec<WallJoin>,
+ }
+ 
+ #[derive(Clone, Default, Serialize)]
+@@ -80,6 +83,42 @@ struct WallStats {
+     rungs: usize,
+ }
+ 
++#[derive(Clone, Copy, Serialize)]
++struct WallRungContext {
++    region: usize,
++    offset_mm: f64,
++}
++
++#[derive(Clone, Serialize)]
++struct WallRung {
++    #[serde(flatten)]
++    context: WallRungContext,
++    first_chord: usize,
++    last_chord: usize,
++}
++
++#[derive(Clone, Serialize)]
++struct WallAir {
++    #[serde(flatten)]
++    context: WallRungContext,
++    first_chord: usize,
++    last_chord: usize,
++    length_mm: f64,
++    decision: &'static str,
++}
++
++#[derive(Clone, Serialize)]
++struct WallJoin {
++    region: usize,
++    center: Point,
++    radius_mm: f64,
++    peel_start_radius_mm: f64,
++    gauge_radius_mm: f64,
++    gauge_engagement_deg: f64,
++    peel_count: usize,
++    residue_mm2: f64,
++}
++
+ #[derive(Clone, Serialize)]
+ struct TipCheck {
+     tip: Point,
+@@ -145,6 +184,9 @@ struct Planner<'a> {
+     cut_chords: geometry::CutChords,
+     pocket_checks: Vec<TipCheck>,
+     wall_regions: Vec<WallStats>,
++    wall_rungs: Vec<WallRung>,
++    wall_air: Vec<WallAir>,
++    wall_joins: Vec<WallJoin>,
+     front_mode: FrontMode,
+ }
+ 
+@@ -207,6 +249,9 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
+         cut_chords: geometry::CutChords::default(),
+         pocket_checks: Vec::new(),
+         wall_regions: Vec::new(),
++        wall_rungs: Vec::new(),
++        wall_air: Vec::new(),
++        wall_joins: Vec::new(),
+         front_mode,
+     };
+     drop(fields);
+@@ -310,6 +355,9 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
+         counters: profile.counters(),
+         pocket_checks: planner.pocket_checks,
+         wall_regions: planner.wall_regions,
++        wall_rungs: planner.wall_rungs,
++        wall_air: planner.wall_air,
++        wall_joins: planner.wall_joins,
+     })
+ }
+ 
+@@ -353,6 +401,7 @@ struct Trial {
+     peak: f64,
+     front: bool,
+     wall_front_lead: Option<usize>,
++    open_rung: Option<WallRungContext>,
+ }
+ 
+ struct Candidate {
+@@ -761,7 +810,7 @@ impl Planner<'_> {
+     /// Split only pre-cleared spans. Checking against the pre-pass stock
+     /// makes it impossible to classify a chord as clear because it cut itself.
+     fn contour_air(&self, trial: &Trial) -> Vec<(usize, usize, bool)> {
+-        if !trial.front || trial.spiral || !trial.finish.is_empty() {
++        if !trial.front || trial.spiral || (!trial.finish.is_empty() && trial.open_rung.is_none()) {
+             return Vec::new();
+         }
+         let points = &trial.chain;
+@@ -780,6 +829,7 @@ impl Planner<'_> {
+                 let end = first + len;
+                 let down = first == 0
+                     || end + 1 == points.len()
++                    || trial.open_rung.is_some()
+                     || (trial.wall_front_lead.is_none() && !link::legacy_links())
+                     || self.contour_link_cheaper(
+                         points,
+@@ -922,24 +972,61 @@ impl Planner<'_> {
+         let _fields = profile.measure(Stage::Fields);
+         let mut gaps = air.into_iter().peekable();
+         let mut air_mm = 0.0;
++        let mut fed_stock_air = 0.0;
+         let mut index = 0;
+         let chain = &trial.chain;
+         let first_chain_chord = self.path.len();
+         while index + 1 < chain.len() {
+-            if let Some((first, last, down)) = gaps.next_if(|&(from, _, _)| from == index) {
++            if let Some((first, last, mut down)) = gaps.next_if(|&(from, _, _)| from == index) {
+                 let span_mm = chain[first..=last]
+                     .windows(2)
+                     .map(|w| distance(w[0], w[1]))
+                     .sum::<f64>();
+                 air_mm += span_mm;
++                let mut air_decision = None;
++                let mut kind = if trial.shape == Shape::Front && span_mm >= 2.0 * self.radius {
++                    MoveKind::Rapid
++                } else {
++                    MoveKind::Link
++                };
++                let air_first_chord = self.path.len();
++                if trial.open_rung.is_some() {
++                    if first != 0 || trial.wall_front_lead.unwrap_or(0) == 0 {
++                        kind = MoveKind::Rapid;
++                    }
++                    let internal = first > 0 && last + 1 < chain.len();
++                    let outside_stock = internal
++                        && chain[first..=last].windows(2).any(|w| {
++                            self.field
++                                .stock_clear(w[0], w[1], self.radius + LINK_MARGIN)
++                        });
++                    if internal {
++                        down = self.contour_link_cheaper(chain, first, last, kind);
++                    }
++                    if outside_stock {
++                        let within_budget = (fed_stock_air + span_mm)
++                            < 0.05 * (trial.engaged + fed_stock_air + span_mm);
++                        let feed_cheaper = within_budget
++                            && self.contour_link_cheaper(chain, first, last, MoveKind::Link);
++                        if feed_cheaper {
++                            fed_stock_air += span_mm;
++                            down = true;
++                            kind = MoveKind::Link;
++                        }
++                        air_decision = Some(if feed_cheaper {
++                            "feed"
++                        } else if down && !within_budget {
++                            "rapid_to_keep_fed_air_below_gate"
++                        } else if down {
++                            "rapid_faster_than_feed"
++                        } else {
++                            "lift_faster_than_certified_air_route"
++                        });
++                    }
++                }
+                 if down {
+                     // Front trials verified the complete live capsule for
+                     // each chord of this span before committing the cut.
+-                    let kind = if trial.shape == Shape::Front && span_mm >= 2.0 * self.radius {
+-                        MoveKind::Rapid
+-                    } else {
+-                        MoveKind::Link
+-                    };
+                     for &point in &chain[first + 1..=last] {
+                         self.emit(point, depth, kind);
+                     }
+@@ -956,6 +1043,15 @@ impl Planner<'_> {
+                         reason: "clear contour span ended this pass",
+                     });
+                 }
++                if let (Some(context), Some(decision)) = (trial.open_rung, air_decision) {
++                    self.wall_air.push(WallAir {
++                        context,
++                        first_chord: air_first_chord,
++                        last_chord: self.path.len() - 1,
++                        length_mm: span_mm,
++                        decision,
++                    });
++                }
+                 index = last;
+                 continue;
+             }
+@@ -1016,7 +1112,40 @@ impl Planner<'_> {
+                 last_chord: first_chain_chord + n - 1,
+             });
+         }
+-        self.tag_passes_from(first, family);
++        if let Some(context) = trial.open_rung {
++            let last_chord = self.path.len() - 1;
++            self.wall_rungs.push(WallRung {
++                context,
++                first_chord: first_chain_chord,
++                last_chord,
++            });
++            self.tag_open_rung(first_chain_chord, family);
++        } else {
++            self.tag_passes_from(first, family);
++        }
++    }
++
++    fn tag_open_rung(&mut self, first: usize, family: PassFamily) {
++        let mut start = None;
++        let mut last = first;
++        for index in first..=self.path.len() {
++            match self.path.get(index).map(|p| p.kind) {
++                Some(kind) if kind.is_cut_pass() => {
++                    start.get_or_insert(index);
++                    last = index;
++                }
++                Some(MoveKind::Link | MoveKind::Rapid) => {}
++                _ => {
++                    if let Some(first_chord) = start.take() {
++                        self.pass_tags.push(PassTag {
++                            first_chord,
++                            last_chord: last,
++                            family,
++                        });
++                    }
++                }
++            }
++        }
+     }
+ 
+     fn tag_passes_from(&mut self, first: usize, family: PassFamily) {
+diff --git a/cam/spikes/s5-front/src/plan/motion.rs b/cam/spikes/s5-front/src/plan/motion.rs
+index ef6d0697..3d31f952 100644
+--- a/cam/spikes/s5-front/src/plan/motion.rs
++++ b/cam/spikes/s5-front/src/plan/motion.rs
+@@ -314,6 +314,7 @@ impl Planner<'_> {
+             peak: 0.0,
+             front: false,
+             wall_front_lead: None,
++            open_rung: None,
+         };
+         let prior = if matches!(join, Join::Continue) {
+             self.path
+diff --git a/cam/spikes/s5-front/src/plan/wall_distance.rs b/cam/spikes/s5-front/src/plan/wall_distance.rs
+index f47f33e8..53e37077 100644
+--- a/cam/spikes/s5-front/src/plan/wall_distance.rs
++++ b/cam/spikes/s5-front/src/plan/wall_distance.rs
+@@ -1,22 +1,26 @@
+ //! Ordered offsets of the protected-side centre boundary.
+-use std::f64::consts::{PI, TAU};
++use std::f64::consts::PI;
+ 
+ mod field;
++mod joins;
++mod pocket_morph;
+ 
+ use field::{DistanceGrid, WallRegion, area};
+ 
+ use crate::section::{PassFamily, Point, bounds};
+ 
+ use super::{
+-    Block, EPS, Join, MAX_PASSES, MAX_VERTICES, Notice, Planner, Shape, Stage, Trial, Work,
++    Block, EPS, Join, MAX_PASSES, MAX_VERTICES, Notice, Planner, Shape, Stage, Trial, WallJoin,
++    WallRungContext, Work,
+     contour::Contour,
+-    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
++    geometry::{add, distance, dot, lerp, scale, segment_distance, sub, unit},
+     motion::roll,
+-    pocket::{align_at_seam, contains},
++    pocket::contains,
+     ring::round_wall_notches,
+ };
+ 
+ const WALL_MARGIN: f64 = 0.025;
++const OPEN_WALL_MARGIN: f64 = 0.085;
+ const MAX_INTERVALS: usize = 64;
+ 
+ #[derive(Clone, Copy)]
+@@ -44,7 +48,14 @@ impl Planner<'_> {
+     }
+ 
+     pub(super) fn finish_wall_distance_residue(&mut self) {
+-        if self.level.section.local_refinement || !self.wall_regions.iter().any(|r| r.open) {
++        if self.level.section.local_refinement
++            || !self.wall_regions.iter().any(|r| r.open)
++            || self.wall_joins.iter().any(|join| {
++                self.wall_rungs.iter().any(|rung| {
++                    rung.context.region == join.region && rung.context.offset_mm <= OPEN_WALL_MARGIN
++                })
++            })
++        {
+             return;
+         }
+         let trigger = (self.radius / self.field.pitch).powi(2) as usize;
+@@ -92,9 +103,10 @@ impl Planner<'_> {
+     pub(super) fn wall_distance_needs_exterior_fallback(&self) -> bool {
+         let region = self.wall_regions.iter().find(|r| r.open).unwrap();
+         let fragmented = self.pass_tags.len() > region.rungs
+-            || self.fallbacks.iter().any(|n| {
+-                n.kind == "wall_distance_subdivision" || n.kind == "wall_distance_blocked"
+-            });
++            || self
++                .fallbacks
++                .iter()
++                .any(|n| n.kind == "wall_distance_blocked");
+         fragmented
+             || self
+                 .field
+@@ -155,7 +167,7 @@ impl Planner<'_> {
+             DistanceGrid::new(self, &region)
+         };
+         let Some(grid) = grid else { return };
+-        let limit = self.step * 0.85;
++        let limit = self.step;
+         let width = (grid.loaded_width
+             + if region.open {
+                 self.field.pitch * 0.20
+@@ -173,6 +185,7 @@ impl Planner<'_> {
+             return;
+         }
+         let step = width / count.max(1) as f64;
++        let joins = joins::JoinFamily::new(self, &region, width, step);
+         self.wall_regions.push(super::WallStats {
+             region: region_index,
+             open: region.open,
+@@ -180,51 +193,160 @@ impl Planner<'_> {
+             stepover_mm: step,
+             rungs: count + 1,
+         });
+-        let mut previous = width + step;
+         for rung in (0..=count).rev() {
+-            let d = (rung as f64 * step).max(WALL_MARGIN);
++            let margin = if region.open {
++                OPEN_WALL_MARGIN
++            } else {
++                WALL_MARGIN
++            };
++            let d = (rung as f64 * step).max(margin);
++            let paths = joins
++                .as_ref()
++                .map_or_else(Vec::new, |family| family.contours(d));
+             if region.open {
+-                self.cut_open_rung(&grid, &region, previous, d, rung == 0, 3);
+-            } else if !self.cut_wall_rung(&grid, &region, d, rung == 0, &mut core, step) {
++                self.cut_open_rung(
++                    &region,
++                    paths,
++                    WallRungContext {
++                        region: region_index,
++                        offset_mm: d,
++                    },
++                    rung == 0,
++                );
++            } else if !self.cut_wall_rung(&grid, &region, paths, d, rung == 0, &mut core, step) {
+                 break;
+             }
+-            previous = d;
++        }
++        if let Some(family) = joins {
++            self.cut_join_peels(region_index, &family, step);
++        }
++    }
++
++    pub(super) fn finish_wall_region_joins(&mut self, region_index: usize) {
++        let Some(stats) = self.wall_regions.iter().find(|r| r.region == region_index) else {
++            return;
++        };
++        let step = stats.stepover_mm;
++        let region = WallRegion::new(self, region_index);
++        if let Some(family) = joins::JoinFamily::new(self, &region, stats.width_mm, step) {
++            self.cut_join_peels(region_index, &family, step);
++        }
++    }
++
++    fn cut_join_peels(&mut self, region_index: usize, family: &joins::JoinFamily, step: f64) {
++        let offset = self
++            .wall_rungs
++            .iter()
++            .filter(|rung| rung.context.region == region_index)
++            .map(|rung| rung.context.offset_mm)
++            .min_by(f64::total_cmp)
++            .unwrap_or(0.0);
++        for (site_index, site) in family.sites().iter().enumerate() {
++            let first = self.pass_tags.len();
++            let peel_start_radius_mm = (site.rho_0 - offset).max(self.material.pitch);
++            let mut radius = peel_start_radius_mm;
++            for _ in 0..20 {
++                let advance = family.peel_advance(self, radius, step);
++                let accepted = [
++                    (1.0, 0.0),
++                    (0.65, 0.0),
++                    (0.45, 0.10),
++                    (0.35, 0.22),
++                    (0.25, 0.35),
++                ]
++                .into_iter()
++                .find_map(|(scale, phase)| {
++                    let next = radius + advance * scale;
++                    if next - radius < 0.5 * self.material.pitch {
++                        return None;
++                    }
++                    let peel = family.peel(self, site_index, radius, next, phase)?;
++                    let previous_count = self.pass_tags.len();
++                    self.cut_distance_front(peel, true, &[], None, PassFamily::CornerPeel);
++                    (self.pass_tags.len() > previous_count).then_some(next)
++                });
++                let Some(next) = accepted else {
++                    break;
++                };
++                radius = next;
++            }
++            self.wall_joins.push(WallJoin {
++                region: region_index,
++                center: site.center,
++                radius_mm: site.rho_0,
++                peel_start_radius_mm,
++                gauge_radius_mm: site.gauge_radius,
++                gauge_engagement_deg: site.gauge_engagement_deg,
++                peel_count: self.pass_tags.len() - first,
++                residue_mm2: family.residue(self, site_index),
++            });
+         }
+     }
+ 
+     fn cut_open_rung(
+         &mut self,
+-        grid: &DistanceGrid,
+         region: &WallRegion<'_>,
+-        previous: f64,
+-        d: f64,
++        paths: Vec<Contour>,
++        context: WallRungContext,
+         wall: bool,
+-        remaining: usize,
+     ) {
+-        let checkpoint = (remaining > 0).then(|| RungCheckpoint::save(self));
+-        let stop = self.stops.len();
+-        self.cut_wall_rung(grid, region, d, wall, &mut None, 0.0);
+-        if let Some(checkpoint) = checkpoint
+-            && let Some(block) = self.stops[stop..].iter().find(|b| {
+-                matches!(
+-                    b.reason,
+-                    "engagement above normal ceiling"
+-                        | "engagement above finishing ceiling"
+-                        | "material intercepted on the left"
+-                )
+-            })
+-            && previous - d >= self.material.pitch * 2.0
+-        {
+-            let at = block.at;
+-            checkpoint.restore(self);
+-            let mid = 0.5 * (previous + d);
+-            self.fallbacks.push(Notice {
+-                kind: "wall_distance_subdivision",
+-                location: at,
+-                reason: "a checked intermediate level of the same field reduced advance at a blocked loaded front",
+-            });
+-            self.cut_open_rung(grid, region, previous, mid, false, remaining - 1);
+-            self.cut_open_rung(grid, region, mid, d, wall, remaining - 1);
++        let is_rounded = !paths.is_empty();
++        let paths = if is_rounded {
++            paths
++        } else {
++            let _timer = self.profile.measure(Stage::Tracing);
++            self.profile.count(Work::ContourTraces);
++            region.parallel_boundary(context.offset_mm)
++        };
++        for path in paths.into_iter().take(MAX_INTERVALS) {
++            let Some((mut contour, fillets)) =
++                self.prepare_wall_front(path, context.offset_mm, is_rounded)
++            else {
++                continue;
++            };
++            // The dump adds a convex centre envelope around the stock. Use
++            // its air side to retain connectivity when the exact offset goes
++            // beyond it. The subsequent chord checks certify each move.
++            let mean = scale(
++                region.outer.iter().copied().fold([0.0; 2], add),
++                1.0 / region.outer.len() as f64,
++            );
++            for p in &mut contour.points {
++                if self.field.legal(*p, *p) {
++                    continue;
++                }
++                let edge_point = region
++                    .outer
++                    .iter()
++                    .copied()
++                    .zip(region.outer.iter().copied().cycle().skip(1))
++                    .filter_map(|(a, b)| {
++                        let ab = sub(b, a);
++                        let length = dot(ab, ab);
++                        (length > EPS)
++                            .then(|| lerp(a, b, (dot(sub(*p, a), ab) / length).clamp(0.0, 1.0)))
++                    })
++                    .min_by(|&a, &b| distance(*p, a).total_cmp(&distance(*p, b)));
++                if let Some(at) = edge_point {
++                    let inside = add(at, scale(unit(sub(mean, at)), WALL_MARGIN));
++                    if self
++                        .field
++                        .stock_clear(inside, inside, self.radius + super::LINK_MARGIN)
++                    {
++                        *p = inside;
++                    }
++                }
++            }
++            contour.points.dedup_by(|a, b| distance(*a, *b) <= EPS);
++            if contour.points.len() > 3 {
++                self.cut_distance_front(
++                    contour,
++                    wall,
++                    &fillets,
++                    Some(context),
++                    PassFamily::OffsetRing,
++                );
++            }
+         }
+     }
+ 
+@@ -232,12 +354,16 @@ impl Planner<'_> {
+         &mut self,
+         grid: &DistanceGrid,
+         region: &WallRegion<'_>,
++        paths: Vec<Contour>,
+         d: f64,
+         wall: bool,
+         core: &mut Option<Core>,
+         step: f64,
+     ) -> bool {
+-        let paths = {
++        let is_rounded = !paths.is_empty();
++        let paths = if is_rounded {
++            paths
++        } else {
+             let _timer = self.profile.measure(Stage::Tracing);
+             self.profile.count(Work::ContourTraces);
+             if d < self.field.pitch {
+@@ -248,7 +374,7 @@ impl Planner<'_> {
+         };
+         let mut routes = paths
+             .into_iter()
+-            .filter_map(|c| self.prepare_wall_front(c, d))
++            .filter_map(|c| self.prepare_wall_front(c, d, is_rounded))
+             .collect::<Vec<_>>();
+         if let Some(core) = &core {
+             routes.sort_by_key(|(c, _)| !(c.closed && contains(&c.points, core.seed)));
+@@ -256,7 +382,7 @@ impl Planner<'_> {
+         for (path, fillets) in routes.into_iter().take(MAX_INTERVALS) {
+             if let Some(seed) = &core {
+                 if path.closed && contains(&path.points, seed.seed) {
+-                    match self.enter_wall_core(seed, &path, step, wall) {
++                    match self.morph_wall_core(seed, &path, step, wall) {
+                         CoreHandoff::Unreached => {}
+                         CoreHandoff::Blocked => return false,
+                         CoreHandoff::Complete => {
+@@ -267,13 +393,21 @@ impl Planner<'_> {
+                 }
+                 continue;
+             }
+-            self.cut_distance_front(path, wall, &fillets);
++            self.cut_distance_front(path, wall, &fillets, None, PassFamily::OffsetRing);
+         }
+         true
+     }
+ 
+-    fn prepare_wall_front(&self, c: Contour, d: f64) -> Option<(Contour, Vec<Point>)> {
++    fn prepare_wall_front(
++        &self,
++        c: Contour,
++        d: f64,
++        rounded: bool,
++    ) -> Option<(Contour, Vec<Point>)> {
+         let mut c = c.resample(self.spacing * 0.5, MAX_VERTICES)?;
++        if rounded {
++            return Some((c, Vec::new()));
++        }
+         if d >= self.field.pitch {
+             c.smooth(2);
+         }
+@@ -296,141 +430,6 @@ impl Planner<'_> {
+         Some((c, fillets))
+     }
+ 
+-    fn enter_wall_core(
+-        &mut self,
+-        core: &Core,
+-        contour: &Contour,
+-        step: f64,
+-        wall: bool,
+-    ) -> CoreHandoff {
+-        let current = self.current().unwrap();
+-        let seam = unit(sub(current, core.seed));
+-        let near = contour
+-            .points
+-            .iter()
+-            .copied()
+-            .zip(contour.points.iter().copied().cycle().skip(1))
+-            .map(|(a, b)| segment_distance(core.seed, a, b))
+-            .fold(f64::INFINITY, f64::min);
+-        if near + self.material.pitch < core.radius {
+-            return CoreHandoff::Unreached;
+-        }
+-        let n = contour.points.len().max(144);
+-        let rays = (0..n)
+-            .map(|i| {
+-                let angle = TAU * i as f64 / n as f64;
+-                add(scale(seam, angle.cos()), scale(left(seam), angle.sin()))
+-            })
+-            .collect::<Vec<_>>();
+-        let outline = rays
+-            .iter()
+-            .map(|&ray| {
+-                let across = left(ray);
+-                contour
+-                    .points
+-                    .iter()
+-                    .zip(contour.points.iter().cycle().skip(1))
+-                    .filter_map(|(&a, &b)| {
+-                        let da = dot(sub(a, core.seed), across);
+-                        let db = dot(sub(b, core.seed), across);
+-                        ((da <= 0.0) != (db <= 0.0))
+-                            .then(|| dot(sub(lerp(a, b, da / (da - db)), core.seed), ray))
+-                            .filter(|&d| d > EPS)
+-                    })
+-                    .min_by(f64::total_cmp)
+-            })
+-            .collect::<Option<Vec<_>>>();
+-        let Some(mut outline) = outline else {
+-            return CoreHandoff::Unreached;
+-        };
+-        // A ray may see a distant tip just after it clears the side of
+-        // a nearer wall. Bound the change between stations on both sides
+-        // of that visibility transition before interpolating the spiral.
+-        let rise = 2.1 * self.radius * TAU / n as f64;
+-        for i in 1..=2 * n {
+-            let a = (i - 1) % n;
+-            let b = i % n;
+-            outline[b] = outline[b].min(outline[a] + rise);
+-        }
+-        for i in (0..2 * n).rev() {
+-            let a = (i + 1) % n;
+-            let b = i % n;
+-            outline[b] = outline[b].min(outline[a] + rise);
+-        }
+-        let transport = outline.iter().copied().fold(core.radius, f64::max) - core.radius;
+-        if transport <= self.material.pitch {
+-            return CoreHandoff::Unreached;
+-        }
+-        let pitch = (0.46 * step / transport).min(1.0);
+-        let first = self.path.len();
+-        let mut progress = 0.0;
+-        let mut reduced = false;
+-        for _ in 0..80 {
+-            let mut accepted = None;
+-            for shrink in 0..4 {
+-                let next = (progress + pitch * (0.5_f64).powi(shrink)).min(1.0);
+-                let mut chain = vec![self.current().unwrap()];
+-                for i in 1..=n {
+-                    let t = i as f64 / n as f64;
+-                    let phase = (t / 0.5).min(1.0);
+-                    let k = progress + (next - progress) * phase * phase * (3.0 - 2.0 * phase);
+-                    let delta = (outline[i % n] - core.radius).max(0.0);
+-                    chain.push(add(core.seed, scale(rays[i % n], core.radius + k * delta)));
+-                }
+-                if let Ok(mut trial) = self.wall_certificate(chain, Join::Continue, false) {
+-                    trial.spiral = true;
+-                    accepted = Some((next, trial));
+-                    reduced |= shrink > 0;
+-                    break;
+-                }
+-            }
+-            let Some((next, trial)) = accepted else {
+-                break;
+-            };
+-            self.commit_as(trial, PassFamily::SpiralToOffset);
+-            progress = next;
+-            if progress >= 1.0 - EPS {
+-                break;
+-            }
+-        }
+-        if reduced {
+-            self.fallbacks.push(Notice {
+-                kind: "wall_distance_core_reduced_pitch",
+-                location: core.seed,
+-                reason: "the entry blend reduced its advance to pass the chord check",
+-            });
+-        }
+-        if self.path.len() == first {
+-            return CoreHandoff::Unreached;
+-        }
+-        let reached = progress >= 1.0 - EPS
+-            && align_at_seam(&contour.points, core.seed, seam).is_some_and(|mut lap| {
+-                lap.push(lap[0]);
+-                if let Some(mut trial) = self.blend_wall_lap(&lap, wall) {
+-                    trial.spiral = true;
+-                    self.commit_as(trial, PassFamily::SpiralToOffset);
+-                    true
+-                } else {
+-                    false
+-                }
+-            });
+-        self.record_pocket_exception(
+-            first,
+-            &[crate::section::ExceptionKind::Family],
+-            "The reused entry expands toward the first full wall-distance contour.",
+-        );
+-        if reached {
+-            CoreHandoff::Complete
+-        } else {
+-            self.fallbacks.push(Notice {
+-                kind: "wall_distance_core_blocked",
+-                location: self.current().unwrap(),
+-                reason: "the entry blend stopped before reaching a full wall-distance contour",
+-            });
+-            CoreHandoff::Blocked
+-        }
+-    }
+-
+     fn blend_wall_lap(&self, target: &[Point], wall: bool) -> Option<Trial> {
+         let current = self.current()?;
+         let shift = sub(current, target[0]);
+@@ -457,7 +456,14 @@ impl Planner<'_> {
+         Some(trial)
+     }
+ 
+-    fn cut_distance_front(&mut self, mut contour: Contour, wall: bool, fillets: &[Point]) {
++    fn cut_distance_front(
++        &mut self,
++        mut contour: Contour,
++        wall: bool,
++        fillets: &[Point],
++        context: Option<WallRungContext>,
++        family: PassFamily,
++    ) {
+         let n = contour.points.len();
+         if contour.closed
+             && let Some(from) = self.current()
+@@ -482,7 +488,73 @@ impl Planner<'_> {
+         if !loaded.iter().any(|&v| v) {
+             return;
+         }
+-        if contour.closed
++        if let Some(context) = context
++            && contour.closed
++            && legal.iter().all(|&v| v)
++        {
++            let gaps = clear_gap_seams(&points, &loaded, self.radius);
++            if gaps.is_empty() {
++                match self
++                    .blend_open_loop(&points, wall)
++                    .map_or_else(|| self.roll_into_open_loop(&points, wall), Ok)
++                {
++                    Ok(mut trial) => {
++                        trial.open_rung = Some(context);
++                        self.commit_as(trial, family);
++                        self.record_fillets(fillets);
++                    }
++                    Err(block) => {
++                        self.stops.push(block);
++                        self.record_wall_block();
++                    }
++                }
++                return;
++            }
++            for &seam in &gaps {
++                let mut chain = points[..n].to_vec();
++                chain.rotate_left((seam + 1) % n);
++                chain.push(chain[0]);
++                let mut load = loaded.clone();
++                load.rotate_left((seam + 1) % n);
++                let a = load.iter().position(|&v| v).unwrap();
++                let b = load.iter().rposition(|&v| v).unwrap() + 1;
++                match self.certify_wall_interval(&chain, 0, a, b, n, wall) {
++                    Ok(mut trial) => {
++                        trial.open_rung = Some(context);
++                        trial.wall_contour_start = wall.then_some(0);
++                        self.commit_as(trial, family);
++                        self.record_fillets(fillets);
++                        return;
++                    }
++                    Err(block) => self.stops.push(block),
++                }
++            }
++            if let Some(&seam) = gaps.first() {
++                points.pop();
++                points.rotate_left((seam + 1) % n);
++                points.push(points[0]);
++                let mut legal = legal;
++                let mut loaded = loaded;
++                loaded.rotate_left((seam + 1) % n);
++                if let Some(i) = self.longest_internal_gap(&points, &loaded) {
++                    legal[i] = false;
++                    self.cut_wall_intervals(
++                        &points,
++                        &legal,
++                        &loaded,
++                        wall,
++                        fillets,
++                        Some(context),
++                        family,
++                    );
++                    return;
++                }
++            }
++            self.record_wall_block();
++            return;
++        }
++        if context.is_none()
++            && contour.closed
+             && legal.iter().all(|&v| v)
+             && let Some(from) = self.current()
+             && distance(from, points[0]) <= 1.3 * self.step
+@@ -491,17 +563,13 @@ impl Planner<'_> {
+                 .is_some_and(|h| dot(h, unit(sub(points[1], points[0]))) > 0.96)
+             && let Some(trial) = self.blend_wall_lap(&points, wall)
+         {
+-            self.commit_as(trial, PassFamily::OffsetRing);
++            self.commit_as(trial, family);
+             self.record_fillets(fillets);
+             return;
+         }
+         if contour.closed
+             && let Some(break_at) = legal.iter().position(|&ok| !ok).or_else(|| {
+-                if loaded.iter().all(|&v| v) {
+-                    None
+-                } else {
+-                    (0..legal.len()).find(|&i| !loaded[i] && loaded[(i + 1) % loaded.len()])
+-                }
++                (0..legal.len()).find(|&i| !loaded[i] && loaded[(i + 1) % loaded.len()])
+             })
+         {
+             points.pop();
+@@ -511,7 +579,7 @@ impl Planner<'_> {
+             let mut loaded = loaded;
+             legal.rotate_left((break_at + 1) % n);
+             loaded.rotate_left((break_at + 1) % n);
+-            self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets);
++            self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets, context, family);
+             return;
+         }
+         if contour.closed && loaded.iter().all(|&ok| ok) {
+@@ -522,7 +590,7 @@ impl Planner<'_> {
+                 points.push(points[0]);
+             }
+         }
+-        self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets);
++        self.cut_wall_intervals(&points, &legal, &loaded, wall, fillets, context, family);
+     }
+ 
+     fn wall_seam(&self, points: &[Point], begin: usize, end: usize, wall: bool) -> Option<usize> {
+@@ -542,6 +610,95 @@ impl Planner<'_> {
+             .map(|(i, _)| i)
+     }
+ 
++    fn blend_open_loop(&self, points: &[Point], wall: bool) -> Option<Trial> {
++        let [.., a, b] = self.path.as_slice() else {
++            return None;
++        };
++        if (b.z_chart_depth - self.level.depth).abs() > EPS
++            || (a.z_chart_depth - b.z_chart_depth).abs() > EPS
++            || distance(a.xy(), b.xy()) < EPS
++            || distance(b.xy(), points[0]) > 1.3 * self.step
++            || dot(unit(sub(b.xy(), a.xy())), unit(sub(points[1], points[0]))) < 0.96
++        {
++            return None;
++        }
++        self.blend_wall_lap(points, wall)
++    }
++
++    fn roll_into_open_loop(&self, points: &[Point], wall: bool) -> Result<Trial, Block> {
++        let n = points.len() - 1;
++        let leads = (0..n).step_by(12).filter_map(|i| {
++            let heading = unit(sub(points[i + 1], points[i]));
++            let lead = roll(
++                points[i],
++                heading,
++                self.radius,
++                -PI / 3.0,
++                self.spacing * 0.5,
++            );
++            if !self.pocket_link_clear(lead[0], lead[0])
++                || !lead.windows(2).all(|w| self.legal(w[0], w[1]))
++            {
++                return None;
++            }
++            let cost = self.current().map_or(0.0, |from| distance(from, lead[0]));
++            Some((i, lead, cost))
++        });
++        let mut leads: Vec<_> = leads.collect();
++        leads.sort_by(|a, b| a.2.total_cmp(&b.2));
++        let mut block = Block {
++            at: points[0],
++            reason: "no clear tangent roll into the loaded outside loop",
++        };
++        for (i, mut lead, _) in leads.into_iter().take(4) {
++            let lead_chords = lead.len() - 1;
++            lead.extend((1..=n).map(|j| points[(i + j) % n]));
++            match self.wall_certificate(lead, Join::Lift(None), wall) {
++                Ok(mut trial) => {
++                    trial.wall_front_lead = Some(lead_chords);
++                    trial.wall_contour_start = wall.then_some(lead_chords);
++                    return Ok(trial);
++                }
++                Err(reason) => block = reason,
++            }
++        }
++        Err(block)
++    }
++
++    fn longest_internal_gap(&self, points: &[Point], loaded: &[bool]) -> Option<usize> {
++        let first = loaded.iter().position(|&v| v)?;
++        let last = loaded.iter().rposition(|&v| v)?;
++        let mut start = first + 1;
++        let mut best = None;
++        while start < last {
++            let len = loaded[start..last]
++                .iter()
++                .take_while(|&&load| !load)
++                .count();
++            if len > 0 {
++                let length = points[start..=start + len]
++                    .windows(2)
++                    .map(|w| distance(w[0], w[1]))
++                    .sum::<f64>();
++                if length > 2.0 * self.radius && best.is_none_or(|(old, _)| length > old) {
++                    best = Some((length, start + len / 2));
++                }
++            }
++            start += len + 1;
++        }
++        best.map(|(_, index)| index)
++    }
++
++    fn record_wall_block(&mut self) {
++        if let Some(block) = self.stops.last().copied() {
++            self.fallbacks.push(Notice {
++                kind: "wall_distance_blocked",
++                location: block.at,
++                reason: block.reason,
++            });
++        }
++    }
++
+     fn wall_lead(&self, p: Point, heading: Point, wall: bool) -> Vec<Point> {
+         let angle = if wall { PI / 7.0 } else { PI / 4.0 };
+         roll(p, heading, self.radius, -angle, self.spacing * 0.5)
+@@ -554,6 +711,8 @@ impl Planner<'_> {
+         loaded: &[bool],
+         wall: bool,
+         fillets: &[Point],
++        context: Option<WallRungContext>,
++        family: PassFamily,
+     ) {
+         let mut start = 0;
+         while start < legal.len() {
+@@ -561,7 +720,9 @@ impl Planner<'_> {
+                 .find(|&i| !legal[i])
+                 .unwrap_or(legal.len());
+             let mut part = start;
+-            while let Some(first) = (part..end).find(|&i| loaded[i]) {
++            while context.is_none()
++                && let Some(first) = (part..end).find(|&i| loaded[i])
++            {
+                 let gap = (first..end).find(|&i| !loaded[i]).unwrap_or(end);
+                 let restart = (gap..end).find(|&i| loaded[i]).unwrap_or(end);
+                 let gap_length = points[gap..=restart]
+@@ -589,19 +750,16 @@ impl Planner<'_> {
+                 let b = (a..end).rfind(|&i| loaded[i]).unwrap() + 1;
+                 match self.certify_wall_interval(points, start, a, b, end, wall) {
+                     Ok(mut trial) => {
++                        trial.open_rung = context;
+                         if wall {
+                             trial.wall_contour_start = Some(0);
+                         }
+-                        self.commit_as(trial, PassFamily::OffsetRing);
++                        self.commit_as(trial, family);
+                         self.record_fillets(fillets);
+                     }
+                     Err(block) => {
+                         self.stops.push(block);
+-                        self.fallbacks.push(Notice {
+-                            kind: "wall_distance_blocked",
+-                            location: block.at,
+-                            reason: block.reason,
+-                        });
++                        self.record_wall_block();
+                     }
+                 }
+             }
+@@ -690,6 +848,37 @@ impl Planner<'_> {
+     }
+ }
+ 
++fn clear_gap_seams(points: &[Point], loaded: &[bool], runup: f64) -> Vec<usize> {
++    let n = loaded.len();
++    let Some(first) = loaded.iter().position(|&v| v) else {
++        return Vec::new();
++    };
++    let mut gaps = Vec::new();
++    let mut length = 0.0;
++    for i in (first + 1..=first + n).map(|i| i % n) {
++        if loaded[i] {
++            if length > 0.0 {
++                gaps.push((length, (i + n - 1) % n));
++            }
++            length = 0.0;
++        } else {
++            length += distance(points[i], points[i + 1]);
++        }
++    }
++    gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
++    gaps.truncate(4);
++    gaps.into_iter()
++        .map(|(length, mut i)| {
++            let mut tail = 0.0;
++            while tail < runup.min(length * 0.5) {
++                tail += distance(points[i], points[i + 1]);
++                i = (i + n - 1) % n;
++            }
++            i
++        })
++        .collect()
++}
++
+ pub(super) struct RungCheckpoint {
+     field: super::Field,
+     material: super::Material,
+@@ -701,6 +890,9 @@ pub(super) struct RungCheckpoint {
+     notices: usize,
+     stops: usize,
+     finishes: usize,
++    wall_rungs: usize,
++    wall_air: usize,
++    wall_joins: usize,
+     spiral_revolutions: usize,
+     cut_mm: f64,
+     finish_mm: f64,
+@@ -719,6 +911,9 @@ impl RungCheckpoint {
+             notices: p.fallbacks.len(),
+             stops: p.stops.len(),
+             finishes: p.finish_stretches.len(),
++            wall_rungs: p.wall_rungs.len(),
++            wall_air: p.wall_air.len(),
++            wall_joins: p.wall_joins.len(),
+             cut_mm: p.cut_mm,
+             finish_mm: p.finish_mm,
+             spiral_revolutions: p.spiral_revolutions,
+@@ -736,6 +931,9 @@ impl RungCheckpoint {
+         p.fallbacks.truncate(self.notices);
+         p.stops.truncate(self.stops);
+         p.finish_stretches.truncate(self.finishes);
++        p.wall_rungs.truncate(self.wall_rungs);
++        p.wall_air.truncate(self.wall_air);
++        p.wall_joins.truncate(self.wall_joins);
+         p.cut_mm = self.cut_mm;
+         p.finish_mm = self.finish_mm;
+         p.spiral_revolutions = self.spiral_revolutions;
+diff --git a/cam/spikes/s5-front/src/plan/wall_distance/field.rs b/cam/spikes/s5-front/src/plan/wall_distance/field.rs
+index 148e4931..792e4dd7 100644
+--- a/cam/spikes/s5-front/src/plan/wall_distance/field.rs
++++ b/cam/spikes/s5-front/src/plan/wall_distance/field.rs
+@@ -13,7 +13,7 @@ use crate::plan::{
+ 
+ pub(super) struct WallRegion<'a> {
+     pub(super) outer: &'a [Point],
+-    walls: Vec<&'a [Point]>,
++    pub(super) walls: Vec<&'a [Point]>,
+     pub(super) open: bool,
+ }
+ 
+diff --git a/cam/spikes/s5-front/src/plan/wall_distance/joins.rs b/cam/spikes/s5-front/src/plan/wall_distance/joins.rs
+new file mode 100644
+index 00000000..5483dc12
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/wall_distance/joins.rs
+@@ -0,0 +1,385 @@
++//! Parallel rounds at the convex vertices of an inset cutter-centre domain.
++use std::f64::consts::{PI, TAU};
++
++use clipper2_rust::{EndType, JoinType, PathD, PathsD, PointD, inflate_paths_d, simplify_paths};
++
++use crate::{
++    eval::{engagement_degrees, forward_engagement},
++    plan::geometry::{add, distance, dot, left, scale, sub, unit},
++    section::{PassFamily, Point},
++};
++
++use super::{Contour, Planner, WallRegion};
++
++const TURN: f64 = PI / 9.0;
++const ARC_TOLERANCE: f64 = 0.003;
++const GUIDE_TOLERANCE: f64 = 0.012;
++const MAX_PEELS: usize = 20;
++
++#[derive(Clone, Copy)]
++pub(super) struct JoinSite {
++    pub(super) center: Point,
++    pub(super) rho_0: f64,
++    pub(super) gauge_radius: f64,
++    pub(super) gauge_engagement_deg: f64,
++    start: f64,
++    sweep: f64,
++}
++
++pub(super) struct JoinFamily {
++    guide: PathsD,
++    radius: f64,
++    open: bool,
++    sites: Vec<JoinSite>,
++}
++
++impl JoinFamily {
++    pub(super) fn new(
++        planner: &Planner<'_>,
++        region: &WallRegion<'_>,
++        width: f64,
++        step: f64,
++    ) -> Option<Self> {
++        if width < planner.spacing {
++            return None;
++        }
++        let input = region
++            .walls
++            .iter()
++            .map(|ring| {
++                let mut path = ring
++                    .iter()
++                    .map(|&[x, y]| PointD::new(x, y))
++                    .collect::<PathD>();
++                if region.open {
++                    path.reverse();
++                }
++                path
++            })
++            .collect::<PathsD>();
++        if input.is_empty() {
++            return None;
++        }
++        let gauge_radius = minimum_radius(planner, step);
++        let sign = if region.open { 1.0 } else { -1.0 };
++        let build = |r| simplify_paths(&offset(&input, sign * r), GUIDE_TOLERANCE, true);
++        // The outermost arc has the smallest radius. Shift the guide
++        // along the medial branch so that member can carry a full step.
++        // In a pocket the inset must also preserve a connected guide.
++        let mut radius = if region.open {
++            width + gauge_radius
++        } else {
++            gauge_radius.min(width - 0.25 * step)
++        };
++        let mut guide = build(radius);
++        if !region.open {
++            // A sampled loaded width can hit an isolated peak. Retain a
++            // guide with a finite perimeter and an interior for the entry.
++            for _ in 0..8 {
++                if guide.len() == input.len()
++                    && guide.iter().any(|ring| perimeter(ring) > 2.0 * step)
++                {
++                    break;
++                }
++                radius *= 0.8;
++                guide = build(radius);
++            }
++        }
++        let gauge_engagement_deg = gauge(planner, radius, step);
++        let mut sites = Vec::new();
++        for ring in &guide {
++            for i in 0..ring.len() {
++                let n = ring.len();
++                let (before, after) = if region.open {
++                    ((i + 1) % n, (i + n - 1) % n)
++                } else {
++                    ((i + n - 1) % n, (i + 1) % n)
++                };
++                let center = point(ring[i]);
++                let a = unit(sub(center, point(ring[before])));
++                let b = unit(sub(point(ring[after]), center));
++                // Round return offsets put the radius vectors on the
++                // right of the two climb tangents.
++                let start = (-a[0]).atan2(a[1]);
++                let end = (-b[0]).atan2(b[1]);
++                let sweep = (end - start).rem_euclid(TAU);
++                if !(TURN..PI).contains(&sweep) {
++                    continue;
++                }
++                sites.push(JoinSite {
++                    center,
++                    rho_0: radius,
++                    gauge_radius,
++                    gauge_engagement_deg,
++                    start,
++                    sweep,
++                });
++            }
++        }
++        if sites.is_empty() {
++            return None;
++        }
++        Some(Self {
++            guide,
++            radius,
++            open: region.open,
++            sites,
++        })
++    }
++
++    pub(super) fn sites(&self) -> &[JoinSite] {
++        &self.sites
++    }
++
++    pub(super) fn contours(&self, d: f64) -> Vec<Contour> {
++        if d >= self.radius {
++            return Vec::new();
++        }
++        // Positive wall distance advances into the clear side. Going
++        // toward the wall increases the distance from this fixed centre.
++        let radius = self.radius - d;
++        let delta = if self.open { -radius } else { radius };
++        offset(&self.guide, delta)
++            .into_iter()
++            .filter(|ring| ring.len() >= 3)
++            .map(|ring| {
++                let mut points = ring.into_iter().map(point).collect::<Vec<_>>();
++                if self.open {
++                    points.reverse();
++                }
++                Contour {
++                    points,
++                    closed: true,
++                }
++            })
++            .collect()
++    }
++
++    pub(super) fn peel_advance(&self, planner: &Planner<'_>, radius: f64, step: f64) -> f64 {
++        allowed_advance(planner, radius, step)
++    }
++
++    pub(super) fn peel(
++        &self,
++        planner: &Planner<'_>,
++        site_index: usize,
++        previous: f64,
++        radius: f64,
++        phase: f64,
++    ) -> Option<Contour> {
++        let site = &self.sites[site_index];
++        let tail = (0.75 * planner.radius / radius).min(0.30);
++        let sweep = site.sweep + 2.0 * tail;
++        let spacing = planner.spacing * 0.5;
++        let start = site.start - tail;
++        let count = (radius * sweep / spacing).ceil() as usize;
++        let angle = |i| start + sweep * i as f64 / count as f64;
++        let target = (0..=count)
++            .map(|i| arc_point(site.center, radius, angle(i)))
++            .collect::<Vec<_>>();
++        let first = target.windows(2).position(|w| planner.legal(w[0], w[1]))?;
++        let end = target[first..]
++            .windows(2)
++            .position(|w| !planner.legal(w[0], w[1]))
++            .map_or(count, |i| i + first);
++        let finish = angle(end);
++        let desired = angle(first) - planner.radius / radius + phase * (finish - angle(first));
++        let signed_angle = |p| {
++            let q = sub(p, site.center);
++            desired + (q[1].atan2(q[0]) - desired + PI).rem_euclid(TAU) - PI
++        };
++        let previous_peel = planner.pass_tags.last().and_then(|tag| {
++            let end = planner.path[tag.last_chord].xy();
++            let radial_error = (distance(end, site.center) - previous).abs();
++            (tag.family == PassFamily::CornerPeel
++                && radial_error < 0.12
++                && (desired - 0.2..finish + 0.2).contains(&signed_angle(end)))
++            .then(|| &planner.path[tag.first_chord.saturating_sub(1)..=tag.last_chord])
++        });
++        let old = previous_peel.unwrap_or(&planner.path);
++        let profile = previous_peel.map(|old| {
++            let mut profile = old
++                .iter()
++                .map(|p| (signed_angle(p.xy()), distance(p.xy(), site.center)))
++                .collect::<Vec<_>>();
++            profile.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)));
++            profile.dedup_by(|a, b| (a.0 - b.0).abs() < 0.000_001);
++            profile
++        });
++        let mut stations = old
++            .windows(2)
++            .filter_map(|w| {
++                let (a, b) = (w[0].xy(), w[1].xy());
++                let delta = sub(b, site.center);
++                let at = signed_angle(b);
++                let r = distance(b, site.center);
++                if !w[1].kind.is_cut_pass()
++                    || (previous_peel.is_none() && (r - previous).abs() > 0.08)
++                    || at < desired - 0.12
++                    || at > finish - spacing / radius
++                    || dot(unit(sub(b, a)), left(unit(delta))) < 0.96
++                {
++                    return None;
++                }
++                Some((at, b, r))
++            })
++            .collect::<Vec<_>>();
++        stations.sort_unstable_by(|a, b| (a.0 - desired).abs().total_cmp(&(b.0 - desired).abs()));
++        for &(at, station, station_radius) in stations.iter().step_by(2).take(14) {
++            let run =
++                ((2.0 * planner.radius + radius - previous) / radius).min(0.75 * (finish - at));
++            let clear_start = station_radius - 0.05 * planner.radius;
++            let lead_angle = (planner.radius / radius).min(0.4);
++            let lead_count = (lead_angle * radius / spacing).ceil() as usize;
++            let mut points = (0..lead_count)
++                .map(|i| {
++                    let t = i as f64 / lead_count as f64;
++                    let eased = 1.0 - (1.0 - t).powf(1.5);
++                    arc_point(
++                        site.center,
++                        clear_start + (station_radius - clear_start) * eased,
++                        at + lead_angle * (t - 1.0),
++                    )
++                })
++                .collect::<Vec<_>>();
++            points.push(station);
++            let count = ((finish - at) * radius / spacing).ceil() as usize;
++            for i in 1..=count {
++                let angle = at + (finish - at) * i as f64 / count as f64;
++                let t = ((angle - at) / run).min(1.0);
++                let easing = t * t * (3.0 - 2.0 * t);
++                let old_radius = profile.as_ref().map_or(station_radius, |profile| {
++                    let j = profile.partition_point(|&(phase, _)| phase < angle);
++                    if j == 0 || j == profile.len() {
++                        return station_radius.max(previous);
++                    }
++                    let (before, a) = profile[j - 1];
++                    let (after, b) = profile[j];
++                    a + (b - a) * (angle - before) / (after - before)
++                });
++                points.push(arc_point(
++                    site.center,
++                    old_radius + (radius - old_radius) * easing,
++                    angle,
++                ));
++            }
++            if !planner.pocket_link_clear(points[0], points[0])
++                || points.windows(2).any(|w| {
++                    !planner.legal(w[0], w[1])
++                        || (planner.cut_chords.crosses(w[0], w[1], planner.step)
++                            && !planner.pocket_link_clear(w[0], w[1]))
++                })
++            {
++                continue;
++            }
++            return Some(Contour {
++                points,
++                closed: false,
++            });
++        }
++        None
++    }
++
++    pub(super) fn residue(&self, planner: &Planner<'_>, site_index: usize) -> f64 {
++        let site = &self.sites[site_index];
++        let patch_width = MAX_PEELS as f64 * planner.step + planner.radius;
++        planner
++            .material
++            .residue_near(site.center, site.rho_0 + patch_width)
++            .filter(|&p| {
++                let wedge_distance = |s: &JoinSite| {
++                    let offset = sub(p, s.center);
++                    let turn = (offset[1].atan2(offset[0]) - s.start).rem_euclid(TAU);
++                    let gap = offset[0].hypot(offset[1]) - s.rho_0;
++                    (turn <= s.sweep && (planner.radius..=patch_width).contains(&gap))
++                        .then_some(gap)
++                };
++                let Some(gap) = wedge_distance(site) else {
++                    return false;
++                };
++                !self.sites.iter().enumerate().any(|(other_index, other)| {
++                    other_index != site_index
++                        && wedge_distance(other)
++                            .is_some_and(|d| d < gap || (d == gap && other_index < site_index))
++                }) && planner.field.can_reach(p, planner.radius)
++            })
++            .count() as f64
++            * planner.material.pitch.powi(2)
++    }
++}
++
++fn point(p: PointD) -> Point {
++    [p.x, p.y]
++}
++
++fn arc_point(center: Point, radius: f64, angle: f64) -> Point {
++    let (sine, cosine) = angle.sin_cos();
++    add(center, scale([cosine, sine], radius))
++}
++
++fn offset(input: &PathsD, distance: f64) -> PathsD {
++    inflate_paths_d(
++        input,
++        distance,
++        JoinType::Round,
++        EndType::Polygon,
++        2.0,
++        5,
++        ARC_TOLERANCE,
++    )
++}
++
++fn perimeter(path: &[PointD]) -> f64 {
++    path.iter()
++        .zip(path.iter().cycle().skip(1))
++        .map(|(&a, &b)| distance(point(a), point(b)))
++        .sum()
++}
++
++fn gauge(planner: &Planner<'_>, radius: f64, step: f64) -> f64 {
++    let swept = (radius - step).max(0.0) + planner.radius;
++    engagement_degrees(forward_engagement(
++        |p| p[0].hypot(p[1]) > swept,
++        [radius, 0.0],
++        [0.0, 1.0],
++        &planner.angles,
++        planner.radius,
++        planner.material.pitch,
++    ))
++}
++
++fn minimum_radius(planner: &Planner<'_>, step: f64) -> f64 {
++    let mut lo = step;
++    let mut hi = planner.radius * 32.0;
++    let target = 1.10 * planner.aim;
++    for _ in 0..16 {
++        let mid = 0.5 * (lo + hi);
++        if gauge(planner, mid, step) <= target {
++            hi = mid;
++        } else {
++            lo = mid;
++        }
++    }
++    hi
++}
++
++fn allowed_advance(planner: &Planner<'_>, radius: f64, step: f64) -> f64 {
++    let normal = 1.10 * planner.aim;
++    // Leave two probe bins of slack for chord tessellation and material
++    // sampling. The emitted peel still uses the ordinary live certificate.
++    let target = normal - 1.0;
++    if gauge(planner, radius + step, step) <= target {
++        return step;
++    }
++    let mut lo = 0.0;
++    let mut hi = step;
++    for _ in 0..12 {
++        let mid = 0.5 * (lo + hi);
++        if gauge(planner, radius + mid, mid) <= target {
++            lo = mid;
++        } else {
++            hi = mid;
++        }
++    }
++    lo
++}
+diff --git a/cam/spikes/s5-front/src/plan/wall_distance/pocket_morph.rs b/cam/spikes/s5-front/src/plan/wall_distance/pocket_morph.rs
+new file mode 100644
+index 00000000..f2d33451
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/wall_distance/pocket_morph.rs
+@@ -0,0 +1,142 @@
++//! Engagement-controlled morph from a swept entry to a full wall-distance lap.
++
++use std::f64::consts::TAU;
++
++use crate::{
++    plan::{
++        geometry::{add, distance, left, lerp, scale, segment_distance, sub, unit},
++        pocket::{ArcLength, align_at_seam},
++    },
++    section::{ExceptionKind, PassFamily},
++};
++
++use super::{Contour, Core, CoreHandoff, EPS, Join, Notice, Planner};
++
++const MAX_MORPH_LAPS: usize = 64;
++const STEP_BISECTIONS: usize = 6;
++const SEAM_BLEND: f64 = 0.4;
++
++impl Planner<'_> {
++    pub(super) fn morph_wall_core(
++        &mut self,
++        core: &Core,
++        contour: &Contour,
++        step: f64,
++        wall: bool,
++    ) -> CoreHandoff {
++        let current = self.current().unwrap();
++        let seam = unit(sub(current, core.seed));
++        let near = contour
++            .points
++            .iter()
++            .zip(contour.points.iter().cycle().skip(1))
++            .map(|(&a, &b)| segment_distance(core.seed, a, b))
++            .fold(f64::INFINITY, f64::min);
++        if near + self.material.pitch < core.radius {
++            return CoreHandoff::Unreached;
++        }
++        let Some(outline) = align_at_seam(&contour.points, core.seed, seam) else {
++            return CoreHandoff::Unreached;
++        };
++        let target = ArcLength::new(&outline);
++        let count = contour.points.len().max(96);
++        let stations: Vec<_> = (0..=count)
++            .map(|i| {
++                let fraction = i as f64 / count as f64;
++                let angle = TAU * fraction;
++                let circle = add(
++                    core.seed,
++                    scale(
++                        add(scale(seam, angle.cos()), scale(left(seam), angle.sin())),
++                        core.radius,
++                    ),
++                );
++                [circle, target.at(fraction)]
++            })
++            .collect();
++        // The station displacement bounds the normal gap in both
++        // directions, including the blend through the common seam.
++        let transport = stations
++            .iter()
++            .map(|&[a, b]| distance(a, b))
++            .fold(0.0, f64::max);
++        if transport < self.material.pitch {
++            return CoreHandoff::Unreached;
++        }
++        let max_advance = step / transport;
++        let first_chord = self.path.len();
++        let mut progress = 0.0;
++        for _ in 0..MAX_MORPH_LAPS {
++            let next = (progress + max_advance).min(1.0);
++            let try_lap = |next: f64| {
++                let complete = next >= 1.0 - EPS;
++                let mut chain = vec![self.current().unwrap()];
++                for (i, &[a, b]) in stations.iter().enumerate().skip(1) {
++                    let phase = (i as f64 / (count as f64 * SEAM_BLEND)).min(1.0);
++                    let blend = phase * phase * (3.0 - 2.0 * phase);
++                    chain.push(lerp(a, b, progress + (next - progress) * blend));
++                }
++                if complete {
++                    // Cover the arc that was blended in from the previous
++                    // lap, so the target was cut over a full revolution.
++                    let end = (count as f64 * SEAM_BLEND).ceil() as usize;
++                    chain.extend(stations[1..=end].iter().map(|&[_, b]| b));
++                }
++                self.wall_certificate(chain, Join::Continue, wall && complete)
++            };
++            let (next, mut trial) = match try_lap(next) {
++                Ok(trial) => (next, trial),
++                Err(block) => {
++                    let mut low = progress;
++                    let mut high = next;
++                    let mut accepted = None;
++                    for _ in 0..STEP_BISECTIONS {
++                        let middle = 0.5 * (low + high);
++                        match try_lap(middle) {
++                            Ok(trial) => {
++                                low = middle;
++                                accepted = Some((middle, trial));
++                            }
++                            Err(_) => high = middle,
++                        }
++                    }
++                    let Some(accepted) = accepted else {
++                        self.fallbacks.push(Notice {
++                            kind: "wall_distance_core_blocked",
++                            location: block.at,
++                            reason: block.reason,
++                        });
++                        return if self.path.len() == first_chord {
++                            CoreHandoff::Unreached
++                        } else {
++                            CoreHandoff::Blocked
++                        };
++                    };
++                    accepted
++                }
++            };
++            trial.spiral = true;
++            self.commit_as(trial, PassFamily::SpiralToOffset);
++            progress = next;
++            if progress >= 1.0 - EPS {
++                self.fallbacks.push(Notice {
++                    kind: "wall_distance_core_complete",
++                    location: self.current().unwrap(),
++                    reason: "the engagement-controlled entry morph reached a full wall-distance lap",
++                });
++                self.record_pocket_exception(
++                    first_chord,
++                    &[ExceptionKind::Family],
++                    "The reused entry expands into a full wall-distance contour.",
++                );
++                return CoreHandoff::Complete;
++            }
++        }
++        self.fallbacks.push(Notice {
++            kind: "wall_distance_core_blocked",
++            location: self.current().unwrap(),
++            reason: "the engagement-controlled entry morph reached its deterministic lap budget",
++        });
++        CoreHandoff::Blocked
++    }
++}
+diff --git a/cam/spikes/s5-front/src/plan/wall_offsets.rs b/cam/spikes/s5-front/src/plan/wall_offsets.rs
+index 108688b3..98da7457 100644
+--- a/cam/spikes/s5-front/src/plan/wall_offsets.rs
++++ b/cam/spikes/s5-front/src/plan/wall_offsets.rs
+@@ -9,7 +9,7 @@ use crate::section::{
+ };
+ 
+ use super::super::{
+-    Block, EPS, Join, MAX_PASSES, MAX_VERTICES, Planner, Shape, Stage, Trial,
++    Block, EPS, Join, MAX_PASSES, MAX_VERTICES, Planner, Shape, Stage, Trial, WallStats,
+     contour::Contour,
+     geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
+     motion::roll,
+@@ -113,6 +113,7 @@ impl Planner<'_> {
+         }
+         let step = width / bands as f64;
+         let seam = [(lo[0] + hi[0]) / 2.0, hi[1]];
++        let legacy = self.front_mode.legacy || self.front_mode.poisson || self.front_mode.harmonic;
+         let mut cleared_offset = width;
+         let mut target = width - step;
+         let mut subdivision = 0;
+@@ -212,7 +213,8 @@ impl Planner<'_> {
+             }
+             if let Some(block) = blocked {
+                 let advance = cleared_offset - offset;
+-                if passes == 0
++                if legacy
++                    && passes == 0
+                     && block.reason == "engagement above normal ceiling"
+                     && subdivision < 3
+                     && advance > 0.3 * self.step
+@@ -236,6 +238,21 @@ impl Planner<'_> {
+             self.peel_reentrant(&raw.unwrap().points, index);
+         }
+         self.pass_family = None;
++        if !legacy
++            && !self.path.is_empty()
++            && let Some(region) = section
++                .centre_domain_polylines
++                .iter()
++                .position(|p| area(p) > 0.0)
++        {
++            self.wall_regions.push(WallStats {
++                region,
++                open: true,
++                width_mm: width,
++                stepover_mm: step,
++                rungs: bands,
++            });
++        }
+         !self.path.is_empty()
+     }
+ 
