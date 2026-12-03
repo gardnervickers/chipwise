@@ -15,7 +15,9 @@ def test_slow_list_names_one_existing_test_function_each():
         assert len(hits) == 1, (package, name, hits)
 
 
-def test_gate_excludes_and_slow_selects_the_same_filterset():
+def test_gate_excludes_and_slow_selects_the_same_filterset(monkeypatch):
+    monkeypatch.delenv("CHIPWISE_TEST_JOBS", raising=False)
+    monkeypatch.setenv("RUST_TEST_THREADS", "8")
     tests = [("chipwise-cam", "a"), ("chipwise-gate", "b")]
     expression = slow_filter(tests)
     assert expression == "(package(chipwise-cam) & test(/(^|::)a$/)) | (package(chipwise-gate) & test(/(^|::)b$/))"
@@ -24,6 +26,7 @@ def test_gate_excludes_and_slow_selects_the_same_filterset():
     assert gate[0][-2:] == ("-E", f"not ({expression})")
     assert slow[0][-3:] == ("-E", expression, "--no-tests=pass")
     assert slow[0][slow[0].index("--profile") + 1] == "slow"
+    assert slow[0][slow[0].index("--test-threads") + 1] == "4"
     assert gate[1] == ("cargo", "test", "--locked", "--profile", "ci", "--doc", "--workspace")
     assert len(slow) == 1
 

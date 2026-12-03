@@ -73,7 +73,8 @@ def commands(selection, tier, nextest, tests):
             raise SystemExit("the slow tier needs cargo-nextest; run inside `nix develop`")
         skips = [arg for _, name in tests for arg in ("--skip", name)]
         return [("cargo", "test", "--locked", *PROFILE, *selection, "--", *skips)]
-    jobs = os.environ.get("CHIPWISE_TEST_JOBS") or os.environ.get("RUST_TEST_THREADS") or "8"
+    jobs = os.environ.get("CHIPWISE_TEST_JOBS") or (
+        "4" if tier == "slow" else os.environ.get("RUST_TEST_THREADS") or "8")
     profile = "slow" if tier == "slow" else "ci"
     run = ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", profile,
            "--test-threads", jobs, *selection]
@@ -100,8 +101,6 @@ def main(argv):
     env = os.environ.copy()
     # The slow tier runs fewer, heavier tests, so each gets a bigger pool.
     env.setdefault("RAYON_NUM_THREADS", "4" if args.tier == "slow" else "2")
-    if args.tier == "slow":
-        env.setdefault("CHIPWISE_TEST_JOBS", "4")
     for command in commands(selection, args.tier, has_nextest(), slow_tests()):
         print("+ " + " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT, env=env)
