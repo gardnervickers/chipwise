@@ -174,19 +174,42 @@ pub(crate) fn with_posted_model<T>(
     result
 }
 
+pub(crate) fn posted_model() -> Option<crate::clearance::PostedModel> {
+    POSTED_MODEL.get()
+}
+
 /// Exact-stop linear-block cost for the bundled XYZ profile used by camcheck.
 /// Match its axis-wise 300 mm/s and 1000 mm/s² limits. The model uses the
 /// operation's actual commanded feeds and omits post coordinate rounding.
 pub(super) fn posted_seconds(path: &[PathPoint]) -> Option<f64> {
-    let model = POSTED_MODEL.get()?;
+    let model = posted_model()?;
     Some(
         path.windows(2)
-            .map(|w| linear_block_seconds(w[0], w[1], model))
+            .map(|w| posted_block_seconds(w[0], w[1], model))
             .sum(),
     )
 }
 
-fn linear_block_seconds(a: PathPoint, b: PathPoint, model: crate::clearance::PostedModel) -> f64 {
+pub(crate) fn posted_block_seconds(
+    a: PathPoint,
+    b: PathPoint,
+    model: crate::clearance::PostedModel,
+) -> f64 {
+    let feed = if rapid(b.kind) {
+        f64::INFINITY
+    } else if b.kind.is_entry() {
+        model.entry_feed_mm_min
+    } else {
+        model.cut_feed_mm_min
+    };
+    exact_stop_block_seconds(a, b, feed)
+}
+
+pub(crate) fn posted_rapid_seconds(a: PathPoint, b: PathPoint) -> f64 {
+    exact_stop_block_seconds(a, b, f64::INFINITY)
+}
+
+fn exact_stop_block_seconds(a: PathPoint, b: PathPoint, feed_mm_min: f64) -> f64 {
     let delta = [
         (b.x - a.x).abs(),
         (b.y - a.y).abs(),
@@ -198,13 +221,7 @@ fn linear_block_seconds(a: PathPoint, b: PathPoint, model: crate::clearance::Pos
     }
     let max_axis = delta.into_iter().fold(0.0, f64::max);
     let acceleration = 1000.0 / max_axis;
-    let feed = if rapid(b.kind) {
-        f64::INFINITY
-    } else if b.kind.is_entry() {
-        model.entry_feed_mm_min / (60.0 * travel)
-    } else {
-        model.cut_feed_mm_min / (60.0 * travel)
-    };
+    let feed = feed_mm_min / (60.0 * travel);
     let peak = (300.0 / max_axis).min(feed).min(acceleration.sqrt());
     1.0 / peak + peak / acceleration
 }

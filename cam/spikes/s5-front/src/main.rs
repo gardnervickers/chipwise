@@ -227,12 +227,16 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
         let uncertified = link_checks
             .as_ref()
             .map_or(&[][..], |checks| &checks.uncertified_chords);
+        let boundary_fed = link_checks
+            .as_ref()
+            .map_or(&[][..], |checks| &checks.boundary_fed_chords);
         let link_tags = classify_links(
             &planned.after_path,
             &planned.lead_tags,
             dump.level.depth,
             link_checks.is_some(),
             uncertified,
+            boundary_fed,
         );
         let link_checks = link_checks.map(serde_json::to_value).transpose()?;
         write_json(
@@ -243,6 +247,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
                 link_checks,
                 replay_source_entries: model.is_some(),
                 swept_link_certificate_required: model.is_some(),
+                enforce_kernel_rapid_time: model.is_some(),
                 unswept_entry_cavities,
                 open_floor_stock_admitted,
                 preparation_ms,
@@ -265,6 +270,8 @@ struct PlanArtifact {
     replay_source_entries: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     swept_link_certificate_required: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    enforce_kernel_rapid_time: bool,
     unswept_entry_cavities: usize,
     open_floor_stock_admitted: bool,
     preparation_ms: f64,
@@ -289,7 +296,7 @@ struct LinkTag {
     certificate: Option<LinkCertificate>,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 struct LinkCertificate {
     checker: &'static str,
     stock_margin_mm: f64,
@@ -301,6 +308,7 @@ fn classify_links(
     depth: f64,
     physical: bool,
     uncertified: &[usize],
+    boundary_fed: &[usize],
 ) -> Vec<LinkTag> {
     let mut lead_chords = vec![false; path.len()];
     for lead in leads {
@@ -315,15 +323,27 @@ fn classify_links(
             MoveKind::Rapid | MoveKind::Retract => LinkKind::Lift,
             _ if lead_chords[chord] => LinkKind::TangentLead,
             MoveKind::Link | MoveKind::Lead if at_floor => LinkKind::StayDownFed,
+            MoveKind::Link => LinkKind::Lift,
             _ => continue,
         };
         let certified = (kind == LinkKind::StayDownRapid
             || (physical && matches!(pair[1].kind, MoveKind::Link | MoveKind::Lead)))
             && uncertified.binary_search(&chord).is_err();
+        let boundary = boundary_fed.binary_search(&chord).is_ok();
+        let certificate = certified.then_some(LinkCertificate {
+            checker: if boundary {
+                "committed_swept_strip_exact_retrace_or_exterior_face"
+            } else if physical {
+                "centre_chord_and_committed_cutter_sweeps"
+            } else {
+                "centre_chord_and_planar_live_stock_capsule"
+            },
+            stock_margin_mm: if boundary { 0.0 } else { plan::LINK_MARGIN },
+        });
         if let Some(tag) = tags.last_mut().filter(|tag| {
             tag.kind == kind
                 && tag.last_chord + 1 == chord
-                && tag.certificate.is_some() == certified
+                && tag.certificate == certificate
         }) {
             tag.last_chord = chord;
         } else {
@@ -331,14 +351,7 @@ fn classify_links(
                 first_chord: chord,
                 last_chord: chord,
                 kind,
-                certificate: certified.then_some(LinkCertificate {
-                    checker: if physical {
-                        "centre_chord_and_committed_cutter_sweeps"
-                    } else {
-                        "centre_chord_and_planar_live_stock_capsule"
-                    },
-                    stock_margin_mm: plan::LINK_MARGIN,
-                }),
+                certificate,
             });
         }
     }

@@ -23,6 +23,7 @@ pub(super) struct Profile {
     children: Cell<f64>,
     pub(super) link_nodes: Cell<usize>,
     work: [Cell<usize>; 14],
+    ordering: Cell<OrderTotals>,
     pub(super) last_guard: Cell<Option<GuardCheck>>,
 }
 
@@ -61,6 +62,18 @@ pub(super) struct Counters {
     order_edges: usize,
     source_entry_groups: usize,
     source_entry_chords: usize,
+    ordering: OrderTotals,
+}
+
+/// Aggregate the order estimates over every candidate group considered on a
+/// level, including groups in front trials that were later discarded.
+#[derive(Clone, Copy, Default, Serialize)]
+struct OrderTotals {
+    exact_groups: usize,
+    heuristic_groups: usize,
+    reordered_groups: usize,
+    input_order_s: f64,
+    selected_order_s: f64,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -85,6 +98,16 @@ pub(super) struct StageMs {
 }
 
 impl Profile {
+    pub(super) fn record_order(&self, exact: bool, reordered: bool, before: f64, after: f64) {
+        let mut totals = self.ordering.get();
+        totals.exact_groups += usize::from(exact);
+        totals.heuristic_groups += usize::from(!exact);
+        totals.reordered_groups += usize::from(reordered);
+        totals.input_order_s += before;
+        totals.selected_order_s += after;
+        self.ordering.set(totals);
+    }
+
     pub(super) fn count(&self, work: Work) {
         self.add(work, 1);
     }
@@ -135,6 +158,7 @@ impl Profile {
             order_edges,
             source_entry_groups,
             source_entry_chords,
+            ordering: self.ordering.get(),
             link_nodes: self.link_nodes.get(),
         }
     }

@@ -16,6 +16,9 @@ const MAX_EXPANSIONS: usize = 3_000;
 const ROUTE_EXPANSIONS: usize = 480;
 const CHORD_TOLERANCE: f64 = 0.02;
 
+#[path = "stock_route.rs"]
+pub(super) mod stock_route;
+
 /// Retain the run 7 link policy for the controlled comparison.
 pub(super) fn legacy_links() -> bool {
     static LEGACY: OnceLock<bool> = OnceLock::new();

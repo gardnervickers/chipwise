@@ -31,6 +31,7 @@ use super::{
 
 mod audit;
 mod contact;
+mod coverage;
 
 const CHORD_ERROR_MM: f64 = 0.01;
 const DEPTH_MATCH_MM: f64 = 1e-3;
@@ -1197,6 +1198,14 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
         result["baseline_level_stock"] = baseline["level_stock"].clone();
         result["baseline_entry_violations"] = baseline["entry_violations"].clone();
         result["sample"] = json!(sample);
+        let candidate_rapid_s = result["cycle_split"]["rapid_s"].as_f64().unwrap();
+        let kernel_rapid_s = baseline["cycle_split"]["rapid_s"].as_f64().unwrap();
+        let rapid_gate = candidate_rapid_s <= kernel_rapid_s + 1e-6;
+        result["kernel_rapid_comparison"] = json!({
+            "candidate_rapid_s": candidate_rapid_s,
+            "kernel_rapid_s": kernel_rapid_s,
+            "passed": rapid_gate,
+        });
         write_json(&output, &result);
         eprintln!("S5 {sample} camcheck wrote {}", output.display());
         if result["swept_link_certificate_required"] == true {
@@ -1210,6 +1219,11 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
             }
             if result["entry_violations"] != 0 {
                 failures.push("posted entry violations".to_string());
+            }
+            if result["enforce_kernel_rapid_time"] == true && !rapid_gate {
+                failures.push(format!(
+                    "posted rapid time {candidate_rapid_s:.3} s exceeded kernel {kernel_rapid_s:.3} s"
+                ));
             }
             for (level, (before, after)) in result["baseline_levels"]
                 .as_array()
@@ -1587,6 +1601,8 @@ struct AfterFile {
     #[serde(default)]
     swept_link_certificate_required: bool,
     #[serde(default)]
+    enforce_kernel_rapid_time: bool,
+    #[serde(default)]
     replay_source_entries: bool,
     #[serde(default)]
     link_tags: Vec<AfterLink>,
@@ -1599,6 +1615,8 @@ struct AfterLinkChecks {
     omitted_cut_chords: usize,
     #[serde(default)]
     omitted_entry_chords: usize,
+    #[serde(default)]
+    omitted_chords: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1668,6 +1686,7 @@ fn replay_after(
     let mut entry_origins = BTreeMap::new();
     let mut native_entries = 0;
     let mut merged_chords = 0;
+    let mut cut_coverage = coverage::CutCoverage::new(sections.len(), frame);
     let mut stitch_chords = 0;
     let mut stitch_mm = 0.0;
     let movement = |from: Point3, to: Point3, kind| {
@@ -1719,6 +1738,9 @@ fn replay_after(
             index += 1;
             let (from, mut to) = (pair[0].point(), pair[1].point());
             if from == to {
+                if matches!(pair[1].kind.as_str(), "Cut" | "WallContour") {
+                    cut_coverage.record_zero_length(level);
+                }
                 continue;
             }
             let kind = match pair[1].kind.as_str() {
@@ -1818,6 +1840,9 @@ fn replay_after(
                 index += source.points.len() - 2;
             } else {
                 let m = movement(from, to, kind);
+                if kind == MoveKind::Cut {
+                    cut_coverage.record_move(level, item, first_chord..=index, [from, to], &m);
+                }
                 if matches!(kind, MoveKind::Ramp | MoveKind::Plunge) {
                     entry_origins.insert((0, item), EntryOrigin::new(&m, None));
                 }
@@ -1891,6 +1916,16 @@ fn replay_after(
                 .map(|checks| checks.omitted_entry_chords))
             .collect::<Vec<_>>()
     );
+    result["omitted_cut_witnesses"] = json!(
+        paths
+            .iter()
+            .map(|path| path
+                .link_checks
+                .as_ref()
+                .map(|checks| &checks.omitted_chords))
+            .collect::<Vec<_>>()
+    );
+    result["cut_chord_coverage"] = json!(cut_coverage.finish(&replay));
     let require_certificate = paths
         .iter()
         .any(|file| file.swept_link_certificate_required);
@@ -1912,7 +1947,12 @@ fn replay_after(
             }
         }
     }
+    let enforce_kernel_rapid_time = paths.iter().any(|file| file.enforce_kernel_rapid_time);
+    if enforce_kernel_rapid_time {
+        assert!(require_certificate && paths.iter().all(|file| file.enforce_kernel_rapid_time));
+    }
     result["swept_link_certificate_required"] = json!(require_certificate);
+    result["enforce_kernel_rapid_time"] = json!(enforce_kernel_rapid_time);
     result["chord_contacts"] = json!(contacts);
     let mut link_seconds = BTreeMap::new();
     for (origin, timed) in replay

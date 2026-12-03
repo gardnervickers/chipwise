@@ -2,7 +2,7 @@
 //! The section's removable mask describes the intended cut, and cannot prove
 //! that a cutter footprint has already been cleared.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +105,188 @@ impl ClearedColumns {
                 .iter()
                 .all(|&surface| surface <= depth + 1e-8)
         })
+    }
+
+    /// The shared linker allows an exact fed retrace of a straight cut. On
+    /// an axis-aligned straight rail the same proof holds for a subsegment:
+    /// posting rounds the fixed coordinate identically across all endpoints.
+    pub(crate) fn retraces_cut(&self, from: Point, to: Point, depth: f64) -> bool {
+        self.sweep_bins.get(&self.key(from)).is_some_and(|indices| {
+            indices.iter().rev().take(192).any(|&index| {
+                let [a, b] = self.sweeps[index];
+                if a.z_chart_depth != depth
+                    || b.z_chart_depth != depth
+                    || !(b.kind.is_cut_pass() || exact_entry_rail(a, b, self.radius))
+                {
+                    return false;
+                }
+                let [a, b] = [a.xy(), b.xy()];
+                (from == a && to == b)
+                    || (from == b && to == a)
+                    || (0..2).any(|fixed| {
+                        let free = 1 - fixed;
+                        a[fixed] == b[fixed]
+                            && from[fixed] == a[fixed]
+                            && to[fixed] == a[fixed]
+                            && [from, to].iter().all(|p| {
+                                (a[free].min(b[free])..=a[free].max(b[free])).contains(&p[free])
+                            })
+                    })
+            })
+        })
+    }
+
+    pub(crate) fn adjacent_cut_stations(&self, from: Point, depth: f64) -> Vec<Point> {
+        let Some(indices) = self.sweep_bins.get(&self.key(from)) else {
+            return Vec::new();
+        };
+        let mut stations = Vec::new();
+        for &index in indices.iter().rev().take(192) {
+            let [a, b] = self.sweeps[index];
+            if a.z_chart_depth == depth
+                && b.z_chart_depth == depth
+                && b.kind.is_cut_pass()
+                && let Some(end) = match (a.xy() == from, b.xy() == from) {
+                    (true, false) => Some(b.xy()),
+                    (false, true) => Some(a.xy()),
+                    _ => None,
+                }
+                && !stations.contains(&end)
+            {
+                stations.push(end);
+            }
+        }
+        stations
+    }
+
+    /// A fed chord may reuse certified boundary-touching end disks, as in
+    /// the shared linker's ClearedPlane. Prove the intervening rectangular
+    /// strip by subdivision against prior cylindrical sweeps. This fallback
+    /// cannot promote a chord to rapid, which requires the inflated raster.
+    pub(crate) fn clear_fed_strip(&self, a: Point, b: Point, depth: f64) -> bool {
+        let delta = [b[0] - a[0], b[1] - a[1]];
+        let length = delta[0].hypot(delta[1]);
+        if length <= 1e-8
+            || length > 8.0 * self.radius
+            || !self.clear_arrival(a, depth)
+            || !self.clear_arrival(b, depth)
+        {
+            return false;
+        }
+        let r = self.radius + POST_PAD;
+        let normal = [-delta[1] * r / length, delta[0] * r / length];
+        let at = |u: f64, v: f64| std::array::from_fn(|i| a[i] + u * delta[i] + v * normal[i]);
+        let mut pending = vec![([0.0_f64, -1.0_f64], [1.0_f64, 1.0_f64])];
+        let mut sweep_checks = 0;
+        for _ in 0..96 {
+            let Some((lo, hi)) = pending.pop() else {
+                return true;
+            };
+            let middle = [lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1])];
+            let centre = at(middle[0], middle[1]);
+            let corners = [
+                at(lo[0], lo[1]),
+                at(lo[0], hi[1]),
+                at(hi[0], lo[1]),
+                at(hi[0], hi[1]),
+            ];
+            if (0..2).any(|i| {
+                corners
+                    .iter()
+                    .all(|p| p[i] < self.model.blank_min[i] - POST_PAD)
+                    || corners
+                        .iter()
+                        .all(|p| p[i] > self.model.blank_max[i] + POST_PAD)
+            }) {
+                continue;
+            }
+            if !self.point_clear(centre, depth + POST_PAD) {
+                return false;
+            }
+            let covered = self
+                .sweep_bins
+                .get(&self.key(centre))
+                .is_some_and(|indices| {
+                    indices.iter().rev().take(96).any(|&index| {
+                        if sweep_checks >= 1800 {
+                            return false;
+                        }
+                        sweep_checks += 1;
+                        let [from, to] = self.sweeps[index];
+                        let pad = sweep_pad(from, to, self.radius);
+                        let available = (self.radius - pad).powi(2);
+                        clip_sweep(
+                            from,
+                            to,
+                            self.model.blank_max[2] - self.model.flute_length_mm + pad,
+                            depth - (pad - POST_PAD),
+                        )
+                        .is_some_and(|[a, b]| {
+                            corners
+                                .iter()
+                                .all(|&p| segment_distance_sq(p, a, b) <= available)
+                        })
+                    })
+                });
+            if covered {
+                continue;
+            }
+            let along = length * (hi[0] - lo[0]);
+            let across = r * (hi[1] - lo[1]);
+            if along.max(across) < self.pitch * 0.25 || sweep_checks >= 1800 {
+                return false;
+            }
+            let axis = usize::from(across > along);
+            let (mut left, mut right) = (hi, lo);
+            left[axis] = middle[axis];
+            right[axis] = middle[axis];
+            pending.push((right, hi));
+            pending.push((lo, left));
+        }
+        false
+    }
+
+    /// The shared air-rapid policy also requires the tip chord to avoid the
+    /// original stock AABB when the within-bounds override is disabled.
+    pub(crate) fn outside_blank(&self, a: Point, b: Point) -> bool {
+        (0..2).any(|i| {
+            a[i].max(b[i]) < self.model.blank_min[i] - POST_PAD
+                || a[i].min(b[i]) > self.model.blank_max[i] + POST_PAD
+        })
+    }
+
+    /// At a centre beyond a blank face, an outward axial-XY translation can
+    /// only shrink the intersection of the fixed-axis cutter with the blank.
+    /// Each inward leg has the corresponding already-cleared endpoint disc.
+    pub(crate) fn exterior_leg(&self, a: Point, b: Point, depth: f64) -> bool {
+        (0..2).any(|axis| {
+            a[1 - axis] == b[1 - axis]
+                && ((a[axis].max(b[axis]) < self.model.blank_min[axis] - POST_PAD
+                    && self.clear_arrival(if a[axis] > b[axis] { a } else { b }, depth))
+                    || (a[axis].min(b[axis]) > self.model.blank_max[axis] + POST_PAD
+                        && self.clear_arrival(if a[axis] < b[axis] { a } else { b }, depth)))
+        })
+    }
+
+    pub(crate) fn exterior_stations(&self, at: Point) -> Vec<Point> {
+        let offset = self.radius + MARGIN + self.pad + 2.0 * POST_PAD;
+        if self.clear_height(at, at, MARGIN) == f64::NEG_INFINITY {
+            return vec![at];
+        }
+        let mut stations = Vec::new();
+        for axis in 0..2 {
+            let outside = if at[axis] < self.model.blank_min[axis] - POST_PAD {
+                self.model.blank_min[axis] - offset
+            } else if at[axis] > self.model.blank_max[axis] + POST_PAD {
+                self.model.blank_max[axis] + offset
+            } else {
+                continue;
+            };
+            let mut point = at;
+            point[axis] = outside;
+            stations.push(point);
+        }
+        stations
     }
 
     pub(crate) fn stamp(&mut self, a: PathPoint, b: PathPoint) {
@@ -357,6 +539,77 @@ impl ClearedColumns {
             .collect()
     }
 
+    /// Start a climb lead on a nearby committed cut or exact entry rail. The
+    /// callers still certify each axial approach and the lead's engagement.
+    pub(crate) fn nearby_floor_arrivals(&self, p: Point, heading: Point, depth: f64) -> Vec<Point> {
+        let [x, y] = self.key(p);
+        let mut seen = BTreeSet::new();
+        let mut candidates = Vec::new();
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let Some(sweeps) = self.sweep_bins.get(&[x + dx, y + dy]) else {
+                    continue;
+                };
+                for &index in sweeps.iter().rev().take(90) {
+                    if !seen.insert(index) {
+                        continue;
+                    }
+                    let [a, b] = self.sweeps[index];
+                    if b.kind == MoveKind::Ramp && !exact_entry_rail(a, b, self.radius) {
+                        continue;
+                    }
+                    let Some([a, b]) = clip_sweep(
+                        a,
+                        b,
+                        self.model.blank_max[2] - self.model.flute_length_mm + POST_PAD,
+                        depth,
+                    ) else {
+                        continue;
+                    };
+                    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+                    let length_sq = dx * dx + dy * dy;
+                    let fraction = if length_sq == 0.0 {
+                        0.0
+                    } else {
+                        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length_sq).clamp(0.0, 1.0)
+                    };
+                    let projection = [a[0] + fraction * dx, a[1] + fraction * dy];
+                    for start in [a, b, projection] {
+                        let [dx, dy] = [p[0] - start[0], p[1] - start[1]];
+                        let distance = dx.hypot(dy);
+                        if distance < 0.02 || distance > 1.25 * self.radius {
+                            continue;
+                        }
+                        let alignment = (dx * heading[0] + dy * heading[1]) / distance;
+                        if alignment >= -0.05 {
+                            let cost = distance * (1.0 + 2.0 * (1.0 - alignment));
+                            candidates.push((cost, start));
+                        }
+                    }
+                }
+            }
+        }
+        candidates.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(a.1[0].total_cmp(&b.1[0]))
+                .then(a.1[1].total_cmp(&b.1[1]))
+        });
+        candidates.dedup_by(|a, b| a.1 == b.1);
+        let mut starts: Vec<Point> = Vec::new();
+        for (_, start) in candidates {
+            if starts
+                .iter()
+                .all(|p| (p[0] - start[0]).hypot(p[1] - start[1]) > 0.10)
+            {
+                starts.push(start);
+                if starts.len() == 48 {
+                    break;
+                }
+            }
+        }
+        starts
+    }
+
     /// Conservative fixed-axis cylindrical point containment. Clip the
     /// interpolation parameter to the axial slab, then test radial distance
     /// to the remaining part of the segment.
@@ -483,6 +736,33 @@ impl StampGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boundary_station_can_leave_its_blank_face_without_new_contact() {
+        let model = PostedModel {
+            cut_feed_mm_min: 1000.0,
+            entry_feed_mm_min: 500.0,
+            flute_length_mm: 20.0,
+            blank_min: [0.0, 0.0, -10.0],
+            blank_max: [10.0, 10.0, 0.0],
+        };
+        let mut stock = ClearedColumns::from_radius(1.0, model).unwrap();
+        let at = |x| PathPoint {
+            x,
+            y: 3.0,
+            z_chart_depth: -4.0,
+            kind: MoveKind::Cut,
+        };
+        let (from, to) = (at(-0.8), at(-1.5));
+        assert!(!stock.exterior_leg(from.xy(), to.xy(), -4.0));
+        stock.stamp(to, from);
+        assert!(stock.exterior_leg(from.xy(), to.xy(), -4.0));
+        assert!(stock.exterior_leg(to.xy(), from.xy(), -4.0));
+        assert!(stock.retraces_cut(to.xy(), from.xy(), -4.0));
+        assert!(!stock.exterior_leg(from.xy(), [-1.5, 3.001], -4.0));
+        assert!(!stock.exterior_leg(from.xy(), to.xy(), -4.1));
+        assert!(!stock.clear_link(from.xy(), to.xy(), -4.0));
+    }
 
     #[test]
     fn raceway_arrival_uses_the_swept_line_without_certifying_lateral_margin() {
