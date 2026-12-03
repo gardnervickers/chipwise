@@ -211,6 +211,13 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
 }
 
 pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
+    if front_mode.wavefront {
+        return wavefront::plan_in_chart(level, front_mode);
+    }
+    plan_section(level, front_mode)
+}
+
+fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
     let started = Instant::now();
     let profile = Rc::new(Profile::default());
     let fields = profile.measure(Stage::Fields);

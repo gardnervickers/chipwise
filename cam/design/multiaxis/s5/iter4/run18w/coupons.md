@@ -1,5 +1,16 @@
 # S5 run 18w coupon audit
 
+## Straight-band orientation gate
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 230.21 | 0.461 | [Base](a-straight-band-chart-base.png) |
+| a-straight-band / wavefront rotate | Match | P P P P — P P P P P | 46.0/46.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/350.007 | 230.21 | 0.503 | [Rotate](a-straight-band-chart-rotate.png) |
+| a-straight-band / wavefront mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 230.21 | 0.484 | [Mirror](a-straight-band-chart-mirror.png) |
+| a-straight-band / harmonic-trial | FAIL | P P P F — P F F F P | 44.5/52.0 | 0.000 / 0 | 1 / 0 | 5/5 | 8.4% | 44.569/351.343 | 755.05 | 3.570 | [Machinist view](a-straight-band-harmonic.png) |
+
+Each wavefront variant emits three one-way passes and one exact wall pass. Each takes three solves, averaging 0.057, 0.064 and 0.058 ms in base, rotate and mirror order. Starts and ends each use three tangents and one already-cleared end. The stay-down route is lifted when it cannot preserve the shared travel margin after allowing for lattice phase. Every pass still starts and ends in cleared space. The independent planar replay finds no contacting links.
+
 ## Fixed-wall Poisson replay
 
 The replay uses the run 16 gate order E D C X O V T R M G. Gate X requires zero loaded crossings. The replay also reports the run 17 same-family measure. Posted gate O is unmeasured for these isolated coupons. Harmonic-trial rows use the unchanged planner and the same frozen input.

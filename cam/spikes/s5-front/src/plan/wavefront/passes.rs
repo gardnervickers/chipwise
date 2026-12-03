@@ -3,7 +3,7 @@
 use crate::section::{MoveKind, Point, segments};
 
 use super::super::{
-    Block, Join, Planner, Shape, Trial,
+    Block, Join, LINK_MARGIN, Planner, Shape, Trial,
     contour::{Contour, signed_curvature, tangent_runup},
     geometry::{add, distance, dot, intersection, left, lerp, scale, segment_distance, sub, unit},
 };
@@ -112,6 +112,45 @@ fn certify_with_join(
     }
     trial.front = true;
     Ok(trial)
+}
+
+pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
+    // A chord labelled as air must remain clear when sampled in the
+    // section chart. Allow for a stock sample moving between two cells
+    // as the planning and replay lattices rotate relative to one another.
+    let margin = LINK_MARGIN + planner.material.pitch * std::f64::consts::SQRT_2;
+    let radius = planner.radius + margin;
+    let start = trial.chain[0];
+    planner.prefer_stay_down(trial, start);
+    if matches!(trial.join, Join::ClearRapid | Join::Down)
+        && planner.current().is_some_and(|from| {
+            std::iter::once(from)
+                .chain(trial.return_link.iter().copied())
+                .zip(trial.return_link.iter().copied().chain([start]))
+                .any(|(a, b)| !planner.material.clear_capsule(a, b, radius))
+        })
+    {
+        trial.join = Join::Lift(Some(start));
+        trial.return_link.clear();
+    }
+
+    let mut material = planner.material.clone();
+    for (chord, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
+        let [a, b] = [chord[0], chord[1]];
+        if *clear && !material.clear_capsule(a, b, radius) {
+            // The original chord certificate already established zero
+            // contact at the normal limit. Feed this boundary chord.
+            *clear = false;
+        }
+        if !*clear {
+            let samples = (distance(a, b) / material.pitch).ceil().max(1.0) as usize;
+            material.stamp(a);
+            for i in 1..=samples {
+                material.stamp(lerp(a, b, i as f64 / samples as f64));
+            }
+        }
+    }
+    trial.material = material;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

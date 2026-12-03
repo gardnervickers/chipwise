@@ -2,6 +2,7 @@
 //! the existing cutter certificate decides which motion can be committed.
 
 mod frame;
+mod chart;
 mod passes;
 mod poisson;
 
@@ -18,6 +19,8 @@ use super::{
     contour::Contour,
     geometry::{distance, lerp, segment_distance},
 };
+
+pub(super) use chart::plan_in_chart;
 
 #[derive(Default, Serialize)]
 pub(super) struct Stats {
@@ -119,7 +122,7 @@ impl Planner<'_> {
                 }
             };
             match result {
-                Ok((Candidate { trial, endings }, family)) => {
+                Ok((Candidate { mut trial, endings }, family)) => {
                     let sweep = trial.chain.clone();
                     if let Some([start, end]) = endings {
                         stats.open_starts.record(start);
@@ -133,6 +136,7 @@ impl Planner<'_> {
                             reason: "neither a certified tangent run-out nor a roll-off reached cleared space",
                         });
                     }
+                    passes::certify_travel(self, &mut trial);
                     self.commit_as(trial, family);
                     if lifted_end && let Some(end) = self.current() {
                         self.emit(end, self.safe_z, crate::section::MoveKind::Retract);
