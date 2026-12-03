@@ -5,6 +5,7 @@
 //! one-click `fixes` (command batches for `POST /commands`) and whether the
 //! operator may accept it. See `present` for the wording rules.
 
+#[path = "issues/present.rs"]
 mod present;
 
 use std::{collections::BTreeSet, sync::Arc};

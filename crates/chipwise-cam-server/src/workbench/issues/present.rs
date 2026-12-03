@@ -148,7 +148,15 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
     out.sort_by_key(order);
     for issue in &mut out {
         if let Some(fields) = issue.as_object_mut() {
-            for key in ["mergeOp", "generic", "gripFace", "gripDepth"] {
+            for key in [
+                "mergeOp",
+                "generic",
+                "gripFace",
+                "gripDepth",
+                "deletedOp",
+                "cleanupDeleted",
+                "flipLeftover",
+            ] {
                 fields.remove(key);
             }
         }
@@ -210,7 +218,7 @@ fn absorb(existing: &mut Value, issue: Value) {
         }
     }
     existing["items"] = json!(items);
-    existing["acceptable"] = json!(existing["acceptable"] == true && issue["acceptable"] == true);
+    existing["acceptable"] = json!(false);
     existing["count"] = json!(
         existing["count"]
             .as_u64()
@@ -222,6 +230,27 @@ fn absorb(existing: &mut Value, issue: Value) {
 /// A blocker that only exists because another toolpath failed says so, and
 /// points at it, so the list reads "fix this first".
 fn link_causes(job: &Job, issues: &mut [Value]) {
+    let cleanups: Vec<(String, String)> = issues
+        .iter()
+        .filter(|issue| issue["cleanupDeleted"] == true)
+        .filter_map(|issue| {
+            Some((
+                issue["setup"]["id"].as_str()?.to_owned(),
+                issue["id"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    for issue in issues
+        .iter_mut()
+        .filter(|issue| issue["flipLeftover"] == true)
+    {
+        if let Some((_, cause)) = cleanups
+            .iter()
+            .find(|(setup, _)| issue["setup"]["id"] == setup.as_str())
+        {
+            issue["causedBy"] = json!(cause);
+        }
+    }
     let failed: BTreeMap<String, String> = issues
         .iter()
         .filter(|issue| issue["mergeOp"] == true)
@@ -266,6 +295,9 @@ fn rewrite(job: &Job, row: Value) -> Value {
         .map(|op| op.setup)
         .or_else(|| target["setup"].as_str())
         .or_else(|| row["at"]["setup"].as_str());
+    let raw_text = setup_id
+        .and_then(|id| raw_text.strip_prefix(&format!("Setup {id}: ")))
+        .unwrap_or(raw_text);
     let text = plain(
         raw_text,
         op.map(Op::name),
@@ -293,6 +325,7 @@ fn rewrite(job: &Job, row: Value) -> Value {
         |id| json!({"id":id, "name":job.setup_name(id).unwrap_or(id)}),
     );
     issue["op"] = op.map_or(Value::Null, |op| json!({"id":op.id(), "name":op.name()}));
+    issue["deletedOp"] = json!(target["op"].is_string() && op.is_none());
     issue["at"] = round_at(&row["at"]);
     issue["count"] = json!(row["count"].as_u64().unwrap_or(1));
     issue["items"] = json!(items(&row));
@@ -318,6 +351,25 @@ fn items(row: &Value) -> Vec<Value> {
 fn fixes_from_row(row: &Value, op: Option<Op>) -> Vec<Value> {
     let mut fixes = Vec::new();
     for fix in [&row["fix"], &row["target"]["fix"]] {
+        if let Some(settings) = fix["settings"].as_object()
+            && fix["patch"].is_null()
+        {
+            let mut body = json!({});
+            for (path, value) in settings {
+                let mut at = &mut body;
+                for part in path.split('.') {
+                    at = &mut at[part];
+                }
+                *at = value.clone();
+            }
+            let label = if body["machine"]["profileId"] == DEFAULT_MACHINE {
+                "Use the 3-axis mill".to_owned()
+            } else {
+                fix["label"].as_str().unwrap_or("Apply").to_owned()
+            };
+            fixes.push(json!({"label":label, "commands":[{"action":"settings","body":body}]}));
+            continue;
+        }
         let (Some(label), Some(patch)) = (fix["label"].as_str(), fix["patch"].as_object()) else {
             continue;
         };
@@ -474,6 +526,8 @@ fn explain(
         return ("Can't simulate this setup".into(), sentence(rest));
     }
     if row["kind"] == "machine_fit" {
+        // Every setup reports the same fit; one row says it for the job.
+        issue["setup"] = Value::Null;
         if let Some(fix) = job
             .other_machine_fix()
             .filter(|_| issue["fixes"].as_array().is_none_or(Vec::is_empty))
@@ -483,6 +537,92 @@ fn explain(
         return (
             "The part doesn't fit on this machine".into(),
             text.to_owned(),
+        );
+    }
+    if text.starts_with("A required cleanup cut has no toolpath") && issue["deletedOp"] == true {
+        issue["cleanupDeleted"] = json!(true);
+        return (
+            "The flip's cleanup toolpath was deleted".into(),
+            "After the flip, the automatic setup needs a toolpath here to cut away what the first setup left. \
+             Undo the delete, or add an outside profile toolpath to this setup."
+                .into(),
+        );
+    }
+    if text.contains("in the automatic flip cleanup")
+        || text.contains("outside the automatic flip cleanup")
+    {
+        issue["flipLeftover"] = json!(true);
+        let title = if text.contains("outside the automatic flip cleanup") {
+            "Stock from the first setup isn't cleaned up after the flip"
+        } else {
+            "The flip cleanup leaves too much stock"
+        };
+        let near = text
+            .split_once("Near ")
+            .and_then(|(_, rest)| rest.split_once(", centred"))
+            .map(|(near, _)| near.to_lowercase());
+        let amount = number_after(text, "up to ").map(trim_number);
+        let detail = match (amount, near) {
+            (Some(amount), Some(near)) => format!(
+                "Up to {amount} mm is left near the {near}. Click to see where. Add a toolpath in this setup that reaches it, or accept it."
+            ),
+            _ => sentence(text.split_once(". ").map_or("", |(_, d)| d)),
+        };
+        return (title.into(), detail);
+    }
+    if text.starts_with("workholding") || text.contains("Holding factor") {
+        let support = number_after(text, "Support ");
+        let overhang = number_after(text, "Cut overhang ");
+        let mut why = Vec::new();
+        if let Some(support) = support {
+            why.push(format!("only {support}% of the part rests on supports"));
+        }
+        if let Some(overhang) = overhang {
+            why.push(format!(
+                "cuts reach {} mm beyond the jaws",
+                trim_number(overhang)
+            ));
+        }
+        let heaviest = text
+            .split_once("Heaviest op ")
+            .and_then(|(_, rest)| rest.split_once(" at "))
+            .map(|(name, _)| name);
+        return (
+            "The part is lightly held".into(),
+            format!(
+                "In this setup {}, so it could shift{}. Take lighter cuts, or support it better: soft jaws, parallels under the overhang, or a plate.",
+                if why.is_empty() {
+                    "the grip is weak".to_owned()
+                } else {
+                    why.join(" and ")
+                },
+                heaviest
+                    .map(|n| format!(" during \u{201c}{n}\u{201d}"))
+                    .unwrap_or_default(),
+            ),
+        );
+    }
+    if let Some((place, rest)) = text.split_once(" leaves a ")
+        && let Some((radius, rest)) = rest.split_once(" mm radius and ")
+        && let Some((left, _)) = rest.split_once(" mm of material")
+    {
+        let place = place
+            .split_once(" at setup ")
+            .map_or(place, |(name, _)| name);
+        issue["items"] = json!([{"text":place, "target":issue["target"], "at":issue["at"],
+            "accept": if issue["acceptable"] == true { issue["accept"].clone() } else { Value::Null }}]);
+        return (
+            format!("Inside corners stay round ({radius} mm radius)"),
+            format!(
+                "The cutter can't reach into these corners and leaves up to {left} mm of material. \
+                 Add a smaller cutter for the corners, or accept them if a {radius} mm radius is fine."
+            ),
+        );
+    }
+    if let Some(count) = text.strip_suffix(" places with material left") {
+        return (
+            format!("{count} places with material left"),
+            "Each place is listed in this panel. Add a toolpath that reaches it, or accept it if it's fine.".into(),
         );
     }
     if text.contains("machine profile does not declare") {
@@ -760,8 +900,11 @@ pub(crate) fn round_numbers(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        let axis = |b: u8| matches!(b, b'X' | b'Y' | b'Z' | b'A' | b'B' | b'C');
         let starts_number = bytes[i].is_ascii_digit()
-            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'.'));
+            && (i == 0
+                || axis(bytes[i - 1]) && (i == 1 || !bytes[i - 2].is_ascii_alphanumeric())
+                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'.'));
         if !starts_number {
             let ch = text[i..].chars().next().unwrap();
             out.push(ch);
@@ -952,5 +1095,113 @@ mod tests {
                 "{issue}"
             );
         }
+    }
+
+    #[test]
+    fn deleted_cleanup_fit_corners_and_grip_read_plainly() {
+        let snapshot = json!({
+            "settings":{"machine":{"profileId":"xyzac-table-table"},"material":"aluminum"},
+            "setups":[
+                {"id":"top","name":"Top (vise)","ops":[
+                    {"id":"slot","n":1,"name":"Mill 12 mm slot"},
+                ]},
+                {"id":"bottom","name":"Bottom (vise)","ops":[
+                    {"id":"bf","n":1,"name":"Face stock"},
+                ]},
+            ],
+        });
+        let fit = |setup: &str| {
+            json!({"severity":"blocks-post","source":"readiness","kind":"machine_fit",
+            "text":format!("Setup {setup}: The stock and vise (124 \u{d7} 84 mm, 150 mm vise) don't fit on the xyzac-table-table table. Choose a larger machine."),
+            "target":{"setup":setup,"fix":{"settings":{"machine.profileId":DEFAULT_MACHINE}}}})
+        };
+        let corner = |n: u64, y: f64| {
+            json!({"id":format!("problem:{n}"),"severity":"info","source":"verification","kind":"left",
+            "text":format!("Slot corner {n} at setup X33.000, Y{y:.3}, Z-11 mm leaves a 5 mm radius and 2.07 mm of material at the corner."),
+            "target":{"problem":n,"op":"slot","setup":"top"},"at":{"setup":"top","xyz":[33.0,y,-11.0]},
+            "acceptable":true,"accept":n})
+        };
+        let mut a = fit("top");
+        a["id"] = json!("blocker:0");
+        let mut b = fit("bottom");
+        b["id"] = json!("blocker:1");
+        let raw = vec![
+            a,
+            b,
+            json!({"id":"blocker:2","severity":"blocks-post","source":"readiness",
+                "text":"Setup bottom: A required cleanup cut has no toolpath. Review the tool reach and jaw clearance, or use soft jaws or a plate.",
+                "target":{"setup":"bottom","op":"gone"}}),
+            json!({"id":"blocker:3","severity":"blocks-post","source":"readiness",
+                "text":"Excess stock remains in the automatic flip cleanup. Near fillet, centred at X 0.242, Y 83.76, Z -20.01 mm. Footprint spans 124 \u{d7} 84 mm, with up to 5.8 mm of excess stock.",
+                "target":{"problem":5,"setup":"bottom"},"at":{"setup":"bottom","xyz":[0.242,83.76,-20.01]}}),
+            json!({"id":"note:7","severity":"warn","source":"plan","kind":"workholding_adequacy_warning",
+                "text":"Setup bottom workholding. Support 1.86% (178.7/9600 mm^2, flip supports). Cut overhang 50.16 mm. Heaviest op Face stock at 127 N tangential. Holding factor 1.98.",
+                "target":{"setup":"bottom","op":"bf"}}),
+            corner(1, 36.0),
+            corner(2, 48.0),
+        ];
+        let job = Job::new(&snapshot);
+        let issues = present(&job, raw);
+        let titles: Vec<_> = issues
+            .iter()
+            .map(|i| i["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "The flip's cleanup toolpath was deleted",
+                "The part doesn't fit on this machine",
+                "The flip cleanup leaves too much stock",
+                "The part is lightly held",
+                "Inside corners stay round (5 mm radius)",
+            ],
+            "{issues:#?}"
+        );
+        let fit = &issues[1];
+        assert!(fit["setup"].is_null());
+        assert!(
+            fit["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("The stock and vise")
+        );
+        assert_eq!(fit["fixes"][0]["label"], "Use the 3-axis mill");
+        assert_eq!(
+            fit["fixes"][0]["commands"][0]["body"],
+            json!({"machine":{"profileId":DEFAULT_MACHINE}})
+        );
+        assert_eq!(issues[2]["causedBy"], issues[0]["id"]);
+        assert!(
+            issues[2]["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("Up to 5.8 mm is left near the fillet.")
+        );
+        assert!(
+            issues[3]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("only 1.86% of the part rests on supports")
+        );
+        assert!(
+            issues[3]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("50.16 mm beyond the jaws")
+        );
+        let corners = &issues[4];
+        assert_eq!(corners["items"].as_array().unwrap().len(), 2);
+        assert_eq!(corners["items"][1]["accept"], 2);
+        assert_eq!(corners["acceptable"], false);
+        assert_eq!(corners["items"][0]["text"], "Slot corner 1");
+        for issue in &issues {
+            for key in ["deletedOp", "cleanupDeleted", "flipLeftover", "mergeOp"] {
+                assert!(issue.get(key).is_none(), "{issue}");
+            }
+        }
+        assert_eq!(
+            round_numbers("X33.000, Y36.000, Z-10.95"),
+            "X33, Y36, Z-10.95"
+        );
     }
 }
