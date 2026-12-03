@@ -1,5 +1,7 @@
 //! Deterministic cell-centre stock masks. All region booleans use the same lattice.
 
+use std::ops::Range;
+
 use crate::section::{Point, segments};
 
 pub(super) const CELLS_PER_RADIUS: f64 = 64.0;
@@ -115,6 +117,46 @@ impl Mask {
             .sum()
     }
 
+    pub(super) fn intersection_count(&self, other: &Self) -> usize {
+        self.bits
+            .iter()
+            .zip(&other.bits)
+            .map(|(bits, other)| (bits & other).count_ones() as usize)
+            .sum()
+    }
+
+    pub(super) fn rows(&self) -> usize {
+        self.lattice.rows
+    }
+
+    pub(super) fn row_spans(&self, row: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+        let start = row * self.lattice.words;
+        let mut words = self.bits[start..start + self.lattice.words]
+            .iter()
+            .enumerate();
+        let mut base = 0;
+        let mut word = 0_u64;
+        let next_run = move || {
+            while word == 0 {
+                let (index, &bits) = words.next()?;
+                word = bits;
+                base = index * 64;
+            }
+            let left = word.trailing_zeros();
+            let right = left + (word >> left).trailing_ones();
+            word &= u64::MAX.checked_shl(right).unwrap_or(0);
+            Some(base + left as usize..base + right as usize)
+        };
+        let mut runs = std::iter::from_fn(next_run).peekable();
+        std::iter::from_fn(move || {
+            let mut run = runs.next()?;
+            while let Some(next) = runs.next_if(|next| next.start == run.end) {
+                run.end = next.end;
+            }
+            Some(run)
+        })
+    }
+
     pub(super) fn horizontal_spans(&self) -> Vec<[Point; 2]> {
         let lattice = self.lattice;
         let edge = |axis, index| lattice.centre(axis, index) - 0.5 * lattice.pitch;
@@ -149,7 +191,7 @@ impl Mask {
         self.bits[row * self.lattice.words + col / 64] & (1 << (col % 64)) != 0
     }
 
-    fn set_span(&mut self, row: usize, left: usize, right: usize) {
+    pub(super) fn set_span(&mut self, row: usize, left: usize, right: usize) {
         for (bits, mask) in self.span(row, left, right) {
             *bits |= mask;
         }

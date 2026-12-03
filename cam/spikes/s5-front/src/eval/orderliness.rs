@@ -388,6 +388,48 @@ fn inferred_family(chords: &[Chord], radius: f64) -> PassFamily {
     }
 }
 
+fn valid_pass_tags(motions: &[Motion], tags: &[PassTag]) -> bool {
+    tags.iter().all(|tag| {
+        tag.first_chord > 0
+            && tag.first_chord <= tag.last_chord
+            && motions
+                .last()
+                .is_some_and(|m| tag.last_chord <= m.chord_index)
+    })
+}
+
+pub(super) fn sliver_checkpoints(
+    level: &Level,
+    motions: &[Motion],
+    tags: &[PassTag],
+    spike: bool,
+) -> Result<Vec<[usize; 2]>, String> {
+    if !valid_pass_tags(motions, tags) {
+        return Err("invalid pass tag chord range".into());
+    }
+    // Only the active interval is used for pass grouping. Its load score
+    // does not affect where the chronological stock snapshots belong.
+    let fed: Vec<_> = motions
+        .iter()
+        .map(|motion| {
+            let (start, end) = motion.active_interval(level.depth)?;
+            (motion.kind.is_cut_pass() && motion.planar * (end - start) > EPS).then_some(FedChord {
+                start,
+                end,
+                low_mm: 0.0,
+                radial_width: 0.0,
+            })
+        })
+        .collect();
+    let mut details = Details::default();
+    collect_passes(level, motions, &fed, tags, spike, &mut details);
+    Ok(details
+        .passes
+        .into_iter()
+        .map(|pass| [pass.first_chord, pass.last_chord])
+        .collect())
+}
+
 fn collect_passes(
     level: &Level,
     motions: &[Motion],
@@ -905,10 +947,7 @@ pub(super) fn measure(
     let validate_range = |first, last| {
         first > 0 && first <= last && motions.last().is_some_and(|m| last <= m.chord_index)
     };
-    if tags
-        .iter()
-        .any(|t| !validate_range(t.first_chord, t.last_chord))
-    {
+    if !valid_pass_tags(motions, tags) {
         return Err("invalid pass tag chord range".into());
     }
     if exceptions

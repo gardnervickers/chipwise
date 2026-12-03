@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, collections::BTreeMap, error::Error, fs, path::Path};
+use std::{cmp::Reverse, collections::BTreeMap, env, error::Error, fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -162,6 +162,8 @@ struct TimedMetrics {
     metrics: eval::Metrics,
     #[serde(skip_serializing_if = "Option::is_none")]
     orderliness: Option<eval::orderliness::Details>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sliver_gate: Option<eval::slivers::Report>,
     plan_wall_ms: Option<f64>,
     plan_wall_ms_scope: PlanTimeScope,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -235,6 +237,7 @@ pub(super) fn run(
     residue_data: bool,
 ) -> Result<(), Box<dyn Error>> {
     let files = level_files(input)?;
+    let sliver_gate = env::var_os("S5_SLIVER_GATES").is_some_and(|value| value == "1");
     let replay_path = out.join("after-camcheck.json");
     let posted = replay_path
         .try_exists()?
@@ -272,29 +275,32 @@ pub(super) fn run(
         let level = dump.level;
         let planned_file = after_file(out, index);
         let planned: AfterPath = read_json(&planned_file)?;
-        let (mut before, before_gap) = match eval::evaluate(&level, &level.before_path) {
-            Ok(evaluation) => (evaluation, None),
-            Err(reason) => (
-                Default::default(),
-                Some(eval::EvaluationGap::new(&level, reason)),
-            ),
-        };
-        let (mut after, verification, after_gap) = match eval::evaluate_tagged_after(
-            &level,
-            &planned.after_path,
-            &planned.finish_stretches,
-            planned.finish_stretch_mm,
-            &planned.pass_tags,
-            &planned.lead_tags,
-            &planned.path_exceptions,
-        ) {
-            Ok((evaluation, verification)) => (evaluation, Some(verification), None),
-            Err(reason) => (
-                Default::default(),
-                None,
-                Some(eval::EvaluationGap::new(&level, reason)),
-            ),
-        };
+        let (mut before, before_gap) =
+            match eval::evaluate_with_sliver_gate(&level, &level.before_path, sliver_gate) {
+                Ok(evaluation) => (evaluation, None),
+                Err(reason) => (
+                    Default::default(),
+                    Some(eval::EvaluationGap::new(&level, reason)),
+                ),
+            };
+        let (mut after, verification, after_gap) =
+            match eval::evaluate_tagged_after_with_sliver_gate(
+                &level,
+                &planned.after_path,
+                &planned.finish_stretches,
+                planned.finish_stretch_mm,
+                &planned.pass_tags,
+                &planned.lead_tags,
+                &planned.path_exceptions,
+                sliver_gate,
+            ) {
+                Ok((evaluation, verification)) => (evaluation, Some(verification), None),
+                Err(reason) => (
+                    Default::default(),
+                    None,
+                    Some(eval::EvaluationGap::new(&level, reason)),
+                ),
+            };
         let kernel_ms = dump.kernel_level_ms.or(dump.plan_wall_ms);
         if residue_data {
             let receipt = match (&before_gap, &after_gap) {
@@ -344,6 +350,7 @@ pub(super) fn run(
                     metrics: before.metrics,
                     evaluation_gap: before_gap,
                     orderliness: Some(std::mem::take(&mut before.orderliness)),
+                    sliver_gate: before.sliver_gate.take(),
                     plan_wall_ms: kernel_ms,
                     plan_wall_ms_scope: if dump.kernel_level_ms.is_some() {
                         PlanTimeScope::Level
@@ -361,6 +368,7 @@ pub(super) fn run(
                     }),
                     metrics: after.metrics,
                     orderliness: Some(std::mem::take(&mut after.orderliness)),
+                    sliver_gate: after.sliver_gate.take(),
                     plan_wall_ms: Some(planned.plan_wall_ms),
                     plan_wall_ms_scope: PlanTimeScope::Level,
                     plan_threads: planned.plan_threads,

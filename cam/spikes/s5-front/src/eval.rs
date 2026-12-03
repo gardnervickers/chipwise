@@ -9,6 +9,7 @@ pub(crate) mod orderliness;
 pub(super) mod residue;
 #[cfg(test)]
 mod run14c;
+pub(super) mod slivers;
 #[cfg(test)]
 mod tests;
 mod travel_stock;
@@ -23,8 +24,8 @@ use crate::section::{
 };
 pub(crate) use frame::Frame;
 pub(crate) use grid::capsule_x_span;
-pub(crate) use leads::cut_chords_cross;
 use grid::{Lattice, Mask};
+pub(crate) use leads::cut_chords_cross;
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
 pub(crate) use motion::{
     posted_block_seconds, posted_model, posted_rapid_seconds, with_posted_model,
@@ -133,6 +134,7 @@ impl EvaluationGap {
 pub(crate) struct Evaluation {
     pub metrics: Metrics,
     pub orderliness: orderliness::Details,
+    pub sliver_gate: Option<slivers::Report>,
     pub strokes: Vec<Stroke>,
     pub passes: Vec<PassStart>,
     pub reversals: Vec<Point>,
@@ -669,9 +671,17 @@ fn unscored_stroke(result: &mut Evaluation, motion: &Motion, start: f64, end: f6
 }
 
 pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, String> {
+    evaluate_with_sliver_gate(level, path, false)
+}
+
+pub(crate) fn evaluate_with_sliver_gate(
+    level: &Level,
+    path: &[PathPoint],
+    sliver_gate: bool,
+) -> Result<Evaluation, String> {
     let frame = Frame::new(level, path)?;
     let (level, path) = frame.inputs(level, path)?;
-    let mut evaluation = replay(&level, &path, None, &[], &[], &[], frame)?;
+    let mut evaluation = replay(&level, &path, None, &[], &[], &[], frame, sliver_gate)?;
     evaluation.map_output(frame);
     Ok(evaluation)
 }
@@ -705,6 +715,21 @@ pub(crate) fn evaluate_tagged_after(
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
 ) -> Result<(Evaluation, Verification), String> {
+    evaluate_tagged_after_with_sliver_gate(
+        level, path, finish, finish_mm, tags, lead_tags, exceptions, false,
+    )
+}
+
+pub(crate) fn evaluate_tagged_after_with_sliver_gate(
+    level: &Level,
+    path: &[PathPoint],
+    finish: &[FinishStretch],
+    finish_mm: f64,
+    tags: &[PassTag],
+    lead_tags: &[LeadTag],
+    exceptions: &[PathException],
+    sliver_gate: bool,
+) -> Result<(Evaluation, Verification), String> {
     let frame = Frame::new(level, path)?;
     let cleaned_walls = crate::plan::cleaned_wall_offsets(level);
     let (level, path) = frame.inputs(level, path)?;
@@ -733,6 +758,7 @@ pub(crate) fn evaluate_tagged_after(
         lead_tags,
         exceptions,
         frame,
+        sliver_gate,
     )?;
     let mut checks = verifier.finish(
         finish_mm / frame.mm_per_unit,
@@ -752,6 +778,7 @@ fn replay(
     lead_tags: &[LeadTag],
     exceptions: &[PathException],
     frame: Frame,
+    sliver_gate: bool,
 ) -> Result<Evaluation, String> {
     let spike = verifier.is_some();
     let radius = level.tool_radius;
@@ -779,6 +806,21 @@ fn replay(
     let angles = engagement_angles();
     let motions = motion::timed_in_units(path, frame.mm_per_unit.recip());
     let (crossing_leads, lead_crossings) = leads::crossings(&motions, level.depth);
+    let reachable =
+        sliver_gate.then(|| Mask::dilated(lattice, &section.centre_domain_polylines, radius));
+    let mut sliver_gate = if let Some(reachable) = &reachable {
+        Some(slivers::Gate::new(
+            &material,
+            reachable,
+            &retained_buffer,
+            orderliness::sliver_checkpoints(level, &motions, tags, spike)?,
+            radius,
+            level.max_engagement_rad,
+            frame.mm_per_unit,
+        ))
+    } else {
+        None
+    };
 
     let mut result = Evaluation {
         metrics: Metrics {
@@ -788,6 +830,7 @@ fn replay(
         },
         strokes: Vec::new(),
         orderliness: orderliness::Details::default(),
+        sliver_gate: None,
         passes: Vec::new(),
         reversals: Vec::new(),
         station_return_points: Vec::new(),
@@ -810,6 +853,9 @@ fn replay(
 
     count_station_returns(&motions, level, &mut result);
     for (motion_index, motion) in motions.iter().enumerate() {
+        if let Some(gate) = &mut sliver_gate {
+            gate.begin_chord(motion.chord_index, &material);
+        }
         let interval = motion.active_interval(level.depth);
         let (start, end) = interval.unwrap_or((0.0, 0.0));
         let duration = motion.duration(0.0, 1.0);
@@ -923,6 +969,9 @@ fn replay(
             }
             if is_pass {
                 pass_length += lateral;
+                if let Some(gate) = &mut sliver_gate {
+                    gate.cut(lateral, cutting_time);
+                }
             }
             let gap_kind = if is_lift {
                 MoveKind::Retract
@@ -1113,6 +1162,9 @@ fn replay(
                 radial_width,
             });
         }
+        if let Some(gate) = &mut sliver_gate {
+            gate.end_chord(motion.chord_index, &material);
+        }
     }
 
     run.finish(&mut result.metrics, radius, cell_area, level.stepdown());
@@ -1135,7 +1187,9 @@ fn replay(
     result.metrics.retract_groups = result.metrics.lifts;
     result.metrics.est_cycle_s =
         result.metrics.cut_s + result.metrics.link_s + result.metrics.rapid_s;
-    let reachable = Mask::dilated(lattice, &section.centre_domain_polylines, radius);
+    result.sliver_gate = sliver_gate.map(|gate| gate.finish(&material));
+    let reachable = reachable
+        .unwrap_or_else(|| Mask::dilated(lattice, &section.centre_domain_polylines, radius));
     if section.local_refinement {
         material.intersect(&reachable);
     }
