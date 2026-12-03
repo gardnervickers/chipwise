@@ -480,16 +480,19 @@ def main():
     parser.add_argument("--notes", action="append", type=Path, default=[],
                         help="Markdown for the diagnosis, implementation findings or visual review")
     parser.add_argument("--probes", action="store_true", help="Include Laplace and Poisson probe tables")
+    parser.add_argument("--link-manifest", type=Path,
+                        help="Manifest of frozen posted timing traces for the link breakdown")
     options = parser.parse_args()
-    if not options.samples and not options.probes:
-        parser.error("specify sample directories or --probes")
+    link_manifest = options.link_manifest or options.run / "link-manifest.json"
+    if not options.samples and not options.probes and not link_manifest.is_file():
+        parser.error("specify sample directories, --probes or --link-manifest")
     lines = [
         "# S5 run 11 comparison", "",
         "Level tables show kernel → run 9 → run 11 in the same dumped sections. "
         "Reachable residue and load are from independent replay. Timings compare the isolated level plans. "
         "Kernel total planning time measures the shared full operation and spike total sums separate levels. "
         "An em dash marks an unavailable observation or an empty gate-miss list.", "",
-    ]
+    ] if options.samples or options.probes else []
     for notes in options.notes:
         body = notes.read_text().strip()
         if body.startswith("# "):
@@ -499,6 +502,13 @@ def main():
         lines.extend(probe_report(options.run, options.previous))
     for sample in options.samples:
         lines.extend(sample_report(options.run / sample, options.previous))
+    if options.link_manifest or link_manifest.is_file():
+        from link_report import markdown, summarize
+
+        links = summarize(link_manifest)
+        if options.samples:
+            links = {sample: links[sample] for sample in options.samples}
+        lines.extend(markdown(links))
     print("\n".join(lines))
 
 

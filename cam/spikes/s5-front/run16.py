@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 SPIKE = Path(__file__).resolve().parent
 ROOT = SPIKE.parents[2]
@@ -301,16 +302,31 @@ def determinism(scheduled):
 def main():
     global OUT, BIN, REPORT
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("baseline", "twins", "coupon-twins", "determinism", "scheduled-determinism"))
+    parser.add_argument("phase", choices=("baseline", "twins", "coupon-twins", "posted-coupon-twins",
+                                          "determinism", "scheduled-determinism"))
     parser.add_argument("--out", type=Path, help="receipt directory for coupon-twins")
     parser.add_argument("--coupon-dir", type=Path, help="input corpus for coupon-twins")
     parser.add_argument("--coupon", action="append", help="coupon directory name to run, repeatable")
     parser.add_argument("--fronts", choices=("default", "harmonic-trial", "wavefront"),
                         help="planner mode for coupon-twins (historical default: harmonic-trial)")
+    parser.add_argument("--coupon-poster", type=Path, help="native NC verifier for posted-coupon-twins")
     parser.add_argument("--bin", type=Path, default=BIN)
     args = parser.parse_args()
     phase = args.phase
     BIN = args.bin.resolve()
+    if phase == "posted-coupon-twins":
+        if args.coupon or args.fronts or not args.coupon_poster:
+            parser.error("posted-coupon-twins requires --coupon-poster and runs the full wavefront matrix")
+        command = [
+            sys.executable, SPIKE / "tests/post_coverage/audit.py", "--stage", "coupons",
+            "--mode", "flag-off", "--spike", BIN, "--coupon-poster", args.coupon_poster.resolve(),
+            "--out", (args.out or SPIKE / "out/posted-coupon-twins").resolve(),
+        ]
+        if args.coupon_dir:
+            command.extend(("--extra-fixtures", args.coupon_dir.resolve()))
+        raise SystemExit(subprocess.run(command, check=False).returncode)
+    if args.coupon_poster:
+        parser.error("--coupon-poster requires posted-coupon-twins")
     if phase != "coupon-twins" and any((args.out, args.coupon_dir, args.coupon, args.fronts)):
         parser.error("--out, --coupon-dir, --coupon and --fronts require coupon-twins")
     if phase == "coupon-twins":

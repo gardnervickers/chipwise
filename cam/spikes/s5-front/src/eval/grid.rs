@@ -228,6 +228,23 @@ impl Mask {
         removed
     }
 
+    /// Test a deferred raster stamp without writing its bits. Use the same
+    /// span bounds as `stamp`, including its treatment of tangent centres.
+    pub(super) fn disc_contains_cell(&self, at: Point, radius: f64, point: Point) -> bool {
+        let Some((col, row)) = self.lattice.cell(point) else {
+            return false;
+        };
+        let [x, y] = at;
+        let (bottom, top) = self.lattice.range(1, y - radius, y + radius, true);
+        if !(bottom..top).contains(&row) {
+            return false;
+        }
+        let dy = self.lattice.centre(1, row) - y;
+        let half_width = (radius * radius - dy * dy).max(0.0).sqrt();
+        let (left, right) = self.lattice.range(0, x - half_width, x + half_width, true);
+        (left..right).contains(&col)
+    }
+
     /// Dilate the continuum region, sampled at cell centres. The new area
     /// outside the fill is precisely the union of its boundary capsules.
     pub(super) fn dilated(lattice: Lattice, loops: &[Vec<Point>], radius: f64) -> Self {

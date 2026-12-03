@@ -9,8 +9,24 @@ use super::super::{
     field::Polygon,
     geometry::{CutChords, add, distance, left, lerp, scale, segment_distance, sub, unit},
     material::Material,
+    motion::{CutRejection, CutReplay},
 };
 use super::{arrival, closed, passes, remaining_after_pass, wall};
+
+/// The wall supplies a directed chain. A committed bank supplies free
+/// headings. Both feed each new chord through this section certificate.
+pub(super) fn certify_floor_chord(
+    section: &mut CutReplay,
+    a: Point,
+    b: Point,
+    finishing: bool,
+) -> Result<f64, CutRejection> {
+    section.sweep_peak(a, b, true, finishing)
+}
+
+pub(in crate::plan) fn continue_from_border(planner: &mut Planner<'_>, first: usize) {
+    super::bites::at_commit(planner, first);
+}
 
 /// Recover a narrow stock rim from the cleared exterior bank after the
 /// regular front stops. Start near the wall on the next unloaded side.

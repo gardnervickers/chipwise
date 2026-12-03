@@ -149,7 +149,12 @@ impl Trial<'_> {
     }
 }
 
-fn arc(p: Point, direction: Point, radius: f64, side: f64) -> impl Iterator<Item = Point> {
+pub(super) fn arc(
+    p: Point,
+    direction: Point,
+    radius: f64,
+    side: f64,
+) -> impl Iterator<Item = Point> {
     let normal = scale(left(direction), side);
     (1..=TURN_STEPS).map(move |i| {
         let t = TURN_STEP * i as f64;

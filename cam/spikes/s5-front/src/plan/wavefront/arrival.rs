@@ -29,6 +29,7 @@ fn exterior_departure(stock: &ClearedColumns, from: Point, to: Point) -> bool {
 
 pub(in super::super) struct PlanarTransfer {
     material: Material,
+    intrinsic: Option<SectionTravelStock>,
     depth: f64,
     consumed: usize,
     band_margin: Option<f64>,
@@ -40,6 +41,11 @@ impl PlanarTransfer {
         const TOOL_TOLERANCE_MM: f64 = 0.005;
         Ok(Self {
             material: Material::new(level, false)?,
+            intrinsic: super::bites::enabled()
+                .then(|| super::certificate_frame(level))
+                .flatten()
+                .map(|frame| SectionTravelStock::with_frame(level, frame))
+                .transpose()?,
             depth: level.depth,
             consumed: 1,
             band_margin: std::env::var_os("S5_TRAVEL_BAND")
@@ -51,6 +57,13 @@ impl PlanarTransfer {
     }
 
     pub(in super::super) fn sync(&mut self, output: &[PathPoint]) {
+        if let Some(stock) = &mut self.intrinsic {
+            for i in self.consumed..output.len() {
+                stock.stamp(output[i - 1], output[i]);
+            }
+            self.consumed = output.len().max(1);
+            return;
+        }
         for i in self.consumed..output.len() {
             let [a, b] = [output[i - 1], output[i]];
             if !b.kind.is_cut_pass() && !b.kind.is_entry() {
@@ -84,10 +97,15 @@ impl PlanarTransfer {
                 // The scheduled columns retain any cell whose full area was
                 // not proved clear. clear_height includes every touched cell.
                 Some(margin) => stock.clear_height(from, to, margin) <= self.depth,
-                None => self.material.clear_capsule(
-                    from,
-                    to,
-                    self.material.radius * (1.0 + 1.0 / 120.0),
+                None => self.intrinsic.as_ref().map_or_else(
+                    || {
+                        self.material.clear_capsule(
+                            from,
+                            to,
+                            self.material.radius * (1.0 + 1.0 / 120.0),
+                        )
+                    },
+                    |section| section.clear(from, to),
                 ),
             }
     }
@@ -104,6 +122,7 @@ pub(in super::super) struct Replay {
     routes: Option<Routes>,
     consumed: usize,
     entries: Vec<std::ops::Range<usize>>,
+    bite_level: Option<Rc<Level>>,
 }
 
 impl Replay {
@@ -113,13 +132,19 @@ impl Replay {
         chart: Chart,
         wall_retry: bool,
     ) -> Result<Self, String> {
+        let frame = super::bites::enabled().then(|| chart.certificate_frame());
         Ok(Self {
             chart,
             depth: level.depth,
             wall_retry,
             stock: stock.cloned(),
-            section: stock.map(|_| CutReplay::new(level)).transpose()?,
-            travel: SectionTravelStock::new(level, &level.before_path)?,
+            section: (stock.is_some() || super::bites::enabled())
+                .then(|| CutReplay::new(level, frame))
+                .transpose()?,
+            travel: match frame {
+                Some(frame) => SectionTravelStock::with_frame(level, frame)?,
+                None => SectionTravelStock::new(level, &level.before_path)?,
+            },
             routes: stock.map(|_| Routes {
                 domain: Rc::new(TravelDomain::new(&level.section, level.tool_radius)),
                 router: RefCell::default(),
@@ -127,7 +152,77 @@ impl Replay {
             }),
             consumed: 1,
             entries: Vec::new(),
+            bite_level: super::bites::enabled().then(|| Rc::new(level.clone())),
         })
+    }
+
+    pub(super) fn inline_state(
+        &mut self,
+        path: &[PathPoint],
+    ) -> Option<(
+        &ClearedColumns,
+        &CutReplay,
+        &SectionTravelStock,
+        &TravelDomain,
+        f64,
+        Chart,
+    )> {
+        self.stock.as_ref()?;
+        self.sync(path);
+        let routes = self.routes.as_ref()?;
+        Some((
+            self.stock.as_ref()?,
+            self.section.as_ref()?,
+            &self.travel,
+            &routes.domain,
+            routes.radius,
+            self.chart,
+        ))
+    }
+
+    pub(super) fn bite_state(&mut self, path: &[PathPoint]) -> Option<super::bites::Stock> {
+        self.sync(path);
+        self.bite_level.as_ref()?;
+        Some(super::bites::Stock::new(
+            self.chart,
+            self.section.clone()?,
+            self.stock.clone(),
+            self.routes.as_ref().map(|routes| routes.domain.clone()),
+            self.depth,
+        ))
+    }
+
+    pub(super) fn bite_verification(
+        &self,
+        planner: &Planner<'_>,
+    ) -> Option<crate::eval::Verification> {
+        let level = self.bite_level.as_ref()?;
+        let path: Vec<_> = planner
+            .path
+            .iter()
+            .map(|&p| self.chart.world_pose(p))
+            .collect();
+        let factor = level.tool_radius / planner.radius;
+        let finish: Vec<_> = planner
+            .finish_stretches
+            .iter()
+            .map(|stretch| FinishStretch {
+                from: self.chart.world(stretch.from),
+                to: self.chart.world(stretch.to),
+                length_mm: stretch.length_mm * factor,
+            })
+            .collect();
+        crate::eval::evaluate_tagged_after(
+            level,
+            &path,
+            &finish,
+            planner.finish_mm * factor,
+            &planner.pass_tags,
+            &planner.lead_tags,
+            &planner.path_exceptions,
+        )
+        .ok()
+        .map(|(_, verification)| verification)
     }
 
     fn sync(&mut self, path: &[PathPoint]) {
@@ -265,9 +360,82 @@ pub(super) fn certify_wall_travel(planner: &mut Planner<'_>, trial: &mut Trial) 
     let Some(mut travel) = section_travel(planner, false) else {
         return;
     };
-    for (pair, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
+    let band = crate::tolerance::band(&planner.level.section, planner.radius);
+    let wall_contact = |a, b| {
+        planner
+            .field
+            .legal_wall(a, b, planner.radius, band, planner.field.legal(a, b))
+    };
+    let mut wall_replay = planner.closed_arrivals.as_ref().and_then(|replay| {
+        let domain = &replay.routes.as_ref()?.domain;
+        let first = trial.wall_contour_start?;
+        let needs_check = trial
+            .chain
+            .windows(2)
+            .zip(&trial.clear_chords)
+            .enumerate()
+            .skip(first)
+            .any(|(_, (pair, &clear))| {
+                let [a, b] = [pair[0], pair[1]];
+                clear
+                    && !domain.legal(replay.chart.world(a), replay.chart.world(b))
+                    && wall_contact(a, b)
+            });
+        needs_check.then_some(())?;
+        Some((
+            replay.stock.clone()?,
+            replay.section.clone()?,
+            domain,
+            replay.depth,
+            replay.chart,
+            first,
+        ))
+    });
+    for (index, (pair, clear)) in trial
+        .chain
+        .windows(2)
+        .zip(&mut trial.clear_chords)
+        .enumerate()
+    {
         let [a, b] = [pair[0], pair[1]];
         *clear &= travel.clear(a, b);
+        if let Some((stock, section, domain, depth, chart, first)) = &mut wall_replay {
+            let [from, to] = [a, b].map(|point| {
+                chart.world_pose(PathPoint {
+                    x: point[0],
+                    y: point[1],
+                    z_chart_depth: planner.level.depth,
+                    kind: MoveKind::Cut,
+                })
+            });
+            let [aw, bw] = [from.xy(), to.xy()];
+            // A wall contact that cannot serve as travel can keep its
+            // original chord only if it certifies as ordinary cutting.
+            let cut = *clear
+                && index >= *first
+                && !domain.legal(aw, bw)
+                && wall_contact(a, b)
+                && !stock.clear_arrival(bw, *depth)
+                && section
+                    .committed_climb(stock, aw, bw, *depth, false)
+                    .is_ok()
+                && section.sweep(aw, bw, true, false).is_ok();
+            if cut {
+                *clear = false;
+                let count = (distance(a, b) / trial.material.pitch).ceil().max(1.0) as usize;
+                for station in 0..=count {
+                    trial
+                        .material
+                        .stamp(lerp(a, b, station as f64 / count as f64));
+                }
+            }
+            if !*clear {
+                stock.stamp(from, to);
+                if !cut {
+                    let _ = section.sweep(aw, bw, false, false);
+                }
+            }
+        }
         if !*clear {
             travel.stamp(a, b);
         }
@@ -409,13 +577,36 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
         });
     }
     let mut section = section.clone();
+    // Section stock includes the projected entry sweep. The chronological
+    // sweep can leave material inside that footprint at the cutting floor.
+    let check_air = (trial.spiral
+        || (super::bites::enabled() && trial.wall_contour_start.is_some()))
+        && trial.clear_chords.contains(&true);
+    let mut wall_stock = check_air.then(|| stock.clone());
+    if let Some(stock) = &mut wall_stock {
+        for pair in trial.lead.windows(2) {
+            let [a, b] = [pair[0], pair[1]].map(world);
+            stock.stamp(a, b);
+        }
+    }
     for (index, pair) in trial.chain.windows(2).enumerate() {
+        let [a, b] = [pair[0], pair[1]].map(world);
         // The scheduler certifies transfers separately. They do not stamp
         // stock ahead of the next loaded chord.
-        if trial.wall_contour_start.is_some() && trial.clear_chords.get(index) == Some(&true) {
+        if (trial.wall_contour_start.is_some() || check_air)
+            && trial.clear_chords.get(index) == Some(&true)
+        {
+            if wall_stock.as_ref().is_some_and(|stock| {
+                !stock.clear_link(a.xy(), b.xy(), replay.depth)
+                    && !stock.clear_arrival(b.xy(), replay.depth)
+            }) {
+                return Err(Block {
+                    at: pair[1],
+                    reason: "front air span has no scheduled transfer to its cut station",
+                });
+            }
             continue;
         }
-        let [a, b] = [pair[0], pair[1]].map(world);
         let finishing = trial
             .finish
             .iter()
@@ -426,6 +617,9 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
                 at: pair[1],
                 reason: "pass exceeds climb or engagement in the posted section chart",
             });
+        }
+        if let Some(stock) = &mut wall_stock {
+            stock.stamp(a, b);
         }
     }
     mark("arrival.posted_pass_accepted");
@@ -495,7 +689,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &mut Trial) -> Result
             .finish
             .iter()
             .any(|span| span.from == chord[0] && span.to == chord[1]);
-        if section.sweep(a, b, true, finishing).is_err() {
+        if super::wedge::certify_floor_chord(&mut section, a, b, finishing).is_err() {
             if section
                 .committed_climb(&stock, a, b, depth, finishing)
                 .is_err()

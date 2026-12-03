@@ -127,6 +127,12 @@ pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
         }
         trial.spiral = true;
         passes::certify_travel(planner, &mut trial);
+        if trial.clear_chords.contains(&true)
+            && let Err(block) = super::arrival::check(planner, &mut trial)
+        {
+            planner.stops.push(block);
+            return;
+        }
         let Some(after) = remaining_after_pass(remaining, &trial.material) else {
             return;
         };

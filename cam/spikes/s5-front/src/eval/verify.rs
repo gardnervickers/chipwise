@@ -350,8 +350,15 @@ impl TravelDomain {
     }
 
     pub(crate) fn legal(&self, a: Point, b: Point) -> bool {
+        self.centre_legal(a, b) && self.protected_clear(a, b)
+    }
+
+    pub(crate) fn centre_legal(&self, a: Point, b: Point) -> bool {
         outside_chord(&self.domain, a, b, 0.0).is_none()
-            && !protected_chord(&self.protected, a, b, self.radius - GEOMETRY_TOL)
+    }
+
+    pub(crate) fn protected_clear(&self, a: Point, b: Point) -> bool {
+        !protected_chord(&self.protected, a, b, self.radius - GEOMETRY_TOL)
     }
 }
 

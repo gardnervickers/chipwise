@@ -2,6 +2,11 @@
 //! the existing cutter certificate decides which motion can be committed.
 
 pub(super) mod arrival;
+mod bite_mask;
+mod bite_routes;
+mod bite_shape;
+mod bite_step;
+pub(super) mod bites;
 mod chart;
 mod closed;
 mod closed_corner;
@@ -10,6 +15,7 @@ mod crossings;
 pub(super) mod departure;
 mod entry_seed;
 mod frame;
+pub(super) mod inline_departure;
 mod inventory;
 mod level_track;
 mod passes;
@@ -45,6 +51,8 @@ use super::{
     order::RegionPose,
 };
 
+pub(super) use bites::enabled as bites_enabled;
+pub(super) use chart::certificate_frame;
 pub(crate) use chart::cleaned_wall_offsets;
 pub(super) use chart::plan_in_chart;
 
@@ -217,7 +225,15 @@ impl Planner<'_> {
             .or_else(|| self.level.before_path.first().map(|pose| pose.xy()))
     }
 
-    pub(super) fn clear_wavefront(&mut self, mut stepper: Option<stepper::Search>) -> Stats {
+    pub(super) fn clear_wavefront(&mut self) -> Stats {
+        if !bites::enabled() {
+            return self.clear_wavefront_once();
+        }
+        bites::plan(self)
+    }
+
+    fn clear_wavefront_once(&mut self) -> Stats {
+        let mut stepper = self.wavefront_stepper.take();
         let mut stats = Stats::default();
         let tracking = level_track::enabled();
         if tracking {
@@ -252,7 +268,24 @@ impl Planner<'_> {
         let variable = variable_front::enabled();
         let mut finishing_tips = false;
         let mut remaining = self.material.residue_cells().count();
+        let mut seen_inline_transfers = self.inline_transfers.len();
         loop {
+            let sweeps = self.bites.take_sweeps();
+            if !sweeps.is_empty() || seen_inline_transfers < self.inline_transfers.len() {
+                for sweep in sweeps {
+                    grid.update(self, &sweep);
+                }
+                for inline in &self.inline_transfers[seen_inline_transfers..] {
+                    let transfer: Vec<_> = self.path[inline.source_chord..=inline.landing_chord]
+                        .iter()
+                        .map(|p| p.xy())
+                        .collect();
+                    grid.update(self, &transfer);
+                }
+                seen_inline_transfers = self.inline_transfers.len();
+                remaining = self.material.residue_cells().count();
+                finishing_tips = false;
+            }
             let mut components = grid.components();
             if components.is_empty() {
                 if (tracking && !tracker.finishes_walls())
@@ -648,8 +681,13 @@ impl Planner<'_> {
                         attempted.insert((key, stock), levels);
                     }
                     let first = self.path.len();
+                    let inline_before = self.inline_transfers.len();
                     self.commit_as(trial, family);
                     if let Some(endings) = endings.filter(|&ends| passes::has_wall_lead(ends)) {
+                        let first = self
+                            .inline_transfers
+                            .get(inline_before)
+                            .map_or(first, |inline| inline.landing_chord + 1);
                         passes::tag_wall_leads(self, &sweep, first, endings);
                     }
                     remaining = after;

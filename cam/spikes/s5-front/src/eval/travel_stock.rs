@@ -21,7 +21,10 @@ pub(crate) struct SectionTravelStock {
 
 impl SectionTravelStock {
     pub(crate) fn new(level: &Level, path: &[PathPoint]) -> Result<Self, String> {
-        let frame = Frame::new(level, path)?;
+        Self::with_frame(level, Frame::new(level, path)?)
+    }
+
+    pub(crate) fn with_frame(level: &Level, frame: Frame) -> Result<Self, String> {
         let (local, _) = frame.inputs(level, &[])?;
         let section = &local.section;
         let radius = local.tool_radius;
@@ -63,6 +66,11 @@ impl SectionTravelStock {
         !self
             .material
             .intersects_capsule(self.frame.local(from), self.frame.local(to), radius)
+    }
+
+    pub(crate) fn remaining_area_mm2(&self) -> f64 {
+        let pitch = self.radius * self.frame.mm_per_unit / CELLS_PER_RADIUS;
+        self.material.count() as f64 * pitch * pitch
     }
 
     pub(crate) fn stamp(&mut self, from: PathPoint, to: PathPoint) {
