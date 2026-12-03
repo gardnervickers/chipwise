@@ -3,14 +3,13 @@
     "readiness": {
       "state": "incomplete",
       "coverage": {
-        "switchedOff": 10,
+        "switchedOff": 0,
         "materialLeft": 0,
         "viseStopped": 0,
-        "featuresWithoutCut": 22
+        "featuresWithoutCut": 13
       },
       "unfinished": [
-        "10 operations switched off",
-        "22 features without their own cut"
+        "13 features without their own cut"
       ],
       "blockers": [],
       "blockerGroups": []
@@ -32,6 +31,6 @@
   },
   "sheet": {
     "statusLabel": "POSTED — PART INCOMPLETE",
-    "unfinished": "10 operations switched off, 22 features without their own cut"
+    "unfinished": "13 features without their own cut"
   }
 }

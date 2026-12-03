@@ -3,17 +3,37 @@
     "readiness": {
       "state": "blocked",
       "coverage": {
-        "switchedOff": 6,
-        "materialLeft": 16,
+        "switchedOff": 3,
+        "materialLeft": 11,
         "viseStopped": 0,
-        "featuresWithoutCut": 9
+        "featuresWithoutCut": 8
       },
       "unfinished": [
-        "6 operations switched off",
-        "16 places with material left",
-        "9 features without their own cut"
+        "3 operations switched off",
+        "11 places with material left",
+        "8 features without their own cut"
       ],
       "blockers": [
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
         {
           "kind": "unsupported_coolant",
           "accepted": false
@@ -58,7 +78,7 @@
   },
   "post": {
     "state": "blocked",
-    "blockedReasonCount": 7
+    "blockedReasonCount": 12
   },
   "sheet": {
     "statusLabel": "NOT READY — DO NOT RUN",

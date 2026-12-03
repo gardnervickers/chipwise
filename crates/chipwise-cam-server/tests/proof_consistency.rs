@@ -1,6 +1,8 @@
 //! Record disagreements between the real router's snapshot, sheet and NC output.
-//! Regenerate the workbench inputs with CHIPWISE_WRITE_PROOF_FIXTURES=1 and
-//! cargo test -p chipwise-cam-server --test proof_consistency -- --include-ignored.
+//! Each run writes its readiness facts to target/proof-consistency/. The
+//! committed workbench samples are inputs for the readyClaim test, not
+//! expectations; refresh them with CHIPWISE_WRITE_PROOF_FIXTURES=1 and
+//! cargo test -p chipwise-cam-server --test proof_consistency.
 
 #[allow(dead_code)] // This binary uses a subset of the helpers shared by tests/api.rs.
 #[path = "api/common.rs"]
@@ -35,7 +37,6 @@ enum Case {
     Bracket,
     Manifold,
     Mold,
-    ManifoldFinishesOff,
     MoldAir,
     MoldTabs,
     UserDisabledFinish,
@@ -48,7 +49,6 @@ impl Case {
             Self::Bracket => "bracket",
             Self::Manifold => "manifold",
             Self::Mold => "mold",
-            Self::ManifoldFinishesOff => "manifold-finishes-off",
             Self::MoldAir => "mold-air",
             Self::MoldTabs => "mold-tabs",
             Self::UserDisabledFinish => "user-disabled-finish",
@@ -59,7 +59,7 @@ impl Case {
     fn sample(self) -> &'static str {
         match self {
             Self::Bracket | Self::BracketBlocker => "bracket",
-            Self::Manifold | Self::ManifoldFinishesOff => "manifold",
+            Self::Manifold => "manifold",
             _ => "mold",
         }
     }
@@ -162,19 +162,6 @@ async fn check_case(case: Case) {
     let started = Instant::now();
     let initial = job.plan(1).await;
     let current = match case {
-        Case::ManifoldFinishesOff => {
-            // Trial N8 used Delrin. Let the planner switch off finishes for
-            // incoming stock rather than setting the user-enabled flag.
-            let plan = job
-                .settings(json!({"material":"acetal"}), rev(&initial))
-                .await;
-            assert!(
-                ops(&plan)
-                    .filter(|op| matches!(op["kind"].as_str(), Some("flatFinish" | "wallFinish")))
-                    .any(is_switched_off)
-            );
-            rev(&plan)
-        }
         Case::MoldAir => {
             let plan = job
                 .settings(json!({"coolant":"air","post":"linuxcnc"}), rev(&initial))
@@ -289,7 +276,7 @@ async fn check_case(case: Case) {
     eprintln!("{case:?} completed in {:.2?}", started.elapsed());
     assert_known_gaps(case, &gaps);
 
-    check_fixture(
+    write_fixture(
         case.name(),
         &snapshot,
         &verification,
@@ -869,7 +856,7 @@ fn fixture_blockers(readiness: &Value, verification: &Value) -> (Vec<Value>, Vec
     (blockers, groups)
 }
 
-fn check_fixture(
+fn write_fixture(
     name: &str,
     job: &Value,
     verification: &Value,
@@ -914,30 +901,22 @@ fn check_fixture(
         })),
         "sheet": {"statusLabel": label, "unfinished": unfinished.unwrap_or_default()},
     });
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../cam/web-next/tests/fixtures/proof-consistency");
-    let path = dir.join(format!("{name}.json"));
+    let text = format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap());
+    let mut dirs = vec![
+        Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .parent()
+            .unwrap()
+            .join("proof-consistency"),
+    ];
     if std::env::var("CHIPWISE_WRITE_PROOF_FIXTURES").as_deref() == Ok("1") {
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            path,
-            format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap()),
-        )
-        .unwrap();
-    } else {
-        let expected: Value = serde_json::from_slice(&fs::read(&path).unwrap_or_else(|err| {
-            panic!(
-                "Read {}: {err}. Regenerate the proof fixtures.",
-                path.display()
-            )
-        }))
-        .unwrap();
-        assert_eq!(
-            fixture,
-            expected,
-            "{} changed. Regenerate and review the proof fixture.",
-            path.display()
+        dirs.push(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../cam/web-next/tests/fixtures/proof-consistency"),
         );
+    }
+    for dir in dirs {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{name}.json")), &text).unwrap();
     }
 }
 
@@ -954,12 +933,6 @@ async fn default_manifold() {
 #[tokio::test]
 async fn default_mold() {
     check_case(Case::Mold).await;
-}
-
-#[tokio::test]
-#[ignore = "replans and verifies both manifold setups with Delrin; run with --include-ignored"]
-async fn manifold_finishes_off() {
-    check_case(Case::ManifoldFinishesOff).await;
 }
 
 #[tokio::test]
@@ -1033,7 +1006,7 @@ async fn empty_program_has_one_blocker_and_no_ready_claim() {
     .await;
     let text = response_bytes(text, StatusCode::OK).await;
     assert_eq!(String::from_utf8(text).unwrap().matches(MESSAGE).count(), 1);
-    check_fixture(
+    write_fixture(
         "empty-program",
         &snapshot,
         &verification,

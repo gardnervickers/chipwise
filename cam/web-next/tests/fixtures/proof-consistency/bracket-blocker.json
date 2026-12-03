@@ -3,15 +3,14 @@
     "readiness": {
       "state": "blocked",
       "coverage": {
-        "switchedOff": 5,
-        "materialLeft": 2,
+        "switchedOff": 1,
+        "materialLeft": 4,
         "viseStopped": 0,
-        "featuresWithoutCut": 6
+        "featuresWithoutCut": 0
       },
       "unfinished": [
-        "5 operations switched off",
-        "2 places with material left",
-        "6 features without their own cut"
+        "1 operation switched off",
+        "4 places with material left"
       ],
       "blockers": [
         {
