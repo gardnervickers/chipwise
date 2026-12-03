@@ -589,6 +589,10 @@ impl CutRejection {
 }
 
 impl CutReplay {
+    pub(super) fn radius(&self) -> f64 {
+        self.material.radius
+    }
+
     pub(super) fn new(level: &crate::section::Level) -> Result<Self, String> {
         Ok(Self {
             material: super::Material::new(level, false)?,
@@ -655,13 +659,25 @@ impl CutReplay {
         depth: f64,
         finishing: bool,
     ) -> Result<bool, CutRejection> {
+        self.committed_peak(stock, from, to, depth, finishing)
+            .map(|peak| peak > 0.0)
+    }
+
+    pub(super) fn committed_peak(
+        &self,
+        stock: &crate::clearance::ClearedColumns,
+        from: Point,
+        to: Point,
+        depth: f64,
+        finishing: bool,
+    ) -> Result<f64, CutRejection> {
         let length = distance(from, to);
         let heading = unit(sub(to, from));
         let radius = self.material.radius;
         let pitch = self.material.pitch;
         let limit = self.aim * if finishing { 1.25 } else { 1.10 };
         let n = (length / pitch).ceil() as usize;
-        let mut engaged = false;
+        let mut peak = 0.0_f64;
         for i in 1..=n {
             let a = lerp(from, to, (i - 1) as f64 / n as f64);
             let b = lerp(from, to, i as f64 / n as f64);
@@ -674,9 +690,9 @@ impl CutReplay {
                 pitch,
             );
             CutRejection::check(b, sides, limit)?;
-            engaged |= sides[0] > 0;
+            peak = peak.max(engagement_degrees(sides));
         }
-        Ok(engaged)
+        Ok(peak)
     }
 }
 
@@ -940,6 +956,8 @@ pub(crate) struct LinkChecks {
     chosen_connection_s: f64,
     lifts: Vec<Lift>,
     pub(crate) boundary_fed_chords: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    departures: Vec<super::wavefront::departure::Receipt>,
     tangent_connections: usize,
     lower_shelf_lifts: usize,
 }
@@ -1034,7 +1052,7 @@ struct Lift {
     lift_s: f64,
 }
 
-fn at(xy: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
+pub(super) fn at(xy: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
     PathPoint {
         x: xy[0],
         y: xy[1],
@@ -1059,7 +1077,7 @@ fn same_pose(a: PathPoint, b: PathPoint) -> bool {
     a.xy() == b.xy() && (a.z_chart_depth - b.z_chart_depth).abs() <= EPS
 }
 
-fn lifted_path(
+pub(super) fn lifted_path(
     from: PathPoint,
     target: PathPoint,
     stock: &crate::clearance::ClearedColumns,
@@ -1631,6 +1649,29 @@ impl super::Planned {
             let adjacent = same_pose(current, a);
             if !a.kind.is_cut_pass() || adjacent {
                 attempted_staged = false;
+            }
+            if self.wavefront.is_some()
+                && let Some(transfer) = super::wavefront::departure::connect(
+                    &original,
+                    i,
+                    &mut output,
+                    stock,
+                    &domain,
+                    &mut replay,
+                    &mut connections.travel_stock,
+                    &mut connections.travel_stock_cursor,
+                )
+            {
+                changed_cut_history |= transfer.cut;
+                remap[i..transfer.next].fill(output.len() - 1);
+                connections.seconds += transfer.seconds;
+                connections.fed += 1;
+                connections
+                    .boundary_fed_chords
+                    .extend(transfer.retrace_chords);
+                stats.departures.push(transfer.receipt);
+                i = transfer.next;
+                continue;
             }
             if b.kind.is_entry()
                 && (!a.kind.is_entry() || (a.kind == MoveKind::Plunge && b.kind == MoveKind::Ramp))

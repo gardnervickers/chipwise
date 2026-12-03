@@ -7,6 +7,7 @@ mod closed;
 mod closed_corner;
 mod closed_entry;
 mod crossings;
+pub(super) mod departure;
 mod entry_seed;
 mod frame;
 mod inventory;

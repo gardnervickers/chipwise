@@ -45,11 +45,17 @@ impl SectionTravelStock {
     }
 
     pub(crate) fn clear(&self, from: Point, to: Point) -> bool {
-        !self.material.intersects_capsule(
-            self.frame.local(from),
-            self.frame.local(to),
-            self.radius * (1.0 + LINK_MARGIN_FRACTION),
-        )
+        self.clear_at(from, to, self.radius * (1.0 + LINK_MARGIN_FRACTION))
+    }
+
+    pub(crate) fn clear_nominal(&self, from: Point, to: Point) -> bool {
+        self.clear_at(from, to, self.radius)
+    }
+
+    fn clear_at(&self, from: Point, to: Point, radius: f64) -> bool {
+        !self
+            .material
+            .intersects_capsule(self.frame.local(from), self.frame.local(to), radius)
     }
 
     pub(crate) fn stamp(&mut self, from: PathPoint, to: PathPoint) {
