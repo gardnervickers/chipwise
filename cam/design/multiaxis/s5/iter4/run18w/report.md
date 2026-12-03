@@ -1,5 +1,27 @@
 # S5 run 18w wavefront proof
 
+## Run 19w stop at the Bracket left fillet
+
+The posted-motion gate passed. The next gate stopped at the left fillet on Bracket L0–L2. The comparison below uses the full frozen Bracket schedule and the independent replay. L2 isolates the fillet with 23.994 mm² reachable near (3.984, 42.047). The right-end notch stays clear on all three levels.
+
+| Level | Kernel reachable residue, mm² | Wavefront reachable residue, mm² | Wavefront plan, s |
+| --- | ---: | ---: | ---: |
+| L0 | 17.262 | 24.662 | 13.25 |
+| L1 | 14.959 | 24.653 | 13.93 |
+| L2 | 13.975 | 23.994 | 3.62 |
+
+![Bracket L2 zoom at the left fillet. The kernel's loaded centre path reaches farther into the same legal wedge and leaves a thinner strip of reachable stock.](run19w-bracket-l2-left-fillet-stop.png)
+
+At L2 one of the lowest refused front endpoints lies on the dumped legal boundary and sits about 0.905 µm inside the exact protected-stock radius. That shortfall is within the specified dump tolerance. The two supplied chords near the tip also fall inside the tolerance. Global padded clipping supplies legal geometry but the tight wedge amplifies the normal wall correction. It reopens the right notch and still leaves approximately 22.2 mm² at the left. A full finishing wall lap exceeds the engagement ceiling on the lower shoulder after clipping.
+
+Trying short locally thin spans and retrying supported spans after full-lap engagement failure brought the right end back to zero in the scratch L2 run. The left retained 22.737 mm². The upper flank had no swept-clear approach. The central span intercepted material on the left at (−2.217, 41.483), with the reported centre about 0.577 mm clear of both geometric limits. The lower flank exceeded the normal engagement ceiling. Allowing otherwise certified wall spans to end with a lift produced the same motion. A finer-field retry confined to failed live tips added a 1.294 mm shoulder move and left the measured left residue unchanged.
+
+The kernel reaches X −1.612 mm near Y 42.218 mm at 46.5° measured engagement. That centre is about 0.476 mm inside the dumped legal domain. The retained wavefront reaches X −2.713 mm during loaded cutting in the fillet. The difference shows that legal room remains for a path that approaches and advances the local stock bank. The tested wall and field candidates did not produce that path within the existing climb, clearance and engagement checks.
+
+The scratch local wall repairs also exposed a separate coverage issue on coupon n. Guarding only neighborhoods with boundary disagreement still changed the earlier Bracket cuts enough to reopen the right notch. Trying corrected walls after a failed field component preserved the notch but missed n's strip because it fell between live field samples. An additional wall-local stock probe nearly cleared n's dump while adding 159.9 mm of cutting and increasing same-family crossings from 10 to 19. These trials were discarded. The retained source has the posted-motion fix, and the proof stops before re-gating n or the later coupons.
+
+For an isolated reproduction, put the frozen Bracket `level-2.json` and `summary.json` in an input directory, use the Bracket posted model below and set `S5_TRACE_SOLVED_FIELD=1` during planning. Then run `s5 compare <input> <output> --levels 2 --residue-data`. The picture plots the independent R/64 remainder and loaded cut chords from that receipt.
+
 ## Run 19w Bracket posted-motion checkpoint
 
 The full seven-level Bracket schedule passes the unchanged production `s5_after_camcheck` test. L6 now posts all 975 reconstructed cut moves. The previous receipt had two additional reconstructed moves of 0.000003962 and 0.000011501 mm near (−4.088, 76.634). Their endpoints fell in the same 0.0001 mm posted coordinate cells. All seven levels have zero cut and entry omissions. The production replay also reports zero fed-link stock contact, wrong-direction cutting and rapid-stock collisions.
