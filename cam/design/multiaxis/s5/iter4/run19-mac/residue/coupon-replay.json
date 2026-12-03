@@ -1,0 +1,1657 @@
+{
+  "default": {
+    "o-boss-bridge": {
+      "variants": {
+        "base": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "VTR",
+          "residue_mm2": 917.89453125,
+          "ideal_mm2": 1912.74609375,
+          "normalized_residue_mm2": 917.89453125,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "V": 32,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 953.3956984078534,
+          "p95_deg": 41.0,
+          "max_deg": 50.5,
+          "families": {
+            "spiral_to_offset": 20,
+            "wall_offset": 65,
+            "corner_peel": 8
+          },
+          "orderliness": [
+            "pattern count",
+            "neighbour parallelism",
+            "spacing uniformity",
+            "cut heading jumps",
+            "tiny moves"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 40.0078125,
+            "uncut_stock": 916.751953125,
+            "below_planning_raster_resolution": 1.142578125
+          },
+          "plan_wall_ms": 1373.690875
+        },
+        "rotate": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "ECVTR",
+          "residue_mm2": 919.494140625,
+          "ideal_mm2": 1912.74609375,
+          "normalized_residue_mm2": 919.494140625,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "E": 1.0180932181728337,
+            "C": 3,
+            "V": 29,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 975.6888056969913,
+          "p95_deg": 40.5,
+          "max_deg": 52.0,
+          "families": {
+            "spiral_to_offset": 19,
+            "wall_offset": 64,
+            "corner_peel": 7
+          },
+          "orderliness": [
+            "pattern count",
+            "neighbour parallelism",
+            "spacing uniformity",
+            "order monotonicity",
+            "cut heading jumps",
+            "tiny moves"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 39.09375,
+            "uncut_stock": 916.505859375,
+            "below_planning_raster_resolution": 0.9931640625
+          },
+          "plan_wall_ms": 1092.989458
+        },
+        "shift": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "VTR",
+          "residue_mm2": 917.89453125,
+          "ideal_mm2": 1912.74609375,
+          "normalized_residue_mm2": 917.89453125,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "V": 32,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 953.3956984078534,
+          "p95_deg": 41.0,
+          "max_deg": 50.5,
+          "families": {
+            "spiral_to_offset": 20,
+            "wall_offset": 65,
+            "corner_peel": 8
+          },
+          "orderliness": [
+            "pattern count",
+            "neighbour parallelism",
+            "spacing uniformity",
+            "cut heading jumps",
+            "tiny moves"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 40.0078125,
+            "uncut_stock": 916.751953125,
+            "below_planning_raster_resolution": 1.142578125
+          },
+          "plan_wall_ms": 1345.2059179999999
+        },
+        "mirror": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "DVTR",
+          "residue_mm2": 927.9228515625,
+          "ideal_mm2": 1912.74609375,
+          "normalized_residue_mm2": 927.9228515625,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "D": 0.057713809753220935,
+            "V": 46,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 983.8235788345683,
+          "p95_deg": 40.5,
+          "max_deg": 50.5,
+          "families": {
+            "spiral_to_offset": 19,
+            "wall_offset": 64,
+            "corner_peel": 8
+          },
+          "orderliness": [
+            "pattern count",
+            "neighbour parallelism",
+            "spacing uniformity",
+            "order monotonicity",
+            "cut heading jumps",
+            "tiny moves",
+            "short family passes",
+            "fed air"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 40.0078125,
+            "uncut_stock": 927.6240234375,
+            "below_planning_raster_resolution": 0.298828125
+          },
+          "plan_wall_ms": 1375.416541
+        },
+        "double": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "CVTR",
+          "residue_mm2": 3725.82421875,
+          "ideal_mm2": 7650.984375,
+          "normalized_residue_mm2": 931.4560546875,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "C": 26,
+            "V": 28,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 951.6113638770123,
+          "p95_deg": 40.5,
+          "max_deg": 50.0,
+          "families": {
+            "spiral_to_offset": 22,
+            "wall_offset": 67,
+            "corner_peel": 8
+          },
+          "orderliness": [
+            "pattern count",
+            "neighbour parallelism",
+            "spacing uniformity",
+            "order monotonicity",
+            "cut heading jumps",
+            "tiny moves",
+            "short family passes"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 160.03125,
+            "uncut_stock": 3723.64453125,
+            "below_planning_raster_resolution": 2.1796875
+          },
+          "plan_wall_ms": 1345.354335
+        }
+      },
+      "twin_differences": {
+        "rotate": [
+          "family histogram",
+          "new gates CE"
+        ],
+        "shift": [],
+        "mirror": [
+          "family histogram",
+          "cut length",
+          "new gates D"
+        ],
+        "double": [
+          "family histogram",
+          "new gates C"
+        ]
+      }
+    },
+    "p-island-funnel": {
+      "variants": {
+        "base": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "ETR",
+          "residue_mm2": 3664.4677734375,
+          "ideal_mm2": 3801.65625,
+          "normalized_residue_mm2": 3664.4677734375,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "E": 0.08552212981192468,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 173.81812625120966,
+          "p95_deg": 44.5,
+          "max_deg": 50.0,
+          "families": {
+            "offset_ring": 20
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "order monotonicity",
+            "tiny moves",
+            "short family passes",
+            "fed air"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 3664.4677734375
+          },
+          "plan_wall_ms": 470.23125000000005
+        },
+        "rotate": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "CTR",
+          "residue_mm2": 3687.591796875,
+          "ideal_mm2": 3801.65625,
+          "normalized_residue_mm2": 3687.591796875,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "C": 4,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 159.39759528550888,
+          "p95_deg": 41.5,
+          "max_deg": 49.5,
+          "families": {
+            "offset_ring": 19
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "order monotonicity",
+            "tiny moves",
+            "fed air"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 3686.7744140625,
+            "unreachable_stock": 0.0703125,
+            "below_planning_raster_resolution": 0.1142578125
+          },
+          "plan_wall_ms": 641.0657500000001
+        },
+        "shift": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "ETR",
+          "residue_mm2": 3664.4677734375,
+          "ideal_mm2": 3801.65625,
+          "normalized_residue_mm2": 3664.4677734375,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "E": 0.08552212981192468,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 173.81812625120966,
+          "p95_deg": 44.5,
+          "max_deg": 50.0,
+          "families": {
+            "offset_ring": 20
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "order monotonicity",
+            "tiny moves",
+            "short family passes",
+            "fed air"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 3664.4677734375
+          },
+          "plan_wall_ms": 460.81837500000006
+        },
+        "mirror": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "CTR",
+          "residue_mm2": 3688.13671875,
+          "ideal_mm2": 3801.65625,
+          "normalized_residue_mm2": 3688.13671875,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "C": 1,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 202.2108694117526,
+          "p95_deg": 40.0,
+          "max_deg": 49.0,
+          "families": {
+            "offset_ring": 24
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "order monotonicity",
+            "tiny moves",
+            "fed air"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 3688.154296875,
+            "unreachable_stock": 0.017578125
+          },
+          "plan_wall_ms": 503.21591600000005
+        },
+        "double": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "ECTR",
+          "residue_mm2": 14657.87109375,
+          "ideal_mm2": 15206.625,
+          "normalized_residue_mm2": 3664.4677734375,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "E": 0.17104425962384937,
+            "C": 15,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 168.9843105004716,
+          "p95_deg": 44.5,
+          "max_deg": 50.0,
+          "families": {
+            "offset_ring": 20
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "order monotonicity",
+            "tiny moves",
+            "short family passes",
+            "fed air"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 14657.87109375
+          },
+          "plan_wall_ms": 469.42204300000003
+        }
+      },
+      "twin_differences": {
+        "rotate": [
+          "family histogram",
+          "cut length",
+          "new gates C"
+        ],
+        "shift": [],
+        "mirror": [
+          "family histogram",
+          "cut length",
+          "new gates C"
+        ],
+        "double": [
+          "new gates C"
+        ]
+      }
+    },
+    "q-exterior-thin-skin": {
+      "variants": {
+        "base": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 278.4462890625,
+          "ideal_mm2": 278.4462890625,
+          "normalized_residue_mm2": 278.4462890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 0.0,
+          "p95_deg": 0.0,
+          "max_deg": 0.0,
+          "families": {},
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 278.4462890625
+          },
+          "plan_wall_ms": 8.401584000000001
+        },
+        "rotate": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 278.4462890625,
+          "ideal_mm2": 278.4462890625,
+          "normalized_residue_mm2": 278.4462890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 0.0,
+          "p95_deg": 0.0,
+          "max_deg": 0.0,
+          "families": {},
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 273.2783203125,
+            "unreachable_stock": 0.052734375
+          },
+          "plan_wall_ms": 9.043958000000002
+        },
+        "shift": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 278.4462890625,
+          "ideal_mm2": 278.4462890625,
+          "normalized_residue_mm2": 278.4462890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 0.0,
+          "p95_deg": 0.0,
+          "max_deg": 0.0,
+          "families": {},
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 278.4462890625
+          },
+          "plan_wall_ms": 8.555208
+        },
+        "mirror": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 278.4462890625,
+          "ideal_mm2": 278.4462890625,
+          "normalized_residue_mm2": 278.4462890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 0.0,
+          "p95_deg": 0.0,
+          "max_deg": 0.0,
+          "families": {},
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 278.4462890625
+          },
+          "plan_wall_ms": 8.495416
+        },
+        "double": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 1113.78515625,
+          "ideal_mm2": 1113.78515625,
+          "normalized_residue_mm2": 278.4462890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 0.0,
+          "p95_deg": 0.0,
+          "max_deg": 0.0,
+          "families": {},
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 1113.78515625
+          },
+          "plan_wall_ms": 8.436125
+        }
+      },
+      "twin_differences": {
+        "rotate": [],
+        "shift": [],
+        "mirror": [],
+        "double": []
+      }
+    },
+    "r-boss-wall-corner": {
+      "variants": {
+        "base": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "TR",
+          "residue_mm2": 550.40625,
+          "ideal_mm2": 715.623046875,
+          "normalized_residue_mm2": 550.40625,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 7.45659981242387,
+          "p95_deg": 40.0,
+          "max_deg": 43.0,
+          "families": {
+            "spiral_to_offset": 1
+          },
+          "orderliness": [
+            "tiny moves"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 180.158203125,
+            "uncut_stock": 550.40625
+          },
+          "plan_wall_ms": 25.446873
+        },
+        "rotate": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "CVTR",
+          "residue_mm2": 550.4853515625,
+          "ideal_mm2": 715.623046875,
+          "normalized_residue_mm2": 550.4853515625,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "C": 1,
+            "V": 1,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 6.9369650095205895,
+          "p95_deg": 37.5,
+          "max_deg": 42.0,
+          "families": {
+            "spiral_to_offset": 2
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "tiny moves"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 179.9296875,
+            "uncut_stock": 550.1337890625
+          },
+          "plan_wall_ms": 106.66995899999999
+        },
+        "shift": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "TR",
+          "residue_mm2": 550.40625,
+          "ideal_mm2": 715.623046875,
+          "normalized_residue_mm2": 550.40625,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 7.45659981242387,
+          "p95_deg": 40.0,
+          "max_deg": 43.0,
+          "families": {
+            "spiral_to_offset": 1
+          },
+          "orderliness": [
+            "tiny moves"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 180.158203125,
+            "uncut_stock": 550.40625
+          },
+          "plan_wall_ms": 25.363749
+        },
+        "mirror": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "TR",
+          "residue_mm2": 550.8984375,
+          "ideal_mm2": 715.623046875,
+          "normalized_residue_mm2": 550.8984375,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 6.349984286310826,
+          "p95_deg": 34.5,
+          "max_deg": 39.0,
+          "families": {
+            "spiral_to_offset": 2
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "tiny moves"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 180.158203125,
+            "uncut_stock": 550.8984375
+          },
+          "plan_wall_ms": 208.5005
+        },
+        "double": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "CTR",
+          "residue_mm2": 2201.625,
+          "ideal_mm2": 2862.4921875,
+          "normalized_residue_mm2": 550.40625,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "C": 5,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 6.850617481401928,
+          "p95_deg": 40.0,
+          "max_deg": 43.0,
+          "families": {
+            "spiral_to_offset": 2
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "tiny moves"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 720.6328125,
+            "uncut_stock": 2201.625
+          },
+          "plan_wall_ms": 260.65949900000004
+        }
+      },
+      "twin_differences": {
+        "rotate": [
+          "family histogram",
+          "cut length",
+          "new gates CV"
+        ],
+        "shift": [],
+        "mirror": [
+          "family histogram",
+          "cut length"
+        ],
+        "double": [
+          "family histogram",
+          "cut length",
+          "new gates C"
+        ]
+      }
+    }
+  },
+  "wavefront": {
+    "o-boss-bridge": {
+      "variants": {
+        "base": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 1521.369140625,
+          "ideal_mm2": 1912.74609375,
+          "normalized_residue_mm2": 1521.369140625,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 60.57403630755686,
+          "p95_deg": 43.0,
+          "max_deg": 44.5,
+          "families": {
+            "spiral": 6
+          },
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 40.0078125,
+            "uncut_stock": 1521.369140625
+          },
+          "plan_wall_ms": 90.61983299999999,
+          "wavefront": {
+            "solves": 2,
+            "solve_ms": 0.044333,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "rotate": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 1521.369140625,
+          "ideal_mm2": 1912.74609375,
+          "normalized_residue_mm2": 1521.369140625,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 60.57403630755686,
+          "p95_deg": 43.0,
+          "max_deg": 44.5,
+          "families": {
+            "spiral": 6
+          },
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 40.0078125,
+            "uncut_stock": 1521.369140625
+          },
+          "plan_wall_ms": 91.035167,
+          "wavefront": {
+            "solves": 2,
+            "solve_ms": 0.044458,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "shift": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 1521.369140625,
+          "ideal_mm2": 1912.74609375,
+          "normalized_residue_mm2": 1521.369140625,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 60.57403630755686,
+          "p95_deg": 43.0,
+          "max_deg": 44.5,
+          "families": {
+            "spiral": 6
+          },
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 40.0078125,
+            "uncut_stock": 1521.369140625
+          },
+          "plan_wall_ms": 92.33133299999999,
+          "wavefront": {
+            "solves": 2,
+            "solve_ms": 0.045292,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "mirror": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 1521.369140625,
+          "ideal_mm2": 1912.74609375,
+          "normalized_residue_mm2": 1521.369140625,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 60.57403630755686,
+          "p95_deg": 43.0,
+          "max_deg": 44.5,
+          "families": {
+            "spiral": 6
+          },
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 40.0078125,
+            "uncut_stock": 1521.369140625
+          },
+          "plan_wall_ms": 93.78571,
+          "wavefront": {
+            "solves": 2,
+            "solve_ms": 0.045626,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "double": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 6085.4765625,
+          "ideal_mm2": 7650.984375,
+          "normalized_residue_mm2": 1521.369140625,
+          "normalized_ideal_mm2": 1912.74609375,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 60.57403630755686,
+          "p95_deg": 43.0,
+          "max_deg": 44.5,
+          "families": {
+            "spiral": 6
+          },
+          "orderliness": [],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 160.03125,
+            "uncut_stock": 6085.4765625
+          },
+          "plan_wall_ms": 93.06608399999999,
+          "wavefront": {
+            "solves": 2,
+            "solve_ms": 0.044081999999999996,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        }
+      },
+      "twin_differences": {
+        "rotate": [],
+        "shift": [],
+        "mirror": [],
+        "double": []
+      }
+    },
+    "p-island-funnel": {
+      "variants": {
+        "base": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "XTR",
+          "residue_mm2": 724.8251953125,
+          "ideal_mm2": 3801.65625,
+          "normalized_residue_mm2": 724.8251953125,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "X": 30,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 4121.481100613657,
+          "p95_deg": 43.0,
+          "max_deg": 46.5,
+          "families": {
+            "one_way_offset": 36
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "same-family cut crossings",
+            "tiny moves",
+            "short family passes"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 725.0888671875,
+            "unreachable_stock": 0.017578125
+          },
+          "plan_wall_ms": 6399.7741240000005,
+          "wavefront": {
+            "solves": 54,
+            "solve_ms": 9.628208999999995,
+            "open_starts": {
+              "cleared": 1,
+              "tangent": 35,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 2,
+              "tangent": 34,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "rotate": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "XTR",
+          "residue_mm2": 724.8251953125,
+          "ideal_mm2": 3801.65625,
+          "normalized_residue_mm2": 724.8251953125,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "X": 30,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 4121.481100613657,
+          "p95_deg": 43.0,
+          "max_deg": 46.5,
+          "families": {
+            "one_way_offset": 36
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "same-family cut crossings",
+            "tiny moves",
+            "short family passes"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 725.0888671875,
+            "unreachable_stock": 0.017578125
+          },
+          "plan_wall_ms": 6375.753958,
+          "wavefront": {
+            "solves": 54,
+            "solve_ms": 9.719869999999998,
+            "open_starts": {
+              "cleared": 1,
+              "tangent": 35,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 2,
+              "tangent": 34,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "shift": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "XTR",
+          "residue_mm2": 724.8251953125,
+          "ideal_mm2": 3801.65625,
+          "normalized_residue_mm2": 724.8251953125,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "X": 30,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 4121.481100613657,
+          "p95_deg": 43.0,
+          "max_deg": 46.5,
+          "families": {
+            "one_way_offset": 36
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "same-family cut crossings",
+            "tiny moves",
+            "short family passes"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 725.0888671875,
+            "unreachable_stock": 0.017578125
+          },
+          "plan_wall_ms": 6443.234458999999,
+          "wavefront": {
+            "solves": 54,
+            "solve_ms": 9.742249999999997,
+            "open_starts": {
+              "cleared": 1,
+              "tangent": 35,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 2,
+              "tangent": 34,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "mirror": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "XR",
+          "residue_mm2": 715.095703125,
+          "ideal_mm2": 3801.65625,
+          "normalized_residue_mm2": 715.095703125,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "X": 35,
+            "R": true
+          },
+          "normalized_cut_mm": 4136.722562085714,
+          "p95_deg": 43.0,
+          "max_deg": 48.0,
+          "families": {
+            "one_way_offset": 37
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "same-family cut crossings"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 715.447265625,
+            "unreachable_stock": 0.017578125
+          },
+          "plan_wall_ms": 6934.964083,
+          "wavefront": {
+            "solves": 56,
+            "solve_ms": 10.098170999999999,
+            "open_starts": {
+              "cleared": 1,
+              "tangent": 36,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 2,
+              "tangent": 35,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "double": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "XTR",
+          "residue_mm2": 2899.30078125,
+          "ideal_mm2": 15206.625,
+          "normalized_residue_mm2": 724.8251953125,
+          "normalized_ideal_mm2": 3801.65625,
+          "gate_witnesses": {
+            "X": 30,
+            "T": true,
+            "R": true
+          },
+          "normalized_cut_mm": 4121.481100613657,
+          "p95_deg": 43.0,
+          "max_deg": 46.5,
+          "families": {
+            "one_way_offset": 36
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity",
+            "same-family cut crossings",
+            "tiny moves",
+            "short family passes"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 2900.35546875,
+            "unreachable_stock": 0.0703125
+          },
+          "plan_wall_ms": 6678.910959,
+          "wavefront": {
+            "solves": 54,
+            "solve_ms": 10.233996000000005,
+            "open_starts": {
+              "cleared": 1,
+              "tangent": 35,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 2,
+              "tangent": 34,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        }
+      },
+      "twin_differences": {
+        "rotate": [],
+        "shift": [],
+        "mirror": [
+          "family histogram"
+        ],
+        "double": []
+      }
+    },
+    "q-exterior-thin-skin": {
+      "variants": {
+        "base": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 185.712890625,
+          "ideal_mm2": 278.4462890625,
+          "normalized_residue_mm2": 185.712890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 90.43986628054905,
+          "p95_deg": 45.0,
+          "max_deg": 46.0,
+          "families": {
+            "one_way_offset": 4
+          },
+          "orderliness": [
+            "spacing uniformity",
+            "order monotonicity"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 185.712890625
+          },
+          "plan_wall_ms": 620.541917,
+          "wavefront": {
+            "solves": 44,
+            "solve_ms": 0.07366700000000004,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 4,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 1,
+              "tangent": 1,
+              "roll_off": 2,
+              "lift": 0
+            }
+          }
+        },
+        "rotate": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 185.712890625,
+          "ideal_mm2": 278.4462890625,
+          "normalized_residue_mm2": 185.712890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 90.43986628054905,
+          "p95_deg": 45.0,
+          "max_deg": 46.0,
+          "families": {
+            "one_way_offset": 4
+          },
+          "orderliness": [
+            "spacing uniformity",
+            "order monotonicity"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 185.712890625
+          },
+          "plan_wall_ms": 618.7046660000001,
+          "wavefront": {
+            "solves": 44,
+            "solve_ms": 0.135377,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 4,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 1,
+              "tangent": 1,
+              "roll_off": 2,
+              "lift": 0
+            }
+          }
+        },
+        "shift": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 185.712890625,
+          "ideal_mm2": 278.4462890625,
+          "normalized_residue_mm2": 185.712890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 90.43986628054905,
+          "p95_deg": 45.0,
+          "max_deg": 46.0,
+          "families": {
+            "one_way_offset": 4
+          },
+          "orderliness": [
+            "spacing uniformity",
+            "order monotonicity"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 185.712890625
+          },
+          "plan_wall_ms": 617.2564169999999,
+          "wavefront": {
+            "solves": 44,
+            "solve_ms": 0.08433200000000005,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 4,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 1,
+              "tangent": 1,
+              "roll_off": 2,
+              "lift": 0
+            }
+          }
+        },
+        "mirror": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 222.169921875,
+          "ideal_mm2": 278.4462890625,
+          "normalized_residue_mm2": 222.169921875,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 57.54381793842123,
+          "p95_deg": 40.5,
+          "max_deg": 42.0,
+          "families": {
+            "one_way_offset": 2
+          },
+          "orderliness": [
+            "neighbour parallelism",
+            "spacing uniformity"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 222.57421875
+          },
+          "plan_wall_ms": 383.36529,
+          "wavefront": {
+            "solves": 37,
+            "solve_ms": 0.12624900000000003,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 2,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 1,
+              "roll_off": 1,
+              "lift": 0
+            }
+          }
+        },
+        "double": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 742.8515625,
+          "ideal_mm2": 1113.78515625,
+          "normalized_residue_mm2": 185.712890625,
+          "normalized_ideal_mm2": 278.4462890625,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 90.43986628054905,
+          "p95_deg": 45.0,
+          "max_deg": 46.0,
+          "families": {
+            "one_way_offset": 4
+          },
+          "orderliness": [
+            "spacing uniformity",
+            "order monotonicity"
+          ],
+          "plan_gap_area_mm2": {
+            "uncut_stock": 742.8515625
+          },
+          "plan_wall_ms": 637.38625,
+          "wavefront": {
+            "solves": 44,
+            "solve_ms": 0.08662400000000005,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 4,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 1,
+              "tangent": 1,
+              "roll_off": 2,
+              "lift": 0
+            }
+          }
+        }
+      },
+      "twin_differences": {
+        "rotate": [],
+        "shift": [],
+        "mirror": [
+          "family histogram",
+          "cut length",
+          "residue"
+        ],
+        "double": []
+      }
+    },
+    "r-boss-wall-corner": {
+      "variants": {
+        "base": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 484.927734375,
+          "ideal_mm2": 715.623046875,
+          "normalized_residue_mm2": 484.927734375,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 59.7524077368088,
+          "p95_deg": 41.5,
+          "max_deg": 43.0,
+          "families": {
+            "spiral": 5
+          },
+          "orderliness": [
+            "spacing uniformity"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 180.158203125,
+            "uncut_stock": 484.9365234375
+          },
+          "plan_wall_ms": 54.522583999999995,
+          "wavefront": {
+            "solves": 1,
+            "solve_ms": 0.012125,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "rotate": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 484.927734375,
+          "ideal_mm2": 715.623046875,
+          "normalized_residue_mm2": 484.927734375,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 59.7524077368088,
+          "p95_deg": 41.5,
+          "max_deg": 43.0,
+          "families": {
+            "spiral": 5
+          },
+          "orderliness": [
+            "spacing uniformity"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 180.158203125,
+            "uncut_stock": 484.9365234375
+          },
+          "plan_wall_ms": 46.63325,
+          "wavefront": {
+            "solves": 1,
+            "solve_ms": 0.012416,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "shift": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 484.927734375,
+          "ideal_mm2": 715.623046875,
+          "normalized_residue_mm2": 484.927734375,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 59.7524077368088,
+          "p95_deg": 41.5,
+          "max_deg": 43.0,
+          "families": {
+            "spiral": 5
+          },
+          "orderliness": [
+            "spacing uniformity"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 180.158203125,
+            "uncut_stock": 484.9365234375
+          },
+          "plan_wall_ms": 46.006707999999996,
+          "wavefront": {
+            "solves": 1,
+            "solve_ms": 0.012167,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "mirror": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 486.8876953125,
+          "ideal_mm2": 715.623046875,
+          "normalized_residue_mm2": 486.8876953125,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 59.0985644808142,
+          "p95_deg": 41.5,
+          "max_deg": 43.5,
+          "families": {
+            "spiral": 5
+          },
+          "orderliness": [
+            "spacing uniformity"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 180.158203125,
+            "uncut_stock": 486.8876953125
+          },
+          "plan_wall_ms": 50.793124000000006,
+          "wavefront": {
+            "solves": 1,
+            "solve_ms": 0.01175,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        },
+        "double": {
+          "state": {
+            "plan": "pass",
+            "tagged_replay": "pass"
+          },
+          "gates": "R",
+          "residue_mm2": 1939.7109375,
+          "ideal_mm2": 2862.4921875,
+          "normalized_residue_mm2": 484.927734375,
+          "normalized_ideal_mm2": 715.623046875,
+          "gate_witnesses": {
+            "R": true
+          },
+          "normalized_cut_mm": 59.7524077368088,
+          "p95_deg": 41.5,
+          "max_deg": 43.0,
+          "families": {
+            "spiral": 5
+          },
+          "orderliness": [
+            "spacing uniformity"
+          ],
+          "plan_gap_area_mm2": {
+            "unreachable_stock": 720.6328125,
+            "uncut_stock": 1939.74609375
+          },
+          "plan_wall_ms": 46.908125,
+          "wavefront": {
+            "solves": 1,
+            "solve_ms": 0.012125,
+            "open_starts": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            },
+            "open_ends": {
+              "cleared": 0,
+              "tangent": 0,
+              "roll_off": 0,
+              "lift": 0
+            }
+          }
+        }
+      },
+      "twin_differences": {
+        "rotate": [],
+        "shift": [],
+        "mirror": [],
+        "double": []
+      }
+    }
+  }
+}

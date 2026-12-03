@@ -232,6 +232,7 @@ pub(super) fn run(
     out: &Path,
     requested: &[usize],
     gate: bool,
+    residue_data: bool,
 ) -> Result<(), Box<dyn Error>> {
     let files = level_files(input)?;
     let replay_path = out.join("after-camcheck.json");
@@ -256,6 +257,10 @@ pub(super) fn run(
     let after_dir = out.join("after");
     fs::create_dir_all(&before_dir)?;
     fs::create_dir_all(&after_dir)?;
+    let residue_dir = out.join("residue-data");
+    if residue_data {
+        fs::create_dir_all(&residue_dir)?;
+    }
 
     let mut before_evaluations = Vec::with_capacity(files.len());
     let mut after_evaluations = Vec::with_capacity(files.len());
@@ -291,6 +296,14 @@ pub(super) fn run(
             ),
         };
         let kernel_ms = dump.kernel_level_ms.or(dump.plan_wall_ms);
+        if residue_data {
+            let receipt = match (&before_gap, &after_gap) {
+                (None, None) => eval::residue::receipt(&level, &before, &after)
+                    .unwrap_or_else(|reason| serde_json::json!({ "gap": reason })),
+                _ => serde_json::json!({ "kernel_gap": before_gap, "patched_gap": after_gap }),
+            };
+            write_json(&residue_dir.join(format!("level-{index}.json")), &receipt)?;
+        }
         let posted_level = posted.as_ref().and_then(|replay| replay.at_level(index));
         let empty_scope =
             level.section.centre_domain_polylines.is_empty() && level.before_path.is_empty();
