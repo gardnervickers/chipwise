@@ -48,6 +48,10 @@ pub(super) struct Component {
 }
 
 impl Component {
+    pub(super) fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
     pub(super) fn membership(&self) -> (usize, usize) {
         // Active cells only disappear, so the same member and count identify
         // one unchanged component throughout this lattice's lifetime.
@@ -236,6 +240,10 @@ impl Grid {
             });
         }
         components
+    }
+
+    pub(super) fn centre_graph(&self) -> (&[Point], &[[Option<usize>; 4]]) {
+        (&self.points, &self.neighbors)
     }
 
     pub(super) fn visit(&mut self, component: &Component) -> usize {

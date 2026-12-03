@@ -586,11 +586,15 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
         }
     }
     for span in &spans {
-        let Some(&end) = span.points.last() else { continue };
-        if budget == 0 || !tips.iter().any(|tip| {
-            distance(tip.at, end) <= planner.material.pitch
-                && dot(tip.incoming, tip.outgoing) < 0.0
-        }) {
+        let Some(&end) = span.points.last() else {
+            continue;
+        };
+        if budget == 0
+            || planner.material.clear_capsule(end, end, planner.radius)
+            || !tips
+                .iter()
+                .any(|tip| distance(tip.at, end) <= planner.material.pitch)
+        {
             continue;
         }
         let prior = prior_bodies(planner, PassFamily::WallOffset);
@@ -599,10 +603,18 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
             outcome = super::wedge::certify(planner, &span.points, true);
         }
         if let Some(gap) = outcome.leftover.filter(|gap| gap.area_mm2 > 0.0) {
-            planner.stops.push(Block { at: gap.location, reason: gap.reason });
+            planner.stops.push(Block {
+                at: gap.location,
+                reason: gap.reason,
+            });
         }
         if let Some(trial) = outcome.trial
-            && trial.chain.windows(2).all(|chord| !prior.crosses(chord[0], chord[1], planner.step))
+            && trial.chain.windows(2).all(|chord| {
+                planner
+                    .field
+                    .clears_protected(chord[0], chord[1], planner.radius)
+                    && !super::crossings::crosses_prior(planner, &prior, chord)
+            })
             && let Some(after) = remaining_after_pass(remaining, &trial.material)
         {
             let route = trial.chain.clone();

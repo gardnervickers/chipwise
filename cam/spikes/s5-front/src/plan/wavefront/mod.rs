@@ -6,6 +6,7 @@ mod chart;
 mod closed;
 mod closed_corner;
 mod closed_entry;
+mod crossings;
 mod entry_seed;
 mod frame;
 mod passes;
@@ -183,16 +184,16 @@ impl Planner<'_> {
             };
             let key = component.membership();
             stats.closed_regions |= closed::owns(self, &component);
-                match region_entries.activate(self, &component, grid.frame) {
-                    Ok(Some(sweep)) => {
-                        remaining = self.material.residue_cells().count();
-                        grid.update(self, &sweep);
-                        finishing_tips = false;
-                        continue;
-                    }
-                    Ok(None) => {}
-                    Err(block) => self.stops.push(block),
+            match region_entries.activate(self, &component, &grid, &interior) {
+                Ok(Some(sweep)) => {
+                    remaining = self.material.residue_cells().count();
+                    grid.update(self, &sweep);
+                    finishing_tips = false;
+                    continue;
                 }
+                Ok(None) => {}
+                Err(block) => self.stops.push(block),
+            }
             let visits = grid.visit(&component);
             stats.iterations += 1;
             stats.max_component_iterations = stats.max_component_iterations.max(visits);
@@ -327,6 +328,12 @@ impl Planner<'_> {
                     finishing_tips = false;
                 }
                 Err(block) => {
+                    if let Some(sweep) = region_entries.recover(self, &component, &grid) {
+                        remaining = self.material.residue_cells().count();
+                        grid.update(self, &sweep);
+                        finishing_tips = false;
+                        continue;
+                    }
                     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                         eprintln!("wavefront gap at {:?}: {}", block.at, block.reason);
                     }

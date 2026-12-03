@@ -20,8 +20,9 @@ use serde::Serialize;
 use crate::section::{
     LeadTag, Level, MoveKind, PassTag, PathException, PathPoint, Point, bounds, segments,
 };
-use frame::Frame;
+pub(crate) use frame::Frame;
 pub(crate) use grid::capsule_x_span;
+pub(crate) use leads::cut_chords_cross;
 use grid::{Lattice, Mask};
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
 pub(crate) use motion::{

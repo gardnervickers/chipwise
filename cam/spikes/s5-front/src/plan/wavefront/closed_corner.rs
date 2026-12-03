@@ -3,11 +3,12 @@
 use crate::section::{MoveKind, PassFamily, Point};
 
 use super::super::{
-    Join, Shape, Trial,
-    geometry::{CutChords, add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
+    Trial,
+    geometry::{CutChords, add, distance, dot, left, lerp, scale, sub, unit},
 };
-use super::closed::{leads, prior_bodies};
-use super::{Block, Planner, remaining_after_pass};
+use super::closed::{certify_span, leads, prior_bodies};
+use super::crossings::crosses_prior;
+use super::{Block, Planner, remaining_after_pass, wedge};
 
 pub(super) struct Corner {
     pub(super) at: Point,
@@ -61,13 +62,10 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize)
                         }
                         // The arrival itself is the cut. The main chord
                         // checker measures its load and both stock sides.
-                        let checked =
-                            planner.try_chain(route.clone(), Join::Lift(None), false, Shape::Front);
+                        let checked = certify_span(planner, route.clone(), false, true);
                         let checked = match checked {
                             Ok(ref trial) if trial.blocked.is_none() => checked,
-                            _ if thin => {
-                                planner.try_chain(route, Join::Lift(None), true, Shape::Front)
-                            }
+                            _ if thin => certify_span(planner, route, true, true),
                             _ => checked,
                         };
                         let Ok(mut trial) = checked else { continue };
@@ -93,6 +91,11 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize)
                 break;
             }
         }
+        let mut terminal = false;
+        if best.is_none() {
+            best = terminal_front(planner, corner, &prior, remaining);
+            terminal = best.is_some();
+        }
         let Some((_, mut trial)) = best else { break };
         super::closed::certify_travel(planner, &mut trial, true);
         if let Err(block) = super::arrival::check(planner, &trial) {
@@ -102,10 +105,16 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize)
         let Some(after) = remaining_after_pass(remaining, &trial.material) else {
             break;
         };
+        let run = terminal.then(|| trial.chain.clone());
+        if terminal && let Some(block) = trial.blocked {
+            planner.stops.push(block);
+        }
         planner.commit_as(trial, PassFamily::CornerPeel);
         *budget -= 1;
         remaining = after;
-        if let Some(at) = planner.current() {
+        if let Some(run) = run {
+            wedge::withdraw(planner, &run);
+        } else if let Some(at) = planner.current() {
             planner.emit(at, planner.safe_z, MoveKind::Retract);
         }
     }
@@ -124,8 +133,80 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize)
     }
 }
 
+fn terminal_front(
+    planner: &mut Planner<'_>,
+    corner: &Corner,
+    prior: &CutChords,
+    remaining: usize,
+) -> Option<(usize, Trial)> {
+    let inward = unit(sub(corner.outgoing, corner.incoming));
+    let mut best = None;
+    let mut runs = Vec::new();
+    for step in [0.0, 0.25, 0.5, 1.0] {
+        let end = add(corner.at, scale(inward, step * planner.step));
+        if !planner.legal(end, end) || planner.material.clear_capsule(end, end, planner.radius) {
+            continue;
+        }
+        for turn in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let tangent = unit(lerp(corner.incoming, scale(corner.outgoing, -1.0), turn));
+            for (mut run, _) in leads(planner, &planner.material, end, scale(tangent, -1.0), -1.0) {
+                run.reverse();
+                runs.push(run);
+            }
+        }
+    }
+    if dot(corner.incoming, corner.outgoing) < -0.5 {
+        // Start toward the open end and approach the tip along the incoming
+        // wall tangent. At a tight cusp the exact wall may meet two flanks.
+        let normal = left(corner.incoming);
+        for length in [0.5, 1.0, 2.0].map(|ratio| ratio * planner.radius) {
+            let n = (length / planner.spacing).ceil().max(1.0) as usize;
+            for inset in [0.25, 0.5, 1.0].map(|ratio| ratio * planner.step) {
+                runs.push(
+                    (0..=n)
+                        .rev()
+                        .map(|i| {
+                            let t = i as f64 / n as f64;
+                            add(
+                                corner.at,
+                                add(
+                                    scale(corner.incoming, -t * length),
+                                    scale(normal, inset * t * t),
+                                ),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
+    for mut run in runs {
+        if let Some(crossing) = run
+            .windows(2)
+            .position(|chord| crosses_prior(planner, prior, chord))
+        {
+            run.truncate(crossing + 1);
+        }
+        for finishing in [false, true] {
+            let outcome = wedge::certify(planner, &run, finishing);
+            if let Some(mut trial) = outcome.trial
+                && trial
+                    .chain
+                    .windows(2)
+                    .all(|chord| !crosses_prior(planner, prior, chord))
+                && let Some(after) = remaining_after_pass(remaining, &trial.material)
+                && best.as_ref().is_none_or(|(current, _)| after < *current)
+            {
+                trial.wall_contour_start = None;
+                best = Some((after, trial));
+            }
+        }
+    }
+    best
+}
+
 fn rounded(
-    planner: &Planner<'_>,
+    planner: &mut Planner<'_>,
     corner: &Corner,
     prior: &CutChords,
     remaining: usize,
@@ -182,18 +263,20 @@ fn rounded(
                 )
             }));
             route.extend([departure, tail]);
-            if route
+            if let Some(crossing) = route
                 .windows(2)
-                .any(|chord| crosses_prior(planner, prior, chord))
+                .position(|chord| crosses_prior(planner, prior, chord))
             {
+                route.truncate(crossing + 1);
+            }
+            if route.len() <= nose {
                 continue;
             }
             for finishing in [false, true]
                 .into_iter()
                 .filter(|&finishing| thin || !finishing)
             {
-                if let Ok(mut trial) =
-                    planner.try_chain(route.clone(), Join::Lift(None), finishing, Shape::Front)
+                if let Ok(mut trial) = certify_span(planner, route.clone(), finishing, true)
                     && (trial.blocked.is_none() || pinched && trial.chain.len() > nose)
                     && planner.finish_budget(&trial)
                     && let Some(after) = remaining_after_pass(remaining, &trial.material)
@@ -206,21 +289,4 @@ fn rounded(
         }
     }
     None
-}
-
-fn crosses_prior(planner: &Planner<'_>, prior: &CutChords, chord: &[Point]) -> bool {
-    let [a, b] = [chord[0], chord[1]];
-    let tolerance = planner.radius * 1e-7;
-    let touches_interior = |p, u, v| {
-        distance(p, u) > tolerance
-            && distance(p, v) > tolerance
-            && segment_distance(p, u, v) <= tolerance
-    };
-    // An endpoint on another pass's interior can become a proper crossing
-    // after serializing and reprojecting the two different chord spans.
-    prior.crosses(a, b, planner.step)
-        || prior.near(b, distance(a, b) + tolerance, planner.step).any(|[c, d]| {
-            [c, d].into_iter().any(|p| touches_interior(p, a, b))
-                || [a, b].into_iter().any(|p| touches_interior(p, c, d))
-        })
 }

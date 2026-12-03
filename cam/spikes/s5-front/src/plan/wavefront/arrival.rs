@@ -40,7 +40,10 @@ impl Replay {
                 self.stock.stamp(a, b);
                 self.section.stamp_entry(a, b, self.depth);
                 if i + 1 == entry.end {
-                    let endpoint = PathPoint { kind: MoveKind::Cut, ..b };
+                    let endpoint = PathPoint {
+                        kind: MoveKind::Cut,
+                        ..b
+                    };
                     self.stock.stamp(endpoint, endpoint);
                 }
             }
@@ -53,6 +56,18 @@ pub(super) fn record_entry(planner: &mut Planner<'_>, first: usize) {
     if let Some(replay) = &mut planner.closed_arrivals {
         replay.entries.push(first..planner.path.len());
     }
+}
+
+pub(super) fn clear_link(planner: &mut Planner<'_>, from: Point, to: Point) -> bool {
+    let Some(replay) = &mut planner.closed_arrivals else {
+        return true;
+    };
+    replay.sync(&planner.path);
+    replay.stock.clear_link(
+        replay.chart.world(from),
+        replay.chart.world(to),
+        replay.depth,
+    )
 }
 
 pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Block> {
@@ -82,7 +97,10 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
     let mut section = replay.section.clone();
     for pair in trial.chain.windows(2) {
         let [a, b] = [pair[0], pair[1]].map(world);
-        let finishing = trial.finish.iter().any(|span| span.from == pair[0] && span.to == pair[1]);
+        let finishing = trial
+            .finish
+            .iter()
+            .any(|span| span.from == pair[0] && span.to == pair[1]);
         if section.sweep(a.xy(), b.xy(), true, finishing).is_err() {
             return Err(Block {
                 at: pair[1],

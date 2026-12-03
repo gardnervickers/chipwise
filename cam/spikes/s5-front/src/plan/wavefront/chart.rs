@@ -35,7 +35,9 @@ pub(in super::super) fn plan_in_chart(
     // The chart is free to rotate. Rank its routes with planar costs.
     let arrivals = stock.map(|stock| super::arrival::Replay::new(level, stock, chart)).transpose()?;
     let mut plan = crate::eval::with_posted_model(None, || {
-        plan_section(&chart.map_level(level), mode, arrivals)
+        super::crossings::with_frame(level, chart, || {
+            plan_section(&chart.map_level(level), mode, arrivals)
+        })
     })?;
     for point in &mut plan.after_path {
         [point.x, point.y] = chart.world(point.xy());
@@ -135,7 +137,7 @@ impl Chart {
             .map(|v| (v / self.units / QUANTUM).round() * QUANTUM)
     }
 
-    fn world(self, p: Point) -> Point {
+    pub(super) fn world(self, p: Point) -> Point {
         let offset = add(scale(self.axis, p[0]), scale(left(self.axis), p[1]));
         add(self.origin, scale(offset, self.units))
     }
