@@ -8,6 +8,14 @@ recognition and its mesh by SHA-256. The job's `planRevision` identifies the
 revision that built the current plan and is null while planning is pending.
 Workspaces cache same-input canonical plans in `.chipwise-cache/plans-v2`.
 
+Each planner caps its in-memory stock replay cache at 25% of the available RAM
+at construction, with a 512 MiB floor and a 4 GiB ceiling. Linux uses
+`MemAvailable`, and macOS estimates availability from free, speculative and
+inactive pages reported by `vm_stat`. If that reading is unavailable, the cap is
+512 MiB. Set `CHIPWISE_STOCK_CACHE_MB` to an explicit whole number of MiB to
+override the automatic limit. Zero disables replay retention. Invalid values
+fall back to automatic sizing. `CHIPWISE_CAM_TIMINGS=1` logs the selected cap.
+
 The strategy registry is the sole planner. A setup's program consists of
 canonical toolpaths in operation order. `GET /api/next/kinds` returns the
 registered native IDs. The production registry supplies `facing`,
