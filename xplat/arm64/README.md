@@ -29,7 +29,7 @@ geometric only.
 
 | program | differing hunks | x86 / arm64 lines | operation |
 |---|---|---|---|
-| bracket-setup1 | 1 | 1 / 1 | OP 2 Rough stock, a single G1 (X-4.3441 Y65.6979 on x86, X-4.3462 Y65.7575 on arm64) |
+| bracket-setup1 | 1 | 1 / 1 | OP 2 Rough stock, a single G1 (X-4.3462 Y65.7575 on x86, X-4.3441 Y65.6979 on arm64) |
 | manifold-setup1 | 7 | 55 / 399 | OP 12 Rough floor rest Z-23 |
 | manifold-setup2 | 27 | 175 / 144 | OP 4 Rough floor rest Z-9 |
 | mold-setup1 | 35 | 117 / 117 | OP 2 Rough stock (31 hunks), plus 4 in a partial-surface-coverage pass |
@@ -63,3 +63,16 @@ and index totals match on all three samples.
   differently (scale). Curved face 19 has identical scale and node inputs
   but a different digest (refinement or final filter). Planar face 28
   differs (the known Delaunay tie).
+
+## Adaptive step dump (claude/xplat-roughing-diag 72e8f8f3)
+
+`bracket-roughing-step-72e8f8f3.txt` is the arm64 output of
+`CHIPWISE_XPLAT_NEAR="-4.36875,65.673196,0.0005"`. Its first 17 lines are
+bit-identical to `x86/bracket-roughing-step.txt` on that branch, including
+the second visit's factor-0.2 candidate at turn 0x3ff4f1a6c638d040 (+75°):
+the same end bits, retain load 0x3f87438d9a264406 and score. The first
+difference is that candidate's admissibility. Both machines find it
+`legal true`, but the chord-load peak is 0x3fa921fb54442d18 (π/64, one
+quantum) on x86 and 0 on arm64. 0 is below min 0x3f91df46a2529d39, so
+arm64 refuses it and drops to factors 0.13 and 0.08, ending at +45°
+(-4.344066, 65.697880).
