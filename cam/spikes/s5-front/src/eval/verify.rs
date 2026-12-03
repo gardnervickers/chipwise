@@ -116,6 +116,10 @@ impl<'a> Verifier<'a> {
         }
     }
 
+    pub(super) fn add_wall_edges(&mut self, edges: impl Iterator<Item = (Point, Point)>) {
+        self.walls.extend(edges);
+    }
+
     /// Check the swept chord and return whether it has a finishing record.
     pub(super) fn chord(
         &mut self,

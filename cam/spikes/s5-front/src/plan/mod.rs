@@ -229,6 +229,8 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
     plan_section(level, front_mode)
 }
 
+pub(crate) use wavefront::cleaned_wall_offsets;
+
 fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
     let started = Instant::now();
     if let Err(reason) = level.validate(&level.before_path) {

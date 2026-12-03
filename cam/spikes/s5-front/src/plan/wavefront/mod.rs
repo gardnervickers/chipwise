@@ -32,6 +32,7 @@ use super::{
     order::RegionPose,
 };
 
+pub(crate) use chart::cleaned_wall_offsets;
 pub(super) use chart::plan_in_chart;
 
 #[derive(Default, Serialize)]

@@ -703,6 +703,7 @@ pub(crate) fn evaluate_tagged_after(
     exceptions: &[PathException],
 ) -> Result<(Evaluation, Verification), String> {
     let frame = Frame::new(level, path)?;
+    let cleaned_walls = crate::plan::cleaned_wall_offsets(level);
     let (level, path) = frame.inputs(level, path)?;
     let finish: Vec<_> = finish
         .iter()
@@ -714,6 +715,13 @@ pub(crate) fn evaluate_tagged_after(
         .collect();
     let mut verifier =
         verify::Verifier::new(&level.section, &finish, level.depth, level.tool_radius);
+    if let Some(walls) = &cleaned_walls {
+        // Recognize the same sub-band collapse while replaying the original
+        // protected stock, centre domain and path.
+        verifier.add_wall_edges(
+            crate::section::segments(walls).map(|(a, b)| (frame.local(a), frame.local(b))),
+        );
+    }
     let mut evaluation = replay(
         &level,
         &path,

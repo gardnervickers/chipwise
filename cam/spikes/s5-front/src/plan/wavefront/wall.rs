@@ -41,6 +41,7 @@ pub(super) fn contours(planner: &Planner<'_>) -> Vec<Contour> {
 
 pub(super) fn contours_at_spacing(planner: &Planner<'_>, spacing: f64) -> Vec<Contour> {
     let section = &planner.level.section;
+    let band = crate::tolerance::band(section, planner.radius);
     section
         .wall_offset_polylines
         .iter()
@@ -52,7 +53,7 @@ pub(super) fn contours_at_spacing(planner: &Planner<'_>, spacing: f64) -> Vec<Co
                     closed: true,
                 },
                 &section.centre_domain_polylines,
-                crate::tolerance::band(section, planner.radius),
+                band,
                 |a, b| planner.legal(a, b),
             )
         })
@@ -78,6 +79,58 @@ pub(super) fn contours_at_spacing(planner: &Planner<'_>, spacing: f64) -> Vec<Co
             contour
         })
         .collect()
+}
+
+pub(super) fn clean_dump(level: &mut crate::section::Level) -> bool {
+    let section = &mut level.section;
+    let band = crate::tolerance::band(section, level.tool_radius);
+    if !segments(&section.wall_offset_polylines).any(|(a, b)| distance(a, b) < band) {
+        return false;
+    }
+    let frame = Frame::canonical(
+        section,
+        [0.0; 2],
+        [[1.0, 0.0], [0.0, 1.0]],
+        level.tool_radius,
+    );
+    section.wall_offset_polylines = section
+        .wall_offset_polylines
+        .iter()
+        .filter_map(|ring| clean_contour(ring, band, frame))
+        .collect();
+    true
+}
+
+fn clean_contour(dump: &[Point], band: f64, frame: Frame) -> Option<Vec<Point>> {
+    // Keep original vertices. Prefer the deletion that disturbs the dump
+    // least, and consider the closing edge like any other edge.
+    let mut kept: Vec<_> = (0..dump.len()).collect();
+    while kept.len() >= 3 {
+        let n = kept.len();
+        let remove = (0..n)
+            .filter_map(|i| {
+                let [a, b, c] = [kept[(i + n - 1) % n], kept[i], kept[(i + 1) % n]];
+                if distance(dump[a], dump[b]).min(distance(dump[b], dump[c])) >= band {
+                    return None;
+                }
+                // Include previously removed vertices in the error bound.
+                let skipped = (c + dump.len() - a - 1) % dump.len();
+                let error = dump
+                    .iter()
+                    .cycle()
+                    .skip(a + 1)
+                    .take(skipped)
+                    .map(|&p| segment_distance(p, dump[a], dump[c]))
+                    .fold(0.0, f64::max);
+                (error < band).then(|| (error, frame.key(dump[b]), i))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let Some((_, _, i)) = remove else {
+            break;
+        };
+        kept.remove(i);
+    }
+    (kept.len() >= 3).then(|| kept.into_iter().map(|i| dump[i]).collect())
 }
 
 pub(super) fn field_clear(planner: &Planner<'_>, a: Point, b: Point) -> bool {
@@ -307,6 +360,32 @@ pub(super) fn record_finishing_runs(trial: &mut Trial, spacing: f64) {
                 to: chord[1],
                 length_mm: distance(chord[0], chord[1]),
             }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sub_band_backstep_and_duplicate_are_removed_at_any_seam() {
+        let fixture = crate::coupons::exact_width_fixture();
+        let band = crate::tolerance::band(&fixture.section, fixture.tool_radius);
+        let frame = Frame::canonical(
+            &fixture.section,
+            [0.0; 2],
+            [[1.0, 0.0], [0.0, 1.0]],
+            fixture.tool_radius,
+        );
+        let corners = [[-2.0, 0.0], [0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [-2.0, 2.0]];
+        let mut dump = corners.to_vec();
+        dump.insert(2, [-band / 8.0, band / 2.0]);
+        dump.push(corners[0]);
+        for _ in 0..dump.len() {
+            let points = clean_contour(&dump, band, frame).expect("usable wall");
+            assert_eq!(frame.point_key(&points), frame.point_key(&corners));
+            dump.rotate_left(1);
         }
     }
 }

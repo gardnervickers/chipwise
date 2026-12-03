@@ -26,11 +26,14 @@ pub(in super::super) fn plan_in_chart(level: &Level, mode: FrontMode) -> Result<
     let Some(chart) = Chart::new(level) else {
         // Without a resolved chart the regular planner records a lattice gap
         // if it cannot resolve the centre domain.
-        return plan_section(level, mode);
+        let mut level = level.clone();
+        super::wall::clean_dump(&mut level);
+        return plan_section(&level, mode);
     };
     // The chart is free to rotate. Rank its routes with planar costs.
-    let mut plan =
-        crate::eval::with_posted_model(None, || plan_section(&chart.map_level(level), mode))?;
+    let mut local = chart.map_level(level);
+    super::wall::clean_dump(&mut local);
+    let mut plan = crate::eval::with_posted_model(None, || plan_section(&local, mode))?;
     for point in &mut plan.after_path {
         [point.x, point.y] = chart.world(point.xy());
         point.z_chart_depth *= chart.units;
@@ -49,6 +52,21 @@ pub(in super::super) fn plan_in_chart(level: &Level, mode: FrontMode) -> Result<
     }
     plan.finish_stretch_mm *= chart.units;
     Ok(plan)
+}
+
+pub(crate) fn cleaned_wall_offsets(level: &Level) -> Option<Polylines> {
+    let chart = Chart::new(level);
+    let mut local = chart.map_or_else(|| level.clone(), |chart| chart.map_level(level));
+    if !super::wall::clean_dump(&mut local) {
+        return None;
+    }
+    let mut walls = local.section.wall_offset_polylines;
+    if let Some(chart) = chart {
+        for p in walls.iter_mut().flatten() {
+            *p = chart.world(*p);
+        }
+    }
+    Some(walls)
 }
 
 pub(super) fn intrinsic_axis(level: &Level) -> Option<Point> {
