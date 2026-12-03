@@ -198,27 +198,16 @@ impl Planner<'_> {
         if !matches!(trial.join, Join::Continue) && !stock.clear_arrival(trial.chain[0], depth) {
             return false;
         }
-        let mut first = 0;
-        while let Some(offset) = trial.clear_chords[first..].iter().position(|&clear| clear) {
-            first += offset;
-            let end = first
-                + trial.clear_chords[first..]
-                    .iter()
-                    .take_while(|&&clear| clear)
-                    .count();
-            if end == trial.clear_chords.len() {
-                break;
-            }
-            if !stock.clear_arrival(trial.chain[end], depth)
-                && !trial.chain[first..=end]
-                    .windows(2)
-                    .all(|w| stock.clear_link(w[0], w[1], depth))
-            {
-                return false;
-            }
-            first = end;
-        }
-        true
+        let air = trial
+            .clear_chords
+            .iter()
+            .take_while(|&&clear| clear)
+            .count();
+        air == 0
+            || stock.clear_arrival(trial.chain[air], depth)
+            || trial.chain[..=air]
+                .windows(2)
+                .all(|w| stock.clear_link(w[0], w[1], depth))
     }
 
     pub(super) fn leftover_tangent_starts(&self, target: Point, tangent: Point) -> Vec<Vec<Point>> {

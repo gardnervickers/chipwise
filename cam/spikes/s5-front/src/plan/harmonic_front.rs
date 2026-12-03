@@ -1085,7 +1085,7 @@ impl Planner<'_> {
                             .map(|w| distance(w[0], w[1]))
                             .sum();
                         let short_prefix = front.stopped.is_some()
-                            && arc_mm < (6.0 * self.radius).min(0.55 * requested_mm);
+                            && arc_mm < (0.3 * self.radius).min(0.40 * requested_mm);
                         let core_loaded = front
                             .loaded_chords
                             .iter()
