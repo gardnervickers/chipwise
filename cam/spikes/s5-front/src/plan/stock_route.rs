@@ -75,7 +75,10 @@ impl Router {
         let arrivals = release_stations(stock, domain, to, from, depth);
         for first in &departures {
             for last in &arrivals {
-                let [a, b] = [first.last().copied().unwrap_or(from), last.last().copied().unwrap_or(to)];
+                let [a, b] = [
+                    first.last().copied().unwrap_or(from),
+                    last.last().copied().unwrap_or(to),
+                ];
                 if let Search::Found(middle) = self.search(stock, domain, a, b, depth, radius) {
                     let mut route = first.clone();
                     route.extend(middle);

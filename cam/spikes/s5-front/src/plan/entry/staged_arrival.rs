@@ -87,13 +87,13 @@ impl LeadCheck<'_> {
                                     at(start, MoveKind::Rapid),
                                     at(prepass_end, MoveKind::Cut),
                                 );
-                                return trial.clear_arrival(station, self.depth).then_some(
-                                    StagedArrival {
+                                if trial.clear_arrival(station, self.depth) {
+                                    return Some(StagedArrival {
                                         start,
                                         prepass_end,
                                         station,
-                                    },
-                                );
+                                    });
+                                }
                             }
                         }
                     }

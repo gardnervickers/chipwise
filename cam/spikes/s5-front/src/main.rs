@@ -150,6 +150,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
         .map(|file| read_json::<ReplayModel>(Path::new(&file)).map(|m| m.planner_model))
         .transpose()?;
     let mut stock = None;
+    let mut preceding_departure = None;
     let mut deepest_prior = f64::INFINITY;
     for (index, file) in &files {
         let mut dump = read_level(*index, file)?;
@@ -162,6 +163,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             );
         }
         let preparation = std::time::Instant::now();
+        let transfer_stock = preceding_departure.and(stock.as_ref()).cloned();
         let unswept_entry_cavities =
             if stock.is_some() && dump.section_source.as_deref() == Some("floor") {
                 clearance::admit_unswept_entry_cavities(&mut dump.level, deepest_prior)
@@ -219,6 +221,19 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             }
         }
         planned.add_preparation_time(preparation_ms + discarded_plan_ms);
+        let transfer_started = std::time::Instant::now();
+        let incoming = transfer_stock
+            .as_ref()
+            .zip(preceding_departure)
+            .and_then(|(stock, departure)| planned.incoming_transfer(stock, departure))
+            .map(serde_json::to_value)
+            .transpose()?;
+        if let Some(departure) = planned.departure_station() {
+            preceding_departure = Some(departure);
+        }
+        let transfer_ms = transfer_started.elapsed().as_secs_f64() * 1000.0;
+        planned.add_preparation_time(transfer_ms);
+        let preparation_ms = preparation_ms + transfer_ms;
         for point in &planned.after_path {
             if point.kind.is_entry() || point.kind.is_cut_pass() {
                 deepest_prior = deepest_prior.min(point.z_chart_depth);
@@ -248,6 +263,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
                 replay_source_entries: model.is_some(),
                 swept_link_certificate_required: model.is_some(),
                 enforce_kernel_rapid_time: model.is_some(),
+                incoming,
                 unswept_entry_cavities,
                 open_floor_stock_admitted,
                 preparation_ms,
@@ -272,6 +288,8 @@ struct PlanArtifact {
     swept_link_certificate_required: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     enforce_kernel_rapid_time: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incoming: Option<serde_json::Value>,
     unswept_entry_cavities: usize,
     open_floor_stock_admitted: bool,
     preparation_ms: f64,
@@ -341,9 +359,7 @@ fn classify_links(
             stock_margin_mm: if boundary { 0.0 } else { plan::LINK_MARGIN },
         });
         if let Some(tag) = tags.last_mut().filter(|tag| {
-            tag.kind == kind
-                && tag.last_chord + 1 == chord
-                && tag.certificate == certificate
+            tag.kind == kind && tag.last_chord + 1 == chord && tag.certificate == certificate
         }) {
             tag.last_chord = chord;
         } else {

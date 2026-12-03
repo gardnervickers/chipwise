@@ -1599,6 +1599,8 @@ fn camcheck_json(
 struct AfterFile {
     after_path: Vec<PathPoint<String>>,
     #[serde(default)]
+    incoming: Option<AfterTransfer>,
+    #[serde(default)]
     swept_link_certificate_required: bool,
     #[serde(default)]
     enforce_kernel_rapid_time: bool,
@@ -1608,6 +1610,13 @@ struct AfterFile {
     link_tags: Vec<AfterLink>,
     #[serde(default)]
     link_checks: Option<AfterLinkChecks>,
+}
+
+#[derive(Deserialize)]
+struct AfterTransfer {
+    departure_chord: usize,
+    landing_chord: usize,
+    path: Vec<PathPoint<String>>,
 }
 
 #[derive(Deserialize)]
@@ -1655,9 +1664,8 @@ fn replay_after(
             .exists(),
         "After path has more levels than the sample"
     );
-    // Consecutive level files represent independent jobs, with no inter-level
-    // paths. Use the highest recorded source clearance for their measurement
-    // transitions, leaving the original in-level trajectories untouched.
+    // Archived level fragments lack a certified inter-level transfer.
+    // Their legacy comparison uses the highest recorded source clearance.
     let safe_z = sections
         .iter()
         .flat_map(|(record, path)| {
@@ -1689,6 +1697,8 @@ fn replay_after(
     let mut cut_coverage = coverage::CutCoverage::new(sections.len(), frame);
     let mut stitch_chords = 0;
     let mut stitch_mm = 0.0;
+    let mut certified_stitch_chords = 0;
+    let mut certified_stitch_mm = 0.0;
     let movement = |from: Point3, to: Point3, kind| {
         let point = |p| frame.apply_point(PointIn::new(p)).into_inner();
         Move {
@@ -1706,7 +1716,37 @@ fn replay_after(
         let Some(anchor) = file.after_path.first().map(PathPoint::point) else {
             continue;
         };
-        if let Some(last) = previous {
+        let mut index = 0;
+        if let Some(incoming) = &file.incoming {
+            assert!(file.swept_link_certificate_required);
+            assert!(incoming.landing_chord <= 1);
+            index = incoming.landing_chord;
+            if index == 1 {
+                let landing = &file.after_path[index];
+                let dest = landing.point();
+                assert!(matches!(landing.kind.as_str(), "Rapid" | "Link"));
+                assert!(anchor.truncate() == dest.truncate() && anchor.z > dest.z);
+            }
+            assert_eq!(previous, incoming.path.first().map(PathPoint::point));
+            assert_eq!(
+                incoming.path.last().map(PathPoint::point),
+                Some(file.after_path[index].point()),
+            );
+            for pair in incoming.path.windows(2) {
+                let (from, to) = (pair[0].point(), pair[1].point());
+                let kind = match pair[1].kind.as_str() {
+                    "Rapid" => MoveKind::Rapid,
+                    "Retract" => MoveKind::Retract,
+                    "Link" => MoveKind::Link,
+                    _ => panic!("certified transfer contains a cut or entry"),
+                };
+                sources.insert((0, moves.len()), level);
+                chords.insert((0, moves.len()), (level, incoming.landing_chord));
+                moves.push(movement(from, to, kind));
+                certified_stitch_chords += 1;
+                certified_stitch_mm += from.distance(to);
+            }
+        } else if let Some(last) = previous {
             let transit_z = safe_z.max(last.z).max(anchor.z);
             let lifted_z = |z: f64| {
                 if transit_z - z <= continuity {
@@ -1731,9 +1771,21 @@ fn replay_after(
                 stitch_mm += pair[0].distance(pair[1]);
             }
         }
+        let last = file.after_path.len() - 1;
+        let end = paths[level + 1..]
+            .iter()
+            .find(|next| !next.after_path.is_empty())
+            .and_then(|next| next.incoming.as_ref())
+            .map_or(last, |link| link.departure_chord);
+        if end != last {
+            assert_eq!(end + 1, last);
+            let before = file.after_path[end].point();
+            let park = &file.after_path[last];
+            assert_eq!(park.kind, "Retract");
+            assert!(park.point().truncate() == before.truncate() && park.point().z > before.z);
+        }
         let mut tags = file.link_tags.iter().peekable();
-        let mut index = 0;
-        while index + 1 < file.after_path.len() {
+        while index < end {
             let pair = &file.after_path[index..=index + 1];
             index += 1;
             let (from, mut to) = (pair[0].point(), pair[1].point());
@@ -1849,7 +1901,7 @@ fn replay_after(
                 moves.push(m);
             }
         }
-        previous = file.after_path.last().map(PathPoint::point);
+        previous = Some(file.after_path[end].point());
     }
     let after = Toolpath {
         spans: vec![Span::ConstantAxis {
@@ -2024,6 +2076,10 @@ fn replay_after(
         "chords": stitch_chords,
         "distance_mm": stitch_mm,
         "source_clearance_chart_z": safe_z,
+    });
+    result["inter_level_certified"] = json!({
+        "chords": certified_stitch_chords,
+        "distance_mm": certified_stitch_mm,
     });
     result
 }
