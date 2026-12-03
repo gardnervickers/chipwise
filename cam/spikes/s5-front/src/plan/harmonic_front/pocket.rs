@@ -1,6 +1,5 @@
 //! Follow the engaged lobes of the potential contours from an entry to the wall.
 
-use super::leftovers::MIN_REMOVAL_MM2;
 use super::{
     Block, Contour, Core, EPS, FrontHistory, FrontTrim, GAP_FLOOR_SHARE, Join, Planner, Point,
     Progress, RegionGrid, Stage, WALL_MARGIN, WallRegion, Work, add, align_at_seam, distance, dot,
@@ -177,14 +176,8 @@ impl Planner<'_> {
         }
 
         if structural {
-            (blocked, progress.wall_branches) = self.finish_leftovers(
-                index,
-                None,
-                None,
-                &walls,
-                lap.as_deref().map(|lap| (entry, lap)),
-                &mut history,
-            );
+            (blocked, progress.wall_branches) =
+                self.finish_leftovers(index, field.channel, &walls, &mut history);
             progress.complete = blocked.is_none();
         } else if !wall_attempted && !walls.is_empty() {
             // Scalar contours end at the raster's first wall samples. The
@@ -268,148 +261,6 @@ impl Planner<'_> {
             chain.push(point);
         }
         (dot(self.heading()?, unit(sub(chain[1], start))) > 0.94).then_some((chain, next))
-    }
-
-    pub(super) fn cut_pocket_wall_bands(
-        &mut self,
-        entry: Core,
-        first: &[Point],
-        wall: &Contour,
-        history: &mut FrontHistory,
-    ) -> Option<Block> {
-        let start = self.current()?;
-        let seam = unit(sub(start, entry.seed));
-        let n = wall.points.len();
-        let directions: Vec<_> = (0..n)
-            .map(|i| {
-                let (sine, cosine) = (i as f64 * std::f64::consts::TAU / n as f64).sin_cos();
-                add(scale(seam, cosine), scale(left(seam), sine))
-            })
-            .collect();
-        let outer: Vec<_> = directions
-            .iter()
-            .filter_map(|&ray| ray_hit(&wall.points, entry.seed, ray).map(|(_, p)| p))
-            .collect();
-        let mut prior: Vec<_> = directions
-            .iter()
-            .filter_map(|&ray| ray_hit(first, entry.seed, ray).map(|(_, p)| p))
-            .collect();
-        if outer.len() != n || prior.len() != n {
-            return Some(Block {
-                at: entry.seed,
-                reason: "the cleared lap did not span the wall band",
-            });
-        }
-        prior[0] = start;
-        let mut refused = None;
-        for _ in 0..MAX_LEVELS {
-            // Parameterize the inset by rays to the exact wall. Each
-            // station starts on the last swept lap. Different portions
-            // can approach the wall at different rates without passing
-            // through a still-loaded shoulder on the same revolution.
-            let rails: Vec<_> = prior.iter().copied().zip(outer.iter().copied()).collect();
-            let min_inset = 0.2 * self.material.pitch;
-            let fitted: Vec<_> = rails
-                .iter()
-                .enumerate()
-                .map(|(i, &(inner, outer))| {
-                    let tangent = unit(sub(rails[(i + 3) % n].0, rails[(i + n - 3) % n].0));
-                    let ray = unit(sub(outer, entry.seed));
-                    let width = dot(sub(outer, inner), ray);
-                    let mut low = 0.0;
-                    let mut high = (width - min_inset).clamp(0.0, 1.05 * self.step);
-                    for _ in 0..6 {
-                        let offset = 0.5 * (low + high);
-                        let p = add(inner, scale(ray, offset));
-                        let q = add(p, scale(tangent, self.material.pitch));
-                        if self.coarse_harmonic_arrival(&[p], q, 0.86 * self.aim, None) == 0 {
-                            low = offset;
-                        } else {
-                            high = offset;
-                        }
-                    }
-                    (ray, low)
-                })
-                .collect();
-            // Lower the neighbouring advances around sharp changes in
-            // load so the direction certificate sees a smooth ramp.
-            let mut advances: Vec<_> = fitted.iter().map(|&(_, d)| d).collect();
-            for i in (1..=2 * n).map(|i| i % n) {
-                let j = (i + n - 1) % n;
-                advances[i] =
-                    advances[i].min(advances[j] + 0.26 * distance(rails[i].0, rails[j].0));
-            }
-            for i in (0..2 * n).rev().map(|i| i % n) {
-                let j = (i + 1) % n;
-                advances[i] =
-                    advances[i].min(advances[j] + 0.26 * distance(rails[i].0, rails[j].0));
-            }
-            let limit = advances.clone();
-            for (i, advance) in advances.iter_mut().enumerate() {
-                *advance = (-4_isize..=4)
-                    .map(|j| limit[(i as isize + j).rem_euclid(n as isize) as usize])
-                    .sum::<f64>()
-                    / 9.0;
-                let (inner, outer) = rails[i];
-                *advance = advance.min((dot(sub(outer, inner), fitted[i].0) - min_inset).max(0.0));
-            }
-            let mut accepted = None;
-            let mut setbacks = vec![1.0_f64; n];
-            for attempt in 0..10 {
-                let contour: Vec<_> = rails
-                    .iter()
-                    .zip(&fitted)
-                    .enumerate()
-                    .map(|(i, (&(inner, outer), &(ray, _)))| {
-                        if dot(sub(outer, inner), ray) <= min_inset {
-                            add(outer, scale(ray, -min_inset))
-                        } else {
-                            add(inner, scale(ray, advances[i] * setbacks[i]))
-                        }
-                    })
-                    .collect();
-                let chain: Vec<_> = std::iter::once(prior[0])
-                    .chain((1..=n).map(|i| {
-                        let t = (i as f64 / n as f64 / 0.18).min(1.0);
-                        lerp(prior[i % n], contour[i % n], t * t * (3.0 - 2.0 * t))
-                    }))
-                    .collect();
-                let removal = self.arc_removal(&chain);
-                if removal < MIN_REMOVAL_MM2 {
-                    break;
-                }
-                match self.certify_harmonic(
-                    chain.clone(),
-                    Join::Continue,
-                    attempt == 9,
-                    false,
-                    history,
-                ) {
-                    Ok(front) => {
-                        accepted = Some((contour, front));
-                        break;
-                    }
-                    Err(block) => {
-                        self.probe_leftover_refuse(&chain, block, history);
-                        refused = Some(block);
-                        // Bisect the advance where the live replay found
-                        // overload, leaving room to advance elsewhere.
-                        let ray = unit(sub(block.at, entry.seed));
-                        for (i, &(direction, _)) in fitted.iter().enumerate() {
-                            let share = ((dot(direction, ray) - 0.73) / 0.27).clamp(0.0, 1.0);
-                            setbacks[i] *= 1.0 - 0.5 * share * share;
-                        }
-                    }
-                }
-            }
-            let Some((aligned, front)) = accepted else {
-                break;
-            };
-            prior = aligned;
-            self.probe_leftover_accept(&front.trial.chain, history);
-            self.commit_harmonic(front, history);
-        }
-        refused
     }
 
     fn pocket_phase_step(&self, field: &RegionGrid, previous: &[Contour], lap: bool) -> f64 {
