@@ -1,6 +1,7 @@
 //! One live-stock front at a time. The Poisson solve is a guide;
 //! the existing cutter certificate decides which motion can be committed.
 
+mod frame;
 mod passes;
 mod poisson;
 
@@ -50,28 +51,14 @@ impl Planner<'_> {
                 });
                 (approach, -(c.points.len() as f64))
             };
-            components.sort_by(|a, b| compare_score(score(a), score(b)));
-            let mut components = components.into_iter().peekable();
-            let Some(component) = components.next() else {
+            let frame = grid.frame;
+            let Some(component) = components.into_iter().min_by(|a, b| {
+                compare_score(score(a), score(b))
+                    .then_with(|| frame.point_key(&a.points).cmp(&frame.point_key(&b.points)))
+            }) else {
                 break;
             };
-            if components
-                .peek()
-                .is_some_and(|next| tied_score(score(&component), score(next)))
-            {
-                let best = score(&component);
-                for tied in std::iter::once(component)
-                    .chain(components.take_while(|next| tied_score(score(next), best)))
-                {
-                    self.stops.push(Block {
-                        at: tied.seed,
-                        reason: "no geometric tie-break between active components",
-                    });
-                    rejected.push(tied.seed);
-                }
-                continue;
-            }
-            let result = if let Some(wall) = self.wavefront_wall(&component) {
+            let result = if let Some(wall) = self.wavefront_wall(&component, grid.frame) {
                 wall.map(|trial| (trial, PassFamily::WallOffset, false))
             } else {
                 let time = Instant::now();
@@ -128,6 +115,8 @@ impl Planner<'_> {
     ) -> Result<(Trial, PassFamily, bool), Block> {
         let (mut level, peak) = grid.levels(component, self.step);
         let minimum = level * 0.125;
+        let mut lower = 0.0;
+        let mut upper = peak * 0.98;
         let mut best = None;
         let mut failure = Block {
             at: component.seed,
@@ -138,6 +127,18 @@ impl Planner<'_> {
                 level = minimum;
             }
             let front = self.wavefront_at(grid, component, level, false);
+            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                match &front {
+                    Ok((candidate, family)) => eprintln!(
+                        "wavefront trial {:?} level={level:.8} peak={:.3} length={:.3}",
+                        family, candidate.trial.peak, candidate.trial.length
+                    ),
+                    Err(block) => eprintln!(
+                        "wavefront trial level={level:.8} at {:?}: {}",
+                        block.at, block.reason
+                    ),
+                }
+            }
             match front {
                 Ok((candidate, family)) => {
                     let measured = candidate.trial.peak;
@@ -149,12 +150,24 @@ impl Planner<'_> {
                         break;
                     }
                     let radial = |engagement: f64| 1.0 - engagement.to_radians().cos();
-                    let ratio = radial(self.aim) / radial(measured).max(radial(self.aim) * 0.25);
-                    level = (level * ratio.clamp(0.5, 2.0)).clamp(minimum, peak * 0.98);
+                    let ratio = radial(self.aim) / radial(measured);
+                    let prediction = level * ratio;
+                    if measured < self.aim {
+                        lower = level;
+                        level = if prediction < upper {
+                            prediction
+                        } else {
+                            (lower + upper) * 0.5
+                        };
+                    } else {
+                        upper = level;
+                        level = prediction.max((lower + upper) * 0.5);
+                    }
                 }
                 Err(block) => {
                     failure = block;
-                    level *= 0.6;
+                    upper = level;
+                    level = (lower + upper) * 0.5;
                 }
             }
         }
@@ -208,13 +221,13 @@ impl Planner<'_> {
             });
             (travel, -length)
         };
-        contours.sort_by(|a, b| compare_score(score(a), score(b)));
-        if contours.len() > 1 && tied_score(score(&contours[0]), score(&contours[1])) {
-            return Err(Block {
-                at: component.seed,
-                reason: "no geometric tie-break between level-set passes",
-            });
-        }
+        contours.sort_by(|a, b| {
+            compare_score(score(a), score(b)).then_with(|| {
+                grid.frame
+                    .point_key(&a.points)
+                    .cmp(&grid.frame.point_key(&b.points))
+            })
+        });
         for mut contour in contours {
             // Marching squares puts low values on the right. Cut with the
             // high-value (stock) side on the right instead.
@@ -224,7 +237,7 @@ impl Planner<'_> {
             } else {
                 PassFamily::OneWayOffset
             };
-            match passes::prepare(self, &contour, finishing, false) {
+            match passes::prepare(self, &contour, finishing, false, grid.frame) {
                 Ok(candidate) => return Ok((candidate, family)),
                 Err(block) => failure = block,
             }
@@ -232,7 +245,11 @@ impl Planner<'_> {
         Err(failure)
     }
 
-    fn wavefront_wall(&mut self, component: &poisson::Component) -> Option<Result<Trial, Block>> {
+    fn wavefront_wall(
+        &mut self,
+        component: &poisson::Component,
+        frame: frame::Frame,
+    ) -> Option<Result<Trial, Block>> {
         let section = &self.level.section;
         let walls = &section.wall_offset_polylines;
         let candidates = self.exact_wall_spans();
@@ -299,7 +316,7 @@ impl Planner<'_> {
             if support(&contour) < 0.0 {
                 contour.points.reverse();
             }
-            match passes::prepare(self, &contour, false, true) {
+            match passes::prepare(self, &contour, false, true, frame) {
                 Ok(mut candidate) if !candidate.lifted_end => {
                     candidate.trial.wall_contour_start = Some(0);
                     return Some(Ok(candidate.trial));
@@ -361,9 +378,8 @@ impl Planner<'_> {
 }
 
 fn compare_score(a: (f64, f64), b: (f64, f64)) -> std::cmp::Ordering {
-    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
-}
-
-fn tied_score(a: (f64, f64), b: (f64, f64)) -> bool {
-    (a.0 - b.0).abs() <= 1e-8 && (a.1 - b.1).abs() <= 1e-8
+    let quantize = |value: f64| (value / 1e-8).round();
+    quantize(a.0)
+        .total_cmp(&quantize(b.0))
+        .then_with(|| quantize(a.1).total_cmp(&quantize(b.1)))
 }

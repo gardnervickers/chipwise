@@ -9,12 +9,14 @@ use super::super::{
     contour::{Contour, marching_squares},
     geometry::{add, distance, dot, lerp, scale, sub},
 };
+use super::frame::Frame;
 
 const CELL_LIMIT: usize = 65_536;
 const ITERATION_LIMIT: usize = 384;
 const RESIDUAL_RATIO: f64 = 1e-8;
 
 pub(super) struct Grid {
+    pub(super) frame: Frame,
     points: Vec<Point>,
     width: usize,
     height: usize,
@@ -134,6 +136,7 @@ impl Grid {
             }
         }
         let mut grid = Self {
+            frame: Frame::canonical(&planner.level.section, centre, axes, planner.radius),
             points,
             width,
             height,
