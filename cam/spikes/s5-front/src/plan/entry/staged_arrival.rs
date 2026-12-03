@@ -8,7 +8,7 @@ use crate::{
 
 use super::super::{
     LINK_MARGIN,
-    geometry::{distance, dot, lerp, segment_distance, sub, unit},
+    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
 };
 
 const POST_TOLERANCE: f64 = 0.0001;
@@ -111,9 +111,42 @@ impl LeadCheck<'_> {
         None
     }
 
+    /// Try the exact source chord after a straight relief cut from a proven
+    /// floor station. A failed trial leaves the committed history untouched.
+    pub fn deferred_lead(&self, from: Point, to: Point, source_limit_deg: f64) -> Option<Point> {
+        let heading = unit(sub(to, from));
+        let side = left(heading);
+        let recent = self.stock.nearby_floor_arrivals(from, heading, self.depth);
+        let offsets = [0.04, 0.13, 0.30, 0.55].into_iter().flat_map(|radius| {
+            [heading, side, scale(side, -1.0), scale(heading, -1.0)]
+                .into_iter()
+                .map(move |direction| add(from, scale(direction, radius * self.radius)))
+        });
+        recent.into_iter().take(12).chain(offsets).find(|&start| {
+            distance(start, from) > 0.001
+                && self
+                    .check_climb(from, to, Some([start, from]), source_limit_deg)
+                    .is_some()
+                && self
+                    .check_climb(start, from, None, self.limit_deg)
+                    .is_some()
+                && self.stock.clear_arrival(start, self.depth)
+        })
+    }
+
     fn climb(&self, start: Point, end: Point, prepass: Option<[Point; 2]>) -> bool {
+        self.check_climb(start, end, prepass, self.limit_deg) == Some(true)
+    }
+
+    fn check_climb(
+        &self,
+        start: Point,
+        end: Point,
+        prepass: Option<[Point; 2]>,
+        limit_deg: f64,
+    ) -> Option<bool> {
         if !self.domain.legal(start, end) {
-            return false;
+            return None;
         }
         let length = distance(start, end);
         let count = (length / self.pitch).ceil() as usize;
@@ -139,8 +172,8 @@ impl LeadCheck<'_> {
                 self.pitch,
             );
             engaged |= sides[0] > 0;
-            sides[1] == 0 && engagement_degrees(sides) <= self.limit_deg
+            sides[1] == 0 && engagement_degrees(sides) <= limit_deg
         });
-        climb && engaged
+        climb.then_some(engaged)
     }
 }

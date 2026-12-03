@@ -32,6 +32,7 @@ use super::{
 mod audit;
 mod contact;
 mod coverage;
+mod entry_audit;
 
 const CHORD_ERROR_MM: f64 = 0.01;
 const DEPTH_MATCH_MM: f64 = 1e-3;
@@ -1165,6 +1166,7 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
         &before_entries,
         frame,
         sections.len(),
+        stock,
     );
     baseline["level_stock"] = json!(audit::levels(
         &replay,
@@ -1482,6 +1484,8 @@ fn measure_camcheck(
 struct EntryOrigin {
     kind: &'static str,
     kernel: Option<(usize, usize)>,
+    programmed_feed_mm_min: Option<f64>,
+    helix_pitch_mm_per_turn: Option<f64>,
 }
 
 impl EntryOrigin {
@@ -1491,7 +1495,25 @@ impl EntryOrigin {
             (MoveKind::Ramp, Curve3::Helix { .. }) => "helix",
             _ => "ramp",
         };
-        Self { kind, kernel }
+        let programmed_feed_mm_min = match m.feed {
+            Feed::PerMinute(feed) => Some(feed),
+            _ => None,
+        };
+        let helix_pitch_mm_per_turn = match m.curve {
+            Curve3::Helix {
+                from, to, normal, ..
+            } => Some(
+                (to - from).dot(normal.get()).abs() * std::f64::consts::TAU
+                    / m.curve.sweep().unwrap(),
+            ),
+            _ => None,
+        };
+        Self {
+            kind,
+            kernel,
+            programmed_feed_mm_min,
+            helix_pitch_mm_per_turn,
+        }
     }
 }
 
@@ -1508,6 +1530,8 @@ struct EntryRun {
     stock_collisions: usize,
     ramp_s: f64,
     plunge_s: f64,
+    #[serde(flatten)]
+    trace: entry_audit::EntryTrace,
 }
 
 fn camcheck_json(
@@ -1517,6 +1541,7 @@ fn camcheck_json(
     entry_origins: &BTreeMap<(usize, usize), EntryOrigin>,
     frame: Rigid<Chart, PartFrame>,
     level_count: usize,
+    stock: crate::Bounds,
 ) -> Value {
     let quality = &engagement.cutting_quality;
     let chart = |p| {
@@ -1527,6 +1552,7 @@ fn camcheck_json(
             .to_array()
     };
     let volume = replay.sweep.simulation.removed_volume_by_line();
+    let blank_top = entry_audit::blank_top(stock, chart);
     let mut stock_collisions = BTreeMap::<usize, usize>::new();
     for finding in &replay.sweep.simulation.collisions {
         *stock_collisions.entry(finding.line).or_default() += 1;
@@ -1563,15 +1589,28 @@ fn camcheck_json(
                     stock_collisions: 0,
                     ramp_s: 0.0,
                     plunge_s: 0.0,
+                    trace: entry_audit::EntryTrace::new(
+                        replay,
+                        sources,
+                        &stock_collisions,
+                        i,
+                        level,
+                        chart,
+                    ),
                 });
             }
             let run = runs.last_mut().unwrap();
-            run.to_chart = chart(origin.to.tip);
+            let from = chart(origin.from.tip);
+            let to = chart(origin.to.tip);
+            run.to_chart = to;
             run.last_nc_line = replay.physical_lines[i];
             run.stock_checked &= !timed.rapid;
-            run.removed_mm3 += volume.get(&timed.line).copied().unwrap_or(0.0);
+            let removed = volume.get(&timed.line).copied().unwrap_or(0.0);
+            run.removed_mm3 += removed;
             run.stock_collisions += stock_collisions.get(&timed.line).copied().unwrap_or(0);
             let source = entry_origins[&(origin.span, origin.item)];
+            run.trace
+                .observe(from, to, duration, removed > 0.0, blank_top, source);
             run.types.insert(source.kind);
             run.native_kernel_moves.extend(source.kernel);
             match origin.kind {
@@ -1654,6 +1693,8 @@ struct AfterLinkChecks {
     omitted_entry_chords: usize,
     #[serde(default)]
     omitted_chords: Vec<Value>,
+    #[serde(default)]
+    shortened_slot_entries: Vec<[PathPoint<String>; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -1741,6 +1782,16 @@ fn replay_after(
         }
     };
     for (level, (file, (section, _))) in paths.iter().zip(sections).enumerate() {
+        if let Some(checks) = &file.link_checks {
+            for [start, landing] in &checks.shortened_slot_entries {
+                assert!(
+                    entry_audit::has_linear_slot(&source_entries, start.point(), landing.point()),
+                    "L{level} shortened slot entry does not match the native straight-line turns: {:?} to {:?}",
+                    start.point(),
+                    landing.point(),
+                );
+            }
+        }
         let Some(anchor) = file.after_path.first().map(PathPoint::point) else {
             continue;
         };
@@ -1970,6 +2021,7 @@ fn replay_after(
         &entry_origins,
         frame,
         sections.len(),
+        stock,
     );
     let depths: Vec<_> = sections
         .iter()

@@ -156,6 +156,15 @@ impl ClearedColumns {
         self.sweeps.len()
     }
 
+    /// A source curve can deviate from its chart chord on either axis.
+    /// Prove the enlarged tip capsule clear through the lowest possible Z
+    /// before replacing part of a native descent with an air transfer.
+    pub(super) fn clear_entry_chord(&self, a: PathPoint, b: PathPoint) -> bool {
+        let pad = sweep_pad(a, b, self.radius);
+        let lower = a.z_chart_depth.min(b.z_chart_depth) - pad;
+        self.clear_height(a.xy(), b.xy(), pad) <= lower
+    }
+
     pub(crate) fn clear_link(&self, a: Point, b: Point, depth: f64) -> bool {
         let radius = self.radius + MARGIN + self.pad + POST_PAD;
         self.slices(a, b, radius).all(|(row, lo, hi)| {

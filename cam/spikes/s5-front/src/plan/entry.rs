@@ -1,6 +1,7 @@
 //! Replay the source descent and use its floor footprint to start clearing.
 
 mod channel;
+pub(super) mod shorten;
 pub(super) mod staged_arrival;
 
 use std::f64::consts::TAU;
