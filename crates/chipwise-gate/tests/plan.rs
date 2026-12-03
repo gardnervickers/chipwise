@@ -18,6 +18,8 @@ mod sphere;
 mod spline;
 #[path = "plan/swarf.rs"]
 mod swarf;
+#[path = "plan/wrapped.rs"]
+mod wrapped;
 
 use chipwise_camcheck::{Case, ToolDefinition, coupon};
 use chipwise_camcore::{

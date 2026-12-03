@@ -7,3 +7,4 @@
 
 pub mod auto_index;
 pub mod indexed;
+pub mod wrapped;

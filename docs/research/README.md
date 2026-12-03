@@ -4,6 +4,7 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
+| [Rotary work: wrapped operations, automatic indexing and smooth orientation](2026-12-03-rotary-wrapped-and-auto-indexing.md) (Dec 3 2026) | Wrapped operations (#11), automatic indexing (#37), smooth collision-free orientation (#38) |
 | [Picking geometry in Chipwise](2026-12-03-geometry-selection.md) (Dec 3 2026) | Geometry selection model, re-import of revised parts |
 | [Faster entries, exits and retracts](2026-12-03-entries-exits-retracts.md) (Dec 3 2026) | Linking, retracts, chip clearing, blending and cycle-time estimates |
 | [Architecture review: generality across strategies and axes](2026-12-02-architecture-review.md) (Dec 2 2026) | Axis-general product path, machine-aware planning, rotary adaptive |
