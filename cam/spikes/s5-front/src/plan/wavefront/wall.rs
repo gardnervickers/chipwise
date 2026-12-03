@@ -185,7 +185,11 @@ pub(super) fn air_bridges(
         Ok(())
     };
     for chord in trial.lead.windows(2) {
-        cut(chord[0], chord[1], &mut replay, &mut draft)?;
+        // These points emit Lead moves. The scheduled replay does not
+        // stamp them, so the proof must not use them to clear a later cut.
+        if !replay.clear_floor_chord(&draft, chord[0], chord[1]) {
+            return Err("wall lead clearance");
+        }
     }
     let mut i = 0;
     while i + 1 < trial.chain.len() {
@@ -226,6 +230,13 @@ pub(super) fn air_bridges(
             return Err("wall departure clearance");
         }
         at = point;
+    }
+    if !draft
+        .material
+        .residue_cells()
+        .eq(trial.material.residue_cells())
+    {
+        return Err("wall bridge replay changed the trial stock");
     }
     Ok(bridges)
 }
