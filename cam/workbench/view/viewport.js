@@ -724,7 +724,9 @@ export class Viewport extends EventTarget {
   // ---------- frame loop ----------
 
   frame(now) {
-    const dt = Math.min(.05,(now-this.lastFrame)/1000);
+    // Playback keeps machine time even at a low frame rate; only a long stall
+    // (a hidden tab, a debugger) is cut short.
+    const dt = Math.min(.25,(now-this.lastFrame)/1000);
     this.lastFrame = now;
     this.dispatchEvent(new CustomEvent('tick',{detail:{dt}}));
     if (this.tween) {
