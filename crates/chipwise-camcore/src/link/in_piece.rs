@@ -84,14 +84,14 @@ pub(super) fn air_transfers(
                 let to = at(&pass.samples[end - 1]);
                 if stations.contains(&key(from))
                     && stations.contains(&key(to))
-                    && let Some(transfer) = transfer(checks, pass, start, end, machine, from, to)?
+                    && let Some(transfer) =
+                        transfer(checks, pass, start..end, machine, from, to, upper)?
                 {
-                    moves.extend(
-                        transfer
-                            .into_iter()
-                            .flatten()
-                            .map(|motion| motion_move(motion, checks.job, sample.tag.clone())),
-                    );
+                    moves.extend(transfer.into_iter().flatten().map(|motion| {
+                        let mut tag = sample.tag.clone();
+                        tag.rapid_clearance_certified = motion.kind == MoveKind::Rapid;
+                        motion_move(motion, checks.job, tag)
+                    }));
                     start = end;
                     continue;
                 }
@@ -263,14 +263,19 @@ fn compact_straight_moves(moves: Vec<Move>, aligned: [bool; 3]) -> Vec<Move> {
 fn transfer(
     checks: &Checks<'_, '_, '_>,
     pass: &ResolvedPass,
-    start: usize,
-    end: usize,
+    retrace: std::ops::Range<usize>,
     machine: Option<MachineAdmissible<'_>>,
     from: ToolPose,
     to: ToolPose,
+    upper: Clearance,
 ) -> Result<Option<[Option<Motion>; 3]>, PlanError> {
     let axial = (to.tip - from.tip).dot(from.axis.get());
     if axial.abs() > CURVE_EPS {
+        return Ok(None);
+    }
+    let lateral = from.tip != to.tip;
+    if lateral && from.tip.distance(to.tip) <= checks.options.direct_link_max_length {
+        // Keep the already checked retrace for a short displacement.
         return Ok(None);
     }
     let stock_top = checks.stock_top(from).max(checks.stock_top(to));
@@ -279,13 +284,19 @@ fn transfer(
     if stock_top + margin >= flute || flute > checks.env.assembly.stickout() {
         return Ok(None);
     }
-    let height = if from.tip == to.tip {
+    let height = if !lateral {
         checks.options.min_lift_height
     } else {
         (stock_top + margin + 4.0 * CURVE_EPS).max(checks.options.min_lift_height)
     };
-    let a = raised(from, height);
-    let b = raised(to, height - axial);
+    let mut a = raised(from, height);
+    if lateral && checks.options.minimum_transfer_plane_point.is_some() {
+        let Some(clear) = exit(upper, a) else {
+            return Ok(None);
+        };
+        a = clear;
+    }
+    let b = raised(to, (a.tip - to.tip).dot(from.axis.get()));
     let across = Motion::line(a.tip, b.tip, from.axis, MoveKind::Rapid);
     let Some(up) = Motion::line(from.tip, a.tip, from.axis, MoveKind::Link) else {
         return Ok(None);
@@ -302,7 +313,7 @@ fn transfer(
     {
         return Ok(None);
     }
-    let retrace = (start..end).try_fold(0.0, |total, i| {
+    let retrace = retrace.into_iter().try_fold(0.0, |total, i| {
         let Feed::PerMinute(feed) = pass.samples[i].feed else {
             return None;
         };
@@ -344,7 +355,7 @@ fn transfer(
         && checks.line_clear(down)?
     {
         if let Some(across) = across
-            && !checks.air_rapid(across)?
+            && !checks.lateral_air_rapid(across)?
         {
             return Ok(None);
         }

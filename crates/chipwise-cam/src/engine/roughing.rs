@@ -5,7 +5,7 @@ use chipwise_camcore::{
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
-use chipwise_geom::Region2;
+use chipwise_geom::{Point3, PointIn, Region2};
 use chipwise_ops_prismatic::{
     adaptive::{Adaptive, LevelFamily, PlanarFloor, PlanarLevels, RoughingParams, link_options},
     facing::CutDirection,
@@ -22,7 +22,9 @@ use crate::{
     },
 };
 
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
+use super::{
+    NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, spec::settings,
+};
 
 mod bores;
 
@@ -221,6 +223,18 @@ impl NextPlanner for Planner {
         };
         let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adaptive };
         let mut options = link_options();
+        if let Some(clearance) = parameter(op, settings::CLEARANCE.native).filter(|v| !v.is_null())
+        {
+            let z = clearance
+                .as_f64()
+                .filter(|z| z.is_finite())
+                .ok_or_else(|| invalid("Roughing requires a finite clearance height.".into()))?;
+            options.minimum_transfer_plane_point = Some(
+                frame
+                    .apply_point(PointIn::new(Point3::new(0.0, 0.0, z)))
+                    .into_inner(),
+            );
+        }
         options.local_stock_clearance = region.is_some();
         if !floor_levels.is_empty() {
             // The prepared entries use the same incoming section as the

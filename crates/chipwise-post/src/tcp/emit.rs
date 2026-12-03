@@ -969,7 +969,7 @@ impl<'a> Writer<'a> {
         }
         if let Some(line) = self.pending_m6.take() {
             let start = self.plan.frame.work_point(xyz(motion.from));
-            let tip = grid(self.linear, start).map_err(|e| self.bad(e))?;
+            let mut tip = grid(self.linear, start).map_err(|e| self.bad(e))?;
             if let Some(clearance) = self
                 .request
                 .lowering_options
@@ -977,6 +977,21 @@ impl<'a> Writer<'a> {
             {
                 if self.plan.multi || start[2] + 1e-9 < clearance {
                     return Err(self.bad("Lowered XYZ entry does not start at clearance"));
+                }
+                if let Some(floor) = super::readback::xyz_rapid_floor(self.request, motion.op) {
+                    if start[2] + 1e-8 < floor {
+                        return Err(self.bad(
+                            "Lowered XYZ tool-change entry is below the operation's clearance plane",
+                        ));
+                    }
+                    if tip[2] + 1e-8 < floor {
+                        // Keep the lateral M6 entry at or above the plane on the
+                        // configured grid. Readback checks the rounded descent.
+                        tip[2] = self
+                            .linear
+                            .rounded(tip[2] + self.linear.quantum())
+                            .map_err(|e| self.bad(e))?;
+                    }
                 }
                 self.xyz_entry_blocks(tip)?;
                 let safe_z =

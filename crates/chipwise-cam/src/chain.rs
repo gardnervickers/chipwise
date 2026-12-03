@@ -209,6 +209,18 @@ pub struct LowerOutput {
     options: LowerOptions,
 }
 
+impl LowerOutput {
+    /// Request the XYZ readback gate for a stock-aware operation.
+    pub fn require_xyz_rapid_clearance(&mut self, operation: &str, requested: Option<f64>) {
+        if let Some(setup_clearance) = self.options.xyz_entry_clearance_z {
+            self.options.xyz_rapid_clearance_by_op.insert(
+                operation.into(),
+                requested.map_or(setup_clearance, |z| z.max(setup_clearance)),
+            );
+        }
+    }
+}
+
 /// Carry state across operations. Each reposition must clear all used tools.
 pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, String> {
     lower_program(input, control, None)
