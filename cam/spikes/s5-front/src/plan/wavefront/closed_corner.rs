@@ -1,6 +1,6 @@
 //! Checked approaches to wall vertices left between two finished strips.
 
-use crate::section::{MoveKind, PassFamily, Point};
+use crate::section::{MoveKind, PassFamily, Point, segments};
 
 use super::super::{
     Trial,
@@ -18,11 +18,31 @@ pub(super) struct Corner {
 
 pub(super) fn finish(planner: &mut Planner<'_>, corners: &[Corner], budget: &mut usize) {
     for corner in corners {
-        finish_corner(planner, corner, budget);
+        // Extend a rounded peel only where its outgoing tangent shares a
+        // dumped straight edge with the next corner.
+        let outgoing_length = corners
+            .iter()
+            .filter_map(|end| {
+                let length = dot(corner.outgoing, sub(end.at, corner.at));
+                (length > planner.step
+                    && dot(corner.outgoing, end.incoming) > 0.0
+                    && segments(&planner.level.section.wall_offset_polylines).any(|(a, b)| {
+                        crate::tolerance::on_wall_chord(corner.at, end.at, a, b, planner.radius)
+                    })
+                    && planner.legal(corner.at, end.at))
+                .then_some(length)
+            })
+            .min_by(f64::total_cmp);
+        finish_corner(planner, corner, budget, outgoing_length);
     }
 }
 
-fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize) {
+fn finish_corner(
+    planner: &mut Planner<'_>,
+    corner: &Corner,
+    budget: &mut usize,
+    outgoing_length: Option<f64>,
+) {
     let inward = unit(sub(corner.outgoing, corner.incoming));
     let probe = add(corner.at, scale(inward, planner.step));
     let thin =
@@ -38,7 +58,22 @@ fn finish_corner(planner: &mut Planner<'_>, corner: &Corner, budget: &mut usize)
             .clear_capsule(corner.at, corner.at, planner.radius)
     {
         let prior = prior_bodies(planner, PassFamily::CornerPeel);
-        let mut best = rounded(planner, corner, &prior, remaining, thin);
+        // A wall endpoint can lie just outside the centre domain. Keep the
+        // exact-wall trial and retry mixed wall/arc chords on the legal side.
+        let roundoff = crate::tolerance::chart_roundoff(planner.radius);
+        let band = crate::tolerance::band(&planner.level.section, planner.radius);
+        let mut best = [0.0, roundoff, 2.0 * band].into_iter().find_map(|setback| {
+            let vertex = add(corner.at, scale(inward, setback));
+            rounded(
+                planner,
+                corner,
+                &prior,
+                remaining,
+                thin,
+                vertex,
+                outgoing_length,
+            )
+        });
         for fraction in [0.0, 0.15, 0.35, 0.60] {
             for direction in [scale(corner.incoming, -1.0), inward, corner.outgoing] {
                 let goal = add(corner.at, scale(direction, planner.step * fraction));
@@ -161,25 +196,36 @@ fn terminal_front(
         let normal = left(corner.incoming);
         for length in [0.5, 1.0, 2.0].map(|ratio| ratio * planner.radius) {
             let n = (length / planner.spacing).ceil().max(1.0) as usize;
-            for inset in [0.25, 0.5, 1.0].map(|ratio| ratio * planner.step) {
-                runs.push(
-                    (0..=n)
-                        .rev()
-                        .map(|i| {
-                            let t = i as f64 / n as f64;
-                            add(
-                                corner.at,
+            for station in [0.0, 0.125, 0.25, 0.5, 0.75, 1.0] {
+                let end = add(corner.at, scale(inward, planner.step * station));
+                if !planner.legal(end, end)
+                    || planner.material.clear_capsule(end, end, planner.radius)
+                {
+                    continue;
+                }
+                for inset in [0.125, 0.25, 0.5, 0.75, 1.0].map(|ratio| ratio * planner.step) {
+                    runs.push(
+                        (0..=n)
+                            .rev()
+                            .map(|i| {
+                                let t = i as f64 / n as f64;
                                 add(
-                                    scale(corner.incoming, -t * length),
-                                    scale(normal, inset * t * t),
-                                ),
-                            )
-                        })
-                        .collect(),
-                );
+                                    end,
+                                    add(
+                                        scale(corner.incoming, -t * length),
+                                        scale(normal, inset * t * t),
+                                    ),
+                                )
+                            })
+                            .collect(),
+                    );
+                }
             }
         }
+        runs.extend(wedge::cross_fronts(planner, corner.at, inward));
+        runs.extend(wedge::bank_fronts(planner, corner.at));
     }
+    let mut allowance = None;
     for mut run in runs {
         if let Some(crossing) = run
             .windows(2)
@@ -189,6 +235,12 @@ fn terminal_front(
         }
         for finishing in [false, true] {
             let outcome = wedge::certify(planner, &run, finishing);
+            if let Some(gap) = outcome
+                .leftover
+                .filter(|gap| gap.reason == wedge::ENGAGEMENT_AT_ALLOWANCE)
+            {
+                allowance.get_or_insert(gap);
+            }
             if let Some(mut trial) = outcome.trial
                 && trial
                     .chain
@@ -202,6 +254,14 @@ fn terminal_front(
             }
         }
     }
+    if best.is_none()
+        && let Some(gap) = allowance
+    {
+        planner.stops.push(Block {
+            at: gap.location,
+            reason: gap.reason,
+        });
+    }
     best
 }
 
@@ -211,6 +271,8 @@ fn rounded(
     prior: &CutChords,
     remaining: usize,
     thin: bool,
+    vertex: Point,
+    outgoing_length: Option<f64>,
 ) -> Option<(usize, Trial)> {
     let turn = dot(corner.incoming, corner.outgoing)
         .clamp(-1.0, 1.0)
@@ -229,8 +291,8 @@ fn rounded(
     };
     for trim in trims {
         let radius = trim / slope;
-        let start = sub(corner.at, scale(corner.incoming, trim));
-        let departure = add(corner.at, scale(corner.outgoing, trim));
+        let start = sub(vertex, scale(corner.incoming, trim));
+        let departure = add(vertex, scale(corner.outgoing, trim));
         let entry = sub(start, scale(corner.incoming, planner.step));
         let tail = add(departure, scale(corner.outgoing, planner.step));
         if !planner.legal(entry, start) || !planner.legal(departure, tail) {
@@ -283,6 +345,39 @@ fn rounded(
                 {
                     trial.blocked = None;
                     trial.front = true;
+                    if let Some(length) = outgoing_length
+                        && trial.chain.last() == Some(&tail)
+                    {
+                        // The peel has a swept arrival and a forward heading
+                        // on this face. Continue until the next corner's stock
+                        // or the first blocked chord.
+                        let additional = length - trim - 2.0 * planner.step;
+                        let stations = (additional / planner.spacing).ceil() as usize;
+                        let mut chain = trial.chain.clone();
+                        for i in 1..=stations {
+                            let next = add(
+                                tail,
+                                scale(corner.outgoing, additional * i as f64 / stations as f64),
+                            );
+                            if crosses_prior(
+                                planner,
+                                prior,
+                                &[*chain.last().unwrap_or(&tail), next],
+                            ) {
+                                break;
+                            }
+                            chain.push(next);
+                        }
+                        if chain.len() > trial.chain.len()
+                            && let Ok(mut extended) = certify_span(planner, chain, finishing, true)
+                            && extended.chain.len() > trial.chain.len()
+                            && planner.finish_budget(&extended)
+                        {
+                            extended.blocked = None;
+                            extended.front = true;
+                            return Some((extended.material.residue_cells().count(), extended));
+                        }
+                    }
                     return Some((after, trial));
                 }
             }

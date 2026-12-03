@@ -547,7 +547,14 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
         for span in &spans {
             for strip in loaded_strips(planner, span) {
                 let candidate = prepare_spans(planner, &strip, false, true, remaining)
-                    .or_else(|_| prepare_spans(planner, &strip, true, true, remaining));
+                    .or_else(|_| prepare_spans(planner, &strip, true, true, remaining))
+                    .or_else(|block| {
+                        let Some(inset) = inset_straight_strip(planner, &strip) else {
+                            return Err(block);
+                        };
+                        prepare_spans(planner, &inset, false, true, remaining)
+                            .or_else(|_| prepare_spans(planner, &inset, true, true, remaining))
+                    });
                 match candidate {
                     Ok(candidate) => {
                         next = Some(candidate);
@@ -625,6 +632,29 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
         }
     }
     super::closed_corner::finish(planner, &tips, &mut budget);
+}
+
+fn inset_straight_strip(planner: &Planner<'_>, strip: &Contour) -> Option<Contour> {
+    let [first, .., last] = strip.points.as_slice() else {
+        return None;
+    };
+    let band = crate::tolerance::band(&planner.level.section, planner.radius);
+    if distance(*first, *last) <= planner.step
+        || strip.points.iter().any(|&p| {
+            segment_distance(p, *first, *last) > crate::tolerance::chart_roundoff(planner.radius)
+        })
+    {
+        return None;
+    }
+    let offset = scale(left(unit(sub(*last, *first))), 2.0 * band);
+    Some(Contour {
+        points: strip
+            .points
+            .iter()
+            .map(|&point| add(point, offset))
+            .collect(),
+        closed: false,
+    })
 }
 
 fn loaded_strips(planner: &Planner<'_>, span: &Contour) -> Vec<Contour> {

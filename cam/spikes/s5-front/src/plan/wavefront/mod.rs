@@ -619,7 +619,7 @@ impl Planner<'_> {
         // wall cut must not displace a front on stock that can still advance.
         split.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
         for span in split {
-            match wall::recover_span(self, &span, remaining) {
+            match wedge::recover_wall(self, &span, remaining) {
                 Ok(candidate) => {
                     if let Some(after) =
                         remaining_after_pass(remaining, &candidate.cut.trial.material)
