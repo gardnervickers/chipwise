@@ -16,6 +16,7 @@ mod poisson;
 mod retessellate;
 mod split;
 mod split_roll;
+pub(super) mod stepper;
 #[cfg(test)]
 mod tests;
 mod variable_front;
@@ -59,6 +60,8 @@ pub(super) struct Stats {
     repeated_levels: usize,
     open_starts: EndingCounts,
     open_ends: EndingCounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stepper: Option<stepper::Counts>,
 }
 
 #[derive(Default, Serialize)]
@@ -130,8 +133,11 @@ impl Planner<'_> {
             .or_else(|| self.level.before_path.first().map(|pose| pose.xy()))
     }
 
-    pub(super) fn clear_wavefront(&mut self) -> Stats {
+    pub(super) fn clear_wavefront(&mut self, mut stepper: Option<stepper::Search>) -> Stats {
         let mut stats = Stats::default();
+        if stepper.is_some() {
+            stats.stepper = Some(stepper::Counts::default());
+        }
         self.replay_wavefront_entries();
         let Some(mut grid) = poisson::Grid::new(self) else {
             self.stops.push(Block {
@@ -155,6 +161,9 @@ impl Planner<'_> {
         loop {
             let mut components = grid.components();
             if components.is_empty() {
+                if stepper.is_some() && !grid.enclosed {
+                    break;
+                }
                 // A cutter can remove a strip that has no active field site.
                 // Its exact wall is still eligible on the fine stock raster.
                 if wall_only_iterations == COMPONENT_ITERATION_LIMIT {
@@ -203,6 +212,35 @@ impl Planner<'_> {
             }) else {
                 break;
             };
+            if let (Some(search), Some(counts)) = (&mut stepper, &mut stats.stepper)
+                && component.points.iter().any(|&p| !self.field.enclosed_at(p))
+            {
+                let time = Instant::now();
+                let solved = component.touches_clear && grid.solve(&component);
+                stats.solves += usize::from(component.touches_clear);
+                stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
+                let result = if !solved {
+                    Err(stepper::Refusal::Field)
+                } else {
+                    search.pass(self, &grid, &component, counts)
+                };
+                match result {
+                    Ok(sweep) => {
+                        remaining = self.material.residue_cells().count();
+                        grid.update(self, &sweep);
+                        finishing_tips = false;
+                    }
+                    Err(refusal) => {
+                        counts.retire(refusal);
+                        grid.retire(&component);
+                        self.stops.extend(component.points.iter().map(|&at| Block {
+                            at,
+                            reason: refusal.description(),
+                        }));
+                    }
+                }
+                continue;
+            }
             let key = component.membership();
             stats.closed_regions |= closed::owns(self, &component);
             match region_entries.activate(self, &component, &grid, &interior) {

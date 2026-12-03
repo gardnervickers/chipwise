@@ -32,7 +32,7 @@ pub(in super::super) fn plan_in_chart(
         // if it cannot resolve the centre domain.
         let mut level = level.clone();
         super::wall::clean_dump(&mut level);
-        return super::inventory::section(level.level, || plan_section(&level, mode, None));
+        return super::inventory::section(level.level, || plan_section(&level, mode, None, None));
     };
     // The chart is free to rotate. Rank its routes with planar costs.
     let arrivals = Some(super::arrival::Replay::new(
@@ -43,9 +43,14 @@ pub(in super::super) fn plan_in_chart(
     )?);
     let mut local = chart.map_level(level);
     super::wall::clean_dump(&mut local);
+    let stepper = super::stepper::enabled()
+        .then(|| super::stepper::Search::new(level, chart, stock))
+        .transpose()?;
     let mut plan = crate::eval::with_posted_model(None, || {
         super::inventory::section(level.level, || {
-            super::crossings::with_frame(level, chart, || plan_section(&local, mode, arrivals))
+            super::crossings::with_frame(level, chart, || {
+                plan_section(&local, mode, arrivals, stepper)
+            })
         })
     })?;
     for point in &mut plan.after_path {

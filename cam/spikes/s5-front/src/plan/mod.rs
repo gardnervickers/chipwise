@@ -237,13 +237,14 @@ pub(crate) fn plan_with_stock(
     if front_mode.wavefront {
         return wavefront::plan_in_chart(level, front_mode, stock);
     }
-    plan_section(level, front_mode, None)
+    plan_section(level, front_mode, None, None)
 }
 
 fn plan_section(
     level: &Level,
     front_mode: FrontMode,
     closed_arrivals: Option<wavefront::arrival::Replay>,
+    stepper: Option<wavefront::stepper::Search>,
 ) -> Result<Planned, String> {
     let started = Instant::now();
     if let Err(reason) = level.validate(&level.before_path) {
@@ -263,7 +264,14 @@ fn plan_section(
     let input = mapped.as_ref().unwrap_or(level);
     let run = || {
         input.validate(&input.before_path)?;
-        plan_in_chart(input, front_mode, started, chart.is_some(), closed_arrivals)
+        plan_in_chart(
+            input,
+            front_mode,
+            started,
+            chart.is_some(),
+            closed_arrivals,
+            stepper,
+        )
     };
     let result = if let Some(chart) = chart {
         orientation_trace::in_chart(chart, run).map(|mut planned| {
@@ -360,6 +368,7 @@ fn plan_in_chart(
     started: Instant,
     geometry_chart: bool,
     closed_arrivals: Option<wavefront::arrival::Replay>,
+    stepper: Option<wavefront::stepper::Search>,
 ) -> Result<Planned, String> {
     let profile = Rc::new(Profile::default());
     let fields = profile.measure(Stage::Fields);
@@ -416,7 +425,7 @@ fn plan_in_chart(
     };
     drop(fields);
     let wavefront = if front_mode.wavefront {
-        Some(planner.clear_wavefront())
+        Some(planner.clear_wavefront(stepper))
     } else {
         planner.reuse_entries();
         None
