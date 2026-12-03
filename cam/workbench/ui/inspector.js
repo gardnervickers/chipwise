@@ -116,7 +116,11 @@ export class Inspector {
       out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
     }
     const cuts = cutChips(manifest, features, op);
-    if (cuts) out += `<div class="sec"><span class="label">Cuts</span><div class="chips">${cuts}</div></div>`;
+    if (ctx.picking) {
+      out += `<div class="sec picking"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
+        <p class="note"><b>Click what it should cut on the part.</b> Each feature you click joins this toolpath.</p>
+        <div class="acts"><button class="btn" data-action="pick-done">Done</button></div></div>`;
+    } else if (cuts) out += `<div class="sec"><span class="label">Cuts</span><div class="chips">${cuts}</div></div>`;
     else if (features && !Object.values(op.targets ?? {}).some((v) => Array.isArray(v) ? v.length : v)) {
       // Nothing picked: say whether the kind needs picks, from its spec targets.
       const t = kind?.schema?.targets;
