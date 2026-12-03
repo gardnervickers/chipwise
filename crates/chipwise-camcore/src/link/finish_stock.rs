@@ -1,25 +1,34 @@
+use std::{collections::HashSet, sync::Mutex};
+
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Curve3, Point3, Unit3};
 use chipwise_stockview::{
     EngagementDensity, LocalStockClearance, Pose, StockAbove, StockView, swept_stock_above,
 };
 use chipwise_toolpath::{MoveKind, Span};
+use rayon::prelude::*;
 
 use crate::pipeline::{
     FinishStockLimit, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, ResolvedPass,
     Stage, resolved_curve,
 };
 
-use super::{FinishStockLimits, stock::stock_height};
+use super::{
+    FinishStockLimits,
+    check::{LineKey, directed_line_key},
+    stock::stock_height,
+};
 
 const MAX_AXIAL_SWEEP_SPLITS: u8 = 4;
 const MIN_SPLIT_LENGTH_MM: f64 = 1.0;
+const ENGAGEMENT_BATCH_SIZE: usize = 64;
 
 pub(super) struct Check<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
     stock: &'a dyn StockView,
     scoped: Option<&'a LocalStockClearance<'a>>,
+    links: Mutex<HashSet<LineKey>>,
     limits: FinishStockLimits,
     wall: bool,
 }
@@ -48,46 +57,83 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             env,
             stock,
             scoped,
+            links: Mutex::default(),
             limits,
             wall,
         })
     }
 
     pub(super) fn pass(&self, pass: &ResolvedPass) -> Result<(), PlanError> {
-        for (index, pair) in pass.samples.windows(2).enumerate() {
-            if !pair[1].kind.is_cutting() {
-                continue;
-            }
-            if pair[0].axis != pair[1].axis {
-                return Err(PlanError::new(
-                    &self.job.op,
-                    Stage::Linking,
-                    Some(pair[0].tip),
-                    PlanErrorKind::InvalidInput,
-                    "Incoming-stock finishing limits require a fixed tool axis on each cutting move.",
-                ));
-            }
-            self.curve(resolved_curve(pass, index, pair), pair[0].axis)?;
-        }
-        Ok(())
+        pass.samples
+            .par_windows(2)
+            .enumerate()
+            .with_min_len(4)
+            .find_map_first(|(index, pair)| {
+                if !pair[1].kind.is_cutting() {
+                    return None;
+                }
+                if pair[0].axis != pair[1].axis {
+                    return Some(PlanError::new(
+                        &self.job.op,
+                        Stage::Linking,
+                        Some(pair[0].tip),
+                        PlanErrorKind::InvalidInput,
+                        "Incoming-stock finishing limits require a fixed tool axis on each cutting move.",
+                    ));
+                }
+                self.curve(resolved_curve(pass, index, pair), pair[0].axis).err()
+            })
+            .map_or(Ok(()), Err)
     }
 
     pub(super) fn entries(&self, spans: &[Span]) -> Result<(), PlanError> {
-        for span in spans {
+        let check_span = |span: &Span| {
             if let Span::ConstantAxis { axis, moves } = span {
                 for motion in moves {
                     if motion.kind.is_cutting() && motion.kind != MoveKind::Cut {
+                        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+                        if let Curve3::Line { from, to } = motion.curve
+                            && self
+                                .links
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .contains(&directed_line_key(from, to, *axis))
+                        {
+                            continue;
+                        }
                         self.curve(motion.curve, *axis)?;
                     }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        // A long ramp can contain many short moves with too few samples
+        // for useful parallelism within any one move. Every entry in this
+        // batch checks the same snapshot, and the first error stays ordered.
+        spans
+            .par_iter()
+            .with_min_len(4)
+            .find_map_first(|span| check_span(span).err())
+            .map_or(Ok(()), Err)
     }
 
     pub(super) fn link_clear(&self, curve: Curve3, axis: Unit3) -> Result<bool, PlanError> {
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        let key = match curve {
+            Curve3::Line { from, to } => Some(directed_line_key(from, to, axis)),
+            _ => None,
+        };
+        let links = || self.links.lock().unwrap_or_else(|error| error.into_inner());
+        if key.is_some_and(|key| links().contains(&key)) {
+            return Ok(true);
+        }
         match self.curve(curve, axis) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                if let Some(key) = key {
+                    links().insert(key);
+                }
+                Ok(true)
+            }
             Err(error) if error.kind == PlanErrorKind::ExcessFinishStock => Ok(false),
             Err(error) => Err(error),
         }
@@ -233,41 +279,51 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         };
         let length = curve.length();
         let intervals = (length / step).ceil() as usize;
-        for i in 0..=intervals {
+        for first in (0..=intervals).step_by(ENGAGEMENT_BATCH_SIZE) {
             self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-            let s = length * i as f64 / intervals.max(1) as f64;
-            let tip = curve.point_at(s);
-            let engagement = self
+            let last = first
+                .saturating_add(ENGAGEMENT_BATCH_SIZE - 1)
+                .min(intervals);
+            let queries: Vec<_> = (first..=last)
+                .map(|i| {
+                    let s = length * i as f64 / intervals.max(1) as f64;
+                    let pose = Pose {
+                        tip: curve.point_at(s),
+                        axis,
+                    };
+                    (pose, curve.tangent_at(s))
+                })
+                .collect();
+            // All samples read the same immutable stock. Consume the results
+            // in path order to preserve the first diagnostic.
+            let results = self
                 .stock
-                .engagement(cutter, Pose { tip, axis }, curve.tangent_at(s), density)
-                .map_err(|error| {
+                .engaged_flanks_above(cutter, &queries, density, skin);
+            for ((pose, _), bands) in queries.into_iter().zip(results) {
+                self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+                let tip = pose.tip;
+                let bands = bands.map_err(|error| {
                     self.refusal(
                         tip,
                         FinishStockLimit::Width,
                         format!("Could not check finishing engagement in incoming stock. {error}"),
                     )
                 })?;
-            if engagement.ae_mm.is_none() {
-                continue;
-            }
-            for band in engagement
-                .bands
-                .iter()
-                .filter(|band| band.sample_z_mm > skin && band.axial_mm[0] < band.axial_mm[1])
-            {
-                let angle = band
-                    .angles
-                    .iter()
-                    .map(|a| a.end_rad - a.start_rad)
-                    .sum::<f64>()
-                    .min(std::f64::consts::PI);
-                let immersion = band.radius_mm * (1.0 - angle.cos());
-                let corner_slot = angle >= 0.75 * std::f64::consts::PI;
-                if immersion > width && (band.radius_mm == radius || corner_slot) {
-                    return Err(self.refusal(tip, FinishStockLimit::Width, format!(
-                        "Incoming stock engages {immersion:.2} mm of cutter width at {:.2} mm above the programmed tip. The finishing width limit is {width:.2} mm above the {skin:.2} mm floor skin.",
-                        band.sample_z_mm,
-                    )));
+                for band in bands {
+                    let angle = band
+                        .angles
+                        .iter()
+                        .map(|a| a.end_rad - a.start_rad)
+                        .sum::<f64>()
+                        .min(std::f64::consts::PI);
+                    let immersion = band.radius_mm * (1.0 - angle.cos());
+                    let corner_slot = angle >= 0.75 * std::f64::consts::PI;
+                    if immersion > width && (band.radius_mm == radius || corner_slot) {
+                        return Err(self.refusal(tip, FinishStockLimit::Width, format!(
+                            "Incoming stock engages {immersion:.2} mm of cutter width at {:.2} mm above the programmed tip. The finishing width limit is {width:.2} mm above the {skin:.2} mm floor skin.",
+                            band.sample_z_mm,
+                        )));
+                    }
                 }
             }
         }

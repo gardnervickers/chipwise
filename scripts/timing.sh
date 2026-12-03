@@ -47,6 +47,7 @@ slow=(
     "package(chipwise-cam) & kind(lib) & test(engine::roughing::tests::roughing_sample_manifold) ignored"
     "binary_id(chipwise-gate::plan) & test(barrel)"
     "binary_id(chipwise-cam-server::api) & test(manifold_verifies_with_top_roughing_enabled)"
+    "binary_id(chipwise-cam::bracket_plan_budget) ignored"
 )
 case "$tier" in
     gate) selected=("${gate[@]}") ;;

@@ -27,6 +27,7 @@ use crate::Bounds;
 
 pub(crate) struct JobStock {
     initial: OnceCell<Result<DexelStock, String>>,
+    clearance: OnceCell<DexelStock>,
     bounds: Bounds,
     pending: Option<(Toolpath, Arc<Sweep>)>,
     blank_key: Option<StockKey>,
@@ -76,6 +77,7 @@ impl JobStock {
     pub(crate) fn new(bounds: Bounds, tolerance: f64) -> Self {
         Self {
             initial: OnceCell::new(),
+            clearance: OnceCell::new(),
             bounds,
             pending: None,
             blank_key: digest((bounds, tolerance)).map(|paths| StockKey {
@@ -130,14 +132,20 @@ impl JobStock {
                 .map(|dexels| Committed { key, dexels })
         };
         let next = match key {
-            Some(key) => cache.get_or_commit(key, run),
+            Some(key) => cache.get_or_commit(key, &path.op.0, run),
             None => run(),
         };
-        self.committed = Some(next.map_err(|error| {
+        let next = next.map_err(|error| {
             let id = path.op.0;
             let reason = stock_error(&id, error).to_string();
             (id, reason)
-        })?);
+        })?;
+        if let Some(previous) = self.clearance.take()
+            && let Some(view) = next.dexels.with_clearance_cache_from(&previous)
+        {
+            self.clearance.get_or_init(|| view);
+        }
+        self.committed = Some(next);
         self.initial.take();
         Ok(())
     }
@@ -146,12 +154,13 @@ impl JobStock {
         self.committed.map(|stock| stock.dexels)
     }
 
-    // Keep derived raster and mesh views out of the cached stock's byte
-    // budget. The strategy and linker share them for this one operation.
+    // The active plan shares the mesh and scenes until it replaces the
+    // snapshot. Raster views are operation-local and the replay cache retains
+    // neither the mesh nor the rasters.
     pub(crate) fn query_view(&self) -> Option<DexelStock> {
         self.committed
             .as_ref()
-            .map(|stock| stock.dexels.fresh_query_view())
+            .map(|stock| self.query_snapshot(&stock.dexels))
     }
 
     #[cfg(test)]
@@ -167,7 +176,14 @@ impl JobStock {
         tolerance: f64,
     ) -> Result<DexelStock, String> {
         self.initial_snapshot(blank, tolerance)
-            .map(DexelStock::fresh_query_view)
+            .map(|stock| self.query_snapshot(stock))
+    }
+
+    fn query_snapshot(&self, snapshot: &DexelStock) -> DexelStock {
+        let current = self.clearance.get_or_init(|| snapshot.fresh_query_view());
+        snapshot
+            .with_clearance_cache_from(current)
+            .expect("the clearance cache matches the active stock snapshot")
     }
 
     fn initial_snapshot(&self, blank: StockBlank, tolerance: f64) -> Result<&DexelStock, String> {

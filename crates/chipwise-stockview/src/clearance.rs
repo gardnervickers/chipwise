@@ -1,6 +1,8 @@
 //! Stock adapter for part-frame clearance scenes.
 mod sweep;
 
+use std::sync::Arc;
+
 pub use sweep::{
     LocalClearanceStats, LocalStockClearance, StockAbove, swept_stock_above, swept_stock_clear,
 };
@@ -10,14 +12,33 @@ use crate::{
     section::{circle_segments, corners},
     views::geometry,
 };
-use chipwise_contact::{BoundaryPoint, BoundaryTriangle, ContactError, DistanceSource};
+use chipwise_contact::{
+    BoundaryPoint, BoundaryTriangle, ClearanceScene, ContactBackend, ContactError, DistanceSource,
+    ObstacleKind,
+};
 use chipwise_geom::{Aabb3, Bvh, FaceId, FaceInfo, MeshBuildOptions, Point3, TriMesh, Unit3};
 
+#[derive(Clone)]
 pub struct StockDistance<'a> {
-    model: &'a dyn Occupied,
+    model: OccupancySource<'a>,
     bounds: Option<Aabb3>,
-    mesh: Option<&'a TriMesh>,
+    mesh: Option<Arc<TriMesh>>,
     analytic_blank: Option<StockBlank>,
+}
+
+#[derive(Clone)]
+enum OccupancySource<'a> {
+    Borrowed(&'a dyn Occupied),
+    Owned(Arc<dyn Occupied>),
+}
+
+impl OccupancySource<'_> {
+    fn get(&self) -> &dyn Occupied {
+        match self {
+            Self::Borrowed(model) => *model,
+            Self::Owned(model) => model.as_ref(),
+        }
+    }
 }
 
 impl StockDistance<'_> {
@@ -44,13 +65,13 @@ impl StockDistance<'_> {
 }
 
 // Keep the adapter object safe without exposing the internal model trait.
-trait Occupied: Sync {
+pub(crate) trait Occupied: Send + Sync {
     fn material(&self, point: Point3) -> bool;
     fn material_batch(&self, points: &[Point3], inside: &mut [bool]);
     fn radius(&self, point: Point3, limit: f64) -> f64;
 }
 
-impl<M: Model> Occupied for M {
+impl<M: Model + Send> Occupied for M {
     fn material(&self, point: Point3) -> bool {
         point.is_finite() && self.contains(point)
     }
@@ -64,19 +85,36 @@ impl<M: Model> Occupied for M {
     }
 }
 
-pub(crate) fn source<'a>(
-    model: &'a impl Model,
-    mesh: Option<&'a TriMesh>,
+pub(crate) fn source<M: Model + Send>(model: &M) -> Result<StockDistance<'_>> {
+    source_with(model, OccupancySource::Borrowed(model))
+}
+
+pub(crate) fn owned_source(model: &impl Model) -> Result<StockDistance<'static>> {
+    source_with(model, OccupancySource::Owned(model.owned_occupancy()))
+}
+
+fn source_with<'a>(
+    model: &impl Model,
+    occupancy: OccupancySource<'a>,
 ) -> Result<StockDistance<'a>> {
+    let mesh = model
+        .cache()
+        .clearance
+        .mesh
+        .get_or_init(|| model.mesh().map(|mesh| mesh.map(Arc::new)))
+        .as_ref()
+        .map_err(Clone::clone)?;
     if mesh.is_none() && !model.is_empty() {
         return Err(StockError::Geometry(
             "Stock has material without a voxel-centre boundary".into(),
         ));
     }
     Ok(StockDistance {
-        model,
-        bounds: mesh.map(|mesh| model.bounds().union(&mesh.bounds())),
-        mesh,
+        model: occupancy,
+        bounds: mesh
+            .as_ref()
+            .map(|mesh| model.bounds().union(&mesh.bounds())),
+        mesh: mesh.clone(),
         analytic_blank: model.analytic().map(crate::AnalyticStock::blank),
     })
 }
@@ -87,7 +125,7 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
-        Bvh::new(self.mesh?)
+        Bvh::new(self.mesh.as_deref()?)
             .closest_point(point, f64::INFINITY)
             .map(|hit| BoundaryPoint {
                 point: hit.point,
@@ -96,7 +134,7 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
-        let Some(mesh) = self.mesh else {
+        let Some(mesh) = self.mesh.as_deref() else {
             return vec![None; points.len()];
         };
         let queries: Vec<_> = points.iter().map(|&point| (point, f64::INFINITY)).collect();
@@ -117,7 +155,7 @@ impl DistanceSource for StockDistance<'_> {
         bounds: &Aabb3,
         visit: &mut dyn FnMut(BoundaryTriangle),
     ) -> std::result::Result<(), ContactError> {
-        let Some(mesh) = self.mesh else {
+        let Some(mesh) = self.mesh.as_deref() else {
             return Ok(());
         };
         let boundary = mesh.bounds();
@@ -156,12 +194,12 @@ impl DistanceSource for StockDistance<'_> {
     }
 
     fn contains(&self, point: Point3) -> bool {
-        self.model.material(point)
+        self.model.get().material(point)
     }
 
     fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
         let mut inside = vec![false; points.len()];
-        self.model.material_batch(points, &mut inside);
+        self.model.get().material_batch(points, &mut inside);
         inside
     }
 
@@ -169,7 +207,34 @@ impl DistanceSource for StockDistance<'_> {
         if self.bounds.is_none() || !point.is_finite() || !distance.is_finite() || distance <= 0.0 {
             return 0.0;
         }
-        self.model.radius(point, distance).min(distance)
+        self.model.get().radius(point, distance).min(distance)
+    }
+}
+
+/// Remaining stock prepared for whole-tool and non-cutting-body clearance.
+pub struct StockScenes<'a> {
+    /// The unchanged occupancy and boundary used by both scenes.
+    pub source: StockDistance<'a>,
+    /// The whole assembly must stay clear of remaining stock.
+    pub solid: ClearanceScene<'a>,
+    /// Only non-cutting components must stay clear of remaining stock.
+    pub cuttable: ClearanceScene<'a>,
+}
+
+impl<'a> StockScenes<'a> {
+    pub(crate) fn new(source: StockDistance<'a>, backend: ContactBackend) -> Result<Self> {
+        let scene = |kind| {
+            let mut scene = ClearanceScene::with_backend(backend);
+            scene
+                .add_source("remaining stock", kind, source.clone(), 0.0, 0.0)
+                .map_err(|error| StockError::Geometry(error.to_string()))?;
+            Ok(scene)
+        };
+        Ok(Self {
+            solid: scene(ObstacleKind::Fixture)?,
+            cuttable: scene(ObstacleKind::Stock)?,
+            source,
+        })
     }
 }
 

@@ -230,6 +230,14 @@ impl Model for AnalyticStock {
         &self.cache
     }
 
+    fn owned_occupancy(&self) -> Arc<dyn crate::clearance::Occupied> {
+        // The cached scene keeps its source alive without retaining its cache.
+        Arc::new(Self {
+            cache: Arc::default(),
+            ..self.clone()
+        })
+    }
+
     fn analytic(&self) -> Option<&AnalyticStock> {
         Some(self)
     }

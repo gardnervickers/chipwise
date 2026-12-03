@@ -50,7 +50,7 @@ use self::{
     },
     clearance::{assembly_radius, clearance_surface},
     order::{order, reverse_piece},
-    stock::{LocalStock, StockScenes, corners},
+    stock::{LocalStock, corners},
 };
 
 /// Prefix of the path note emitted when an operation retains partial coverage.
@@ -96,7 +96,9 @@ struct LinkProfile {
     // Accepted links, certificate calls, and maximum certificate calls for one piece.
     by_kind: [(usize, usize, usize); 6],
     retry_queries: usize,
+    stock_certificate_hits: usize,
     commit_time: Duration,
+    finish_time: Duration,
 }
 
 impl LinkProfile {
@@ -110,10 +112,12 @@ impl LinkProfile {
     fn log(self, op: &str, commits: usize, queries: usize) {
         let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
         eprintln!(
-            "chipwise-camcore: {op} links [start, direct, stay-down, minimum-lift, full-retract, pivot] {:?} (links, certs, max certs/link), {queries} sweep/bound certs, {} on retries, {commits} stock commits in {:.3?}, load {}",
+            "chipwise-camcore: {op} links [start, direct, stay-down, minimum-lift, full-retract, pivot] {:?} (links, certs, max certs/link), {queries} sweep/bound certs, {} on retries, {} cached stock certs, {commits} stock commits in {:.3?}, finish-stock passes and entries in {:.3?}, load {}",
             self.by_kind,
             self.retry_queries,
+            self.stock_certificate_hits,
             self.commit_time,
+            self.finish_time,
             load.trim()
         );
     }
@@ -363,15 +367,21 @@ impl<'a> StandardLinker<'a> {
         });
         let probe_bounds = probe_stock.and_then(StockView::entry_probe_bounds);
         let probe_stock = probe_stock.filter(|_| probe_bounds.is_some());
+        let backend = env.scene.backend();
         let initial = self
             .stock
             .filter(|_| local_incoming.is_none() && !self.local_stock && probe_stock.is_none())
-            .map(StockView::distance_source)
+            .map(|stock| stock.clearance_scenes(backend))
             .transpose()
             .map_err(error)?;
         let stock_support: Vec<_> = match (&local_incoming, &initial) {
             (Some(stock), _) => corners(stock.bounds()).into_iter().collect(),
-            (None, Some(source)) => source.bounds().into_iter().flat_map(corners).collect(),
+            (None, Some(stock)) => stock
+                .source
+                .bounds()
+                .into_iter()
+                .flat_map(corners)
+                .collect(),
             (None, None) if let Some(stock) = self.stock.filter(|_| self.local_stock) => stock
                 .clearance_bounds()
                 .map_err(error)?
@@ -396,9 +406,9 @@ impl<'a> StandardLinker<'a> {
         } else {
             None
         };
-        let virtual_source = virtual_stock
+        let virtual_scenes = virtual_stock
             .as_ref()
-            .map(StockView::distance_source)
+            .map(|stock| stock.clearance_scenes(backend))
             .transpose()
             .map_err(error)?;
         let fixture_relink = passes.iter().any(ResolvedPass::has_fixture_split);
@@ -429,10 +439,10 @@ impl<'a> StandardLinker<'a> {
         let mut state = links::State::default();
         let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
-        let mut local_profile = (local_scope.is_some()
-            && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some())
-        .then(LocalClearanceStats::default);
-        let mut link_profile = local_profile.is_some().then(LinkProfile::default);
+        let profile = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+        let mut local_profile =
+            (profile && local_scope.is_some()).then(LocalClearanceStats::default);
+        let mut link_profile = profile.then(LinkProfile::default);
         let add_local_stats = |total: &mut LocalClearanceStats, stock: &LocalStockClearance<'_>| {
             let batch = stock.stats();
             total.cache_hits += batch.cache_hits;
@@ -467,12 +477,12 @@ impl<'a> StandardLinker<'a> {
         } else {
             schedule.len()
         };
+        let mut stock_certificates = StockCertificates::default();
         let mut cursor = 0;
         while cursor < schedule.len() {
             let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
             {
-                let stock_certificates = StockCertificates::default();
                 // The clearance source follows the latest accepted snapshot.
                 // Until a batch commits, its uncut predecessor is conservative.
                 let successor = snapshot.as_deref();
@@ -505,22 +515,17 @@ impl<'a> StandardLinker<'a> {
                     .filter(|_| self.local_stock || scoped.is_some());
                 let updated = successor
                     .filter(|_| local_view.is_none())
-                    .map(StockView::distance_source)
+                    .map(|stock| stock.clearance_scenes(backend))
                     .transpose()
                     .map_err(error)?;
-                let source = if local_view.is_none() {
+                let stock = if local_view.is_none() {
                     updated
-                        .as_ref()
-                        .or(initial.as_ref())
-                        .or(virtual_source.as_ref())
+                        .as_deref()
+                        .or(initial.as_deref())
+                        .or(virtual_scenes.as_deref())
                 } else {
                     None
                 };
-                let stock = source
-                    .map(|source| StockScenes::new(source, env.scene.backend()))
-                    .transpose()
-                    .map_err(|err| contact_error(job, witness, err))?;
-                let probe_source;
                 let probe_scenes;
                 let local = local_view.map(|stock| {
                     LocalStock::new(stock, self.local_stock, env.scene.backend()).with_scope(scoped)
@@ -542,7 +547,7 @@ impl<'a> StandardLinker<'a> {
                     fixed: &fixed,
                     avoid: avoids.as_ref().map(LinkAvoids::new),
                     stock_bounds,
-                    stock: stock.as_ref(),
+                    stock,
                     local_stock: local,
                     entry_screen: None,
                     incoming_stock: self.stock.filter(|_| !rolling),
@@ -560,9 +565,7 @@ impl<'a> StandardLinker<'a> {
                     }
                     // The screen could not prove a refusal. Use the normal
                     // stock scene and the ordinary ordered linker.
-                    probe_source = view.distance_source().map_err(error)?;
-                    probe_scenes = StockScenes::new(&probe_source, env.scene.backend())
-                        .map_err(|err| contact_error(job, witness, err))?;
+                    probe_scenes = view.clearance_scenes(backend).map_err(error)?;
                     checks.stock = Some(&probe_scenes);
                 }
                 let checked_piece = |item: &order::PieceOrder| {
@@ -599,7 +602,11 @@ impl<'a> StandardLinker<'a> {
                     stats::record(|total| total.merge(work));
                     let pass = pass?;
                     if let Some(check) = finish_stock {
+                        let start = link_profile.as_ref().map(|_| Instant::now());
                         check.pass(pass.as_ref())?;
+                        if let Some((profile, start)) = link_profile.as_mut().zip(start) {
+                            profile.finish_time += start.elapsed();
+                        }
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
                     let result = state.piece(&checks, surface, pass.as_ref(), *item);
@@ -649,7 +656,11 @@ impl<'a> StandardLinker<'a> {
                 if let Some(check) = finish_stock {
                     // Check every emitted cutting approach and departure before
                     // it can contribute to the next stock snapshot.
+                    let start = link_profile.as_ref().map(|_| Instant::now());
                     check.entries(&state.spans[from..])?;
+                    if let Some((profile, start)) = link_profile.as_mut().zip(start) {
+                        profile.finish_time += start.elapsed();
+                    }
                 }
                 if let (Some(total), Some(stock)) = (&mut local_profile, &local_successor) {
                     add_local_stats(total, stock);
@@ -697,6 +708,10 @@ impl<'a> StandardLinker<'a> {
                             }
                             snapshot = Some(next);
                             stock_commits += 1;
+                            if let Some(profile) = &mut link_profile {
+                                profile.stock_certificate_hits += stock_certificates.hits();
+                            }
+                            stock_certificates = StockCertificates::default();
                         }
                         Err(StockError::AnalyticCommit) if rolling_limits.is_none() => {
                             simulate = false;
@@ -725,7 +740,8 @@ impl<'a> StandardLinker<'a> {
             }
             eprintln!("chipwise-camcore: {} local stock boxes {work:?}", job.op.0);
         }
-        if let Some(profile) = link_profile {
+        if let Some(mut profile) = link_profile {
+            profile.stock_certificate_hits += stock_certificates.hits();
             profile.log(&job.op.0, stock_commits, count.load(Ordering::Relaxed));
         }
 

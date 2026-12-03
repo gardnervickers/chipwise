@@ -369,6 +369,64 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
 }
 
 #[test]
+fn late_bracket_edit_reuses_earlier_stock_commits() {
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
+    let mut planner = Planner::default();
+    let job = Job::default();
+    let cold = planner.plan_preview(&part, job.clone()).unwrap();
+    let commits = &mut planner.operations.commits;
+    commits.report_storage("bracket");
+    let cold_misses = std::mem::take(&mut commits.misses);
+    assert!(cold_misses.len() > 11, "cold commits: {cold_misses:?}");
+    assert_eq!(
+        commits.len(),
+        cold_misses.len(),
+        "eviction in the default bracket"
+    );
+
+    let mut paths = cold.programs.iter().flat_map(|setup| &setup.toolpaths);
+    let prefix: Vec<_> = paths.clone().take(11).collect();
+    let original = paths.nth(prefix.len()).unwrap();
+    let mut edited_job = job;
+    edited_job.operations.clone_from(&cold.job.operations);
+    let edit = operation(&mut edited_job, &original.op.0);
+    let feed = edit.calculated.as_ref().unwrap()["feed_mm_min"]
+        .as_f64()
+        .unwrap();
+    edit.overrides
+        .insert("feed_mm_min".into(), json!(feed * 0.9));
+
+    let edited = planner.plan_preview(&part, edited_job).unwrap();
+    let edited_paths: Vec<_> = edited
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.toolpaths)
+        .collect();
+    for (before, after) in prefix.iter().zip(&edited_paths[..prefix.len()]) {
+        assert!(before == after, "prefix path {} changed", before.op.0);
+    }
+    let changed = edited_paths
+        .iter()
+        .find(|path| path.op == original.op)
+        .unwrap();
+    assert!(
+        *changed != original,
+        "edited path {} is unchanged",
+        original.op.0
+    );
+    let misses = &planner.operations.commits.misses;
+    assert!(
+        prefix.iter().all(|path| !misses.contains(&path.op.0)),
+        "commits during the edit: {misses:?}"
+    );
+    while let Some((_, entry)) = planner.operations.commits.entries.pop_front() {
+        planner.operations.commits.release(&entry);
+    }
+    assert_eq!(planner.operations.commits.bytes, 0);
+    assert!(planner.operations.commits.allocations.is_empty());
+}
+
+#[test]
 fn flip_preview_does_not_commit_stock_when_no_flip_cut_is_requested() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
     let mut registry = NextRegistry::default();
