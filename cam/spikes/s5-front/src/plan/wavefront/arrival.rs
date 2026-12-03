@@ -31,14 +31,22 @@ pub(in super::super) struct PlanarTransfer {
     material: Material,
     depth: f64,
     consumed: usize,
+    band_margin: Option<f64>,
 }
 
 impl PlanarTransfer {
     pub(in super::super) fn new(level: &Level) -> Result<Self, String> {
+        // Additional radial budget for cutter diameter tolerance and runout.
+        const TOOL_TOLERANCE_MM: f64 = 0.005;
         Ok(Self {
             material: Material::new(level, false)?,
             depth: level.depth,
             consumed: 1,
+            band_margin: std::env::var_os("S5_TRAVEL_BAND")
+                .is_some_and(|value| value == "1")
+                .then(|| {
+                    crate::tolerance::band(&level.section, level.tool_radius) + TOOL_TOLERANCE_MM
+                }),
         })
     }
 
@@ -72,9 +80,16 @@ impl PlanarTransfer {
 
     pub(in super::super) fn allows(&self, stock: &ClearedColumns, from: Point, to: Point) -> bool {
         !exterior_departure(stock, from, to)
-            || self
-                .material
-                .clear_capsule(from, to, self.material.radius * (1.0 + 1.0 / 120.0))
+            || match self.band_margin {
+                // The scheduled columns retain any cell whose full area was
+                // not proved clear. clear_height includes every touched cell.
+                Some(margin) => stock.clear_height(from, to, margin) <= self.depth,
+                None => self.material.clear_capsule(
+                    from,
+                    to,
+                    self.material.radius * (1.0 + 1.0 / 120.0),
+                ),
+            }
     }
 }
 
