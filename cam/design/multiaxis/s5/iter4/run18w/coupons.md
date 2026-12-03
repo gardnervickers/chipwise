@@ -1,5 +1,25 @@
 # S5 run 18w coupon audit
 
+## Convex-band orientation gate
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| b-convex-band / wavefront base | Pass | P P P P — P P P P P | 42.0/50.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1417.22 | 2.544 | [Base](b-convex-band-twin-gate-base.png) |
+| b-convex-band / wavefront rotate | STOP | P P P F — P P P P P | 42.0/49.5 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.000/1276.383 | 1417.22 | 2.465 | [Rotate](b-convex-band-twin-gate-rotate.png) |
+| b-convex-band / wavefront mirror | STOP | P P P F — P P P P P | 42.0/49.0 | 0.000 / 0 | 2 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1413.12 | 3.236 | [Mirror](b-convex-band-twin-gate-mirror.png) |
+| b-convex-band / harmonic-trial base | Pass | P P P P — P P P P P | 40.0/46.5 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1256.02 | 0.332 | [Harmonic](b-convex-band-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| a-straight-band / base | 3 | 0.165 | 0.055 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / rotate | 3 | 0.147 | 0.049 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / mirror | 3 | 0.176 | 0.059 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| b-convex-band / base | 11 | 1.734 | 0.158 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / rotate | 11 | 1.467 | 0.133 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / mirror | 10 | 1.652 | 0.165 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+
+The retained candidate also passes the straight-band gate. It cuts 228.25 mm in each variant with zero reachable residue and the same four pass tags. The respective plan times in base, rotate and mirror order are 2.203, 2.349 and 2.194 s. All three convex-band variants emit six offset rings, two one-way offsets and one wall offset. Gate X alone fails in the convex-band twins. Repeat plan times were 2.845–2.985 s on a and 3.595–3.873 s on b, with mean solve times of 0.061–0.073 ms on a and 0.189–0.198 ms on b. [Diagnosis and reproduction](report.md)
+
 ## Straight-band orientation gate
 
 | Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |

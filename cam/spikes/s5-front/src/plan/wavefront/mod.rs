@@ -1,8 +1,8 @@
 //! One live-stock front at a time. The Poisson solve is a guide;
 //! the existing cutter certificate decides which motion can be committed.
 
-mod frame;
 mod chart;
+mod frame;
 mod passes;
 mod poisson;
 
@@ -53,6 +53,11 @@ impl EndingCounts {
 }
 
 impl Planner<'_> {
+    fn wavefront_pose(&self) -> Option<Point> {
+        self.current()
+            .or_else(|| self.level.before_path.first().map(|pose| pose.xy()))
+    }
+
     pub(super) fn clear_wavefront(&mut self) -> Stats {
         let mut stats = Stats::default();
         let Some(mut grid) = poisson::Grid::new(self) else {
@@ -69,7 +74,7 @@ impl Planner<'_> {
             if components.is_empty() {
                 break;
             }
-            let current = self.current();
+            let current = self.wavefront_pose();
             let radius = self.radius;
             let score = |c: &poisson::Component| {
                 let approach = current.map_or(0.0, |p| {
@@ -246,7 +251,7 @@ impl Planner<'_> {
             at: component.seed,
             reason: "Poisson level had no legal contour",
         };
-        let current = self.current();
+        let current = self.wavefront_pose();
         let mut contours: Vec<_> = grid
             .trace(component, level)
             .iter()
@@ -260,27 +265,7 @@ impl Planner<'_> {
                 );
             }
         }
-        let score = |c: &Contour| {
-            let length = c
-                .points
-                .windows(2)
-                .map(|w| distance(w[0], w[1]) / self.radius)
-                .sum::<f64>();
-            let travel = current.map_or(0.0, |p| {
-                c.points
-                    .iter()
-                    .map(|&q| distance(p, q) / self.radius)
-                    .fold(f64::INFINITY, f64::min)
-            });
-            (travel, -length)
-        };
-        contours.sort_by(|a, b| {
-            compare_score(score(a), score(b)).then_with(|| {
-                grid.frame
-                    .point_key(&a.points)
-                    .cmp(&grid.frame.point_key(&b.points))
-            })
-        });
+        contours.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
         for mut contour in contours {
             // Marching squares puts low values on the right. Cut with the
             // high-value (stock) side on the right instead.
@@ -306,7 +291,18 @@ impl Planner<'_> {
     ) -> Option<Result<Candidate, Block>> {
         let section = &self.level.section;
         let walls = &section.wall_offset_polylines;
-        let candidates = self.exact_wall_spans();
+        let mut candidates = self.exact_wall_spans();
+        let adjacent = self.step + self.radius * FIELD_PITCH_RADIUS;
+        candidates.retain(|contour| {
+            contour_edges(contour).any(|(a, b)| {
+                component
+                    .points
+                    .iter()
+                    .any(|&p| segment_distance(p, a, b) <= adjacent)
+            })
+        });
+        let current = self.wavefront_pose();
+        candidates.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
         if !finishing_tip
             && (!component
                 .points
@@ -436,6 +432,36 @@ impl Planner<'_> {
             })
             .collect()
     }
+}
+
+fn contour_edges(contour: &Contour) -> impl Iterator<Item = (Point, Point)> + Clone + '_ {
+    let points = contour.points.iter().copied();
+    let edges = contour
+        .points
+        .len()
+        .saturating_sub(usize::from(!contour.closed));
+    points.clone().zip(points.cycle().skip(1)).take(edges)
+}
+
+fn compare_contours(
+    a: &Contour,
+    b: &Contour,
+    current: Option<Point>,
+    radius: f64,
+    frame: frame::Frame,
+) -> std::cmp::Ordering {
+    let score = |c: &Contour| {
+        let edges = contour_edges(c);
+        let length: f64 = edges.clone().map(|(a, b)| distance(a, b) / radius).sum();
+        let travel = current.map_or(0.0, |p| {
+            edges
+                .map(|(a, b)| segment_distance(p, a, b) / radius)
+                .fold(f64::INFINITY, f64::min)
+        });
+        (travel, -length)
+    };
+    compare_score(score(a), score(b))
+        .then_with(|| frame.point_key(&a.points).cmp(&frame.point_key(&b.points)))
 }
 
 fn compare_score(a: (f64, f64), b: (f64, f64)) -> std::cmp::Ordering {

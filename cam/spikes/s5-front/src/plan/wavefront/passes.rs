@@ -118,8 +118,7 @@ pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
     // A chord labelled as air must remain clear when sampled in the
     // section chart. Allow for a stock sample moving between two cells
     // as the planning and replay lattices rotate relative to one another.
-    let margin = LINK_MARGIN + planner.material.pitch * std::f64::consts::SQRT_2;
-    let radius = planner.radius + margin;
+    let radius = travel_radius(planner);
     let start = trial.chain[0];
     planner.prefer_stay_down(trial, start);
     if matches!(trial.join, Join::ClearRapid | Join::Down)
@@ -151,6 +150,10 @@ pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
         }
     }
     trial.material = material;
+}
+
+fn travel_radius(planner: &Planner<'_>) -> f64 {
+    planner.radius + LINK_MARGIN + planner.material.pitch * std::f64::consts::SQRT_2
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -426,7 +429,9 @@ fn trace_exit(
 ) -> Option<Vec<Point>> {
     let mut route = vec![start];
     let mut previous = start;
-    let intervals = (length / planner.spacing).ceil() as usize;
+    // Sample the approach to clearance at the same scale as the stock
+    // certificate so one chord cannot straddle a long transition.
+    let intervals = (length / (planner.material.pitch * 0.5)).ceil() as usize;
     for i in 1..=intervals {
         let next = point(length * i as f64 / intervals as f64);
         if !planner.legal(previous, next) {
@@ -529,7 +534,7 @@ fn closed(
         .map(|&p| distance(p, frame.centre))
         .fold(0.0_f64, f64::max);
     let target = planner
-        .current()
+        .wavefront_pose()
         .unwrap_or_else(|| add(frame.centre, scale(axis, extent)));
     let tolerance = frame.tolerance();
     let key = |p: Point| {
@@ -612,6 +617,15 @@ fn closed(
                 continue;
             };
             let first_wall_chord = approach.len() - 1;
+            // Leave one engagement bin of headroom on the entry to a
+            // finishing lap for the independently sampled replay.
+            let aim = planner.aim;
+            planner.aim -= 0.5 / 1.10;
+            let safe_approach = certify_with_join(planner, approach.clone(), false, Join::Continue);
+            planner.aim = aim;
+            if safe_approach.is_err() {
+                continue;
+            }
             approach.extend(lap.points.iter().skip(1).copied());
             if let Ok(mut trial) = certify_with_join(planner, approach, finishing, Join::Continue)
                 && (!finishing || planner.finish_budget(&trial))
@@ -622,6 +636,9 @@ fn closed(
                 })
             {
                 trial.wall_contour_start = Some(first_wall_chord);
+                if let Some(wall_chords) = trial.clear_chords.get_mut(first_wall_chord..) {
+                    wall_chords.fill(false);
+                }
                 return Ok(Candidate {
                     trial,
                     endings: None,
@@ -654,7 +671,14 @@ fn closed(
             let mut chain = start.iter().rev().copied().collect::<Vec<_>>();
             chain.extend(lap.points.iter().skip(1).copied());
             match certify(planner, chain, finishing) {
-                Ok(trial) if !finishing || planner.finish_budget(&trial) => {
+                Ok(mut trial) if !finishing || planner.finish_budget(&trial) => {
+                    if wall {
+                        let first_wall_chord = start.len() - 1;
+                        trial.wall_contour_start = Some(first_wall_chord);
+                        if let Some(wall_chords) = trial.clear_chords.get_mut(first_wall_chord..) {
+                            wall_chords.fill(false);
+                        }
+                    }
                     return Ok(Candidate {
                         trial,
                         endings: None,

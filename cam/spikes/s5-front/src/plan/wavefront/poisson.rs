@@ -383,7 +383,11 @@ impl Grid {
         for (value, ghost) in values.iter_mut().zip(wall_values) {
             *value += ghost;
         }
-        marching_squares(self.width, self.height, &values, iso, |x, y| {
+        // At a bilinear saddle, classify the stationary value with the
+        // high region. An isovalue just below the tie joins the high pair
+        // whichever diagonal it occupies in the lattice.
+        let trace_level = iso * (1.0 - 16.0 * f64::EPSILON);
+        marching_squares(self.width, self.height, &values, trace_level, |x, y| {
             self.points[y * self.width + x]
         })
     }

@@ -28,7 +28,9 @@ pub(in super::super) fn plan_in_chart(level: &Level, mode: FrontMode) -> Result<
         // if it cannot resolve the centre domain.
         return plan_section(level, mode);
     };
-    let mut plan = plan_section(&chart.map_level(level), mode)?;
+    // The chart is free to rotate. Rank its routes with planar costs.
+    let mut plan =
+        crate::eval::with_posted_model(None, || plan_section(&chart.map_level(level), mode))?;
     for point in &mut plan.after_path {
         [point.x, point.y] = chart.world(point.xy());
         point.z_chart_depth *= chart.units;

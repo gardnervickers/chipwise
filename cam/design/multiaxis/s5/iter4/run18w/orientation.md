@@ -1,0 +1,17 @@
+# Wavefront orientation audit
+
+| Checklist item | Status | Finding |
+| --- | --- | --- |
+| Raster origin and axes | Fixed for the coupon chart | The wavefront maps the blank boundary and tool into a right-handed chart before constructing the unchanged stock raster and chord certificate. It ranks candidate axes using the complete projected section geometry. The coarse Poisson grid is centred on centre-domain boundary moments. An unresolved blank chart retains the input coordinates. The independent replay uses the input chart’s stock lattice in every case. |
+| Absolute tolerances | Fixed in the planning chart | The chart scales all distances and depths by the tool radius relative to the shared certificate’s reference radius. The wavefront lattice, spatial tolerances and sample spacing are cutter-relative. The independent replay applies its existing 0.05 mm travel clearance. |
+| Ring roles from winding | Fixed in wavefront input | Containment nesting sets fill roles. The adapter encodes those roles with the winding expected by the shared fill. Exact wall cut direction uses sampled stock support. |
+| Saddle diagonal ties | Fixed in wavefront tracing | An infinitesimal relative isovalue shift assigns an exact bilinear saddle to the high class on either diagonal. The shared marching-squares routine is unchanged. |
+| Contour discovery order and sampling phase | Fixed for candidate order | Candidate ranking uses geometric approach distance and full arclength, with a canonical point signature for ties. Wall spans have to be adjacent to the active component and use the same ordering. Closed front stationing starts at the chosen geometric seam. |
+| Fixed stride from the traced seam | Checked | Front resampling uses arclength between physical ends or from a selected closed seam. The raw tracing sequence is used to connect edges. |
+| Directed trim hysteresis | Checked, residual ordering dependence | Clipping merges the two fragments of a closed trace split at its stored seam. Wall-turn retreat checks both ends. The paired start/end search still tries the directed start alternatives first within an ending rank. This could select a different feasible pair on reflection. |
+| Starts at first point, highest Y or presumed left normal | Fixed for closed stations | Closed station choice projects the actual incoming tool pose to the contour. In the absence of an incoming pose a geometry-derived frame picks the seam. Open traversal follows the material side and certification checks climb. |
+| Seam phase from angle wrap or library order | Checked | Closed stations are sorted by tool-pose distance and then by geometry in the section frame. The initial path point used as a pose is the operation anchor. It is supplied independently of any contour seam. |
+| Tour and link ties from index or heap order | Checked, shared route ties remain | Wavefront component and contour ranking use the section frame. The unchanged link lattice search can still break equal costs by heap order. A rejected stay-down route uses the shared lift path. |
+| Posted anisotropic timing | Fixed for wavefront planning | Route ranking in the wavefront chart uses the shared planar timing model. Posted replay remains in the physical axes. |
+
+The audit records the wavefront path and its current dependencies. The coupon gate requires an unchanged independent planar replay on each native twin.
