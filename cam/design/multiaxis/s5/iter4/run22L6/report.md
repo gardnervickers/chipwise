@@ -87,3 +87,29 @@ The labels are spatial attributions. Competing offset normals must be within one
 | Field handoff retired | 1314.668 | 148.936 | 40.430 |
 | Unresolved | 0.000 | 0.000 | 0.000 |
 | **Total** | **1690.989** | **262.413** | **40.430** |
+
+## Wall mechanics
+
+The final Wall-only run used `671e8cbc`. The final offset offer uses the dumped stock-to-leave contour and the live replayed section stock. A capsule shrunk by the evaluator’s skin tolerance detects stock proud of that tolerance even when the last field site has cleared. The usual exact-wall geometry, climb, engagement, arrival and finish-budget checks still decide whether to commit the cut. Wall and Auto can make this terminal offer after the last active field component. It is an exact finish outside the scalar pass selection. The additional exact-wall passes on Bracket L3, L4 and L5 were one per level.
+
+Tracked visits now continue when a certified pass removes replayed area. The cutoff is the failure of the available tracker and bite offers to reduce the stock. The bite handoff checks its finite clear-bank station set and retries in ordinary station order when a leftover-specific approach fails. Each repeat therefore removes a cell from the subtract-only stock raster or retires active cells. This bounds visits for a fixed section and scheduled prefix. A retirement receipt records the visit count and both the tracker refusal and the final handoff reason.
+
+| Mold L11 retirement | Sites at the old visit guard | Visits through final refusal | Remaining active sites | Final cause |
+| --- | ---: | ---: | ---: | --- |
+| Upper lobe | 192 | 210 | 22 | No forward legal tracker chord and no certified removing bite |
+| Lower lobe | 392 | 223 | 53 | No forward legal tracker chord and no certified removing bite |
+
+The counts follow the remaining sites after components split. The final 22- and 53-site descendants lie within 0.415 and 0.228 mm of their respective old retired site sets. Wall L11 made 397 component visits in total and recorded 69 tracker-to-bite handoffs, of which 68 targeted leftover stretches. The causal trace logged 11 skipped stretches due to convergence for leftover routing. The original spatial trace measured 209.118 mm² in that category. The live coverage gate includes any reachable residue remaining after the bites. [Retirement ledger](mold-retirements.csv)
+
+### Scheduled arrival refusals
+
+| Bracket level | Axial arrival | Uncertified wall approach | No loaded wall run | Air-span transfer | Air bridge stock clearance | Air bridge scheduled load | Bridges committed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| L3 | 3 | 0 | 1 | 0 | 0 | 0 | 0 |
+| L4 | 4 | 0 | 1 | 0 | 0 | 0 | 0 |
+| L5 | 2 | 1 | 2 | 0 | 0 | 0 | 0 |
+| L6 | 0 | 0 | 0 | 28 | 31 | 5 | 0 |
+
+The first four counts are Wall-offer refusals from the pre-bridge trace. The last four are bridge outcomes from the final Wall-only replay. A bridge retry tests the straight connector first and the exact contour span second. It uses the same eight-radius cap and exact-stop feed-versus-lift cost as the tracker bridge. It replays cuts in order, checks the intrinsic section and scheduled stock, and stamps only the chords emitted as cuts. The 36 L6 bridge refusals include candidates that subsequently found a different certified wall recovery. The bridge rule did not resolve the L6 transfers on this replay. [Refusal ledger](wall-refusals.csv)
+
+The focused wavefront tests passed, with 10 passed and one ignored fixture. The independent wall-skin tolerance test also passed.

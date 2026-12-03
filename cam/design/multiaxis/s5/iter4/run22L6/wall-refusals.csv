@@ -1,0 +1,27 @@
+phase,level,stage,cause,count
+baseline,3,wall offer,no loaded wall run with certified climb and engagement,1
+baseline,3,wall offer,wall recovery has no arrival on scheduled stock,3
+baseline,4,wall offer,no loaded wall run with certified climb and engagement,1
+baseline,4,wall offer,wall recovery has no arrival on scheduled stock,4
+baseline,5,wall offer,no loaded wall run with certified climb and engagement,2
+baseline,5,wall offer,wall recovery has no arrival on scheduled stock,2
+baseline,5,wall offer,wall span has no certified approach from cleared stock,1
+baseline,6,wall offer,wall recovery air span has no transfer or axial arrival on scheduled stock,28
+before air bridge,3,wall offer,no loaded wall run with certified climb and engagement,1
+before air bridge,3,wall offer,wall recovery has no arrival on scheduled stock,3
+before air bridge,4,wall offer,no loaded wall run with certified climb and engagement,1
+before air bridge,4,wall offer,wall recovery has no arrival on scheduled stock,4
+before air bridge,5,wall offer,no loaded wall run with certified climb and engagement,2
+before air bridge,5,wall offer,wall recovery has no arrival on scheduled stock,2
+before air bridge,5,wall offer,wall span has no certified approach from cleared stock,1
+before air bridge,6,wall offer,wall recovery air span has no transfer or axial arrival on scheduled stock,28
+wall fix,3,wall offer,no loaded wall run with certified climb and engagement,1
+wall fix,3,wall offer,wall recovery has no arrival on scheduled stock,3
+wall fix,4,wall offer,no loaded wall run with certified climb and engagement,1
+wall fix,4,wall offer,wall recovery has no arrival on scheduled stock,4
+wall fix,5,wall offer,no loaded wall run with certified climb and engagement,2
+wall fix,5,wall offer,wall recovery has no arrival on scheduled stock,2
+wall fix,5,wall offer,wall span has no certified approach from cleared stock,1
+wall fix,6,wall offer,wall recovery air span has no transfer or axial arrival on scheduled stock,28
+wall fix,6,air bridge,stepper scheduled load exceeds the chord allowance,5
+wall fix,6,air bridge,stock clearance,31

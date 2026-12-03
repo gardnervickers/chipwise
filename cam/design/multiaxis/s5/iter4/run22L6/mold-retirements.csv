@@ -1,0 +1,11 @@
+visits,active_sites,seed_x_mm,seed_y_mm,stage,tracker_refusal,gap_reason,nearest_baseline_retirement_sites,distance_from_nearest_baseline_site_mm
+68,1,51.1335045682634,85.11244876362201,bite handoff,geometry,stepper found no reachable station with a certified removing step,192,10.606602
+84,1,11.779714423764275,27.84309219955084,bite handoff,geometry,stepper found no reachable station with a certified removing step,392,10.816654
+86,1,13.230919343651316,26.29583518130995,bite handoff,geometry,stepper found no reachable station with a certified removing step,392,8.746428
+90,1,16.1813552326023,24.70055211389214,bite handoff,geometry,stepper found no reachable station with a certified removing step,392,5.408327
+93,1,17.632560152489333,23.153295095651256,bite handoff,geometry,stepper found no reachable station with a certified removing step,392,3.354102
+101,1,22.082227010504283,21.509985979056516,bite handoff,geometry,stepper found no reachable station with a certified removing step,392,0.0
+223,53,47.5961413719638,22.41997927818231,bite handoff,geometry,stepper found no reachable station with a certified removing step,392,0.228177
+1,11,87.78453420933897,19.678159273133698,no adjoining cleared face,,stepper has no converged field adjoining cleared space,392,24.274259
+21,1,118.35876793025687,75.4551217053405,bite handoff,geometry,stepper found no reachable station with a certified removing step,192,67.915389
+210,22,49.084816791277284,55.23090428033808,bite handoff,geometry,stepper found no reachable station with a certified removing step,192,0.414734
