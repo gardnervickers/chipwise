@@ -1,0 +1,996 @@
+Pure Wall on p-island-funnel/dump, candidate 671e8cbc.
+The first untraced timing repeat reached its 300 s cap without a level plan.
+The diagnostic retry used S5_TRACE_SOLVED_FIELD=1 and S5_TRACE_LEVEL_GEOMETRY=1.
+It reached its 420 s cap (exit 124) without a level plan. Wall coverage and plan timing remain unresolved.
+The trace records 683 component visits. The highest inherited visit count was 439.
+The final visit had 15 live sites at [-13.100002294748304, -11.546075683663902] in the intrinsic chart.
+
+Logged wall refusal counts
+199 engagement above finishing ceiling
+57 engagement above normal ceiling
+2 material intercepted on the left
+41 wall span has no certified approach from cleared stock
+
+Field trace
+wavefront component at [0.029002021803675067, 12.224761755009805]: 1635 cells, iteration 1
+wavefront component at [0.17265137258145202, 12.156575677028048]: 1630 cells, iteration 2
+wavefront component at [0.31533849688522164, 12.092585349574286]: 1625 cells, iteration 3
+wavefront component at [-0.00035160529341656855, 11.944267815527024]: 1614 cells, iteration 4
+wavefront component at [-0.39784915870792825, 11.77973820565633]: 1600 cells, iteration 5
+wavefront component at [-0.00034666901791994165, 11.612315837990444]: 1586 cells, iteration 6
+wavefront component at [0.5414558338058478, 11.418262463868636]: 1567 cells, iteration 7
+wavefront component at [0.5724531936877398, 11.415430316441618]: 1566 cells, iteration 8
+wavefront component at [-0.0003407374574497589, 11.213433476360843]: 1546 cells, iteration 9
+wavefront component at [-0.31597452110212115, 11.119586735799674]: 1535 cells, iteration 10
+wavefront component at [-0.03181333941353115, 11.024610451969103]: 1525 cells, iteration 11
+wavefront component at [0.3920483669465539, 10.877303759635723]: 1510 cells, iteration 12
+wavefront component at [0.3920483669465539, 10.877303759635723]: 1510 cells, iteration 13
+wavefront component at [0.47136753289405176, 10.097645912833215]: 1466 cells, iteration 14
+wavefront component at [0.1460691437916023, 9.994327479336201]: 1455 cells, iteration 15
+wavefront component at [-0.06144043289048028, 9.929739754962457]: 1448 cells, iteration 16
+wavefront component at [-0.16860341213538502, 9.87696980002907]: 1444 cells, iteration 17
+wavefront component at [-0.36983954962056625, 9.799833872474846]: 1437 cells, iteration 18
+wavefront component at [-0.6400245316960347, 9.728059184004483]: 1428 cells, iteration 19
+wavefront component at [-0.6400245316960347, 9.728059184004483]: 1428 cells, iteration 20
+wavefront component at [-1.7863494162753712, 10.350866751422185]: 1395 cells, iteration 21
+wavefront component at [-1.7863494162753712, 10.350866751422185]: 1395 cells, iteration 22
+wavefront component at [-1.7863494162753712, 10.350866751422185]: 1395 cells, iteration 23
+wavefront component at [-2.6316250720663827, 10.76327036028073]: 1371 cells, iteration 24
+wavefront component at [-2.8026764216419733, 10.747928103535115]: 1366 cells, iteration 25
+wavefront component at [-2.8026764216419733, 10.747928103535115]: 1366 cells, iteration 26
+wavefront component at [45.00005866767548, -15.645211710028503]: 1 cells, iteration 27
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [44.905651911434774, 3.7189852292856105]: material intercepted on the left
+wavefront wall span at [21.27087890636176, 5.878535156138241]: wall span has no certified approach from cleared stock
+wavefront component at [-3.33564361945356, 10.924387801987754]: 1351 cells, iteration 27
+wavefront component at [-3.8659823343057353, 11.071127501138255]: 1336 cells, iteration 28
+wavefront component at [-4.28508389186672, 11.210173225434545]: 1324 cells, iteration 29
+wavefront component at [42.000036362331215, -14.145256321546261]: 1 cells, iteration 30
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [44.010815225714275, 8.54380562765261]: material intercepted on the left
+wavefront wall span at [21.356542968191206, 8.183496094308794]: wall span has no certified approach from cleared stock
+wavefront component at [-4.701562290187829, 11.350619329406413]: 1312 cells, iteration 30
+wavefront component at [-5.076824277380606, 11.476257308937472]: 1301 cells, iteration 31
+wavefront component at [-5.525191342060005, 11.60908354359954]: 1288 cells, iteration 32
+wavefront component at [-5.973289761065646, 11.741089119867196]: 1275 cells, iteration 33
+wavefront component at [-6.284709907430739, 11.817295807568392]: 1266 cells, iteration 34
+wavefront component at [-6.906602247896354, 11.987429879126218]: 1248 cells, iteration 35
+wavefront component at [-7.461393377094497, 12.133228946830556]: 1232 cells, iteration 36
+wavefront component at [-8.067023080641073, 12.267579408551601]: 1215 cells, iteration 37
+wavefront component at [-8.752030306589887, 12.378654527123624]: 1196 cells, iteration 38
+wavefront component at [-9.431116461297096, 12.52900011742544]: 1177 cells, iteration 39
+wavefront component at [-10.602456669370012, 12.672024285867838]: 1146 cells, iteration 40
+wavefront component at [-10.840331147003777, 11.787774784344903]: 1103 cells, iteration 41
+wavefront component at [-11.27964625369872, 10.667583418812043]: 1049 cells, iteration 42
+wavefront component at [-11.192377964919675, 9.007402737335331]: 971 cells, iteration 43
+wavefront component at [26.070417175434535, 13.805834234556668]: 339 cells, iteration 44
+wavefront component at [25.410294148140704, 12.788666263485855]: 319 cells, iteration 45
+wavefront component at [24.831875596730544, 11.857810642177766]: 301 cells, iteration 46
+wavefront component at [24.197174320086923, 10.79931880228176]: 281 cells, iteration 47
+wavefront component at [23.597383272308996, 9.67630910580295]: 261 cells, iteration 48
+wavefront component at [23.022521042186753, 8.510063136504854]: 241 cells, iteration 49
+wavefront component at [22.479624144368334, 7.570971260671325]: 224 cells, iteration 50
+wavefront component at [21.879041352371203, 6.388927231081703]: 203 cells, iteration 51
+wavefront component at [21.828087620781897, 6.496234759544045]: 201 cells, iteration 52
+wavefront component at [21.27996175894271, 5.651138860499212]: 182 cells, iteration 53
+wavefront component at [21.04260200418598, 5.4572891769851095]: 175 cells, iteration 54
+wavefront component at [21.04260200418598, 5.4572891769851095]: 175 cells, iteration 55
+wavefront component at [21.01698533449682, 5.518224756651558]: 174 cells, iteration 56
+wavefront component at [20.885704650588927, 5.801798122084337]: 171 cells, iteration 57
+wavefront component at [20.858562178911356, 5.875017532713133]: 170 cells, iteration 58
+wavefront component at [20.502854382842663, 6.4981740079526915]: 160 cells, iteration 59
+wavefront component at [20.502854382842663, 6.4981740079526915]: 160 cells, iteration 60
+wavefront component at [20.502854382842663, 6.4981740079526915]: 160 cells, iteration 61
+wavefront component at [20.502854382842663, 6.4981740079526915]: 160 cells, iteration 62
+wavefront component at [20.502854382842663, 6.4981740079526915]: 160 cells, iteration 63
+wavefront component at [20.502854382842663, 6.4981740079526915]: 160 cells, iteration 64
+wavefront component at [20.502854382842663, 6.4981740079526915]: 160 cells, iteration 65
+wavefront component at [20.480860229049586, 6.580838775238476]: 159 cells, iteration 66
+wavefront component at [20.480860229049586, 6.580838775238476]: 159 cells, iteration 67
+wavefront component at [20.480860229049586, 6.580838775238476]: 159 cells, iteration 68
+wavefront component at [20.480860229049586, 6.580838775238476]: 159 cells, iteration 69
+wavefront component at [20.480860229049586, 6.580838775238476]: 159 cells, iteration 70
+wavefront component at [20.480860229049586, 6.580838775238476]: 159 cells, iteration 71
+wavefront component at [20.458587809421637, 6.6550562610985455]: 158 cells, iteration 72
+wavefront component at [20.458587809421637, 6.6550562610985455]: 158 cells, iteration 73
+wavefront component at [20.458587809421637, 6.6550562610985455]: 158 cells, iteration 74
+wavefront component at [20.458587809421637, 6.6550562610985455]: 158 cells, iteration 75
+wavefront component at [20.458587809421637, 6.6550562610985455]: 158 cells, iteration 76
+wavefront component at [20.458587809421637, 6.6550562610985455]: 158 cells, iteration 77
+wavefront component at [20.43603138055415, 6.749327472891031]: 157 cells, iteration 78
+wavefront component at [20.43603138055415, 6.749327472891031]: 157 cells, iteration 79
+wavefront component at [20.43603138055415, 6.749327472891031]: 157 cells, iteration 80
+wavefront component at [20.43603138055415, 6.749327472891031]: 157 cells, iteration 81
+wavefront component at [20.43603138055415, 6.749327472891031]: 157 cells, iteration 82
+wavefront component at [20.43603138055415, 6.749327472891031]: 157 cells, iteration 83
+wavefront component at [20.403570239101754, 6.854422531592123]: 156 cells, iteration 84
+wavefront component at [19.88295904671215, 5.288721359039037]: 137 cells, iteration 85
+wavefront component at [19.83307840251013, 5.443302936854296]: 135 cells, iteration 86
+wavefront component at [19.770424759849373, 5.241631161367989]: 133 cells, iteration 87
+wavefront component at [19.672824515164134, 5.273642434129894]: 130 cells, iteration 88
+wavefront component at [19.672824515164134, 5.273642434129894]: 130 cells, iteration 89
+wavefront component at [19.672824515164134, 5.273642434129894]: 130 cells, iteration 90
+wavefront component at [19.279933995783388, 4.332854098198102]: 116 cells, iteration 91
+wavefront component at [19.114807417467468, 4.2260847827468]: 113 cells, iteration 92
+wavefront component at [19.114807417467468, 4.2260847827468]: 113 cells, iteration 93
+wavefront component at [19.071191094290953, 4.269581289656595]: 112 cells, iteration 94
+wavefront component at [19.053815114633455, 4.367915973363761]: 111 cells, iteration 95
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 96
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 97
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 98
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 99
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 100
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 101
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 102
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 103
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 104
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 105
+wavefront component at [18.990586608546433, 4.377337299431426]: 109 cells, iteration 106
+wavefront component at [18.806358161067454, 4.8166629310468485]: 106 cells, iteration 107
+wavefront component at [18.39447290220903, 6.049129497425573]: 95 cells, iteration 108
+wavefront component at [18.39447290220903, 6.049129497425573]: 95 cells, iteration 109
+wavefront component at [18.382712537954713, 6.200137161306153]: 94 cells, iteration 110
+wavefront component at [18.382712537954713, 6.200137161306153]: 94 cells, iteration 111
+wavefront component at [18.382712537954713, 6.200137161306153]: 94 cells, iteration 112
+wavefront component at [18.382712537954713, 6.200137161306153]: 94 cells, iteration 113
+wavefront component at [18.382712537954713, 6.200137161306153]: 94 cells, iteration 114
+wavefront component at [18.382712537954713, 6.200137161306153]: 94 cells, iteration 115
+wavefront component at [18.382712537954713, 6.200137161306153]: 94 cells, iteration 116
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 117
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 118
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 119
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 120
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 121
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 122
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 123
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 124
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 125
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 126
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 127
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 128
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 129
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 130
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 131
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 132
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 133
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 134
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 135
+wavefront component at [18.370699022795183, 6.370521334085609]: 93 cells, iteration 136
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 137
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 138
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 139
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 140
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 141
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 142
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 143
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 144
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 145
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 146
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 147
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 148
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 149
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 150
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 151
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 152
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 153
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 154
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 155
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 156
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 157
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 158
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 159
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 160
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 161
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 162
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 163
+wavefront component at [18.263461574815068, 6.7719731247851715]: 91 cells, iteration 164
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 165
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 166
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 167
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 168
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 169
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 170
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 171
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 172
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 173
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 174
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 175
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 176
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 177
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 178
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 179
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 180
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 181
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 182
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 183
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 184
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 185
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 186
+wavefront component at [18.266389265113492, 6.9543907507589955]: 90 cells, iteration 187
+wavefront component at [18.235674630414753, 7.157761080557877]: 89 cells, iteration 188
+wavefront component at [18.235674630414753, 7.157761080557877]: 89 cells, iteration 189
+wavefront component at [18.235674630414753, 7.157761080557877]: 89 cells, iteration 190
+wavefront component at [18.235674630414753, 7.157761080557877]: 89 cells, iteration 191
+wavefront component at [18.187216227819338, 7.382798664376712]: 88 cells, iteration 192
+wavefront component at [18.187216227819338, 7.382798664376712]: 88 cells, iteration 193
+wavefront component at [18.187216227819338, 7.382798664376712]: 88 cells, iteration 194
+wavefront component at [18.187216227819338, 7.382798664376712]: 88 cells, iteration 195
+wavefront component at [18.187216227819338, 7.382798664376712]: 88 cells, iteration 196
+wavefront component at [18.187216227819338, 7.382798664376712]: 88 cells, iteration 197
+wavefront component at [18.187216227819338, 7.382798664376712]: 88 cells, iteration 198
+wavefront component at [18.187216227819338, 7.382798664376712]: 88 cells, iteration 199
+wavefront component at [17.715962607444926, 5.35438256548965]: 74 cells, iteration 200
+wavefront wall at [16.64501953125, -5.555625000502914]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront component at [17.715962607444926, 5.35438256548965]: 74 cells, iteration 201
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [18.90266618197533, -4.180470026037053]: engagement above finishing ceiling
+wavefront wall span at [17.998710937332362, -3.672011719085276]: wall span has no certified approach from cleared stock
+wavefront component at [17.715962607444926, 5.35438256548965]: 74 cells, iteration 202
+wavefront wall at [16.64501953125, -5.555625000502914]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.64501953125, -5.555625000502914]: wall span has no certified approach from cleared stock
+wavefront component at [17.715962607444926, 5.35438256548965]: 74 cells, iteration 203
+wavefront wall at [17.893576181639258, -6.2347674902912456]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.64501953125, -5.555625000502914]: wall span has no certified approach from cleared stock
+wavefront component at [17.715962607444926, 5.35438256548965]: 74 cells, iteration 204
+wavefront wall at [17.725294606929594, -6.1797931940069475]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.64501953125, -5.555625000502914]: wall span has no certified approach from cleared stock
+wavefront component at [17.715962607444926, 5.35438256548965]: 74 cells, iteration 205
+wavefront wall at [17.614180008388743, -6.406825021361435]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.54242187505588, -5.68212890625]: wall span has no certified approach from cleared stock
+wavefront component at [17.71207240833758, 5.539314014510397]: 73 cells, iteration 206
+wavefront wall at [17.725294606929594, -6.1797931940069475]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.64501953125, -5.555625000502914]: wall span has no certified approach from cleared stock
+wavefront component at [17.71207240833758, 5.539314014510397]: 73 cells, iteration 207
+wavefront wall at [17.725294606929594, -6.1797931940069475]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.64501953125, -5.555625000502914]: wall span has no certified approach from cleared stock
+wavefront component at [17.71207240833758, 5.539314014510397]: 73 cells, iteration 208
+wavefront wall at [17.725294606929594, -6.1797931940069475]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.64501953125, -5.555625000502914]: wall span has no certified approach from cleared stock
+wavefront component at [17.71207240833758, 5.539314014510397]: 73 cells, iteration 209
+wavefront wall at [17.606895640528148, -6.255668587779034]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.64501953125, -5.555625000502914]: wall span has no certified approach from cleared stock
+wavefront component at [17.728907171673896, 5.750216091358251]: 72 cells, iteration 210
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [16.183828124776483, -6.1094531253911555]: engagement above finishing ceiling
+wavefront wall span at [16.183828124776483, -6.1094531253911555]: wall span has no certified approach from cleared stock
+wavefront component at [17.360036244594713, 5.641141978618297]: 68 cells, iteration 211
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [16.183828124776483, -6.1094531253911555]: engagement above finishing ceiling
+wavefront wall span at [16.183828124776483, -6.1094531253911555]: wall span has no certified approach from cleared stock
+wavefront component at [17.360036244594713, 5.641141978618297]: 68 cells, iteration 212
+wavefront wall at [17.33063138559144, -6.432711173247235]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.27746093738824, -5.999882812611759]: wall span has no certified approach from cleared stock
+wavefront component at [17.360036244594713, 5.641141978618297]: 68 cells, iteration 213
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [16.183828124776483, -6.1094531253911555]: engagement above finishing ceiling
+wavefront wall span at [16.183828124776483, -6.1094531253911555]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 214
+wavefront wall at [16.183828124776483, -6.1094531253911555]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.183828124776483, -6.1094531253911555]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 215
+wavefront wall at [17.32578969962551, -6.352762504515091]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [16.27746093738824, -5.999882812611759]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 216
+wavefront wall at [16.163670492063297, -8.872440571031841]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.696660156361759, -7.6693359380587935]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 217
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [15.910898437723517, -6.421230469364673]: engagement above finishing ceiling
+wavefront wall span at [15.910898437723517, -6.421230469364673]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 218
+wavefront wall at [16.303845391031352, -8.55710683052073]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.994492187164724, -7.381464843638241]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 219
+wavefront wall at [16.303845391031352, -8.55710683052073]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.994492187164724, -7.381464843638241]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 220
+wavefront wall at [16.303845391031352, -8.55710683052073]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.994492187164724, -7.381464843638241]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 221
+wavefront wall at [16.119859246850496, -8.889109116796352]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.696660156361759, -7.6693359380587935]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 222
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [15.910898437723517, -6.421230469364673]: engagement above finishing ceiling
+wavefront wall span at [15.910898437723517, -6.421230469364673]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 223
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [15.788378905970603, -6.556699218694121]: engagement above finishing ceiling
+wavefront wall span at [15.788378905970603, -6.556699218694121]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 224
+wavefront wall at [16.303845391031352, -8.55710683052073]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.994492187164724, -7.381464843638241]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 225
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [15.788378905970603, -6.556699218694121]: engagement above finishing ceiling
+wavefront wall span at [15.788378905970603, -6.556699218694121]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 226
+wavefront wall at [16.12733757844785, -8.723486905559682]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.696660156361759, -7.6693359380587935]: wall span has no certified approach from cleared stock
+wavefront component at [17.32810393438574, 5.39915291726433]: 67 cells, iteration 227
+wavefront wall at [16.12733757844785, -8.723486905559682]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.696660156361759, -7.6693359380587935]: wall span has no certified approach from cleared stock
+wavefront component at [17.22629634434012, 6.1981252840249415]: 64 cells, iteration 228
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [16.49107261523394, -7.729790942669622]: engagement above finishing ceiling
+wavefront wall span at [15.506484375335276, -6.859511719085276]: wall span has no certified approach from cleared stock
+wavefront component at [17.22629634434012, 6.1981252840249415]: 64 cells, iteration 229
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [15.506484375335276, -6.859511719085276]: engagement above finishing ceiling
+wavefront wall span at [15.506484375335276, -6.859511719085276]: wall span has no certified approach from cleared stock
+wavefront component at [17.22629634434012, 6.1981252840249415]: 64 cells, iteration 230
+wavefront wall at [15.815394213038072, -9.124879310602351]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.578125, -7.780898437835276]: wall span has no certified approach from cleared stock
+wavefront component at [17.22629634434012, 6.1981252840249415]: 64 cells, iteration 231
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [15.506484375335276, -6.859511719085276]: engagement above finishing ceiling
+wavefront wall span at [15.506484375335276, -6.859511719085276]: wall span has no certified approach from cleared stock
+wavefront component at [17.22629634434012, 6.1981252840249415]: 64 cells, iteration 232
+wavefront wall at [15.815394213038072, -9.124879310602351]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.578125, -7.780898437835276]: wall span has no certified approach from cleared stock
+wavefront component at [17.22629634434012, 6.1981252840249415]: 64 cells, iteration 233
+wavefront wall at [15.727361207529789, -9.157116749104482]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.272324218414724, -8.060800781473517]: wall span has no certified approach from cleared stock
+wavefront component at [17.201338068142356, 6.7817942677873715]: 62 cells, iteration 234
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [16.31400945463441, -8.290515925139756]: engagement above finishing ceiling
+wavefront wall span at [15.111035156529397, -7.266914062667638]: wall span has no certified approach from cleared stock
+wavefront component at [17.201338068142356, 6.7817942677873715]: 62 cells, iteration 235
+wavefront wall at [15.900803020786471, -8.972451845618894]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.578125, -7.780898437835276]: wall span has no certified approach from cleared stock
+wavefront component at [17.201338068142356, 6.7817942677873715]: 62 cells, iteration 236
+wavefront wall at [15.727361207529789, -9.157116749104482]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.272324218414724, -8.060800781473517]: wall span has no certified approach from cleared stock
+wavefront component at [17.201338068142356, 6.7817942677873715]: 62 cells, iteration 237
+wavefront wall at [15.727361207529789, -9.157116749104482]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.272324218414724, -8.060800781473517]: wall span has no certified approach from cleared stock
+wavefront component at [17.188245019106844, 7.100276357628596]: 61 cells, iteration 238
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [15.882307766927413, -8.979488600312315]: engagement above finishing ceiling
+wavefront wall span at [14.578125, -7.780898437835276]: wall span has no certified approach from cleared stock
+wavefront component at [17.188245019106844, 7.100276357628596]: 61 cells, iteration 239
+wavefront wall at [15.727361207529789, -9.157116749104482]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.272324218414724, -8.060800781473517]: wall span has no certified approach from cleared stock
+wavefront component at [12.749996534001035, -11.467119853952163]: 14 cells, iteration 240
+wavefront wall at [14.860629221366182, -8.751071063183494]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [15.111035156529397, -7.266914062667638]: engagement above normal ceiling
+wavefront component at [14.999947142612646, -8.145657824376888]: 1 cells, iteration 241
+wavefront wall at [14.638730745150138, -9.242232131229795]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [15.111035156529397, -7.266914062667638]: engagement above normal ceiling
+wavefront component at [14.999947142612646, -8.145657824376888]: 1 cells, iteration 242
+wavefront wall at [14.272324218414724, -8.060800781473517]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.578125, -7.780898437835276]: engagement above normal ceiling
+wavefront component at [12.375002907092771, -11.895696858895196]: 12 cells, iteration 241
+wavefront wall at [14.15777343744412, -8.163398437667638]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.272324218414724, -8.060800781473517]: engagement above normal ceiling
+wavefront component at [12.375002907092771, -11.895696858895196]: 12 cells, iteration 242
+wavefront wall at [14.15777343744412, -8.163398437667638]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.272324218414724, -8.060800781473517]: engagement above normal ceiling
+wavefront component at [12.375002907092771, -11.895696858895196]: 12 cells, iteration 243
+wavefront wall at [13.951220328572795, -9.593933789232786]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.272324218414724, -8.060800781473517]: engagement above normal ceiling
+wavefront component at [12.375002907092771, -11.895696858895196]: 12 cells, iteration 244
+wavefront wall at [13.841674495784659, -9.755873496550793]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.375002907092771, -11.895696858895196]: 12 cells, iteration 245
+wavefront wall at [13.834651589101714, -9.850221676900302]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.375002907092771, -11.895696858895196]: 12 cells, iteration 246
+wavefront wall at [13.823179241925601, -9.762910251244215]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 247
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [13.845000000670552, -8.435332031920552]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 248
+wavefront wall at [13.748050420081093, -9.97368577320345]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 249
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [13.845000000670552, -8.435332031920552]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 250
+wavefront wall at [13.658585578085148, -9.914696553904566]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 251
+wavefront wall at [13.627210608638597, -10.114389648860802]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 252
+wavefront wall at [13.582796908086138, -10.129379272879984]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [14.15777343744412, -8.163398437667638]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 253
+wavefront wall at [13.538383207533677, -10.144368896899167]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [13.845000000670552, -8.435332031920552]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 254
+wavefront wall at [13.538383207533677, -10.144368896899167]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [13.845000000670552, -8.435332031920552]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 255
+wavefront wall at [13.538383207533677, -10.144368896899167]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [13.845000000670552, -8.435332031920552]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 256
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [13.719492187723517, -8.540917969308794]: engagement above finishing ceiling
+wavefront wall span at [13.845000000670552, -8.435332031920552]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 257
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [13.399746094364673, -8.803886718582362]: engagement above finishing ceiling
+wavefront wall span at [13.719492187723517, -8.540917969308794]: engagement above normal ceiling
+wavefront component at [12.136367557377156, -11.963882225699743]: 11 cells, iteration 258
+wavefront wall at [13.44737328886942, -9.905890408431368]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [13.719492187723517, -8.540917969308794]: engagement above normal ceiling
+wavefront component at [13.499969448454449, -9.645680129887]: 1 cells, iteration 259
+wavefront wall at [13.262437053297877, -10.059765027164156]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [13.399746094364673, -8.803886718582362]: engagement above normal ceiling
+wavefront component at [13.499969448454449, -9.645680129887]: 1 cells, iteration 260
+wavefront wall at [13.08637104228131, -10.124239904168418]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [13.399746094364673, -8.803886718582362]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 259
+wavefront wall at [12.936562499497086, -9.166464844252914]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 260
+wavefront wall at [12.907962536093866, -10.269430997683676]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 261
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [12.936562499497086, -9.166464844252914]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 262
+wavefront wall at [12.863747384305062, -10.284996535814214]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 263
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [12.812050780747086, -9.260097656864673]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 264
+wavefront wall at [12.724090454281285, -10.52007015201008]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 265
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [12.812050780747086, -9.260097656864673]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 266
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [12.812050780747086, -9.260097656864673]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 267
+wavefront wall at [12.634819031371926, -10.548700128463764]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 268
+wavefront wall at [12.54554760846257, -10.577330104917449]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.936562499497086, -9.166464844252914]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 269
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall at [12.478359375614673, -9.505136718973517]: engagement above finishing ceiling
+wavefront wall span at [12.812050780747086, -9.260097656864673]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 270
+wavefront wall at [12.37737933880782, -10.733648427493023]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.812050780747086, -9.260097656864673]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 271
+wavefront wall at [12.37737933880782, -10.733648427493023]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.812050780747086, -9.260097656864673]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 272
+wavefront wall at [12.332528380740921, -10.747274035203553]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.812050780747086, -9.260097656864673]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 273
+wavefront wall at [12.332528380740921, -10.747274035203553]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [11.833342436507095, -12.312371580343223]: 9 cells, iteration 274
+wavefront wall at [12.332528380740921, -10.747274035203553]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [20.999768696541594, 3.85443139700016]: 1 cells, iteration 240
+wavefront component at [-32.643221673252235, 4.5882227427367965]: 584 cells, iteration 44
+wavefront component at [-32.455969370995064, 4.452594819485362]: 576 cells, iteration 45
+wavefront component at [-32.434152952959295, 4.432767245352413]: 575 cells, iteration 46
+wavefront component at [-32.36824608975217, 4.378113315104044]: 572 cells, iteration 47
+wavefront component at [-32.34612328933104, 4.363270343771016]: 571 cells, iteration 48
+wavefront component at [-32.32918574901358, 4.329954160941749]: 570 cells, iteration 49
+wavefront component at [-32.264787935169736, 4.282210757658725]: 567 cells, iteration 50
+wavefront component at [-32.239636856940315, 4.27501779496716]: 566 cells, iteration 51
+wavefront component at [-32.211741920568194, 4.270454277196174]: 565 cells, iteration 52
+wavefront component at [-32.211741920568194, 4.270454277196174]: 565 cells, iteration 53
+wavefront component at [-32.17696840052843, 4.21065662078585]: 563 cells, iteration 54
+wavefront component at [-32.159488808777404, 4.179263670722087]: 562 cells, iteration 55
+wavefront component at [-32.008342500367014, 4.0617512506302065]: 555 cells, iteration 56
+wavefront component at [-32.008342500367014, 4.0617512506302065]: 555 cells, iteration 57
+wavefront component at [-31.948603125716204, 4.005817943910816]: 552 cells, iteration 58
+wavefront component at [-31.856721854442725, 3.894778852381208]: 547 cells, iteration 59
+wavefront component at [-31.835396623016152, 3.8866127472529013]: 546 cells, iteration 60
+wavefront component at [-31.82500181703613, 3.8453889881228145]: 545 cells, iteration 61
+wavefront component at [-31.806297023056597, 3.823315264650094]: 544 cells, iteration 62
+wavefront component at [-31.806297023056597, 3.823315264650094]: 544 cells, iteration 63
+wavefront component at [-31.784761150340895, 3.817734865040605]: 543 cells, iteration 64
+wavefront component at [-31.784761150340895, 3.817734865040605]: 543 cells, iteration 65
+wavefront component at [-31.784761150340895, 3.817734865040605]: 543 cells, iteration 66
+wavefront component at [-31.784761150340895, 3.817734865040605]: 543 cells, iteration 67
+wavefront component at [-31.717297874097646, 3.714500902730457]: 539 cells, iteration 68
+wavefront component at [-31.717297874097646, 3.714500902730457]: 539 cells, iteration 69
+wavefront component at [-31.703760284141296, 3.677997114133663]: 538 cells, iteration 70
+wavefront component at [-31.86910313433801, 1.7957183835553827]: 492 cells, iteration 71
+wavefront component at [-31.86910313433801, 1.7957183835553827]: 492 cells, iteration 72
+wavefront component at [-31.86910313433801, 1.7957183835553827]: 492 cells, iteration 73
+wavefront component at [-31.848469335806065, 1.7823624239330669]: 491 cells, iteration 74
+wavefront component at [-31.818567735263485, 1.7750745357341222]: 490 cells, iteration 75
+wavefront component at [-31.818567735263485, 1.7750745357341222]: 490 cells, iteration 76
+wavefront component at [-31.785476398738815, 1.7708243704985964]: 489 cells, iteration 77
+wavefront component at [-31.785476398738815, 1.7708243704985964]: 489 cells, iteration 78
+wavefront component at [-31.785476398738815, 1.7708243704985964]: 489 cells, iteration 79
+wavefront component at [-31.785476398738815, 1.7708243704985964]: 489 cells, iteration 80
+wavefront component at [-31.785476398738815, 1.7708243704985964]: 489 cells, iteration 81
+wavefront component at [-32.11858152427359, 0.9614639130233448]: 473 cells, iteration 82
+wavefront component at [-32.43438615750826, 0.11021575399244586]: 456 cells, iteration 83
+wavefront component at [-32.65925478264143, -0.680457446452096]: 440 cells, iteration 84
+wavefront component at [-32.84594939210867, -1.2772104351554687]: 428 cells, iteration 85
+wavefront component at [-32.98930219495138, -1.9114316864148988]: 415 cells, iteration 86
+wavefront component at [-33.14529821762691, -2.4925276114002934]: 403 cells, iteration 87
+wavefront component at [-19.500432050064134, 17.35382914225668]: 1 cells, iteration 88
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.257820083937645, -3.107913900103808]: 390 cells, iteration 88
+wavefront component at [-33.38504004992783, -3.6701868542552623]: 378 cells, iteration 89
+wavefront component at [-33.42634086692087, -4.211951715159203]: 366 cells, iteration 90
+wavefront component at [-21.000365132870414, 12.853806837078265]: 1 cells, iteration 91
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.56847728113251, -4.894243306238616]: 351 cells, iteration 91
+wavefront component at [-33.544386427913324, -4.927808271565807]: 350 cells, iteration 92
+wavefront component at [-33.544386427913324, -4.927808271565807]: 350 cells, iteration 93
+wavefront component at [-33.544386427913324, -4.927808271565807]: 350 cells, iteration 94
+wavefront component at [-33.544386427913324, -4.927808271565807]: 350 cells, iteration 95
+wavefront component at [-33.50872020412773, -5.008448135290573]: 348 cells, iteration 96
+wavefront component at [-33.47560339318331, -5.038309513049601]: 347 cells, iteration 97
+wavefront component at [-33.47560339318331, -5.038309513049601]: 347 cells, iteration 98
+wavefront component at [-33.36307102923159, -5.159496537448863]: 343 cells, iteration 99
+wavefront component at [-33.30801417453545, -5.2255550708387295]: 341 cells, iteration 100
+wavefront component at [-33.27000673067965, -5.2968180979043975]: 339 cells, iteration 101
+wavefront component at [-33.20484219319856, -5.3511224254889695]: 337 cells, iteration 102
+wavefront component at [-33.20484219319856, -5.3511224254889695]: 337 cells, iteration 103
+wavefront component at [-33.20484219319856, -5.3511224254889695]: 337 cells, iteration 104
+wavefront component at [-33.20484219319856, -5.3511224254889695]: 337 cells, iteration 105
+wavefront component at [-33.17866543991494, -5.378517118894027]: 336 cells, iteration 106
+wavefront component at [-33.17866543991494, -5.378517118894027]: 336 cells, iteration 107
+wavefront component at [-33.17866543991494, -5.378517118894027]: 336 cells, iteration 108
+wavefront component at [-33.161287498218634, -5.4150307197552925]: 335 cells, iteration 109
+wavefront component at [-33.130723003263434, -5.488715891180059]: 333 cells, iteration 110
+wavefront component at [-33.07259908608431, -5.5451642253006135]: 331 cells, iteration 111
+wavefront component at [-33.02736397214978, -5.564553830032548]: 330 cells, iteration 112
+wavefront component at [-33.02736397214978, -5.564553830032548]: 330 cells, iteration 113
+wavefront component at [-33.01376842734167, -5.606858131871979]: 329 cells, iteration 114
+wavefront component at [-33.01376842734167, -5.606858131871979]: 329 cells, iteration 115
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 116
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 117
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 118
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 119
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 120
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 121
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 122
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 123
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 124
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 125
+wavefront component at [-32.995517016154224, -5.635700806572691]: 328 cells, iteration 126
+wavefront component at [-32.95880541990244, -5.66013246025464]: 327 cells, iteration 127
+wavefront component at [-32.95880541990244, -5.66013246025464]: 327 cells, iteration 128
+wavefront component at [-32.95880541990244, -5.66013246025464]: 327 cells, iteration 129
+wavefront component at [-32.875088720171746, -5.734332710430846]: 324 cells, iteration 130
+wavefront component at [-32.875088720171746, -5.734332710430846]: 324 cells, iteration 131
+wavefront component at [-32.816700206249024, -5.931635336906431]: 319 cells, iteration 132
+wavefront component at [-32.705781030819125, -5.996050774118977]: 316 cells, iteration 133
+wavefront component at [-32.705781030819125, -5.996050774118977]: 316 cells, iteration 134
+wavefront component at [-32.65135799383033, -6.044455592499971]: 314 cells, iteration 135
+wavefront component at [-32.65135799383033, -6.044455592499971]: 314 cells, iteration 136
+wavefront component at [-32.61669719928992, -6.066493700633406]: 313 cells, iteration 137
+wavefront component at [-32.61669719928992, -6.066493700633406]: 313 cells, iteration 138
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 139
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 140
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 141
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 142
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 143
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 144
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 145
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 146
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 147
+wavefront component at [-32.604584009482465, -6.159227461322316]: 311 cells, iteration 148
+wavefront component at [-32.6474268897712, -6.596697487957031]: 302 cells, iteration 149
+wavefront component at [-32.76376706566079, -7.098422886736082]: 292 cells, iteration 150
+wavefront component at [-32.66673345983123, -7.2088666492943]: 288 cells, iteration 151
+wavefront component at [-32.66673345983123, -7.2088666492943]: 288 cells, iteration 152
+wavefront component at [-32.66034488790381, -7.252638331301681]: 287 cells, iteration 153
+wavefront component at [-32.66034488790381, -7.252638331301681]: 287 cells, iteration 154
+wavefront component at [-32.66034488790381, -7.252638331301681]: 287 cells, iteration 155
+wavefront component at [-32.66034488790381, -7.252638331301681]: 287 cells, iteration 156
+wavefront component at [-32.66034488790381, -7.252638331301681]: 287 cells, iteration 157
+wavefront component at [-32.66034488790381, -7.252638331301681]: 287 cells, iteration 158
+wavefront component at [-32.54583975243133, -7.322421189591116]: 284 cells, iteration 159
+wavefront component at [-32.54583975243133, -7.322421189591116]: 284 cells, iteration 160
+wavefront component at [-32.54583975243133, -7.322421189591116]: 284 cells, iteration 161
+wavefront component at [-32.54583975243133, -7.322421189591116]: 284 cells, iteration 162
+wavefront component at [-32.5389337752409, -7.3619124520525325]: 283 cells, iteration 163
+wavefront component at [-32.5389337752409, -7.3619124520525325]: 283 cells, iteration 164
+wavefront component at [-32.49474501423419, -7.385725793895824]: 282 cells, iteration 165
+wavefront component at [-32.40653730063907, -7.498880765703737]: 278 cells, iteration 166
+wavefront component at [-32.32122887612461, -7.598916256054117]: 274 cells, iteration 167
+wavefront component at [-32.32122887612461, -7.598916256054117]: 274 cells, iteration 168
+wavefront component at [-32.32122887612461, -7.598916256054117]: 274 cells, iteration 169
+wavefront component at [-32.21408182401622, -7.686950324117411]: 271 cells, iteration 170
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 171
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 172
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 173
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 174
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 175
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 176
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 177
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 178
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 179
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 180
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 181
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 182
+wavefront component at [-32.202660804181924, -7.761601384073628]: 269 cells, iteration 183
+wavefront component at [-32.199685044568945, -7.788150748914065]: 268 cells, iteration 184
+wavefront component at [-32.199685044568945, -7.788150748914065]: 268 cells, iteration 185
+wavefront component at [-32.331445607308105, -8.32078026818694]: 258 cells, iteration 186
+wavefront component at [-32.282151068529316, -8.344804510272967]: 257 cells, iteration 187
+wavefront component at [-32.282151068529316, -8.344804510272967]: 257 cells, iteration 188
+wavefront component at [-32.282151068529316, -8.344804510272967]: 257 cells, iteration 189
+wavefront component at [-32.282151068529316, -8.344804510272967]: 257 cells, iteration 190
+wavefront component at [-32.282151068529316, -8.344804510272967]: 257 cells, iteration 191
+wavefront component at [-32.238237788931805, -8.418013820811355]: 254 cells, iteration 192
+wavefront component at [-32.238237788931805, -8.418013820811355]: 254 cells, iteration 193
+wavefront component at [-32.238237788931805, -8.418013820811355]: 254 cells, iteration 194
+wavefront component at [-32.238237788931805, -8.418013820811355]: 254 cells, iteration 195
+wavefront component at [-32.238237788931805, -8.418013820811355]: 254 cells, iteration 196
+wavefront component at [-32.238237788931805, -8.418013820811355]: 254 cells, iteration 197
+wavefront component at [-32.238237788931805, -8.418013820811355]: 254 cells, iteration 198
+wavefront component at [-32.25004727574416, -8.521360453128084]: 252 cells, iteration 199
+wavefront component at [-32.24705885024998, -8.54675881506616]: 251 cells, iteration 200
+wavefront component at [-32.24705885024998, -8.54675881506616]: 251 cells, iteration 201
+wavefront component at [-31.97759586076681, -8.685131911874956]: 245 cells, iteration 202
+wavefront component at [-31.97759586076681, -8.685131911874956]: 245 cells, iteration 203
+wavefront component at [-31.9242248611479, -8.70578183753054]: 244 cells, iteration 204
+wavefront component at [-31.878142992880953, -8.753792939298428]: 242 cells, iteration 205
+wavefront component at [-31.836143089249283, -8.774985003608545]: 241 cells, iteration 206
+wavefront component at [-31.836143089249283, -8.774985003608545]: 241 cells, iteration 207
+wavefront component at [-31.836143089249283, -8.774985003608545]: 241 cells, iteration 208
+wavefront component at [-31.836143089249283, -8.774985003608545]: 241 cells, iteration 209
+wavefront component at [-31.836143089249283, -8.774985003608545]: 241 cells, iteration 210
+wavefront component at [-31.836143089249283, -8.774985003608545]: 241 cells, iteration 211
+wavefront component at [-31.57762704098967, -8.954540109156483]: 232 cells, iteration 212
+wavefront component at [-31.578300435378257, -9.039828724876742]: 230 cells, iteration 213
+wavefront component at [-31.578300435378257, -9.039828724876742]: 230 cells, iteration 214
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 215
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 216
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 217
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 218
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 219
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 220
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 221
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 222
+wavefront component at [-31.578641543452825, -9.083031691791808]: 229 cells, iteration 223
+wavefront component at [-31.826415924344285, -9.882465264800583]: 216 cells, iteration 224
+wavefront component at [-31.826415924344285, -9.882465264800583]: 216 cells, iteration 225
+wavefront component at [7.499411807218909, 27.85423064326298]: 1 cells, iteration 240
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-31.826415924344285, -9.882465264800583]: 216 cells, iteration 226
+wavefront component at [-31.826415924344285, -9.882465264800583]: 216 cells, iteration 227
+wavefront component at [-31.834910221317443, -9.91844730326329]: 215 cells, iteration 228
+wavefront component at [-31.834910221317443, -9.91844730326329]: 215 cells, iteration 229
+wavefront component at [-31.834910221317443, -9.91844730326329]: 215 cells, iteration 230
+wavefront component at [-31.834910221317443, -9.91844730326329]: 215 cells, iteration 231
+wavefront component at [-31.834910221317443, -9.91844730326329]: 215 cells, iteration 232
+wavefront component at [-31.84348400847575, -9.947756276665674]: 214 cells, iteration 233
+wavefront component at [-31.84348400847575, -9.947756276665674]: 214 cells, iteration 234
+wavefront component at [-31.84348400847575, -9.947756276665674]: 214 cells, iteration 235
+wavefront component at [-31.84348400847575, -9.947756276665674]: 214 cells, iteration 236
+wavefront component at [-31.84348400847575, -9.947756276665674]: 214 cells, iteration 237
+wavefront component at [-31.84348400847575, -9.947756276665674]: 214 cells, iteration 238
+wavefront component at [-31.781715870195804, -9.970297150961066]: 213 cells, iteration 239
+wavefront component at [-31.781715870195804, -9.970297150961066]: 213 cells, iteration 240
+wavefront component at [-31.781715870195804, -9.970297150961066]: 213 cells, iteration 241
+wavefront component at [-31.781715870195804, -9.970297150961066]: 213 cells, iteration 242
+wavefront component at [-31.781715870195804, -9.970297150961066]: 213 cells, iteration 243
+wavefront component at [-31.781715870195804, -9.970297150961066]: 213 cells, iteration 244
+wavefront component at [-31.607167667955878, -10.032065179099927]: 210 cells, iteration 245
+wavefront component at [-31.380618794601222, -10.235899763330309]: 201 cells, iteration 246
+wavefront component at [-31.380618794601222, -10.235899763330309]: 201 cells, iteration 247
+wavefront component at [-31.380618794601222, -10.235899763330309]: 201 cells, iteration 248
+wavefront component at [-31.380618794601222, -10.235899763330309]: 201 cells, iteration 249
+wavefront component at [-31.380618794601222, -10.235899763330309]: 201 cells, iteration 250
+wavefront component at [-31.67369562115522, -10.933193988049075]: 190 cells, iteration 251
+wavefront component at [-31.67369562115522, -10.933193988049075]: 190 cells, iteration 252
+wavefront component at [-31.67369562115522, -10.933193988049075]: 190 cells, iteration 253
+wavefront component at [-31.97802543907558, -11.467784979795132]: 182 cells, iteration 254
+wavefront component at [-31.97802543907558, -11.467784979795132]: 182 cells, iteration 255
+wavefront component at [-31.997240510761465, -11.502710285267417]: 181 cells, iteration 256
+wavefront component at [-31.997240510761465, -11.502710285267417]: 181 cells, iteration 257
+wavefront component at [-31.997240510761465, -11.502710285267417]: 181 cells, iteration 258
+wavefront component at [-31.997240510761465, -11.502710285267417]: 181 cells, iteration 259
+wavefront component at [-31.997240510761465, -11.502710285267417]: 181 cells, iteration 260
+wavefront component at [-31.997240510761465, -11.502710285267417]: 181 cells, iteration 261
+wavefront component at [-31.997240510761465, -11.502710285267417]: 181 cells, iteration 262
+wavefront component at [-31.997240510761465, -11.502710285267417]: 181 cells, iteration 263
+wavefront component at [-32.025002292655856, -11.54635710694223]: 180 cells, iteration 264
+wavefront component at [-32.025002292655856, -11.54635710694223]: 180 cells, iteration 265
+wavefront component at [-32.025002292655856, -11.54635710694223]: 180 cells, iteration 266
+wavefront component at [-31.953695008756686, -12.285244935541371]: 162 cells, iteration 267
+wavefront component at [-31.953695008756686, -12.285244935541371]: 162 cells, iteration 268
+wavefront component at [-31.953695008756686, -12.285244935541371]: 162 cells, iteration 269
+wavefront component at [-31.953695008756686, -12.285244935541371]: 162 cells, iteration 270
+wavefront component at [-31.953695008756686, -12.285244935541371]: 162 cells, iteration 271
+wavefront component at [-31.748396704138955, -12.436161910988316]: 157 cells, iteration 272
+wavefront component at [-31.748396704138955, -12.436161910988316]: 157 cells, iteration 273
+wavefront component at [-31.788450047379683, -12.473276666329307]: 156 cells, iteration 274
+wavefront component at [-31.788450047379683, -12.473276666329307]: 156 cells, iteration 275
+wavefront component at [-31.788450047379683, -12.473276666329307]: 156 cells, iteration 276
+wavefront component at [-31.788450047379683, -12.473276666329307]: 156 cells, iteration 277
+wavefront component at [-31.788450047379683, -12.473276666329307]: 156 cells, iteration 278
+wavefront component at [-31.788450047379683, -12.473276666329307]: 156 cells, iteration 279
+wavefront component at [-31.788450047379683, -12.473276666329307]: 156 cells, iteration 280
+wavefront component at [-31.788450047379683, -12.473276666329307]: 156 cells, iteration 281
+wavefront component at [-31.83869719558356, -12.539902723708108]: 155 cells, iteration 282
+wavefront component at [-31.83869719558356, -12.539902723708108]: 155 cells, iteration 283
+wavefront component at [-31.83869719558356, -12.539902723708108]: 155 cells, iteration 284
+wavefront component at [-31.83869719558356, -12.539902723708108]: 155 cells, iteration 285
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 286
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 287
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 288
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 289
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 290
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 291
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 292
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 293
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 294
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 295
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 296
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 297
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 298
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 299
+wavefront component at [-31.889597338679874, -12.578173275341813]: 154 cells, iteration 300
+wavefront component at [-31.917203444180466, -12.715891927895147]: 151 cells, iteration 301
+wavefront component at [-31.917203444180466, -12.715891927895147]: 151 cells, iteration 302
+wavefront component at [-31.711393834142747, -12.747023584515478]: 149 cells, iteration 303
+wavefront component at [-31.711393834142747, -12.747023584515478]: 149 cells, iteration 304
+wavefront component at [-31.711393834142747, -12.747023584515478]: 149 cells, iteration 305
+wavefront component at [-31.711393834142747, -12.747023584515478]: 149 cells, iteration 306
+wavefront component at [-31.532825161045995, -13.149999423260295]: 137 cells, iteration 307
+wavefront component at [-31.532825161045995, -13.149999423260295]: 137 cells, iteration 308
+wavefront component at [-31.58821319272225, -13.186791788343447]: 136 cells, iteration 309
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 310
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 311
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 312
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 313
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 314
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 315
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 316
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 317
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 318
+wavefront component at [-31.48886639751962, -13.213015801210812]: 135 cells, iteration 319
+wavefront component at [-31.251856913477596, -13.232811775522034]: 133 cells, iteration 320
+wavefront component at [-31.251856913477596, -13.232811775522034]: 133 cells, iteration 321
+wavefront component at [-31.251856913477596, -13.232811775522034]: 133 cells, iteration 322
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 323
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 324
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 325
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 326
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 327
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 328
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 329
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 330
+wavefront component at [-31.31815845938848, -13.271346596046627]: 132 cells, iteration 331
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 332
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 333
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 334
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 335
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 336
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 337
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 338
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 339
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 340
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 341
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 342
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 343
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 344
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 345
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 346
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 347
+wavefront component at [-31.385472072369172, -13.321920116119946]: 131 cells, iteration 348
+wavefront component at [-31.465359912515034, -13.361733400393177]: 130 cells, iteration 349
+wavefront component at [-31.465359912515034, -13.361733400393177]: 130 cells, iteration 350
+wavefront component at [-31.465359912515034, -13.361733400393177]: 130 cells, iteration 351
+wavefront component at [-31.465359912515034, -13.361733400393177]: 130 cells, iteration 352
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 353
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 354
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 355
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 356
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 357
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 358
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 359
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 360
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 361
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 362
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 363
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 364
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 365
+wavefront component at [-31.37206789210628, -13.390533444228987]: 129 cells, iteration 366
+wavefront component at [-31.289036933877355, -13.41978366301283]: 128 cells, iteration 367
+wavefront component at [-31.289036933877355, -13.41978366301283]: 128 cells, iteration 368
+wavefront component at [-31.289036933877355, -13.41978366301283]: 128 cells, iteration 369
+wavefront component at [-31.289036933877355, -13.41978366301283]: 128 cells, iteration 370
+wavefront component at [-31.26518548200774, -13.846345808378155]: 115 cells, iteration 371
+wavefront component at [-31.26518548200774, -13.846345808378155]: 115 cells, iteration 372
+wavefront component at [-31.02269313288988, -13.996342202424229]: 110 cells, iteration 373
+wavefront component at [-31.02269313288988, -13.996342202424229]: 110 cells, iteration 374
+wavefront component at [-31.02269313288988, -13.996342202424229]: 110 cells, iteration 375
+wavefront component at [-31.02269313288988, -13.996342202424229]: 110 cells, iteration 376
+wavefront component at [-32.482695329479846, -15.95670874111778]: 87 cells, iteration 377
+wavefront component at [-32.482695329479846, -15.95670874111778]: 87 cells, iteration 378
+wavefront component at [-32.482695329479846, -15.95670874111778]: 87 cells, iteration 379
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 380
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 381
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 382
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 383
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 384
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 385
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 386
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 387
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 388
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 389
+wavefront component at [-32.63365654787034, -16.03008708863359]: 86 cells, iteration 390
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 391
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 392
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 393
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 394
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 395
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 396
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 397
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 398
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 399
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 400
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 401
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 402
+wavefront component at [-32.78816953250913, -16.12283904432429]: 85 cells, iteration 403
+wavefront component at [-19.50013092343871, -2.896170855504375]: 2 cells, iteration 404
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront component at [-19.50013092343871, -2.896170855504375]: 2 cells, iteration 405
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-45.99035156238824, -32.2914708530387]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.444370071508956, -16.701933769706304]: 81 cells, iteration 404
+wavefront component at [-33.444370071508956, -16.701933769706304]: 81 cells, iteration 405
+wavefront component at [-33.444370071508956, -16.701933769706304]: 81 cells, iteration 406
+wavefront component at [-33.63742431555204, -16.79013108496411]: 80 cells, iteration 407
+wavefront component at [-33.63742431555204, -16.79013108496411]: 80 cells, iteration 408
+wavefront component at [-33.63742431555204, -16.79013108496411]: 80 cells, iteration 409
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 410
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 411
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 412
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 413
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 414
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 415
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 416
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 417
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 418
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 419
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 420
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 421
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 422
+wavefront component at [-34.24667168527167, -17.185351183751784]: 77 cells, iteration 423
+wavefront component at [-34.440706730574966, -17.264814082819672]: 76 cells, iteration 424
+wavefront component at [-33.30874221937746, -17.168435020884456]: 68 cells, iteration 425
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-22.216471354477108, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.30874221937746, -17.168435020884456]: 68 cells, iteration 426
+wavefront wall at [-20.73535373294726, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.537230786198215, -17.2583198936004]: 67 cells, iteration 427
+wavefront wall at [-20.73535373294726, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.537230786198215, -17.2583198936004]: 67 cells, iteration 428
+wavefront wall at [-20.73535373294726, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.340825743142375, -17.305467583557565]: 66 cells, iteration 429
+wavefront wall at [-20.73535373294726, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.340825743142375, -17.305467583557565]: 66 cells, iteration 430
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-20.73535373294726, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.340825743142375, -17.305467583557565]: 66 cells, iteration 431
+wavefront wall at [-20.73535373294726, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-33.340825743142375, -17.305467583557565]: 66 cells, iteration 432
+wavefront wall at [-20.73535373294726, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-16.50007515958051, -6.646126243737841]: 1 cells, iteration 433
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-13.100002294748304, -11.546075683663902]: 15 cells, iteration 433
+wavefront component at [-13.100002294748304, -11.546075683663902]: 15 cells, iteration 434
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-13.100002294748304, -11.546075683663902]: 15 cells, iteration 435
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-13.100002294748304, -11.546075683663902]: 15 cells, iteration 436
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-13.100002294748304, -11.546075683663902]: 15 cells, iteration 437
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-13.100002294748304, -11.546075683663902]: 15 cells, iteration 438
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall span at [12.478359375614673, -9.505136718973517]: engagement above normal ceiling
+wavefront component at [-13.100002294748304, -11.546075683663902]: 15 cells, iteration 439
+wavefront wall at [12.351855468470603, -9.595781250391155]: engagement above finishing ceiling
+wavefront wall at [-17.773118489887565, -13.829179687891155]: engagement above finishing ceiling
