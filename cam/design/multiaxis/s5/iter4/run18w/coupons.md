@@ -1,0 +1,79 @@
+# S5 run 18w coupon audit
+
+## Convex-band orientation gate
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| b-convex-band / wavefront base | Pass | P P P P — P P P P P | 42.0/50.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1417.22 | 2.544 | [Base](b-convex-band-twin-gate-base.png) |
+| b-convex-band / wavefront rotate | STOP | P P P F — P P P P P | 42.0/49.5 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.000/1276.383 | 1417.22 | 2.465 | [Rotate](b-convex-band-twin-gate-rotate.png) |
+| b-convex-band / wavefront mirror | STOP | P P P F — P P P P P | 42.0/49.0 | 0.000 / 0 | 2 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1413.12 | 3.236 | [Mirror](b-convex-band-twin-gate-mirror.png) |
+| b-convex-band / harmonic-trial base | Pass | P P P P — P P P P P | 40.0/46.5 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1256.02 | 0.332 | [Harmonic](b-convex-band-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| a-straight-band / base | 3 | 0.165 | 0.055 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / rotate | 3 | 0.147 | 0.049 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band / mirror | 3 | 0.176 | 0.059 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| b-convex-band / base | 11 | 1.734 | 0.158 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / rotate | 11 | 1.467 | 0.133 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / mirror | 10 | 1.652 | 0.165 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+
+The retained candidate also passes the straight-band gate. It cuts 228.25 mm in each variant with zero reachable residue and the same four pass tags. The respective plan times in base, rotate and mirror order are 2.203, 2.349 and 2.194 s. All three convex-band variants emit six offset rings, two one-way offsets and one wall offset. Gate X alone fails in the convex-band twins. Repeat plan times were 2.845–2.985 s on a and 3.595–3.873 s on b, with mean solve times of 0.061–0.073 ms on a and 0.189–0.198 ms on b. [Diagnosis and reproduction](report.md)
+
+## Straight-band orientation gate
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 230.21 | 0.461 | [Base](a-straight-band-chart-base.png) |
+| a-straight-band / wavefront rotate | Match | P P P P — P P P P P | 46.0/46.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/350.007 | 230.21 | 0.503 | [Rotate](a-straight-band-chart-rotate.png) |
+| a-straight-band / wavefront mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 230.21 | 0.484 | [Mirror](a-straight-band-chart-mirror.png) |
+| a-straight-band / harmonic-trial | FAIL | P P P F — P F F F P | 44.5/52.0 | 0.000 / 0 | 1 / 0 | 5/5 | 8.4% | 44.569/351.343 | 755.05 | 3.570 | [Machinist view](a-straight-band-harmonic.png) |
+
+Each wavefront variant emits three one-way passes and one exact wall pass. Each takes three solves, averaging 0.057, 0.064 and 0.058 ms in base, rotate and mirror order. Starts and ends each use three tangents and one already-cleared end. The stay-down route is lifted when it cannot preserve the shared travel margin after allowing for lattice phase. Every pass still starts and ends in cleared space. The independent planar replay finds no contacting links.
+
+## Fixed-wall Poisson replay
+
+The replay uses the run 16 gate order E D C X O V T R M G. Gate X requires zero loaded crossings. The replay also reports the run 17 same-family measure. Posted gate O is unmeasured for these isolated coupons. Harmonic-trial rows use the unchanged planner and the same frozen input.
+
+| Coupon / mode | Result | Gates | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 226.62 | 0.286 | [Machinist view](a-straight-band-fixed-wall.png) |
+| a-straight-band / harmonic-trial | FAIL | P P P F — P F F F P | 44.5/52.0 | 0.000 / 0 | 1 / 0 | 5/5 | 8.4% | 44.569/351.343 | 755.05 | 3.570 | [Machinist view](a-straight-band-harmonic.png) |
+| b-convex-band / wavefront | Pass | P P P P — P P P P P | 42.0/50.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1413.59 | 2.165 | [Machinist view](b-convex-band-fixed-wall.png) |
+| b-convex-band / harmonic-trial | Pass | P P P P — P P P P P | 40.0/46.5 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1256.02 | 0.332 | [Machinist view](b-convex-band-harmonic.png) |
+| c-round-pocket / wavefront | STOP | — — P P — P P F F P | — | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 907.453/907.453 | 0.00 | 0.054 | [Source entry and stopped replay](c-round-pocket-fixed-wall.png) |
+| c-round-pocket / harmonic-trial | FAIL | P P P F — F F F F P | 34.0/47.0 | 0.000 / 0 | 60 / 20 | 40/40 | 47.0% | 729.615/907.453 | 77.94 | 0.412 | [Machinist view](c-round-pocket-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| a-straight-band | 3 | 0.147 | 0.049 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| b-convex-band | 11 | 1.569 | 0.143 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| c-round-pocket | 0 | 0.000 | — | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+
+On a, three one-way fronts retreat to tangent exits and the final exact wall pass reaches already-cleared centres at both ends. All 44 at-depth rapid chords passed the independent clearance replay. The source is `s = 0.05 / L²`, where `L` is the maximum of the component's coarse-grid radius about its centroid and the grid pitch. Scaling the coupon and tool together preserves the dimensionless stencil source `s · pitch²`. The solver uses `u = 0` at cleared faces and `u = 1` at wall faces.
+
+On b, six full fronts blend through five spiral joins, then two open cuts follow the remaining crescents. A single full exact wall lap finishes the strip. The two wall tags identify the fed spans on either side of a cleared interval in that lap. The evaluator finds zero loaded, same-family and between-family crossings. The independent rapid replay passes. The wall lap records 0.098 mm above the normal engagement limit, or 0.0069% of the lateral cut. The measured maximum is 50.0°.
+
+Reflecting the two open cuts about the coupon's centreline gives a 0.68 mm median, 1.26 mm P95 and 1.40 mm maximum nearest-centreline distance, measured at their fed chord endpoints. Both cuts have matching C shapes at the 1.5 mm field pitch. The respective fed lengths are 73.92 and 73.53 mm. The outside spiral has its continuous seam on the side determined by the incoming pose.
+
+## Earlier Neumann replay
+
+Gate order and columns follow [run 16](../run16/coupons.md). Gate X uses the [run 17](../run17/coupons.md) same-family crossing measure. The independent reach raster measures reachable residue. Posted replay is required for gate O.
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| a-straight-band / wavefront | Pass | P P P P — P P P P P | 45.0/45.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 275.48 | 2.761 | [Machinist view](a-straight-band-amended.png) |
+| a-straight-band / harmonic-trial | FAIL | P P P F — P F F F P | 44.5/52.0 | 0.000 / 0 | 1 / 0 | 5/5 | 8.4% | 44.569/351.343 | 755.05 | 3.570 | [Machinist view](a-straight-band-harmonic.png) |
+| b-convex-band / wavefront | STOP | P P P F — P F P F P | 41.5/50.0 | 0.000 / 0 | 43 / 0 | 20/20 | 0.0% | 0.000/1277.736 | 2207.31 | 3.610 | [Machinist view](b-convex-band-wavefront.png) |
+| b-convex-band / harmonic-trial | Pass | P P P P — P P P P P | 40.0/46.5 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1256.02 | 0.299 | [Machinist view](b-convex-band-harmonic.png) |
+
+The table is the primary replay of the resumed candidate. Each wavefront case was also repeated, with identical serialized paths and tags by the run 16 determinism check. The solver timer covers conjugate gradient at 1.5 mm pitch and excludes contour tracing, stock updates and chord certification.
+
+| Coupon / wavefront | Solves per plan | Total solve ms | Mean ms per solve | Plan s |
+| --- | ---: | ---: | ---: | ---: |
+| a-straight-band | 4 | 0.115–0.164 | 0.029–0.041 | 2.761–3.533 |
+| b-convex-band | 39 | 3.521–3.604 | 0.090–0.092 | 3.610–3.839 |
+
+Coupon a emitted four one-way fronts and a final exact wall pass. The independent 0.05 mm travel-margin replay checked 38 at-depth rapid chords with zero failures. The earlier passing checkpoint at `c7ccfa73` took 0.274–0.330 s. The resumed candidate spends 2.510 s of its primary replay in engagement checks while trying alternative levels and endings.
+
+Coupon b follows two closed laps with open fronts. One lap blends from the preceding lap. The 0.05 mm replay checked 362 at-depth rapid chords with zero failures. The evaluator separately reports 33 loaded crossing chords and 11 between-family crossing pairs. [Diagnosis and reproduction](report.md)

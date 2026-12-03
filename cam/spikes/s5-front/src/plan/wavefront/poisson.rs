@@ -1,0 +1,407 @@
+//! A warm-started, cell-centred Poisson stencil in a geometry-derived frame.
+
+use std::collections::VecDeque;
+
+use crate::section::{Point, segments};
+
+use super::super::{
+    Planner,
+    contour::{Contour, marching_squares},
+    geometry::{add, distance, dot, left, lerp, scale, sub, unit},
+};
+use super::frame::Frame;
+
+const CELL_LIMIT: usize = 65_536;
+const ITERATION_LIMIT: usize = 384;
+const RESIDUAL_RATIO: f64 = 1e-8;
+const SOURCE_STRENGTH: f64 = 0.05;
+const WALL_VALUE: f64 = 1.0;
+
+pub(super) struct Grid {
+    pub(super) frame: Frame,
+    points: Vec<Point>,
+    width: usize,
+    height: usize,
+    pitch: f64,
+    neighbors: Vec<[Option<usize>; 4]>,
+    cells: Vec<Cell>,
+    values: Vec<f64>,
+    clear_faces: Vec<[Option<f64>; 4]>,
+    wall_faces: Vec<[Option<(usize, f64)>; 4]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cell {
+    Wall,
+    Clear,
+    Active,
+}
+
+pub(super) struct Component {
+    pub(super) points: Vec<Point>,
+    indices: Vec<usize>,
+    pub(super) seed: Point,
+    pub(super) touches_clear: bool,
+}
+
+impl Grid {
+    pub(super) fn new(planner: &Planner<'_>) -> Option<Self> {
+        let rings = &planner.level.section.centre_domain_polylines;
+        let edges = segments(rings);
+        let perimeter: f64 = edges.clone().map(|(a, b)| distance(a, b)).sum();
+        if !perimeter.is_finite() || perimeter <= 0.0 {
+            return None;
+        }
+        // Integrate the boundary moments over segments, so tessellation,
+        // contour seams and winding do not choose a lattice direction.
+        let centre = edges.clone().fold([0.0; 2], |mean, (a, b)| {
+            add(mean, scale(lerp(a, b, 0.5), distance(a, b) / perimeter))
+        });
+        let pitch = planner.radius * super::FIELD_PITCH_RADIUS;
+        let [difference, product] = edges.clone().fold([0.0; 2], |sum, (a, b)| {
+            let weight = distance(a, b) / perimeter;
+            let sample = |p| {
+                let [x, y] = scale(sub(p, centre), pitch.recip());
+                [x * x - y * y, 2.0 * x * y]
+            };
+            add(
+                sum,
+                scale(
+                    add(
+                        add(sample(a), sample(b)),
+                        scale(sample(lerp(a, b, 0.5)), 4.0),
+                    ),
+                    weight / 6.0,
+                ),
+            )
+        });
+        let axis = if difference.hypot(product) >= 1e-9 {
+            let angle = 0.5 * product.atan2(difference);
+            let (sine, cosine) = angle.sin_cos();
+            [cosine, sine]
+        } else {
+            // With repeated principal moments the actual operation start
+            // can supply a direction. It transforms with the section.
+            let start = planner
+                .current()
+                .or_else(|| planner.level.before_path.first().map(|pose| pose.xy()))?;
+            if distance(start, centre) <= planner.radius * 1e-8 {
+                return None;
+            }
+            unit(sub(start, centre))
+        };
+        let axes = [axis, left(axis)];
+        let extents = rings.iter().flatten().fold([0.0_f64; 2], |size, &p| {
+            let d = sub(p, centre);
+            [
+                size[0].max(dot(d, axes[0]).abs()),
+                size[1].max(dot(d, axes[1]).abs()),
+            ]
+        });
+        let [half_w, half_h] =
+            extents.map(|extent| ((extent / pitch).ceil() as usize).saturating_add(1));
+        let width = half_w.checked_mul(2)?.checked_add(1)?;
+        let height = half_h.checked_mul(2)?.checked_add(1)?;
+        let size = width.checked_mul(height)?;
+        if size > CELL_LIMIT {
+            return None;
+        }
+        let points: Vec<_> = (0..size)
+            .map(|i| {
+                let x = (i % width) as f64 - half_w as f64;
+                let y = (i / width) as f64 - half_h as f64;
+                add(
+                    centre,
+                    scale(add(scale(axes[0], x), scale(axes[1], y)), pitch),
+                )
+            })
+            .collect();
+        let mut neighbors: Vec<[Option<usize>; 4]> = (0..size)
+            .map(|i| {
+                let x = i % width;
+                [
+                    (x > 0).then(|| i - 1),
+                    (x + 1 < width).then(|| i + 1),
+                    (i >= width).then(|| i - width),
+                    (i + width < size).then(|| i + width),
+                ]
+            })
+            .collect();
+        let cells: Vec<_> = points
+            .iter()
+            .map(|&point| {
+                if !planner.field.legal(point, point) {
+                    Cell::Wall
+                } else if planner.material.clear_capsule(point, point, planner.radius) {
+                    Cell::Clear
+                } else {
+                    Cell::Active
+                }
+            })
+            .collect();
+        let mut wall_faces = vec![[None; 4]; size];
+        let fraction_floor = planner.material.pitch / pitch;
+        for (i, row) in neighbors.iter_mut().enumerate() {
+            if cells[i] == Cell::Wall {
+                continue;
+            }
+            for (neighbor, wall_face) in row.iter_mut().zip(&mut wall_faces[i]) {
+                let Some(j) = *neighbor else { continue };
+                if !planner.field.legal(points[i], points[j]) {
+                    let fraction = interface_fraction(|t| {
+                        planner
+                            .field
+                            .legal(points[i], lerp(points[i], points[j], t))
+                    });
+                    *wall_face = Some((j, fraction.max(fraction_floor)));
+                    *neighbor = None;
+                }
+            }
+        }
+        let mut grid = Self {
+            frame: Frame::canonical(&planner.level.section, centre, axes, planner.radius),
+            points,
+            width,
+            height,
+            pitch,
+            neighbors,
+            cells,
+            values: vec![0.0; size],
+            clear_faces: vec![[None; 4]; size],
+            wall_faces,
+        };
+        grid.update_faces(planner, &[]);
+        Some(grid)
+    }
+
+    pub(super) fn components(&self) -> Vec<Component> {
+        let mut seen = vec![false; self.cells.len()];
+        let mut components = Vec::new();
+        for (i, cell) in self.cells.iter().enumerate() {
+            if seen[i] || *cell != Cell::Active {
+                continue;
+            }
+            seen[i] = true;
+            let mut touches_clear = false;
+            let mut queue = VecDeque::from([i]);
+            let mut indices = Vec::new();
+            let mut points = Vec::new();
+            let mut sum = [0.0; 2];
+            while let Some(j) = queue.pop_front() {
+                indices.push(j);
+                let p = self.points[j];
+                points.push(p);
+                sum = add(sum, p);
+                for k in self.neighbors[j].into_iter().flatten() {
+                    if self.cells[k] == Cell::Clear {
+                        touches_clear = true;
+                    } else if self.cells[k] == Cell::Active && !seen[k] {
+                        seen[k] = true;
+                        queue.push_back(k);
+                    }
+                }
+            }
+            let seed = scale(sum, (points.len() as f64).recip());
+            components.push(Component {
+                points,
+                indices,
+                seed,
+                touches_clear,
+            });
+        }
+        components
+    }
+
+    pub(super) fn update(&mut self, planner: &Planner<'_>, chain: &[Point]) {
+        // A centre at distance greater than 2R from the new sweep
+        // cannot have lost any stock from its cutter disc.
+        for (i, cell) in self.cells.iter_mut().enumerate() {
+            if *cell == Cell::Active
+                && chain.windows(2).any(|chord| {
+                    super::super::geometry::segment_distance(self.points[i], chord[0], chord[1])
+                        <= 2.0 * planner.radius + planner.material.pitch
+                })
+                && planner
+                    .material
+                    .clear_capsule(self.points[i], self.points[i], planner.radius)
+            {
+                *cell = Cell::Clear;
+                self.values[i] = 0.0;
+            }
+        }
+        self.update_faces(planner, chain);
+    }
+
+    fn update_faces(&mut self, planner: &Planner<'_>, chain: &[Point]) {
+        for (i, faces) in self.clear_faces.iter_mut().enumerate() {
+            if self.cells[i] != Cell::Active {
+                continue;
+            }
+            let a = self.points[i];
+            if !chain.is_empty()
+                && !chain.windows(2).any(|chord| {
+                    super::super::geometry::segment_distance(a, chord[0], chord[1])
+                        <= 2.0 * planner.radius + 2.0 * self.pitch
+                })
+            {
+                continue;
+            }
+            for (face, neighbor) in faces.iter_mut().zip(self.neighbors[i]) {
+                let Some(j) = neighbor.filter(|&j| self.cells[j] == Cell::Clear) else {
+                    continue;
+                };
+                let fraction = interface_fraction(|t| {
+                    let p = lerp(a, self.points[j], t);
+                    !planner.material.clear_capsule(p, p, planner.radius)
+                });
+                *face = Some(fraction.max(planner.material.pitch / self.pitch));
+            }
+        }
+    }
+
+    pub(super) fn solve(&mut self, component: &Component) -> bool {
+        let ids = &component.indices;
+        let mut local = vec![None; self.cells.len()];
+        for (row, &i) in ids.iter().enumerate() {
+            local[i] = Some(row);
+        }
+        // Shorten the stencil arms to the actual Dirichlet faces. Interior
+        // edges keep unit conductance in both directions for CG symmetry.
+        let rows: Vec<_> = ids
+            .iter()
+            .map(|&i| {
+                let interior = self.neighbors[i].map(|j| j.and_then(|k| local[k]));
+                let wall_weight: f64 = self.wall_faces[i]
+                    .iter()
+                    .flatten()
+                    .map(|(_, d)| d.recip())
+                    .sum();
+                let clear_weight: f64 = self.clear_faces[i]
+                    .iter()
+                    .flatten()
+                    .map(|d| d.recip())
+                    .sum();
+                (
+                    interior.iter().flatten().count() as f64 + wall_weight + clear_weight,
+                    interior,
+                    WALL_VALUE * wall_weight,
+                )
+            })
+            .collect();
+        let apply = |input: &[f64], output: &mut [f64]| {
+            for ((row, out), &value) in rows.iter().zip(output).zip(input) {
+                *out = row.0 * value - row.1.iter().flatten().map(|&j| input[j]).sum::<f64>();
+            }
+        };
+        let inner = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let mut values: Vec<_> = ids.iter().map(|&i| self.values[i]).collect();
+        let mut product = vec![0.0; ids.len()];
+        apply(&values, &mut product);
+        // The source is in inverse length squared. Normalize by the square
+        // of the component radius so scale twins get the same field values.
+        let extent = component
+            .points
+            .iter()
+            .map(|&p| distance(p, component.seed))
+            .fold(self.pitch, f64::max);
+        let source = SOURCE_STRENGTH * (self.pitch / extent).powi(2);
+        let mut residual: Vec<_> = rows
+            .iter()
+            .zip(&product)
+            .map(|(row, ax)| source + row.2 - ax)
+            .collect();
+        let mut direction = residual.clone();
+        let mut squared = inner(&residual, &residual);
+        let tolerance = ids.len() as f64 * (source * RESIDUAL_RATIO).powi(2);
+        for _ in 0..=ITERATION_LIMIT {
+            if squared <= tolerance {
+                for (&index, value) in ids.iter().zip(values) {
+                    self.values[index] = value.max(0.0);
+                }
+                return true;
+            }
+            apply(&direction, &mut product);
+            let denominator = inner(&direction, &product);
+            if !denominator.is_finite() || denominator <= 0.0 {
+                break;
+            }
+            let alpha = squared / denominator;
+            for i in 0..ids.len() {
+                values[i] += alpha * direction[i];
+                residual[i] -= alpha * product[i];
+            }
+            let next = inner(&residual, &residual);
+            let beta = next / squared;
+            for (d, &r) in direction.iter_mut().zip(&residual) {
+                *d = r + beta * *d;
+            }
+            squared = next;
+        }
+        false
+    }
+
+    pub(super) fn levels(&self, component: &Component, step: f64) -> (f64, f64) {
+        let mut gradient = f64::INFINITY;
+        let mut peak = 0.0_f64;
+        for &i in &component.indices {
+            peak = peak.max(self.values[i]);
+            for fraction in self.clear_faces[i].into_iter().flatten() {
+                let edge_gradient = self.values[i] / (self.pitch * fraction);
+                gradient = gradient.min(edge_gradient);
+            }
+        }
+        ((gradient * step).min(peak * 0.9), peak)
+    }
+
+    pub(super) fn trace(&self, component: &Component, iso: f64) -> Vec<Contour> {
+        let mut values = vec![0.0; self.values.len()];
+        let mut count = vec![0_u8; values.len()];
+        let mut wall_values = vec![0.0_f64; values.len()];
+        for &i in &component.indices {
+            values[i] = self.values[i];
+            for (j, fraction) in self.neighbors[i].iter().zip(self.clear_faces[i]) {
+                if let (Some(j), Some(fraction)) = (*j, fraction) {
+                    values[j] += self.values[i] * (1.0 - fraction.recip());
+                    count[j] += 1;
+                }
+            }
+            for &(j, fraction) in self.wall_faces[i].iter().flatten() {
+                if self.cells[j] == Cell::Wall {
+                    // Extend through the sampled wall along the same arm
+                    // used by the solve. A wall next to cleared centres alone
+                    // has no high-value extension from this component.
+                    let ghost = self.values[i] + (WALL_VALUE - self.values[i]) / fraction;
+                    wall_values[j] = wall_values[j].max(ghost);
+                }
+            }
+        }
+        for (value, count) in values.iter_mut().zip(count) {
+            if count > 0 {
+                *value /= f64::from(count);
+            }
+        }
+        for (value, ghost) in values.iter_mut().zip(wall_values) {
+            *value += ghost;
+        }
+        // At a bilinear saddle, classify the stationary value with the
+        // high region. An isovalue just below the tie joins the high pair
+        // whichever diagonal it occupies in the lattice.
+        let trace_level = iso * (1.0 - 16.0 * f64::EPSILON);
+        marching_squares(self.width, self.height, &values, trace_level, |x, y| {
+            self.points[y * self.width + x]
+        })
+    }
+}
+
+fn interface_fraction(inside: impl Fn(f64) -> bool) -> f64 {
+    let (mut lower, mut upper) = (0.0, 1.0);
+    for _ in 0..6 {
+        let middle = (lower + upper) * 0.5;
+        if inside(middle) {
+            lower = middle;
+        } else {
+            upper = middle;
+        }
+    }
+    (lower + upper) * 0.5
+}

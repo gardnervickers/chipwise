@@ -1,0 +1,804 @@
+//! Turn oriented level sets into certified passes through live stock.
+
+use crate::section::{MoveKind, Point, segments};
+
+use super::super::{
+    Block, Join, LINK_MARGIN, Planner, Shape, Trial,
+    contour::{Contour, signed_curvature, tangent_runup},
+    geometry::{add, distance, dot, intersection, left, lerp, scale, segment_distance, sub, unit},
+};
+use super::frame::Frame;
+
+pub(super) fn clip(planner: &Planner<'_>, contour: &Contour) -> Vec<Contour> {
+    let points = &contour.points;
+    let edges = segments(&planner.level.section.centre_domain_polylines);
+    let mut open = Vec::new();
+    let mut chain = Vec::new();
+    let tolerance = planner.radius * 1e-8;
+    let mut broken = false;
+    let count = if contour.closed {
+        points.len()
+    } else {
+        points.len().saturating_sub(1)
+    };
+    if count == 0 {
+        return open;
+    }
+    for (a, b) in points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
+        .take(count)
+    {
+        let mut cuts = vec![0.0, 1.0];
+        cuts.extend(
+            edges
+                .clone()
+                .filter_map(|(c, d)| intersection(a, b, c, d).map(|(t, _)| t)),
+        );
+        cuts.sort_by(f64::total_cmp);
+        for span in cuts.windows(2) {
+            let [c, d] = [lerp(a, b, span[0]), lerp(a, b, span[1])];
+            if distance(c, d) <= tolerance {
+                continue;
+            }
+            if planner.field.legal(c, d) {
+                if chain.last().is_none_or(|&p| distance(p, c) > tolerance) {
+                    chain.push(c);
+                }
+                chain.push(d);
+            } else {
+                broken = true;
+                if chain.len() > 1 {
+                    open.push(Contour {
+                        points: std::mem::take(&mut chain),
+                        closed: false,
+                    });
+                }
+            }
+        }
+    }
+    if chain.len() > 1 {
+        if contour.closed && !broken {
+            chain.pop();
+            open.push(Contour {
+                points: chain,
+                closed: true,
+            });
+        } else if contour.closed
+            && open
+                .first()
+                .and_then(|span| span.points.first())
+                .zip(chain.last())
+                .is_some_and(|(&a, &b)| distance(a, b) <= tolerance)
+        {
+            chain.extend(open.remove(0).points.into_iter().skip(1));
+            open.push(Contour {
+                points: chain,
+                closed: false,
+            });
+        } else {
+            open.push(Contour {
+                points: chain,
+                closed: false,
+            });
+        }
+    }
+    open
+}
+
+pub(super) fn certify(
+    planner: &mut Planner<'_>,
+    chain: Vec<Point>,
+    finishing: bool,
+) -> Result<Trial, Block> {
+    certify_with_join(planner, chain, finishing, Join::Lift(None))
+}
+
+fn certify_with_join(
+    planner: &mut Planner<'_>,
+    chain: Vec<Point>,
+    finishing: bool,
+    join: Join,
+) -> Result<Trial, Block> {
+    // The same chord guard owns geometry, climb and engagement. The old
+    // paths only inform the link planner when the chosen trial is committed.
+    let history = std::mem::take(&mut planner.cut_chords);
+    let result = planner.try_chain(chain, join, finishing, Shape::Front);
+    planner.cut_chords = history;
+    let mut trial = result?;
+    if let Some(block) = trial.blocked {
+        return Err(block);
+    }
+    trial.front = true;
+    Ok(trial)
+}
+
+pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
+    // A chord labelled as air must remain clear when sampled in the
+    // section chart. Allow for a stock sample moving between two cells
+    // as the planning and replay lattices rotate relative to one another.
+    let radius = travel_radius(planner);
+    let start = trial.chain[0];
+    planner.prefer_stay_down(trial, start);
+    if matches!(trial.join, Join::ClearRapid | Join::Down)
+        && planner.current().is_some_and(|from| {
+            std::iter::once(from)
+                .chain(trial.return_link.iter().copied())
+                .zip(trial.return_link.iter().copied().chain([start]))
+                .any(|(a, b)| !planner.material.clear_capsule(a, b, radius))
+        })
+    {
+        trial.join = Join::Lift(Some(start));
+        trial.return_link.clear();
+    }
+
+    let mut material = planner.material.clone();
+    for (chord, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
+        let [a, b] = [chord[0], chord[1]];
+        if *clear && !material.clear_capsule(a, b, radius) {
+            // The original chord certificate already established zero
+            // contact at the normal limit. Feed this boundary chord.
+            *clear = false;
+        }
+        if !*clear {
+            let samples = (distance(a, b) / material.pitch).ceil().max(1.0) as usize;
+            material.stamp(a);
+            for i in 1..=samples {
+                material.stamp(lerp(a, b, i as f64 / samples as f64));
+            }
+        }
+    }
+    trial.material = material;
+}
+
+fn travel_radius(planner: &Planner<'_>) -> f64 {
+    planner.radius + LINK_MARGIN + planner.material.pitch * std::f64::consts::SQRT_2
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ending {
+    Cleared,
+    Tangent,
+    RollOff,
+    Lift,
+}
+
+impl Ending {
+    fn rank(self) -> usize {
+        match self {
+            Self::Cleared | Self::Tangent => 0,
+            Self::RollOff => 1,
+            Self::Lift => 3,
+        }
+    }
+}
+
+pub(super) struct Candidate {
+    pub(super) trial: Trial,
+    pub(super) endings: Option<[Ending; 2]>,
+}
+
+pub(super) fn prepare(
+    planner: &mut Planner<'_>,
+    contour: &Contour,
+    finishing: bool,
+    wall: bool,
+    frame: Frame,
+) -> Result<Candidate, Block> {
+    if contour.closed {
+        return closed(planner, contour, finishing, wall, frame);
+    }
+    if !wall {
+        let points = &contour.points;
+        let back = pre_wall_turn(planner, points.iter().rev().copied());
+        let front = pre_wall_turn(planner, points.iter().copied());
+        if (front != 0 || back != 0) && front + back + 1 < points.len() {
+            let body = Contour {
+                points: points[front..points.len() - back].to_vec(),
+                closed: false,
+            };
+            if let Ok(candidate) = prepare_open(planner, &body, finishing, false, false) {
+                return Ok(candidate);
+            }
+        }
+    }
+    prepare_open(planner, contour, finishing, wall, true)
+}
+
+fn pre_wall_turn(planner: &Planner<'_>, mut from_wall: impl Iterator<Item = Point>) -> usize {
+    let Some(wall) = from_wall.next() else {
+        return 0;
+    };
+    if planner.pocket_link_clear(wall, wall)
+        || !segments(&planner.level.section.centre_domain_polylines)
+            .any(|(a, b)| segment_distance(wall, a, b) <= planner.material.pitch)
+    {
+        return 0;
+    }
+    let mut next = wall;
+    let mut travel = 0.0;
+    let mut points = from_wall.peekable();
+    let mut trim = 0;
+    while let Some(point) = points.next() {
+        travel += distance(point, next);
+        if travel > planner.radius * super::FIELD_PITCH_RADIUS {
+            break;
+        }
+        trim += 1;
+        // Marching squares uses a cell adjacent to the wall to locate
+        // this turn. Take the departure tangent from the body beyond
+        // that cell, where the wall interpolation cannot rotate it.
+        if let Some(&previous) = points.peek()
+            && signed_curvature(previous, point, next).abs() * planner.radius > 1.0
+        {
+            let mut body = point;
+            let mut run = 0.0;
+            for p in points {
+                run += distance(body, p);
+                trim += 1;
+                if run >= planner.radius * super::FIELD_PITCH_RADIUS {
+                    return trim;
+                }
+                body = p;
+            }
+            return 0;
+        }
+        next = point;
+    }
+    0
+}
+
+fn prepare_open(
+    planner: &mut Planner<'_>,
+    contour: &Contour,
+    finishing: bool,
+    wall: bool,
+    allow_lift: bool,
+) -> Result<Candidate, Block> {
+    let Some(mut resampled) = contour.resample(planner.spacing, super::super::MAX_VERTICES) else {
+        return Err(Block {
+            at: centroid(&contour.points),
+            reason: "front did not resolve to a usable chain",
+        });
+    };
+    if !wall {
+        resampled.smooth(1);
+    }
+    let points = resampled.points;
+    let mut failure = Block {
+        at: centroid(&points),
+        reason: "front has no certified approach from cleared stock",
+    };
+    let mut starts = departures(planner, points.iter().rev().copied().collect(), wall, -1.0);
+    let ends = departures(planner, points.clone(), wall, 1.0);
+    // Exhaust tangent pairs before considering roll-offs or the wall stop.
+    for start in &mut starts {
+        start.route.reverse();
+    }
+    for rank in 0..=4 {
+        for start in &starts {
+            for end in &ends {
+                if start.kind == Ending::Lift
+                    || (!allow_lift && end.kind == Ending::Lift)
+                    || start.kind.rank() + end.kind.rank() != rank
+                    || start.trim + end.trim + 1 >= points.len()
+                {
+                    continue;
+                }
+                let mut chain = start.route.clone();
+                chain.extend_from_slice(&points[start.trim + 1..points.len() - end.trim - 1]);
+                chain.extend_from_slice(&end.route);
+                match certify(planner, chain, finishing) {
+                    Ok(trial) if !finishing || planner.finish_budget(&trial) => {
+                        if planner.pocket_link_clear(trial.chain[0], trial.chain[0]) {
+                            return Ok(Candidate {
+                                trial,
+                                endings: Some([start.kind, end.kind]),
+                            });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(block) => failure = block,
+                }
+            }
+        }
+    }
+    Err(failure)
+}
+
+struct Departure {
+    trim: usize,
+    route: Vec<Point>,
+    kind: Ending,
+}
+
+fn departures(
+    planner: &Planner<'_>,
+    points: Vec<Point>,
+    wall: bool,
+    cleared_side: f64,
+) -> Vec<Departure> {
+    let mut candidates = Vec::new();
+    let Some(&endpoint) = points.last() else {
+        return candidates;
+    };
+    if planner.pocket_link_clear(endpoint, endpoint) {
+        return vec![Departure {
+            trim: 0,
+            route: vec![endpoint],
+            kind: Ending::Cleared,
+        }];
+    }
+    for (trim, i) in (1..points.len()).rev().enumerate() {
+        let [from, at] = [points[i - 1], points[i]];
+        let tangent = unit(sub(at, from));
+        if !wall && points_toward_wall(planner, at, tangent) {
+            continue;
+        }
+        let curvature = i
+            .checked_sub(2)
+            .map(|previous| signed_curvature(points[previous], from, at));
+        for route in tangent_exit(planner, at, tangent).into_iter().chain(
+            curvature.filter(|_| !wall).and_then(|curvature| {
+                let sagitta = curvature.abs() * planner.radius.powi(2) * 0.5;
+                (sagitta >= planner.material.pitch)
+                    .then(|| curved_exit(planner, at, tangent, curvature))
+                    .flatten()
+            }),
+        ) {
+            candidates.push(Departure {
+                trim,
+                route,
+                kind: Ending::Tangent,
+            });
+        }
+    }
+    if !wall {
+        for (trim, pair) in points.windows(2).rev().enumerate() {
+            let [from, at] = [pair[0], pair[1]];
+            let tangent = unit(sub(at, from));
+            if let Some(route) = roll_off(planner, at, tangent, cleared_side) {
+                candidates.push(Departure {
+                    trim,
+                    route,
+                    kind: Ending::RollOff,
+                });
+            }
+        }
+    }
+    candidates.push(Departure {
+        trim: 0,
+        route: vec![endpoint],
+        kind: Ending::Lift,
+    });
+    candidates
+}
+
+fn points_toward_wall(planner: &Planner<'_>, at: Point, tangent: Point) -> bool {
+    let offsets = || {
+        segments(&planner.level.section.centre_domain_polylines).filter_map(move |(a, b)| {
+            let d = sub(b, a);
+            let length_squared = dot(d, d);
+            (length_squared > 0.0).then(|| {
+                let t = (dot(sub(at, a), d) / length_squared).clamp(0.0, 1.0);
+                sub(lerp(a, b, t), at)
+            })
+        })
+    };
+    let nearest = offsets()
+        .map(|offset| distance(offset, [0.0; 2]))
+        .fold(f64::INFINITY, f64::min);
+    nearest <= planner.radius
+        && offsets().any(|offset| {
+            distance(offset, [0.0; 2]) <= nearest + planner.material.pitch
+                && dot(tangent, unit(offset)) > super::FIELD_PITCH_RADIUS
+        })
+}
+
+fn tangent_exit(planner: &Planner<'_>, start: Point, tangent: Point) -> Option<Vec<Point>> {
+    trace_exit(planner, start, 3.0 * planner.radius, |s| {
+        add(start, scale(tangent, s))
+    })
+}
+
+fn curved_exit(
+    planner: &Planner<'_>,
+    start: Point,
+    tangent: Point,
+    curvature: f64,
+) -> Option<Vec<Point>> {
+    let limit = (std::f64::consts::FRAC_PI_2 / curvature.abs()).min(3.0 * planner.radius);
+    trace_exit(planner, start, limit, |s| {
+        let (sine, cosine) = (s * curvature).sin_cos();
+        add(
+            start,
+            add(
+                scale(tangent, sine / curvature),
+                scale(left(tangent), (1.0 - cosine) / curvature),
+            ),
+        )
+    })
+}
+
+fn trace_exit(
+    planner: &Planner<'_>,
+    start: Point,
+    length: f64,
+    point: impl Fn(f64) -> Point,
+) -> Option<Vec<Point>> {
+    let mut route = vec![start];
+    let mut previous = start;
+    // Sample the approach to clearance at the same scale as the stock
+    // certificate so one chord cannot straddle a long transition.
+    let intervals = (length / (planner.material.pitch * 0.5)).ceil() as usize;
+    for i in 1..=intervals {
+        let next = point(length * i as f64 / intervals as f64);
+        if !planner.legal(previous, next) {
+            return None;
+        }
+        if planner.pocket_link_clear(next, next) {
+            // Resolve the transition within the last chord using the stock
+            // raster. The cutter-radius boundary ends removal. The inflated
+            // boundary is where the existing travel certificate can take over.
+            append_breaks(
+                planner,
+                &mut route,
+                next,
+                clearance_breaks(planner, previous, next),
+            );
+            route.push(next);
+            return Some(route);
+        }
+        route.push(next);
+        previous = next;
+    }
+    None
+}
+
+fn clearance_breaks(planner: &Planner<'_>, from: Point, clear_end: Point) -> [Point; 2] {
+    [planner.radius, planner.radius + super::super::LINK_MARGIN].map(|radius| {
+        let (mut active, mut clear) = (0.0, 1.0);
+        for _ in 0..6 {
+            let t = (active + clear) * 0.5;
+            if planner
+                .material
+                .clear_capsule(lerp(from, clear_end, t), clear_end, radius)
+            {
+                clear = t;
+            } else {
+                active = t;
+            }
+        }
+        lerp(from, clear_end, clear)
+    })
+}
+
+fn append_breaks(planner: &Planner<'_>, route: &mut Vec<Point>, end: Point, breaks: [Point; 2]) {
+    let tolerance = planner.radius * 1e-8;
+    for boundary in breaks {
+        if route
+            .last()
+            .is_some_and(|&p| distance(p, boundary) > tolerance)
+            && distance(boundary, end) > tolerance
+        {
+            route.push(boundary);
+        }
+    }
+}
+
+fn roll_off(planner: &Planner<'_>, start: Point, tangent: Point, side: f64) -> Option<Vec<Point>> {
+    // Spread the lateral move into the cleared swath over a shallow turn.
+    let radius = 2.0 * planner.radius;
+    let n = (std::f64::consts::PI * radius / planner.spacing).ceil() as usize;
+    let normal = scale(left(tangent), side);
+    let mut route = vec![start];
+    let mut previous = start;
+    for i in 1..=n {
+        let angle = std::f64::consts::PI * i as f64 / n as f64;
+        let (sine, cosine) = angle.sin_cos();
+        let next = add(
+            start,
+            add(
+                scale(tangent, radius * sine),
+                scale(normal, radius * (1.0 - cosine)),
+            ),
+        );
+        if !planner.legal(previous, next) {
+            return None;
+        }
+        route.push(next);
+        if planner.pocket_link_clear(next, next) {
+            return Some(route);
+        }
+        previous = next;
+    }
+    None
+}
+
+fn closed(
+    planner: &mut Planner<'_>,
+    contour: &Contour,
+    finishing: bool,
+    wall: bool,
+    frame: Frame,
+) -> Result<Candidate, Block> {
+    let points = &contour.points;
+    let mut failure = Block {
+        at: centroid(points),
+        reason: "closed front has no certified full lap with cleared leads",
+    };
+    let axis = frame.primary();
+    let extent = points
+        .iter()
+        .map(|&p| distance(p, frame.centre))
+        .fold(0.0_f64, f64::max);
+    let target = planner
+        .wavefront_pose()
+        .unwrap_or_else(|| add(frame.centre, scale(axis, extent)));
+    let tolerance = frame.tolerance();
+    let key = |p: Point| {
+        (
+            (distance(p, target) / tolerance).round() as i64,
+            frame.key(p),
+        )
+    };
+    let mut stations = points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
+        .enumerate()
+        .map(|(i, (a, b))| {
+            let d = sub(b, a);
+            let t = (dot(sub(target, a), d) / dot(d, d)).clamp(0.0, 1.0);
+            (i, a, b, t)
+        })
+        .filter(|&(_, a, b, _)| distance(a, b) > tolerance)
+        .flat_map(|(i, a, b, t)| [(i, a, b, t), (i, a, b, 0.5)])
+        .collect::<Vec<_>>();
+    stations.sort_by_key(|&(_, a, b, t)| key(lerp(a, b, t)));
+    stations.truncate(super::super::MAX_STARTS);
+    let mut forward_stations = Vec::new();
+    if wall && planner.current().is_some() {
+        forward_stations.clone_from(&stations);
+        stations.sort_by_cached_key(|&(seam, a, b, t)| {
+            let at = lerp(a, b, t);
+            let next = if distance(at, b) <= tolerance {
+                points[(seam + 2) % points.len()]
+            } else {
+                b
+            };
+            // Rank the approach in cleared space. The seam on the exact
+            // offset can be much farther along than the tool's actual start.
+            let heading = unit(sub(at, next));
+            let approach = if planner.pocket_link_clear(at, at) {
+                Some(at)
+            } else {
+                tangent_exit(planner, at, heading).and_then(|route| route.last().copied())
+            };
+            (approach.is_none(), approach.map_or(key(at), key), key(at))
+        });
+    }
+    let candidates = forward_stations
+        .into_iter()
+        .map(|station| (true, station))
+        .chain(stations.into_iter().map(|station| (false, station)));
+    for (continuing, (seam, a, b, t)) in candidates {
+        let at = lerp(a, b, t);
+        let mut lap = vec![at];
+        lap.extend(
+            points
+                .iter()
+                .copied()
+                .cycle()
+                .skip(seam + 1)
+                .take(points.len()),
+        );
+        lap.push(at);
+        lap.dedup_by(|a, b| distance(*a, *b) <= tolerance);
+        let lap = Contour {
+            points: lap,
+            closed: false,
+        };
+        let lap = if wall {
+            lap
+        } else {
+            let Some(mut lap) = lap.resample(planner.spacing, super::super::MAX_VERTICES) else {
+                continue;
+            };
+            lap.smooth(1);
+            lap
+        };
+        let Some(first) = lap.points.get(1) else {
+            continue;
+        };
+        if continuing {
+            let Some(mut approach) = forward_runup(planner, at, unit(sub(*first, at))) else {
+                continue;
+            };
+            let first_wall_chord = approach.len() - 1;
+            // Leave one engagement bin of headroom on the entry to a
+            // finishing lap for the independently sampled replay.
+            let aim = planner.aim;
+            planner.aim -= 0.5 / 1.10;
+            let safe_approach = certify_with_join(planner, approach.clone(), false, Join::Continue);
+            planner.aim = aim;
+            if safe_approach.is_err() {
+                continue;
+            }
+            approach.extend(lap.points.iter().skip(1).copied());
+            if let Ok(mut trial) = certify_with_join(planner, approach, finishing, Join::Continue)
+                && (!finishing || planner.finish_budget(&trial))
+                && trial.finish.iter().all(|stretch| {
+                    !trial.chain[..=first_wall_chord.min(trial.chain.len() - 1)]
+                        .windows(2)
+                        .any(|pair| pair == [stretch.from, stretch.to])
+                })
+            {
+                trial.wall_contour_start = Some(first_wall_chord);
+                if let Some(wall_chords) = trial.clear_chords.get_mut(first_wall_chord..) {
+                    wall_chords.fill(false);
+                }
+                return Ok(Candidate {
+                    trial,
+                    endings: None,
+                });
+            }
+            continue;
+        }
+        if !wall
+            && let Some(blend) = blend_lap(planner, &lap.points)
+            && let Ok(mut trial) = certify_with_join(planner, blend, finishing, Join::Continue)
+            && (!finishing || planner.finish_budget(&trial))
+        {
+            trial.spiral = true;
+            return Ok(Candidate {
+                trial,
+                endings: None,
+            });
+        }
+        let routes = |heading, side| {
+            if planner.pocket_link_clear(at, at) {
+                return vec![vec![at]];
+            }
+            tangent_exit(planner, at, heading)
+                .into_iter()
+                .chain(roll_off(planner, at, heading, side))
+                .collect::<Vec<_>>()
+        };
+        let starts = routes(unit(sub(at, *first)), -1.0);
+        for start in &starts {
+            let mut chain = start.iter().rev().copied().collect::<Vec<_>>();
+            chain.extend(lap.points.iter().skip(1).copied());
+            match certify(planner, chain, finishing) {
+                Ok(mut trial) if !finishing || planner.finish_budget(&trial) => {
+                    if wall {
+                        let first_wall_chord = start.len() - 1;
+                        trial.wall_contour_start = Some(first_wall_chord);
+                        if let Some(wall_chords) = trial.clear_chords.get_mut(first_wall_chord..) {
+                            wall_chords.fill(false);
+                        }
+                    }
+                    return Ok(Candidate {
+                        trial,
+                        endings: None,
+                    });
+                }
+                Ok(_) => {}
+                Err(block) => {
+                    failure = block;
+                    if matches!(
+                        block.reason,
+                        "engagement above normal ceiling" | "engagement above finishing ceiling"
+                    ) && distance(block.at, at) > planner.radius
+                    {
+                        return Err(block);
+                    }
+                }
+            }
+        }
+    }
+    Err(failure)
+}
+
+fn blend_lap(planner: &Planner<'_>, points: &[Point]) -> Option<Vec<Point>> {
+    let current = planner.current()?;
+    let incoming = pass_heading(planner)?;
+    let start = *points.first()?;
+    let next = *points.get(1)?;
+    let forward = unit(sub(next, start));
+    let leftward = left(forward);
+    let offset = sub(current, start);
+    let shift = dot(offset, leftward);
+    if dot(incoming, forward) < 0.985
+        || shift <= 0.0
+        || shift > planner.step * 1.6
+        || dot(offset, forward).abs() > planner.spacing
+    {
+        return None;
+    }
+    let along = sub(offset, scale(leftward, shift));
+    let length = 2.0 * planner.radius;
+    let mut run = 0.0;
+    let mut chain = vec![current];
+    for ((&a, &b), &c) in points
+        .windows(2)
+        .map(|w| (&w[0], &w[1]))
+        .zip(points.iter().skip(2).chain([&next]))
+    {
+        run += distance(a, b);
+        let t = (run / length).min(1.0);
+        let taper = (1.0 - t).powi(2) * (1.0 + 2.0 * t);
+        let normal = left(unit(sub(c, a)));
+        chain.push(add(b, scale(add(along, scale(normal, shift)), taper)));
+    }
+    Some(chain)
+}
+
+fn pass_heading(planner: &Planner<'_>) -> Option<Point> {
+    planner.heading().or_else(|| {
+        let last = planner.path.last()?;
+        let prior = planner
+            .path
+            .iter()
+            .rev()
+            .skip(1)
+            .find(|p| distance(p.xy(), last.xy()) > planner.radius * 1e-8)?;
+        (last.kind == MoveKind::Link).then(|| unit(sub(last.xy(), prior.xy())))
+    })
+}
+
+pub(super) fn merge_tip(planner: &mut Planner<'_>, tip: Candidate) -> Option<Candidate> {
+    let start = *tip.trial.chain.first()?;
+    let outgoing = unit(sub(*tip.trial.chain.get(1)?, start));
+    let mut chain = forward_runup(planner, start, outgoing)?;
+    chain.extend(tip.trial.chain.into_iter().skip(1));
+    let trial = certify_with_join(planner, chain, false, Join::Continue).ok()?;
+    Some(Candidate {
+        trial,
+        endings: tip.endings,
+    })
+}
+
+fn forward_runup(planner: &Planner<'_>, start: Point, outgoing: Point) -> Option<Vec<Point>> {
+    let current = planner.current()?;
+    let incoming = pass_heading(planner)?;
+    let shift = distance(current, start);
+    if shift > 2.0 * planner.radius || !planner.pocket_link_clear(current, current) {
+        return None;
+    }
+    if shift <= planner.radius * 1e-8 {
+        return Some(vec![current]);
+    }
+    let direct = unit(sub(start, current));
+    if dot(incoming, direct) <= 0.0 || dot(outgoing, direct) <= 0.0 {
+        return None;
+    }
+    let intervals = (shift / planner.spacing).ceil().max(2.0) as usize;
+    let runup = tangent_runup(current, incoming, start, outgoing, intervals);
+    let mut route = vec![current];
+    for pair in runup.windows(2) {
+        let [from, to] = [pair[0], pair[1]];
+        let from_clear = planner.pocket_link_clear(from, from);
+        let to_clear = planner.pocket_link_clear(to, to);
+        match (from_clear, to_clear) {
+            (true, false) => {
+                let [normal, inflated] = clearance_breaks(planner, to, from);
+                append_breaks(planner, &mut route, to, [inflated, normal]);
+            }
+            (false, true) => {
+                append_breaks(planner, &mut route, to, clearance_breaks(planner, from, to));
+            }
+            _ => {}
+        }
+        route.push(to);
+    }
+    Some(route)
+}
+
+fn centroid(points: &[Point]) -> Point {
+    scale(
+        points.iter().copied().fold([0.0; 2], add),
+        (points.len().max(1) as f64).recip(),
+    )
+}

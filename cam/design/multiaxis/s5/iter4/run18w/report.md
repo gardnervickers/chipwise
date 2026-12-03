@@ -1,50 +1,86 @@
-# S5 run 18w stopped at a-straight-band
+# S5 run 18w stopped at the convex-band twin gate
 
-The first Poisson front has no legal tangential runout. Its ends hit the straight legal-centre wall at right angles, while the cutter still touches stock. At each end the tangent extension leaves the legal centre domain immediately. This blocks the first pass before a stock update. [Frozen coupon](../../../../../spikes/s5-front/coupons/run16/a-straight-band/level-0.json)
+The straight band passes in base, rotate and mirror. The convex band passes in base. Its rotate and mirror twins clear all reachable stock and match the emitted pass families and cut length. The independent replay counts one loaded crossing on the rotation and two on the reflection, against zero on the base. This fails run 16 gate X and stops the proof before the round-pocket entry handoff. The run 17 same-family crossing count is zero in all three variants. [Coupon measurements](coupons.md) · [Orientation audit](orientation.md)
 
-![Poisson levels meet the legal centre wall normally. Arrows extend outside the domain.](a-straight-band-wavefront.svg)
+![Mirrored convex band with six nested laps, two crescent cuts and the exact wall lap. Loaded crossings occur around the crescent and wall transitions.](b-convex-band-twin-gate-mirror.png)
 
-## Geometry and boundary conditions
+## Convex-band diagnosis
 
-The cutter radius is 6 mm. At the first solve the removable strip is `[0, 50] × [0, 7]` mm, with no entry cut and no prior sweeps. The legal centre wall is at `y = 0.999600` mm across the active strip. The exterior travel pad extends 9 mm around the blank, so the radius-6 dilation of the strip meets only the horizontal wall of the legal centre domain. Each vertical slice of the active domain starts on the cleared boundary and ends at the wall. The centre travel through the middle is 6.999600 mm against a stepover of 1.799996 mm. The initial component therefore requires a front before the last wall pass. It has room to take arbitrarily shallow cuts next to the cleared boundary, so it does not meet the channel condition. [Coupon construction](../../../../../spikes/s5-front/src/coupons.rs)
+The rotated path has the same 2,781 poses and motion kinds as the base. Applying the coupon’s 37° rotation to the base puts every pose within 1.9 × 10⁻¹⁴ mm of its rotated counterpart. Both have four geometric crossing pairs. The native replay samples stock on the input axes and assigns load to one of those pairs only in the rotated chart. This shows that congruent planning output alone is insufficient for gate X.
 
-For the continuous problem, reflect the active component and its field across the horizontal Neumann wall. The reflected Poisson problem has zero Dirichlet values on its whole exterior boundary. It is symmetric about the wall and the band's transverse centreline. The vertical derivative is harmonic below the wall. It vanishes on the wall and is nonnegative on the exterior there, since the solution increases inward from zero and the inward normals have nonnegative vertical components. The strong maximum principle makes this derivative positive in the interior below the wall. The same argument for the horizontal derivative on the left half of the reflected domain gives strict increase toward the centreline, with the opposite sign on the right. The maximum lies at the centre of the wall, and every nondegenerate positive level forms an open curve with two regular wall endpoints. A positive level cannot end at the cleared boundary, where the field is zero.
+The reflected section also changes the second and later solves. At the first common level, the outer paths have the same shape with a transverse difference of about 0.022 mm at the starting side. The stock rasters are aligned to the same geometric axes but their boundary sample phases differ under the reflection. The subsequent mirrored crescent entrances and departures cross the last closed lap in a different place. The reflected convex band has five geometric crossing pairs.
 
-At a wall endpoint, the gradient is tangent to the wall by the Neumann condition. The level curve is perpendicular to the gradient, so a smooth continuation with its outgoing tangent crosses the wall. The same geometry blocks a tangent arrival from cleared stock at the other end. The contour has loaded stock up to the wall, so leaving it early would drop a loaded stretch. The obstruction holds before accounting for grid pitch, engagement correction, chord length or link routing. A rule that permits a stop and retract at the wall, or permits a separately certified departure before the level set reaches the wall, would change the required open-front motion. [Independent legal-chord check](../../../../../spikes/s5-front/src/eval/verify.rs)
+On the base, reflecting the two crescent paths about the blank centreline gives 0.30 mm median, 0.85 mm P95 and 1.40 mm maximum distance from a fed endpoint to the opposite polyline, over both directions. On the mirror it gives 0.27, 0.85 and 1.41 mm. These errors are within the 1.5 mm coarse field pitch. The exact wall is one fed lap in all three variants. Each variant has two tangent starts and two tangent ends, with no roll-offs or wall lifts.
 
-## Evidence
+The retained candidate uses the unchanged certificate and evaluator. The wavefront attaches the planner’s rasters to the geometry, samples tangent routes at half the stock pitch, and checks shared stay-down routes with an additional cell-diagonal clearance margin. The finishing lap retains its continuous exact wall contour. Balancing the stock raster padding made the straight-band clearance check fail and left loaded crossings on the convex-band base. Approaching the finishing lap from a separate cleared-space lead improved the convex-band rotation and introduced a loaded crossing on the base. The retained continuous handoff passes the base and leaves the twin crossing failure visible.
 
-The numerical probe illustrates levels at 24%, 46% and 69% of the field maximum. At the middle level the pictured endpoints are approximately `(-2.8492, 0.9996)` and `(52.8492, 0.9996)` mm. The unchanged evaluator replayed a 3.6 mm outward tangent from the left endpoint and reported one illegal-centre chord and one protected-overlap chord. The three levels illustrate the geometry without an engagement calibration. [Field probe](wall_probe.py) · [Full-size field figure](a-straight-band-wavefront.svg)
+The round-pocket replay remains pending at this gate. The round-pocket report below describes the earlier checkpoint. The newly authorized entry-only exposure in `plan/entry.rs` is still pending.
 
-The unchanged `harmonic-trial` comparison was rerun at `ca89df1d`. Gate order and columns follow run 16, with the same-family crossing count as in run 17. The harmonic machinist view shows short fragments at both ends and repeated passes along the open edge. The wavefront row gives the consequence of rejecting the first front. Its engagement and other path replay gates are unmeasured. The remaining stock equals the harmonic comparison's independently measured initial reachable area because there was no cut. [Run 16 methods](../run16/coupons.md) · [Run 17 conventions](../run17/coupons.md)
+Five focused planner tests passed. A second replay reproduced the path and annotation bytes for all six base and twin plans using the run 16 determinism check.
 
-| Coupon / mode | Result | Gates | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| a-straight-band / wavefront rule | STOP | — — — — — — — F F — | — | — | — | — | — | 351.343/351.343 | 0.00 | — | [Field and blocked tangent](a-straight-band-wavefront.svg) |
-| a-straight-band / harmonic-trial | FAIL | P P P F — P F F F P | 44.5/52.0 | 0.000 / 0 | 1 / 0 | 5/5 | 8.4% | 44.569/351.343 | 755.05 | 1.852 | [Machinist view](a-straight-band-harmonic.png) |
-
-The obstruction takes one field solve to expose and leaves zero accepted passes. The standalone probe's 1.5 mm grid took 580 Jacobi iterations and a median 44.33 ms per solve over five cold runs. This times iteration only. The 0.375 mm field used in the picture took 8,440 iterations and 11.74 s. An end-to-end wavefront plan time is unavailable. The field probe is the only new code because the required first pass is infeasible. There is no `--fronts wavefront` mode or validation beyond this coupon.
-
-## Reproduction
-
-Run from the worktree root. Use the release spike built at `ca89df1d` or build it with the first command. The tangent replay is a single intentionally invalid diagnostic chord. Its `illegal_centre_chords` and `protected_overlap_chords` counts should both be 1 in `metrics.json`.
+## Reproduce the twin gate
 
 ```sh
 export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=1
 unset S5_POST_MODEL
-nix develop ~/src/github.com/gardnervickers/chipwise -c \
-  cargo build -j 8 --offline --release --manifest-path cam/spikes/s5-front/Cargo.toml
 nix develop ~/src/github.com/gardnervickers/chipwise -c bash -eu -c '
   spike=cam/spikes/s5-front
+  cargo build -j 8 --offline --release --manifest-path "$spike/Cargo.toml"
   s5="$spike/target/release/s5"
-  input="$spike/coupons/run16/a-straight-band"
   out=$(mktemp -d /tmp/s5-run18w.XXXXXX)
-  report=cam/design/multiaxis/s5/iter4/run18w
-  python "$report/wall_probe.py" "$input/level-0.json" "$out/wavefront.svg" \
-    --witness-dir "$out/witness"
-  "$s5" compare "$input" "$out/witness" --levels 0
-  "$s5" plan "$input" "$out/harmonic" --fronts harmonic-trial
-  "$s5" compare "$input" "$out/harmonic" --levels 0
-  "$s5" coupons reach "$input" "$out/harmonic"
+  for coupon in a-straight-band b-convex-band; do
+    input="$spike/coupons/run16/$coupon"
+    "$s5" coupons twins "$input" "$out/$coupon/twins"
+    for variant in base rotate mirror; do
+      fixture="$input"
+      if [[ "$variant" != base ]]; then fixture="$out/$coupon/twins/$variant"; fi
+      dir="$out/$coupon/$variant"
+      "$s5" plan "$fixture" "$dir" --fronts wavefront
+      "$s5" compare "$fixture" "$dir" --levels 0
+      "$s5" coupons reach "$fixture" "$dir"
+    done
+  done
+  cargo test -j 8 --offline --release --manifest-path "$spike/Cargo.toml" plan::tests
+  printf "%s\n" "$out"
+'
+```
+
+## Earlier round-pocket checkpoint
+
+The fixed-wall wavefront mode passes the straight and convex bands. The convex band has two open crescent cuts, zero loaded crossings and zero reachable residue. The reflected crescent centrelines differ by at most 1.40 mm on the 1.5 mm field. Each cut starts and ends with a certified tangent continuation. [Coupon measurements and pictures](coupons.md)
+
+![Round pocket with the source helix and its swept area on the left, and the full uncut pocket after the wavefront stop on the right.](c-round-pocket-fixed-wall.png)
+
+### Round-pocket stop
+
+The circular centre domain has equal principal moments. The wavefront lattice now uses the actual operation start pose to orient the grid in that case. The lattice resolves the pocket and reports `active component has no cleared centre at its boundary`. The planner emits zero entry chords and takes zero Poisson solves. The independent reach raster measures 907.453 mm² of reachable residue. This is the full reachable area.
+
+The input contains a 432-chord source helix. The harmonic comparison replays all 432 chords with the existing entry checks and begins its lateral clearing from the resulting floor footprint. The shared `reuse_entries` method also invokes legacy pocket clearing. The replay-and-stamp method `reuse_entry` and its path verifier `entry_sweeps` are private to `plan/entry.rs`. The wavefront needs an entry-only call to that verified path before classifying the live raster. Exposing that call requires a change to the Mac-owned entry module, outside the permitted edit scope for this run. [Existing entry wrapper and verifier](../../../../../spikes/s5-front/src/plan/entry.rs) · [Harmonic replay](c-round-pocket-harmonic.png)
+
+The straight and convex bands produced byte-identical paths and tags after the lattice change. Five focused spike tests passed. The proof reached c. Later coupons, twins and real levels remain unverified.
+
+### Reproduce the earlier checkpoint
+
+Run from the worktree root. The independent reach command supplies the residue figures in the coupon table. The comparison image also shows the spike evaluator's own raster estimate.
+
+```sh
+export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=1
+unset S5_POST_MODEL
+nix develop ~/src/github.com/gardnervickers/chipwise -c bash -eu -c '
+  spike=cam/spikes/s5-front
+  cargo build -j 8 --offline --release --manifest-path "$spike/Cargo.toml"
+  s5="$spike/target/release/s5"
+  out=$(mktemp -d /tmp/s5-run18w.XXXXXX)
+  for coupon in a-straight-band b-convex-band c-round-pocket; do
+    input="$spike/coupons/run16/$coupon"
+    for mode in wavefront harmonic-trial; do
+      dir="$out/$coupon/$mode"
+      S5_TRACE_SOLVED_FIELD=1 "$s5" plan "$input" "$dir" --fronts "$mode"
+      "$s5" compare "$input" "$dir" --levels 0
+      "$s5" coupons reach "$input" "$dir"
+    done
+  done
+  cargo test -j 8 --offline --release --manifest-path "$spike/Cargo.toml" plan::tests
+  printf "%s\n" "$out"
 '
 ```

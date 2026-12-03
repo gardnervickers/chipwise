@@ -85,6 +85,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let mut mode = plan::FrontMode::run9();
             match name {
                 "run9" => {}
+                "wavefront" => mode.wavefront = true,
                 "harmonic" | "laplace" => mode.solved = Some(plan::Equation::Laplace),
                 "poisson" => mode.solved = Some(plan::Equation::Poisson),
                 "harmonic-trial" | "poisson-trial" => {

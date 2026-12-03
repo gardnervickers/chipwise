@@ -21,6 +21,7 @@ mod solved_front;
 #[cfg(test)]
 mod tests;
 mod wall_distance;
+mod wavefront;
 
 use std::{borrow::Cow, collections::HashMap, rc::Rc, time::Instant};
 
@@ -73,6 +74,8 @@ pub(crate) struct Planned {
     solved_attempts: Vec<solved_front::SolvedAttempt>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     leftover_regions: Vec<solved_front::LeftoverRegion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wavefront: Option<wavefront::Stats>,
 }
 
 #[derive(Serialize)]
@@ -187,6 +190,7 @@ pub(crate) struct FrontMode {
     pub(crate) solved: Option<Equation>,
     pub(crate) inspect_incomplete: bool,
     pub(crate) schedule_arrivals: bool,
+    pub(crate) wavefront: bool,
 }
 
 impl FrontMode {
@@ -198,6 +202,7 @@ impl FrontMode {
             solved: None,
             inspect_incomplete: false,
             schedule_arrivals: false,
+            wavefront: false,
         }
     }
 }
@@ -217,6 +222,13 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
 }
 
 pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
+    if front_mode.wavefront {
+        return wavefront::plan_in_chart(level, front_mode);
+    }
+    plan_section(level, front_mode)
+}
+
+fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
     let started = Instant::now();
     if let Err(reason) = level.validate(&level.before_path) {
         return Ok(Planned::section_gap(level, reason.into(), started));
@@ -385,8 +397,13 @@ fn plan_in_chart(
         geometry_chart,
     };
     drop(fields);
-    planner.reuse_entries();
-    if !front_mode.legacy && !front_mode.harmonic && !front_mode.poisson {
+    let wavefront = if front_mode.wavefront {
+        Some(planner.clear_wavefront())
+    } else {
+        planner.reuse_entries();
+        None
+    };
+    if !front_mode.wavefront && !front_mode.legacy && !front_mode.harmonic && !front_mode.poisson {
         if level.section.wall_offset_polylines.is_empty()
             && level.section.protected_polylines.is_empty()
             && !level.section.centre_domain_polylines.is_empty()
@@ -451,7 +468,7 @@ fn plan_in_chart(
                 }
             }
         }
-    } else if level.section.local_refinement || !planner.clear_ring() {
+    } else if !front_mode.wavefront && (level.section.local_refinement || !planner.clear_ring()) {
         let exterior_finished = !level.section.local_refinement && planner.clear_exterior_wall();
         if front_mode.harmonic {
             planner.try_harmonic_fronts();
@@ -479,7 +496,7 @@ fn plan_in_chart(
         .centre_domain_polylines
         .iter()
         .enumerate()
-        .filter(|(_, ring)| fronts_pde::area(ring) > 0.0)
+        .filter(|(_, ring)| !front_mode.wavefront && fronts_pde::area(ring) > 0.0)
         .map(|(region, ring)| RegionMethod {
             region,
             first_vertex: ring[0],
@@ -521,6 +538,7 @@ fn plan_in_chart(
         region_methods,
         solved_attempts: planner.solved_attempts,
         leftover_regions: planner.leftover_regions,
+        wavefront,
     })
 }
 
