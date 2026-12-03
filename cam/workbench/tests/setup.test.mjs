@@ -28,7 +28,7 @@ test('keep-out items belong to their setup and stay valid boxes', () => {
   // Stored on the part, shown and edited in the setup's work coordinates.
   assert.equal(items[0].frame, 'model');
   const shown = inWork(items[0], setup);
-  assert.deepEqual([shown.center[0], shown.size[0], shown.size[1], shown.zMin, shown.zMax], [-15, 20, 30, -26, 10]);
+  assert.deepEqual([shown.center[0], shown.size[0], shown.size[1], shown.zMin, shown.zMax], [-40, 20, 30, -26, -3]);
   assert.equal(shown.center[1], 42);
   const wider = itemsAfter(items, setup, {id, part:'w', value:'25'}).items[0];
   assert.equal(inWork(wider, setup).size[0], 25);
@@ -43,5 +43,5 @@ test('a tilted setup keeps its blocks in work coordinates', () => {
   const tilted = {...setup, frame:{originModel:[0, 0, 0], rotation:[[1, 0, 0], [0, c, -c], [0, c, c]]}};
   const [item] = itemsAfter([], tilted, {op:'add'}).items;
   assert.equal(item.frame, undefined);
-  assert.equal(item.center[0], -15);
+  assert.equal(item.center[0], -40);
 });

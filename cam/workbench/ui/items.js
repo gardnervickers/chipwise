@@ -74,7 +74,9 @@ export function itemsAfter(jobItems, setup, change) {
     const n = items.filter((item) => forSetup(item, setup.id)).length + 1;
     // Placed on the part, so it stays beside the part when the origin moves,
     // unless the setup is tilted: a box square to it is not square to the part.
-    const work = {min:[b.min[0] - 25, (b.min[1] + b.max[1])/2 - 15, b.min[2]], max:[b.min[0] - 5, (b.min[1] + b.max[1])/2 + 15, b.max[2] + 10]};
+    // A new block starts clear of the cut: 30 mm off the stock's left side
+    // (wider than a face mill's overhang) and below its top. Then size it.
+    const work = {min:[b.min[0] - 50, (b.min[1] + b.max[1])/2 - 15, b.min[2]], max:[b.min[0] - 30, (b.min[1] + b.max[1])/2 + 15, b.max[2] - 3]};
     const onPart = squareTurn(setup.frame);
     items.push({id:`keepout-${setup.id}-${Date.now().toString(36)}`, name:`Clamp ${n}`, kind:'box',
       ...placed(onPart ? carry(toModel, setup.frame, work) : work), ...(onPart ? {frame:'model'} : {}), appliesTo:'all', setup:setup.id});
