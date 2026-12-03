@@ -282,7 +282,10 @@ fn closed(
         reason: "closed front has no unique cleared seam and certified lead",
     };
     let Some(previous) = planner.current() else {
-        return Err(failure);
+        return Err(Block {
+            at: failure.at,
+            reason: "closed wavefront has no predecessor pose for a geometric start",
+        });
     };
     let mut stations = points
         .iter()

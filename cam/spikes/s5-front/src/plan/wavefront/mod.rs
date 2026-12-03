@@ -111,7 +111,10 @@ impl Planner<'_> {
                         eprintln!("wavefront gap at {:?}: {}", block.at, block.reason);
                     }
                     rejected.push(component.seed);
-                    self.stops.push(block);
+                    self.stops.extend(component.points.iter().map(|&at| Block {
+                        at,
+                        reason: block.reason,
+                    }));
                 }
             }
         }
@@ -183,6 +186,14 @@ impl Planner<'_> {
             .iter()
             .flat_map(|contour| passes::clip(self, contour))
             .collect();
+        if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+            for contour in &contours {
+                eprintln!(
+                    "wavefront contour level={level:.8} closed={} points={:?}",
+                    contour.closed, contour.points
+                );
+            }
+        }
         let score = |c: &Contour| {
             let length = c
                 .points
