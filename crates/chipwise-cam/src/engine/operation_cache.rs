@@ -26,9 +26,10 @@ pub(crate) type Key = [u8; 32];
 // Keep paths from the original plan and intervening revisions of the same part.
 const MAX_PATH_ENTRIES: usize = 48;
 const MAX_COMMIT_ENTRIES: usize = 96;
-// Keep the roughing path and its neighboring paths resident through local edits.
-const MAX_PATH_BYTES: usize = 96 * 1024 * 1024;
-const MAX_COMMIT_BYTES: usize = 352 * 1024 * 1024;
+// Keep both complete setups of the default manifold resident. Accounting
+// charges paths at twice their encoded size and shared replay allocations once.
+const MAX_PATH_BYTES: usize = 192 * 1024 * 1024;
+const MAX_COMMIT_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
 pub(super) fn digest(value: impl Serialize) -> Option<Key> {
     Some(Sha256::digest(serde_json::to_vec(&value).ok()?).into())
@@ -136,6 +137,8 @@ pub(crate) struct CommitCache {
     allocations: HashMap<usize, usize>,
     bytes: usize,
     #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
     misses: Vec<String>,
 }
 
@@ -151,6 +154,10 @@ impl CommitCache {
             .iter()
             .position(|(candidate, _)| *candidate == key)
         {
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
             let entry = self.entries.remove(index).expect("located cache entry");
             let result = entry.1.clone();
             self.entries.push_back(entry);
@@ -306,6 +313,12 @@ impl OperationCache {
             (Ok(cached), OperationPlanning::REUSED)
         } else {
             let start = Instant::now();
+            if crate::timing::enabled() {
+                eprintln!(
+                    "chipwise-cam timing: {} operation path cache miss",
+                    operation.id
+                );
+            }
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
             let mut result = run(planner, operation, target, inputs, stock);
