@@ -2,6 +2,7 @@
 mod chart;
 mod contour;
 mod entry;
+mod exact_fit;
 mod fallback;
 mod field;
 mod front;
@@ -812,14 +813,17 @@ impl Planner<'_> {
             .filter_map(|&cell| {
                 let point = self.material.cell_point(cell);
                 let reachable = self.field.can_reach(point, self.radius);
-                (reachable || !self.level.section.local_refinement).then_some((cell, reachable))
+                let exact_fit = self.field.exact_fit_at(point);
+                (exact_fit.is_some() || reachable || !self.level.section.local_refinement)
+                    .then_some((cell, (reachable && exact_fit.is_none(), exact_fit)))
             })
             .collect();
         let mut gaps = Vec::new();
         for seed in samples {
-            let Some(reachable) = remaining.remove(&seed) else {
+            let Some(classification) = remaining.remove(&seed) else {
                 continue;
             };
+            let (reachable, exact_fit) = classification;
             let mut patch = vec![seed];
             let mut centre = [0.0; 2];
             let mut resolvable = false;
@@ -833,7 +837,7 @@ impl Planner<'_> {
                     .cell(point)
                     .is_some_and(|i| self.field.remaining[i]);
                 for neighbor in self.material.cell_neighbors(cell).into_iter().flatten() {
-                    if remaining.get(&neighbor) == Some(&reachable) {
+                    if remaining.get(&neighbor) == Some(&classification) {
                         remaining.remove(&neighbor);
                         patch.push(neighbor);
                     }
@@ -847,15 +851,24 @@ impl Planner<'_> {
                 .map(|&i| self.material.cell_point(i))
                 .min_by(|a, b| distance(*a, centre).total_cmp(&distance(*b, centre)))
                 .unwrap();
-            let (kind, reason) = if !reachable {
+            let (kind, reason) = if let Some(index) = exact_fit {
+                let clearance = self.field.exact_fit_clearance(index);
+                (
+                    "exact_fit",
+                    format!(
+                        "enclosed entry fails centre-domain, protected-stock or depth checks: exact-fit cutter, measured clearance {clearance:+.7} R"
+                    )
+                    .into(),
+                )
+            } else if !reachable {
                 (
                     "unreachable_stock",
-                    "no legal centre can reach this stock with the cutter footprint",
+                    "no legal centre can reach this stock with the cutter footprint".into(),
                 )
             } else if !resolvable {
                 (
                     "below_planning_raster_resolution",
-                    "fine replay found residue between occupied planning samples",
+                    "fine replay found residue between occupied planning samples".into(),
                 )
             } else {
                 let failure = self
@@ -875,10 +888,12 @@ impl Planner<'_> {
                     });
                 (
                     "uncut_stock",
-                    failure.map_or(
-                        "the checked passes did not sweep this reachable stock",
-                        |b| b.reason,
-                    ),
+                    failure
+                        .map_or(
+                            "the checked passes did not sweep this reachable stock",
+                            |b| b.reason,
+                        )
+                        .into(),
                 )
             };
             gaps.push(Gap {
@@ -889,7 +904,7 @@ impl Planner<'_> {
                     .map(|cell| self.labels[cell])
                     .filter(|&label| label < self.components),
                 kind,
-                reason: reason.into(),
+                reason,
                 location,
                 area_mm2: count * self.material.pitch.powi(2),
             });

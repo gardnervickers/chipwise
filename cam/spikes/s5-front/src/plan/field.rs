@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use crate::section::{EdgeKind, Level, Point, bounds, segments};
 
+use super::exact_fit::{self, ExactFit};
+
 const NO_SITE: usize = usize::MAX;
 const EPS: f64 = 1e-9;
 
@@ -35,6 +37,7 @@ pub(super) struct Field {
     possible_stock: Vec<bool>,
     domain: Rc<Polygon>,
     protected: Rc<Polygon>,
+    exact_fit: Rc<Vec<ExactFit>>,
     stock: Rc<Polygon>,
     open_edges: Vec<(Point, Point)>,
     exterior_centres: Vec<bool>,
@@ -128,6 +131,10 @@ impl Field {
             possible_stock: Vec::new(),
             domain: Rc::new(domain),
             protected: Rc::new(protected),
+            exact_fit: Rc::new(exact_fit::enclosed_cavities(
+                &section.protected_polylines,
+                level.tool_radius,
+            )),
             stock: Rc::new(stock),
             open_edges,
             exterior_centres: Vec::new(),
@@ -263,7 +270,19 @@ impl Field {
     }
 
     pub(super) fn legal(&self, a: Point, b: Point) -> bool {
-        self.domain.contains_chord(a, b)
+        self.exact_fit_at(a).is_none()
+            && self.exact_fit_at(b).is_none()
+            && self.domain.contains_chord(a, b)
+    }
+
+    pub(super) fn exact_fit_at(&self, point: Point) -> Option<usize> {
+        self.exact_fit
+            .iter()
+            .position(|region| region.cavity.contains(point))
+    }
+
+    pub(super) fn exact_fit_clearance(&self, index: usize) -> f64 {
+        self.exact_fit[index].clearance_in_radii
     }
 
     pub(super) fn clears_protected(&self, a: Point, b: Point, radius: f64) -> bool {
