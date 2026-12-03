@@ -149,6 +149,13 @@
       "bytes": "108571",
       "time": "15:26",
       "changes": 4,
+      "tools": [
+        7,
+        19,
+        20,
+        31
+      ],
+      "approach_z_mm": 10.0,
       "steps_title": "Before you start",
       "steps": [
         "Load T7 T19 T20 T31 at the stickouts on page 1.",
@@ -190,6 +197,11 @@
           "label": "Deepest cut",
           "value": "Z −40.248 mm (op 2, rough3d)",
           "detail": ""
+        },
+        {
+          "label": "Approach Z",
+          "value": "10 mm",
+          "detail": "First positioning traverse after the tool change."
         }
       ],
       "top_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 270\" role=\"img\" aria-label=\"Top view of setup 1 looking down negative Z. The stock is 104 by 74 mm. G54 X0 Y0 at stock front-left. X positive points right and Y positive points back. The operator side is at the front.\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"#3d444d\"><defs>\n        <pattern id=\"diagram-1-top-jaw\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#6b737d\" stroke-width=\"1.2\"/></pattern>\n        <pattern id=\"diagram-1-top-keepout\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#b3261e\" stroke-width=\"1\"/></pattern>\n        <marker id=\"diagram-1-top-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#111418\"/></marker>\n        </defs><rect x=\"86.00\" y=\"60.00\" width=\"208.00\" height=\"148.00\" fill=\"#f1f3f5\" stroke=\"#111418\" stroke-width=\"1.4\" stroke-dasharray=\"5 3\"/><rect x=\"90.00\" y=\"64.00\" width=\"200.00\" height=\"140.00\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><line x1=\"86.00\" y1=\"30.00\" x2=\"294.00\" y2=\"30.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"86.00\" y1=\"26.00\" x2=\"86.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"294.00\" y1=\"26.00\" x2=\"294.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"378.00\" y1=\"60.00\" x2=\"378.00\" y2=\"208.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"60.00\" x2=\"382.00\" y2=\"60.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"208.00\" x2=\"382.00\" y2=\"208.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><text x=\"190.00\" y=\"26.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\">stock 104</text><text x=\"365.00\" y=\"134.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\" transform=\"rotate(90 365 134.00)\">stock 74</text><line x1=\"86.00\" y1=\"208.00\" x2=\"136.00\" y2=\"208.00\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><line x1=\"86.00\" y1=\"208.00\" x2=\"86.00\" y2=\"158.00\" stroke=\"#111418\" stroke-width=\"1.6\" marker-end=\"url(#diagram-1-top-arrow)\"/><g transform=\"translate(86.00 208.00)\"><circle r=\"6\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><path d=\"M0 -6 A6 6 0 0 1 6 0 L0 0 Z M0 6 A6 6 0 0 1 -6 0 L0 0 Z\" fill=\"#111418\"/></g><text x=\"140.00\" y=\"211.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">X+</text><text x=\"79.00\" y=\"151.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">Y+</text><text x=\"40.00\" y=\"248.00\" font-family=\"ui-monospace,monospace\" font-weight=\"700\" font-size=\"10\" fill=\"#111418\">G54 X0 Y0</text><line x1=\"70.00\" y1=\"240.00\" x2=\"83.00\" y2=\"214.00\" stroke=\"#111418\" stroke-width=\".8\"/><text x=\"190.00\" y=\"262.00\" text-anchor=\"middle\" font-weight=\"600\" letter-spacing=\"1.5\">FRONT · OPERATOR SIDE</text></svg>",
@@ -228,7 +240,13 @@
           },
           "lines": "25–40",
           "time": "0:36",
+          "highest_rapid_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest rapid Z (program) 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -268,7 +286,13 @@
           },
           "lines": "47–2560",
           "time": "13:55",
+          "highest_rapid_z_mm": 18.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest rapid Z (program) 18 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -328,7 +352,13 @@
           },
           "lines": "2567–2571",
           "time": "0:05",
+          "highest_rapid_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest rapid Z (program) 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -383,7 +413,13 @@
           },
           "lines": "2578–2595",
           "time": "0:18",
+          "highest_rapid_z_mm": 10.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest rapid Z (program) 10 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -423,8 +459,15 @@
       "bytes": "13365",
       "time": "4:31",
       "changes": 3,
+      "tools": [
+        7,
+        17,
+        31
+      ],
+      "approach_z_mm": 11.0,
       "steps_title": "Flip from setup 1",
       "steps": [
+        "Load T7 T17 T31 at the stickouts on page 1.",
         "Remove the part and deburr. The finished top face goes down.",
         "Flip 180° to bring the bottom face up. Confirm the axis from the fixture.",
         "Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of remaining stock."
@@ -464,6 +507,11 @@
           "label": "Deepest cut",
           "value": "Z −10.0 mm (op 7, drill)",
           "detail": ""
+        },
+        {
+          "label": "Approach Z",
+          "value": "11 mm",
+          "detail": "First positioning traverse after the tool change."
         }
       ],
       "top_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 270\" role=\"img\" aria-label=\"Top view of setup 2 looking down negative Z. The part is 100 by 70 mm. The operator side is at the front.\" font-family=\"system-ui,sans-serif\" font-size=\"9\" fill=\"#3d444d\"><defs>\n        <pattern id=\"diagram-2-top-jaw\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#6b737d\" stroke-width=\"1.2\"/></pattern>\n        <pattern id=\"diagram-2-top-keepout\" width=\"5\" height=\"5\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"5\" stroke=\"#b3261e\" stroke-width=\"1\"/></pattern>\n        <marker id=\"diagram-2-top-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0 L8 4 L0 8 z\" fill=\"#111418\"/></marker>\n        </defs><rect x=\"90.00\" y=\"64.00\" width=\"200.00\" height=\"140.00\" fill=\"#fff\" stroke=\"#111418\" stroke-width=\"1.6\"/><line x1=\"90.00\" y1=\"30.00\" x2=\"290.00\" y2=\"30.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"90.00\" y1=\"26.00\" x2=\"90.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"290.00\" y1=\"26.00\" x2=\"290.00\" y2=\"34.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"378.00\" y1=\"64.00\" x2=\"378.00\" y2=\"204.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"64.00\" x2=\"382.00\" y2=\"64.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><line x1=\"374.00\" y1=\"204.00\" x2=\"382.00\" y2=\"204.00\" stroke=\"#6b737d\" stroke-width=\".8\"/><text x=\"190.00\" y=\"26.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\">part 100</text><text x=\"365.00\" y=\"134.00\" font-family=\"ui-monospace,monospace\" text-anchor=\"middle\" transform=\"rotate(90 365 134.00)\">part 70</text><text x=\"190.00\" y=\"262.00\" text-anchor=\"middle\" font-weight=\"600\" letter-spacing=\"1.5\">FRONT · OPERATOR SIDE</text></svg>",
@@ -502,7 +550,13 @@
           },
           "lines": "25–40",
           "time": "0:36",
+          "highest_rapid_z_mm": 11.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest rapid Z (program) 11 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -542,7 +596,13 @@
           },
           "lines": "47–355",
           "time": "3:19",
+          "highest_rapid_z_mm": 11.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest rapid Z (program) 11 mm."
+            },
             {
               "class": "note",
               "tag": "Note",
@@ -602,7 +662,13 @@
           },
           "lines": "362–379",
           "time": "0:12",
+          "highest_rapid_z_mm": 11.0,
           "notes": [
+            {
+              "class": "info",
+              "tag": "Work Z",
+              "text": "Highest rapid Z (program) 11 mm."
+            },
             {
               "class": "note",
               "tag": "Note",

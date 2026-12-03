@@ -58,7 +58,7 @@ pub fn router_with_event_log(
     Ok(router_for(App::open(workspace, None, event_log_dir)?))
 }
 
-fn router_for(app: Arc<App>) -> Router {
+pub(super) fn router_for(app: Arc<App>) -> Router {
     Router::new()
         .route(
             "/api/jobs",
@@ -1341,7 +1341,7 @@ async fn post_program(
         )));
     }
     let job = app.find(&id)?;
-    let (rev, part, planned, verification, snapshot, key) = {
+    let (rev, part, planned, verification, verification_error, snapshot, key) = {
         let mut state = job.lock()?;
         job.record(
             state.rev,
@@ -1355,11 +1355,14 @@ async fn post_program(
         }
         let rev = state.rev;
         let verification = state.verification.clone();
+        let verification_error = state.verification_error.clone();
         // An in-progress verification never shares a key with a finished check, even if
         // the editing revision and post options are identical.
         let key = format!(
             "{:x}",
-            Sha256::digest(json!([&id, rev, &body, &verification]).to_string())
+            Sha256::digest(
+                json!([&id, rev, &body, &verification, &verification_error]).to_string()
+            )
         );
         let key = if let Some(token) = &confirmation {
             if token["key"].as_str() != Some(&key) {
@@ -1380,7 +1383,15 @@ async fn post_program(
         let snapshot = state.snapshot(&id);
         job.phase(&mut state, "posting", 0);
         let part = state.part.clone().expect("planned part");
-        (rev, part, planned, verification, snapshot, key)
+        (
+            rev,
+            part,
+            planned,
+            verification,
+            verification_error,
+            snapshot,
+            key,
+        )
     };
     let base = format!("/api/jobs/{id}/posted/{key}");
     let post_verification = verification.clone();
@@ -1405,7 +1416,7 @@ async fn post_program(
     .map_err(ApiError::invalid)?;
     let mut state = job.lock()?;
     check_rev(&state, Some(rev))?;
-    if state.verification != verification {
+    if state.verification != verification || state.verification_error != verification_error {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "Verification changed during posting. Retry with the current report.",

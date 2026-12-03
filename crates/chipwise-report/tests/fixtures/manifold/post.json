@@ -28,5 +28,5 @@
     {"id": "fixtures", "status": "pass", "text": "No collisions with vise jaws, clamps or keep-outs. Clearance height Z 25."},
     {"id": "rigid-tap", "status": "info", "text": "Op 1:8 taps with G33.1 (rigid tapping). The machine must have rigid tapping enabled."}
   ],
-  "export": {"eligible": true, "blockedReasons": [], "limitations": []}
+  "export": {"state": "ready", "eligible": true, "blockedReasons": [], "limitations": []}
 }

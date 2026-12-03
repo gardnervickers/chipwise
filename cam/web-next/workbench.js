@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { ClientEventLog, errorFields } from './event-log.js';
+import { hasCurrentVerification } from './ready-claim.js';
 import { allOps, emptyProgramMessage, steps } from './ui.js';
 
 const sessionKey = 'chipwise.cam.open-job.v1';
@@ -15,6 +16,7 @@ function observedPlanState({job,offline,pending,planning,verified,blocked}) {
   if (!job.programEmpty && !verified) return 'verifying';
   if (allOps(job).some(refused)) return 'refused';
   if (job.programEmpty) return 'empty';
+  // The plan poll is settled here. Program readiness is reported by readyClaim.
   return blocked ? 'blocked' : 'ready';
 }
 
@@ -345,7 +347,9 @@ export class Workbench extends EventTarget {
       if (!this.apply(job)) { this.scheduleSync(); return; }
       if (this.s.loading) {
         if (this.resumeView && !this.stream) this.listen(undefined,epoch);
-        const planned = job.outline || (!this.s.planning && emptyProgramMessage(job)) || job.readiness?.state !== 'working' || this.s.phase.planning >= 100 ||
+        const settled = !this.s.planning && (job.verification?.current || job.verification?.error ||
+          job.planRevision === null || emptyProgramMessage(job));
+        const planned = job.outline || settled || this.s.phase.planning >= 100 ||
           this.s.phase.verifying != null || (allOps(job).length > 0 && allOps(job).every((op) => op.status !== 'planning'));
         if (planned) this.finishLoad();
         else { this.scheduleSync(); return; }
@@ -465,7 +469,7 @@ export class Workbench extends EventTarget {
       }
       s.verification = result;
       s.verified = !s.planning && !programEmpty && result.current === true && s.job.verification?.current !== false &&
-        s.job.planRevision !== null && s.job.readiness?.state !== 'working';
+        s.job.planRevision !== null;
       if (s.verified) this.lastCheckedJob = s.job;
       this.emit('verification');
     });
@@ -699,14 +703,14 @@ export class Workbench extends EventTarget {
 
   maybePost() {
     const s = this.s;
-    if (s.step !== 'post' || !s.verified || s.pending || s.offline || this.postRequest || s.postBusy || s.postResult || s.postError || !s.job?.settings.post || emptyProgramMessage(s.job)) return;
+    if (s.step !== 'post' || !hasCurrentVerification(s) || s.pending || s.offline || this.postRequest || s.postBusy || s.postResult || s.postError || !s.job?.settings.post || emptyProgramMessage(s.job)) return;
     clearTimeout(this.postTimer);
     const epoch = this.epoch;
     const rev = s.job.rev;
     const token = this.postToken;
     this.postTimer = setTimeout(async () => {
       if (token !== this.postToken || s.step !== 'post') return;
-      const current = () => epoch === this.epoch && token === this.postToken && s.job?.rev === rev && rev >= this.revFloor && s.verified;
+      const current = () => epoch === this.epoch && token === this.postToken && s.job?.rev === rev && rev >= this.revFloor && hasCurrentVerification(s);
       s.postBusy = true;
       this.postRequest = true;
       this.emit();

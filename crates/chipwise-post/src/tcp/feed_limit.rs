@@ -21,7 +21,7 @@ pub(super) fn apply(
     if !plan.multi {
         return Ok(());
     }
-    let decoded = decode(plan, &plan.posted.text);
+    let decoded = decode(plan, &plan.posted.text).program;
     if decoded
         .diagnostics
         .iter()

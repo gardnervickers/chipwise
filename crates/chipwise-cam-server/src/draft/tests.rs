@@ -643,3 +643,28 @@ fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
         assert!(draft.prepare(&part).unwrap().operations.is_empty());
     }
 }
+
+#[test]
+fn authored_dwell_maps_to_native_dwell_seconds() {
+    let params = Map::new();
+    let (with_dwell, without): (Vec<_>, Vec<_>) = engine_catalog()
+        .iter()
+        .filter(|operation| operation["available"] != false)
+        .filter_map(|operation| operation["id"].as_str())
+        .partition(|&kind| supports_parameter(kind, fields::DWELL.native));
+    assert!(!with_dwell.is_empty() && !without.is_empty());
+    for kind in with_dwell {
+        assert_eq!(
+            native_param(kind, fields::DWELL.client),
+            Some(fields::DWELL.native),
+            "{kind}"
+        );
+        assert!(
+            !awaiting_param(kind, fields::DWELL.client, &json!(0.5), &params),
+            "{kind}"
+        );
+    }
+    for kind in without {
+        assert_eq!(native_param(kind, fields::DWELL.client), None, "{kind}");
+    }
+}

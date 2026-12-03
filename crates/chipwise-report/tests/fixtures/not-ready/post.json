@@ -4,5 +4,5 @@
     {"id": "clamp-clearance", "status": "fail", "text": "The retract move at op 1 hits clamp C2."},
     {"id": "feed", "status": "fail", "text": "The commanded feed is outside the machine limits."}
   ],
-  "export": {"eligible": false, "blockedReasons": ["Fix the invalid feed, missing tool and clamp collision."]}
+  "export": {"state": "blocked", "eligible": false, "blockedReasons": ["Fix the invalid feed, missing tool and clamp collision."]}
 }

@@ -1,0 +1,49 @@
+# Slow tier: end-to-end sample tests that run after a batch lands on main
+# instead of in the gate (Gardner, 2026-12-03). See docs/integration.md.
+#
+# One test per line: <package> <test function name>. Seconds are from a
+# nextest run on a 14-core Mac with RAYON_NUM_THREADS=2. Move a test back to
+# the gate (delete its line) once it takes under about 30 s.
+chipwise-cam edited_chamfer_edges_and_cutting_parameters_survive_replanning  # 218 uncapped, >600 capped
+chipwise-cam-server delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip  # 387
+chipwise-camcheck lab_export_is_deterministic_and_keeps_canonical_sources  # 368
+chipwise-cam-server default_finishing_after_roughing  # 349
+chipwise-cam default_sample_workholding_adequacy  # 334
+chipwise-cam-server manifold_paths_survive_restart_and_corruption_is_a_miss  # 303
+chipwise-cam default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish  # 242
+chipwise-cam-server manifold_bottom_pocket_targets  # 240
+chipwise-cam-server default_sample_jobs_generate_every_enabled_operation  # 227
+chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
+chipwise-camcheck fast_reports_prove_every_reference_and_mutation  # 183
+chipwise-cam-server mold_default_holding_tabs_post_and_retain_four_bridges  # 180
+chipwise-cam-server multipart_jobs_generate_holes_and_report_authored_breakthrough_obstructions  # 174
+chipwise-cam-server default_bracket_and_manifold_setup_sheet_heights_match_posted_moves  # 164
+chipwise-cam-server mold_default_job_posts_flats_without_cross_finishing_the_top_land  # 151
+chipwise-cam-server mold_cross_finish_displays_outside_entries_as_leads  # 151
+chipwise-cam-server mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once  # 144
+chipwise-cam-server manifold_verifies_with_top_roughing_enabled  # 141, budget also enforced by timing.sh
+chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
+chipwise-cam-server mold_flip_contour_picker_resolves_outer_edges_and_walls  # 131
+chipwise-gate barrel_stepovers_match_stock_on_planar_cylindrical_and_spherical_coupons  # 131, budget also enforced by timing.sh
+chipwise-cam-server default_mold_flip_finishes_the_outside_band  # 108
+chipwise-cam-server mold_default_job_posts_planned_cross_finish_spindle_speed  # 95
+chipwise-cam-server bracket_open_pocket_floor_plans_after_added_adaptive  # 93
+chipwise-cam-server bulk_cutting_edits_commit_once_for_tool_selection_and_material  # 86
+chipwise-cam-server playback_and_cycle_times_reconcile_for_each_operation_and_setup  # 84
+chipwise-cam bracket_flip_accepts_the_final_cut_after_rough_facing  # 83
+chipwise-cam-server manual_setup_replaces_generated_flip_across_history_and_file_restore  # 72
+chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
+chipwise-cam-server replay_manifest_keeps_workbench_operation_labels  # 70
+# Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
+chipwise-cam-server default_bracket_aligned_and_shifted_replay  # 140
+chipwise-cam-server wear_refusal_patch_replans_the_contour  # 139
+chipwise-cam-server invalid_saved_finish_selections_are_local_refusals_on_every_open_path  # 117
+chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
+chipwise-cam-server setup_sheet_names_work_frame_and_planned_operations  # 111
+chipwise-cam-server manifold_deep_pocket_chip_evacuation_posts_and_replays  # 110
+chipwise-cam-server bracket_flip_preference_can_be_disabled_and_reenabled  # 105
+chipwise-cam-server slot_strategy_reports_corners_and_accepts_allowance_edits  # 99
+chipwise-cam-server bracket_adaptive_bore_stock_warnings_are_grouped  # 94
+chipwise-cam-server bracket_default_bore_skips_after_adaptive_clears_it  # 83
+chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
+chipwise-cam-server operations_the_user_disables_are_not_reported_as_switched_off  # 81

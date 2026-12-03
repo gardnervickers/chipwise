@@ -1,0 +1,36 @@
+# cargo-nextest settings for scripts/rust_tests.py. See docs/integration.md.
+[profile.ci]
+# Keep going so one red test does not hide the rest of the run.
+fail-fast = false
+# Report slow tests every minute and stop any test that hangs for 10 minutes.
+slow-timeout = { period = "60s", terminate-after = 10 }
+status-level = "slow"
+final-status-level = "slow"
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# The after-merge slow tier (scripts/rust_tests.py --tier slow). Its tests plan
+# whole sample jobs and can take ten minutes on a busy host; stop a hung one
+# after 30 minutes.
+[profile.slow]
+fail-fast = false
+slow-timeout = { period = "120s", terminate-after = 15 }
+status-level = "slow"
+final-status-level = "slow"
+failure-output = "immediate-final"
+
+[profile.slow.junit]
+path = "junit.xml"
+
+# scripts/timing.sh: wall-clock plan budgets, one test at a time.
+[profile.timing]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 10 }
+status-level = "pass"
+final-status-level = "slow"
+failure-output = "immediate-final"
+
+[profile.timing.junit]
+path = "junit.xml"

@@ -9,7 +9,7 @@ Coolant     Mist (M7)
 Stock       64 x 50 x 9 mm (Box stock)
 Stock blank - (check: >= 64 x 50 x 9 mm)
 Cycle time  1:42 (incl. 1 tool change x 8 s)
-Tools       1 tool (T6)
+Tools       0 tools
 
 RUN ORDER
   Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
@@ -18,7 +18,7 @@ RUN ORDER
 
 TOOLS TO LOAD  (diameter, flute length and stickout in mm)
        Tool  Description                        D   Flute   Stickout  Holder              Used in
-  [ ]  T6    D5.5 carbide drill              D5.5    16.0    >= 20.0  ER20 collet         1:6
+  -
   "Used in" lists setup: operation numbers. G43 H = tool number.
 
 CHECKS AND NOTES
@@ -31,10 +31,9 @@ SETUP 1/1 Top | vise
   disabled-op_setup1.ngc | O1020 | G56 | 1 ops | 1:42
 ------------------------------------------------------------------------------------------------------
 BEFORE YOU START
-  1 [ ] Load T6 at the stickouts on page 1.
-  2 [ ] Clamp the blank top up, bottom 3 mm in the jaws, on parallels.
-  3 [ ] Set G56: X0 right face of stock, Y0 back face of stock, Z0 bottom of stock.
-  4 [ ] Mist coolant on. Run O1020 with single block for the first tool.
+  1 [ ] Clamp the blank top up, bottom 3 mm in the jaws, on parallels.
+  2 [ ] Set G56: X0 right face of stock, Y0 back face of stock, Z0 bottom of stock.
+  3 [ ] Mist coolant on. Run O1020 with single block for the first tool.
 HOLDING AND ORIGIN
   Work offset  G56
   Touch off    X0 right face of stock, Y0 back face of stock, Z0 bottom of stock
@@ -46,7 +45,7 @@ HOLDING AND ORIGIN
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
     #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
-    6  Drill pilots                         T6       4000     380            -       1.0  7-50            1:34
+    6  Drill pilots                         -        4000     380            -       1.0  7-50            1:34
        Setup 1 total, 1 tool change                                                                       1:42
   Not run (disabled): 7 Counterbore.
 

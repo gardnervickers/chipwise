@@ -288,6 +288,8 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     let revision = rev(&snapshot);
     assert_eq!(snapshot["programEmpty"], true);
     assert_eq!(snapshot["programMessage"], MESSAGE);
+    assert_eq!(snapshot["readiness"]["state"], "blocked");
+    assert_eq!(snapshot["readiness"]["blockers"][0]["text"], MESSAGE);
     let floor = op_by_id(&snapshot, &floor);
     assert_eq!(floor["enabled"], true);
     assert_eq!(floor["status"], "refused", "{floor}");
@@ -350,12 +352,14 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     assert_eq!(response["error"], "Unknown posted file");
 
     let sheet = get(&job.path("/setup-sheet.json")).await;
-    assert_eq!(sheet["status"]["sentences"][0], MESSAGE);
+    assert_eq!(sheet["status"]["label"], "NOT READY — DO NOT RUN");
+    assert_eq!(sheet["status"]["sentences"][0], format!("{MESSAGE}."));
     for path in ["/setup-sheet.html", "/setup-sheet.txt"] {
         let body = request("GET", &job.path(path), "", Body::empty(), None).await;
         let bytes = response_bytes(body, StatusCode::OK).await;
-        assert!(
-            String::from_utf8(bytes).unwrap().contains(MESSAGE),
+        assert_eq!(
+            String::from_utf8(bytes).unwrap().matches(MESSAGE).count(),
+            1,
             "{path}"
         );
     }

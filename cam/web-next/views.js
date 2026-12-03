@@ -2,15 +2,18 @@ import { geometryPickMode } from './geometry-panels.js';
 import { isTargetPanel } from './target-panel.js';
 import { api } from './api.js';
 import { allOps, blocksPosting, button, check, choices, coolantModes, displayNumber, emptyProgramMessage, featureLabel, field, findingName, h, hint, link, note, opState, operationTool, problemList, refusalSetupPoint, section, segmented, selectionProblems, simulationProblems, simulationProblemSetup, steps, time, titleCase, treeTime } from './ui.js';
-import { readyClaim, readinessRows, switchedOffOps } from './ready-claim.js';
+import { hasCurrentVerification, readyClaim, readinessRows, switchedOffOps } from './ready-claim.js';
 import { playbackRange, scrubberEnd } from './simulation.js';
 import { pathColor } from './viewport.js';
 
 // Matches the server's DEFAULT_FINISH_TOLERANCE_MM when the job has none.
 const defaultTolerance = .1;
 
-export const canDownload = (s) => Boolean(s.job && !emptyProgramMessage(s.job) && s.verified && !s.pending && !s.offline && !s.postBusy &&
-  s.postResult?.rev === s.job.rev && s.postResult?.export?.eligible === true && s.postFiles.length && !s.postError);
+const hasCurrentPost = (s) => s.job && !emptyProgramMessage(s.job) && !s.pending && !s.offline &&
+  hasCurrentVerification(s) && s.postResult?.rev === s.job.rev && s.postResult?.export?.state !== 'checking';
+export const canDownload = (s) => Boolean(hasCurrentPost(s) && !s.postBusy &&
+  s.postResult?.export?.eligible === true && s.postFiles.length && !s.postError);
+export const canReviewPost = (s) => Boolean(hasCurrentPost(s) && s.postResult?.export?.confirmationKey);
 const basename = (filename = '') => filename.replace(/\.(stp|step)$/i,'');
 
 const countLabel = (n, label) => `${n} ${label}${n === 1 ? '' : 's'}`;
@@ -47,31 +50,27 @@ function checkingProgress({job,planning,planProgress:progress,verifyPct}) {
 export function readiness(s) {
   if (s.offline) return ['offline',`<span>${h(s.offline)}. Retrying in 3 seconds.</span>${button('Retry now','retry')}`];
   if (!s.job) return ['empty',''];
-  const unavailable = emptyProgramMessage(s.job);
-  if (unavailable && !s.pending && !s.planning) return ['idle',
-    `<span class="readiness-mark" aria-hidden="true"></span><span>${s.step === 'setup' ? h(unavailable) : 'Program empty'}</span>${button('Readiness details','readiness-details',{style:'text-action'})}`];
   const claim = readyClaim(s);
-  const progress = claim.state === 'checking' ? checkingProgress(s) : '';
+  const progress = !hasCurrentVerification(s) ? checkingProgress(s) : '';
   return [claim.state,`<span class="readiness-mark" aria-hidden="true"></span><span>${h(claim.label)}</span>${progress}${button('Readiness details','readiness-details',{style:'text-action'})}`];
 }
 
 export function readinessDetails(s, waitingForSnapshot = false) {
   const claim = readyClaim(waitingForSnapshot ? {...s,pending:true} : s);
-  if (waitingForSnapshot || s.pending || s.planning) return `<p class="muted" role="status">${h(claim.label)}</p>`;
+  if (claim.state === 'checking') return `<p class="muted" role="status">${h(claim.label)}</p>`;
   const { blockers = [], notes = [] } = s.job.readiness || {};
   const list = (items, action) => items.map(({issue,index,text,summary}) => `<li><div>
     ${issue.safetyCritical ? '<strong>Safety-critical · </strong>' : issue.severity === 'warning' ? 'Warning · ' : ''}${h(text)}
     ${summary ? `<small class="issue-summary">${h(summary)}</small>` : ''}
     ${issue.postDisposition === 'confirm' ? '<small class="issue-summary">Eligible for typed confirmation</small>' : ''}
     </div><div class="actions">
-    ${button('Show','show-readiness-target',{value:`${action}:${index}`,name:`Show ${issue.text || issue}`})}
+    ${issue.kind === 'noToolpaths' ? '' : button('Show','show-readiness-target',{value:`${action}:${index}`,name:`Show ${issue.text || issue}`})}
     ${action === 'blocker' && issue.kind === 'limit' && issue.fix?.patch?.op ? button(issue.fix.label,'fix-blocker',{value:index,disabled:s.pending || !s.verified}) : ''}
     ${action === 'note' && issue.targets?.length === 1 && issue.target?.fix?.patch?.kind ? button(issue.target.fix.label,'fix',{value:issue.target.problem,disabled:s.pending || !s.verified}) : ''}
     </div></li>`).join('');
   const off = switchedOffOps(s.job);
   const unavailable = emptyProgramMessage(s.job);
-  const current = s.verified && s.verification?.rev === s.job.rev;
-  const status = unavailable || claim.label;
+  const current = hasCurrentVerification(s);
   const rows = (title, items, action) =>
     `<section><h3>${title} <span>${items.length}</span></h3>${items.length ? `<ul>${list(items,action)}</ul>` : '<p class="muted">None</p>'}</section>`;
   return `<div class="readiness-list">${off.length ? `<section aria-label="Switched-off operations"><h3>Switched off <span>${off.length}</span></h3>
@@ -80,11 +79,11 @@ export function readinessDetails(s, waitingForSnapshot = false) {
         <div class="actions">${button('Show','op',{value:op.id,name:`Show ${op.name}`})}</div></li>`).join('')}</ul></section>` : ''}
     ${rows('Blockers',readinessRows(s,blockers),'blocker')}
     ${rows('Notes and warnings',readinessRows(s,notes),'note')}
-    <section aria-label="Verification problems"><h3>Problems</h3><p class="hint" role="status">${h(status)}</p>
+    <section aria-label="Verification problems"><h3>Problems</h3><p class="hint" role="status">${h(claim.label)}</p>
       ${claim.state === 'blocked' && claim.detail ? hint(claim.detail) : ''}
       ${current ? problemList(s,'readiness',simulationProblems(s)) : ''}
       ${button('Run verification','verify',{disabled:s.pending || s.planning || s.job.planRevision === null || Boolean(unavailable)})}</section>
-    ${button('Review post','go-post',{disabled:s.pending || (!s.verified && !emptyProgramMessage(s.job))})}</div>`;
+    ${button('Review post','go-post',{disabled:!current && !unavailable})}</div>`;
 }
 
 export function tree(s) {
@@ -414,7 +413,7 @@ const workOffset = (job, setup) => setup.wcs || job.settings.wcs || 'G54';
 const workOffsets = (job) => [...new Set(job.setups.map((setup) => workOffset(job,setup)))].join(', ');
 
 // Every setup runs its own program, so each is listed with its work offset.
-function setupPrograms(s, ready) {
+function setupPrograms(s, downloadable) {
   const {job,postResult:result,postFiles:files} = s;
   return `<ul class="export-programs" aria-label="Programs by setup">${job.setups.map((setup,i) => {
     const index = files.findIndex((file) => file.setup === setup.id);
@@ -423,7 +422,7 @@ function setupPrograms(s, ready) {
     const detail = file ? [file.name,file.program,`${file.textLines.length.toLocaleString('en-US')} lines`].filter(Boolean).join(' · ') :
       !result ? 'Waiting for the program' : failed ? 'Not posted. See Export checks.' : 'No toolpaths to post';
     return `<li><b>${h(workOffset(job,setup))}</b><div><span>Setup ${i+1} · ${h(setup.name)}</span><small>${h(detail)}</small></div>
-      ${file ? button('Download','download-file',{value:index,name:`Download ${file.name}`,disabled:!ready}) : ''}</li>`;
+      ${file ? button('Download','download-file',{value:index,name:`Download ${file.name}`,disabled:!downloadable}) : ''}</li>`;
   }).join('')}</ul>`;
 }
 
@@ -434,18 +433,18 @@ export function postPanel(s, previewOpen = false) {
   const checks = result?.checks || [];
   const reasons = result?.export?.blockedReasons || [];
   const claim = readyClaim(s);
-  const ready = canDownload(s);
-  const needsReview = Boolean(!unavailable && result?.export?.confirmationKey && s.verified && !s.pending && !s.offline);
+  const downloadable = canDownload(s);
+  const needsReview = canReviewPost(s);
   let message = '';
   if (s.offline) message = 'Server offline. Reconnect to check this program.';
-  else if (s.pending || s.planning) message = 'Waiting for current program edits to finish planning.';
+  else if (s.pending || s.planning || s.job.planning) message = 'Waiting for current program edits to finish planning.';
   else if (unavailable) message = unavailable;
-  else if (claim.state === 'checking') message = `Waiting for verification of revision ${s.job.rev}${s.verifyPct == null ? '.' : ` · ${s.verifyPct}%`}`;
+  else if (claim.state === 'checking' || (!hasCurrentVerification(s) && !claim.detail)) message = `Waiting for verification of revision ${s.job.rev}${s.verifyPct == null ? '.' : ` · ${s.verifyPct}%`}`;
   else if (claim.state === 'blocked' && claim.detail) message = claim.detail;
   else if (!s.job.settings.post) message = 'Choose a postprocessor in Postprocessor & options.';
   else if (!result || s.postBusy) message = 'Generating G-code and checking the posted motions.';
   else if (needsReview) message = 'Review the remaining findings before downloading this program.';
-  else if (!ready) message = reasons[0] || 'The postprocessor produced no downloadable program. Review the export checks.';
+  else if (!downloadable) message = reasons[0] || 'The postprocessor produced no downloadable program. Review the export checks.';
   else if (result.export.reviewedReasons?.length) message = 'Override recorded in this program. The findings remain in readiness.';
   const files = s.postFiles;
   const lineCount = files.reduce((count,file) => count + file.textLines.length,0);
@@ -482,17 +481,17 @@ export function postPanel(s, previewOpen = false) {
       </div></div>
       <dl class="export-stats"><div><dt>Setups</dt><dd>${setupCount}</dd></div><div><dt>Operations</dt><dd>${opCount}</dd></div>
         <div><dt>Tools</dt><dd data-program-tool-count>${programTools?.length ?? '—'}</dd></div><div><dt>Work offset${setupCount > 1 ? 's' : ''}</dt><dd>${h(workOffsets(s.job))}</dd></div></dl>
-      ${setupCount > 1 ? setupPrograms(s,ready) : ''}
+      ${setupCount > 1 ? setupPrograms(s,downloadable) : ''}
       ${programTools?.length ? `<details id="program-tools"><summary>Tools in program · ${h(toolList([...programNumbers]))}</summary><ul>${programTools.map(({number,description}) => `<li>T${h(number)}${description ? ` · ${h(description)}` : ''}</li>`).join('')}</ul></details>` : ''}
       ${wear?.registers?.length ? `<div class="export-wear"><strong>Wear registers · ${h(wear.registers.map((n) => `D${n}`).join(', '))}</strong>
         <p>Use a signed tool-table diameter correction within ±${h(wear.maxDiameterMm.toFixed(3))} mm. Enter 0.000 mm for nominal.</p></div>` : ''}
-      ${unavailable || s.offline ? '' : `<div class="${claim.state === 'incomplete' || claim.state === 'blocked' ? 'note warn export-wear' : 'hint'}"><strong>${h(claim.label)}</strong> ${claim.state === 'incomplete' ? link('Readiness details','readiness-details') : ''}</div>`}
+      ${s.offline ? '' : `<div class="${claim.state === 'incomplete' || claim.state === 'blocked' ? 'note warn export-wear' : 'hint'}"><strong>${h(claim.label)}</strong> ${claim.state === 'incomplete' ? link('Readiness details','readiness-details') : ''}</div>`}
       ${toolMismatch ? note(`Setup sheet and program tool lists differ. ${[programOnly.length && `${toolList(programOnly)} only in the program.`,sheetOnly.length && `${toolList(sheetOnly)} only on the sheet.`].filter(Boolean).join(' ')}`,'warn') : ''}
       ${s.postSheet?.error ? note('Could not compare tools with the setup sheet.','warn') : ''}
       <div class="export-actions">${button(files.length > 1 ? `Download ${files.length} ${entry?.ext || 'G-code'} files` : `Download ${entry?.ext || 'G-code'}`,'download',{
-        id:'download',style:'primary',disabled:!ready,extra:message ? 'aria-describedby="download-state"' : '',
+        id:'download',style:'primary',disabled:!downloadable,extra:message ? 'aria-describedby="download-state"' : '',
       })}${setupSheet}</div>
-      ${message ? `<p id="download-state" role="status">${h(message)} ${needsReview ? button('Post anyway…','confirm-post',{id:'post-anyway'}) : !ready && s.blocked ? link('Readiness details','readiness-details') : ''} ${s.postError ? link('Retry post','refresh-post') : ''}</p>` : ''}
+      ${message ? `<p id="download-state" role="status">${h(message)} ${needsReview ? button('Post anyway…','confirm-post',{id:'post-anyway'}) : !downloadable && s.blocked ? link('Readiness details','readiness-details') : ''} ${s.postError ? link('Retry post','refresh-post') : ''}</p>` : ''}
     </section>
     ${unavailable ? '' : postDisclosure('post-preview','Program preview',lineCount ? `${lineCount.toLocaleString('en-US')} lines` : 'Awaiting program',previewOpen ? postPreview(s) : '')}
     ${postDisclosure('post-options','Postprocessor & options',entry?.name || s.job.settings.post,postOptions(s,entry))}
