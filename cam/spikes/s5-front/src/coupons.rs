@@ -126,6 +126,31 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Point> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }
 
+/// Counter-clockwise rectangle with per-corner fillets, in the order
+/// bottom-left, bottom-right, top-right, top-left; a zero radius keeps the
+/// sharp corner.
+fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, radii: [f64; 4]) -> Vec<Point> {
+    let corners = [
+        ([x0, y0], [1.0, 1.0], 0.5),
+        ([x1, y0], [-1.0, 1.0], 0.75),
+        ([x1, y1], [-1.0, -1.0], 0.0),
+        ([x0, y1], [1.0, -1.0], 0.25),
+    ];
+    let mut ring = Vec::new();
+    for (([x, y], [sx, sy], turn), radius) in corners.into_iter().zip(radii) {
+        if radius <= 0.0 {
+            ring.push([x, y]);
+            continue;
+        }
+        let centre = [x + sx * radius, y + sy * radius];
+        for i in 0..=32 {
+            let (sin, cos) = (TAU * (turn + 0.25 * i as f64 / 32.0)).sin_cos();
+            ring.push([centre[0] + radius * cos, centre[1] + radius * sin]);
+        }
+    }
+    ring
+}
+
 fn circle([x, y]: Point, radius: f64) -> Vec<Point> {
     (0..128)
         .map(|i| {
@@ -185,6 +210,13 @@ fn external(name: &'static str, stock: Vec<Point>, part: Vec<Point>) -> Coupon {
     coupon(name, vec![stock], vec![part], vec![], vec![], None)
 }
 
+/// An exterior coupon whose wall offset sits at exactly the tool radius, as
+/// in the sampled production dumps (their walls lie within about 1 um either
+/// side of R), instead of the corpus' strictly-outside construction margin.
+fn external_dump_wall(name: &'static str, stock: Vec<Point>, part: Vec<Point>) -> Coupon {
+    coupon_with_wall(name, vec![stock], vec![part], vec![], vec![], None, R)
+}
+
 fn pocket(
     name: &'static str,
     cavity: Vec<Point>,
@@ -218,8 +250,28 @@ fn coupon(
     reserved_bores: Polylines,
     exact_centre: Option<Polylines>,
 ) -> Coupon {
+    coupon_with_wall(
+        name,
+        stock,
+        protected,
+        entries,
+        reserved_bores,
+        exact_centre,
+        R + 2.0 * ARC_TOL,
+    )
+}
+
+fn coupon_with_wall(
+    name: &'static str,
+    stock: Polylines,
+    protected: Polylines,
+    entries: Vec<Entry>,
+    reserved_bores: Polylines,
+    exact_centre: Option<Polylines>,
+    wall_distance: f64,
+) -> Coupon {
     let removable_polylines = difference(&stock, &protected);
-    let wall = offset(&protected, R + 2.0 * ARC_TOL);
+    let wall = offset(&protected, wall_distance);
     let stock_travel = offset(&stock, PAD);
     let centre_domain_polylines = exact_centre.unwrap_or_else(|| difference(&stock_travel, &wall));
     let mut wall_offset_polylines = wall;
@@ -407,6 +459,16 @@ fn corpus() -> Vec<Coupon> {
             }],
             vec![],
             Some(vec![vec![[14.0, 24.0], [58.0, 24.0], [36.0, 24.0]]]),
+        ),
+        // Bracket L4 as sampled: a 124 x 84 blank around a part with 8.34 mm
+        // fillets on one short side and 0.34 mm fillets on the other, 1.66 mm
+        // of stock (under one stepover) on three faces and 11.66 mm on the
+        // fourth, and the production wall tolerance. Exercises short fronts
+        // at the fillets, one-pass skins and walls at exactly R.
+        external_dump_wall(
+            "n-short-side-band",
+            rect(0.0, 0.0, 124.0, 84.0),
+            rounded_rect(1.66, 1.66, 112.34, 82.34, [8.34, 0.34, 0.34, 8.34]),
         ),
     ]
 }
@@ -626,7 +688,11 @@ pub(super) fn run(args: &[PathBuf]) -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 pub(crate) fn exact_width_fixture() -> Level {
-    corpus().pop().unwrap().level
+    corpus()
+        .into_iter()
+        .find(|coupon| coupon.name == "m-tool-diameter")
+        .unwrap()
+        .level
 }
 
 #[cfg(test)]
