@@ -1,7 +1,7 @@
 //! Continue a pocket front through wall contact and recover its usable spans.
 
 use super::inventory::mark;
-use crate::section::{PassFamily, Point, segments};
+use crate::section::{MoveKind, PassFamily, PathPoint, Point, segments};
 
 use super::super::{
     Join, MAX_VERTICES, Shape, Trial,
@@ -9,11 +9,11 @@ use super::super::{
     material::Material,
 };
 use super::{
-    Block, Contour, Planner,
+    Block, Contour, Planner, Stats,
     frame::Frame,
     passes::{self, Candidate, Ending},
     poisson::Component,
-    remaining_after_pass, wall,
+    remaining_after_pass, split, split_roll, wall,
 };
 
 pub(super) const START_LIMIT: usize = 16;
@@ -74,12 +74,18 @@ pub(super) fn certify_travel(planner: &mut Planner<'_>, trial: &mut Trial, enclo
     }
 }
 
+pub(super) enum Next {
+    Runs(Vec<Vec<Point>>),
+    Candidate(Candidate, PassFamily),
+}
+
 pub(super) fn next(
     planner: &mut Planner<'_>,
     component: &Component,
     frame: Frame,
     remaining: usize,
-) -> Option<Result<(Candidate, PassFamily), Block>> {
+    stats: &mut Stats,
+) -> Option<Result<Next, Block>> {
     mark("closed.next");
     if !owns(planner, component) {
         return None;
@@ -89,11 +95,14 @@ pub(super) fn next(
         at: component.seed,
         reason: "no certified pocket front from the live bank",
     };
-    for (advance, site) in [
+    for (i, (advance, site)) in [
         (0.45, "closed.level_45"),
         (0.25, "closed.level_25"),
         (0.10, "closed.level_10"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         mark(site);
         // Interior level sets of (R - distance_to_live_stock) / stepover.
         // Cleared centres are the zero boundary. Extrapolate the signed
@@ -123,6 +132,13 @@ pub(super) fn next(
             .collect();
         let current = planner.current();
         contours.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
+        if SPLIT_ENABLED && i == 0 {
+            match split_contours(planner, &contours, advance, frame, remaining, stats) {
+                Ok(sweeps) => return Some(Ok(Next::Runs(sweeps))),
+                Err(Some(block)) => failure = block,
+                Err(None) => {}
+            }
+        }
         let mut best = None;
         for contour in contours {
             mark("closed.contour");
@@ -149,7 +165,7 @@ pub(super) fn next(
         }
         if let Some((_, candidate, family)) = best {
             mark("closed.advance_selected");
-            return Some(Ok((candidate, family)));
+            return Some(Ok(Next::Candidate(candidate, family)));
         }
     }
     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
@@ -159,6 +175,362 @@ pub(super) fn next(
         );
     }
     Some(Err(failure))
+}
+
+/// `split.rs` stays held at this call site until it shows a gain (run 28:
+/// zero strokes on the scored windows, Manifold +6.8 mm²). Off by default so
+/// the default schedule is the verified B+A schedule.
+const SPLIT_ENABLED: bool = false;
+
+fn split_contours(
+    planner: &mut Planner<'_>,
+    contours: &[Contour],
+    advance: f64,
+    frame: Frame,
+    remaining: usize,
+    stats: &mut Stats,
+) -> Result<Vec<Vec<Point>>, Option<Block>> {
+    if contours.is_empty() {
+        return Err(None);
+    }
+    let retract = provisional_retract(planner);
+    let limits = split::Limits {
+        minimum_length: 2.0 * planner.material.pitch,
+        minimum_advance: 0.5 * planner.material.pitch,
+        minimum_removal: super::MIN_REMOVED_CELLS,
+    };
+    let mut failure = None;
+    for contour in contours {
+        let Some(mut body) = contour.resample(planner.spacing, MAX_VERTICES) else {
+            continue;
+        };
+        body.smooth(3);
+        rotate_to_current(&mut body, planner.current(), frame);
+        let family = if body.closed {
+            PassFamily::OffsetRing
+        } else {
+            PassFamily::OneWayOffset
+        };
+        let prior = prior_bodies(planner, family);
+        let mut certificate = SplitCertificate {
+            planner,
+            stats,
+            frame,
+            family,
+            prior,
+            remaining,
+            sweeps: Vec::new(),
+            gaps: Vec::new(),
+            trace: std::env::var_os("S5_TRACE_SPLIT").is_some(),
+        };
+        split::split(
+            &body,
+            0..split::chord_count(&body),
+            advance * certificate.planner.step,
+            &limits,
+            &mut certificate,
+        );
+        if !certificate.sweeps.is_empty() {
+            if retract.is_some() {
+                mark("split.retract_replaced");
+            }
+            certificate.planner.stops.extend(certificate.gaps);
+            return Ok(certificate.sweeps);
+        }
+        failure = certificate.gaps.last().copied().or(failure);
+    }
+    planner.path.extend(retract);
+    Err(failure)
+}
+
+fn provisional_retract(planner: &mut Planner<'_>) -> Option<PathPoint> {
+    let [.., floor, retract] = planner.path.as_slice() else {
+        return None;
+    };
+    if retract.kind != MoveKind::Retract
+        || retract.xy() != floor.xy()
+        || (floor.z_chart_depth - planner.level.depth).abs() > super::super::EPS
+    {
+        return None;
+    }
+    let removed = planner.path.pop();
+    super::arrival::rewind_trailing_travel(planner);
+    removed
+}
+
+fn rotate_to_current(contour: &mut Contour, current: Option<Point>, frame: Frame) {
+    if let Some(current) = current.filter(|_| contour.closed)
+        && let Some((start, _)) = contour.points.iter().enumerate().min_by(|(_, a), (_, b)| {
+            distance(current, **a)
+                .total_cmp(&distance(current, **b))
+                .then_with(|| frame.key(**a).cmp(&frame.key(**b)))
+        })
+    {
+        contour.points.rotate_left(start);
+    }
+}
+
+struct SplitCertificate<'a, 'level> {
+    planner: &'a mut Planner<'level>,
+    stats: &'a mut Stats,
+    frame: Frame,
+    family: PassFamily,
+    prior: CutChords,
+    remaining: usize,
+    sweeps: Vec<Vec<Point>>,
+    gaps: Vec<Block>,
+    trace: bool,
+}
+
+struct SplitRun {
+    trial: Trial,
+    start: Ending,
+    lead_engaged: f64,
+    load: Option<super::arrival::SplitLoad>,
+}
+
+impl SplitCertificate<'_, '_> {
+    fn check_in_family<T>(&mut self, check: impl FnOnce(&mut Planner<'_>) -> T) -> T {
+        // Use the same pass-family crossing scope as the existing closed
+        // front. Other families still enter the live stock and load checks.
+        std::mem::swap(&mut self.planner.cut_chords, &mut self.prior);
+        let result = check(self.planner);
+        std::mem::swap(&mut self.planner.cut_chords, &mut self.prior);
+        result
+    }
+
+    fn departure_prefix(
+        &mut self,
+        body: &[Point],
+        allowance: bool,
+    ) -> Option<(Trial, Ending, usize)> {
+        use split::Certifier;
+        let minimum = self.planner.material.pitch;
+        let mut probe = self.start(body[0], body[1]).ok()?;
+        let mut checkpoint = None;
+        let mut length = 0.0;
+        for (i, chord) in body[..body.len() - 1].windows(2).enumerate() {
+            self.chord(&mut probe, chord[0], chord[1], allowance).ok()?;
+            length += distance(chord[0], chord[1]);
+            if length >= 2.0 * minimum
+                && probe.trial.engaged - probe.lead_engaged >= minimum
+                && split_roll::has_clear_departure(self.planner, &probe.trial)
+            {
+                let mut trial = probe.trial.clone();
+                if self
+                    .check_in_family(|planner| split_roll::departure(planner, &mut trial))
+                    .is_ok()
+                {
+                    checkpoint = Some((trial, probe.start, i + 1));
+                }
+            }
+        }
+        checkpoint
+    }
+}
+
+impl split::Certifier for SplitCertificate<'_, '_> {
+    type Run = SplitRun;
+
+    fn start(&mut self, from: Point, to: Point) -> Result<Self::Run, Block> {
+        let (trial, start) =
+            self.check_in_family(|planner| split_roll::begin(planner, from, to))?;
+        let mut load = super::arrival::split_load(self.planner);
+        if let Some(load) = &mut load {
+            for chord in trial.chain.windows(2) {
+                load.chord(chord[0], chord[1], false)?;
+            }
+        }
+        Ok(SplitRun {
+            lead_engaged: trial.engaged,
+            trial,
+            start,
+            load,
+        })
+    }
+
+    fn chord(
+        &mut self,
+        run: &mut Self::Run,
+        from: Point,
+        to: Point,
+        allowance: bool,
+    ) -> Result<(), Block> {
+        if !interior_legal(self.planner, from, to) {
+            return Err(Block {
+                at: to,
+                reason: "centre-domain or protected-stock chord limit",
+            });
+        }
+        // The section certificate precedes the editable trial. If the local
+        // guard fails, the section copy is discarded with this run's search.
+        if let Some(load) = &mut run.load {
+            load.chord(from, to, allowance)?;
+        }
+        self.check_in_family(|planner| planner.advance(&mut run.trial, to, None, allowance))
+            .map_err(|reason| Block { at: to, reason })
+    }
+
+    fn emit(
+        &mut self,
+        mut run: Self::Run,
+        body: &[Point],
+        guide: &[Point],
+        allowance: bool,
+    ) -> Result<usize, Block> {
+        let at = body[0];
+        if run.trial.engaged - run.lead_engaged < self.planner.material.pitch {
+            return Err(Block {
+                at,
+                reason: "certified front run has no sustained cutting",
+            });
+        }
+        let (trial, start, consumed) =
+            match self.check_in_family(|planner| split_roll::departure(planner, &mut run.trial)) {
+                Ok(()) => (run.trial, run.start, body.len() - 1),
+                Err(block) => {
+                    let shorter = self.departure_prefix(body, allowance).ok_or(block)?;
+                    mark("split.shortened_departure");
+                    shorter
+                }
+            };
+        let Candidate { trial, endings } = split_roll::finish(self.planner, trial, start)?;
+        if let Some(chord) =
+            trial
+                .chain
+                .windows(2)
+                .zip(&trial.clear_chords)
+                .find_map(|(chord, &clear)| {
+                    (!clear && super::crossings::crosses_prior(self.planner, &self.prior, chord))
+                        .then_some(chord)
+                })
+        {
+            mark("split.emitted_crossing_refused");
+            return Err(Block {
+                at: chord[1],
+                reason: "split run crosses a prior pass in the independent section chart",
+            });
+        }
+        let Some(after) = remaining_after_pass(self.remaining, &trial.material) else {
+            return Err(Block {
+                at,
+                reason: "certified front run removes less than the minimum live stock area",
+            });
+        };
+        if let Some([start, end]) = endings {
+            self.stats.open_starts.record(start);
+            self.stats.open_ends.record(end);
+        }
+        self.sweeps.push(trial.chain.clone());
+        let first = self.planner.pass_tags.len();
+        self.planner.commit_as(trial, self.family);
+        add_prior_bodies(self.planner, self.family, first, &mut self.prior);
+        if self.trace {
+            let [a, b] = [guide[0], guide[guide.len() - 1]];
+            eprintln!(
+                "s5 split level={} window={:.8},{:.8},{:.8},{:.8},{} pass={}..{}",
+                self.planner.level.level,
+                a[0],
+                a[1],
+                b[0],
+                b[1],
+                guide.len(),
+                first,
+                self.planner.pass_tags.len(),
+            );
+        }
+        self.remaining = after;
+        Ok(consumed)
+    }
+
+    fn possible_removal(&self, guide: &[Point]) -> usize {
+        let [lo, hi] = guide_bounds(guide);
+        let centre = lerp(lo, hi, 0.5);
+        let radius = self.planner.radius;
+        let extent = distance(lo, hi) * 0.5 + radius;
+        self.planner
+            .material
+            .residue_near(centre, extent)
+            .filter(|&point| {
+                guide
+                    .windows(2)
+                    .any(|w| segment_distance(point, w[0], w[1]) <= radius)
+            })
+            .take(super::MIN_REMOVED_CELLS)
+            .count()
+    }
+
+    fn lower(&mut self, guide: &[Point], advance: f64) -> Vec<Contour> {
+        let [lo, hi] = guide_bounds(guide);
+        let reach = 2.0 * self.planner.field.pitch + advance;
+        let bounds = [lo.map(|axis| axis - reach), hi.map(|axis| axis + reach)];
+        let field = &self.planner.field;
+        let near_window = |a: Point, b: Point| {
+            let middle = lerp(a, b, 0.5);
+            let Some((_, heading, parameter)) = guide
+                .windows(2)
+                .filter_map(|w| {
+                    let delta = sub(w[1], w[0]);
+                    let length = distance(w[0], w[1]);
+                    (length > super::super::EPS).then(|| {
+                        let direction = scale(delta, length.recip());
+                        let along = dot(sub(middle, w[0]), direction);
+                        (
+                            segment_distance(middle, w[0], w[1]),
+                            direction,
+                            along - along.clamp(0.0, length),
+                        )
+                    })
+                })
+                .filter(|(separation, _, _)| *separation <= reach)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            else {
+                return false;
+            };
+            parameter.abs() <= self.planner.spacing && dot(sub(b, a), heading) > 0.0
+        };
+        let mut contours: Vec<_> = super::super::contour::trace_window(
+            field,
+            bounds,
+            self.planner.radius - advance,
+            |cell| field.distance[cell],
+        )
+        .iter()
+        .flat_map(|contour| {
+            passes::clip(
+                self.planner,
+                contour,
+                &self.planner.level.section.centre_domain_polylines,
+                0.0,
+                |a, b| field.legal(a, b) && near_window(a, b),
+            )
+        })
+        .filter_map(|contour| contour.resample(self.planner.spacing, MAX_VERTICES))
+        .collect();
+        let current = self.planner.current();
+        contours.sort_by(|a, b| {
+            super::compare_contours(a, b, current, self.planner.radius, self.frame)
+        });
+        for contour in &mut contours {
+            contour.smooth(3);
+            rotate_to_current(contour, current, self.frame);
+        }
+        contours
+    }
+
+    fn gap(&mut self, block: Block) {
+        mark("split.gap");
+        self.gaps.push(block);
+    }
+}
+
+fn guide_bounds(guide: &[Point]) -> [Point; 2] {
+    guide.iter().fold([guide[0]; 2], |[lo, hi], p| {
+        [
+            [lo[0].min(p[0]), lo[1].min(p[1])],
+            [hi[0].max(p[0]), hi[1].max(p[1])],
+        ]
+    })
 }
 
 pub(super) fn entry_resolved(
@@ -240,9 +612,20 @@ const NO_SPAN: &str = "pocket front has no certified loaded span with a cleared 
 
 pub(super) fn prior_bodies(planner: &Planner<'_>, family: PassFamily) -> CutChords {
     let mut chords = CutChords::default();
+    add_prior_bodies(planner, family, 0, &mut chords);
+    chords
+}
+
+fn add_prior_bodies(
+    planner: &Planner<'_>,
+    family: PassFamily,
+    first: usize,
+    chords: &mut CutChords,
+) {
     for pass in planner
         .pass_tags
         .iter()
+        .skip(first)
         .filter(|pass| pass.family == family)
     {
         for index in pass.first_chord..=pass.last_chord {
@@ -259,7 +642,6 @@ pub(super) fn prior_bodies(planner: &Planner<'_>, family: PassFamily) -> CutChor
             }
         }
     }
-    chords
 }
 
 fn prepare_spans(
@@ -371,7 +753,7 @@ fn prepare_spans(
     best.map(|(_, candidate)| candidate).ok_or(failure)
 }
 
-fn interior_legal(planner: &Planner<'_>, a: Point, b: Point) -> bool {
+pub(super) fn interior_legal(planner: &Planner<'_>, a: Point, b: Point) -> bool {
     // Closed banks keep the strict chord check after smoothing and lead-in.
     // The dumped wall runs use the wall certificate's tolerance.
     planner.field.legal(a, b) && planner.field.clears_protected(a, b, planner.radius)

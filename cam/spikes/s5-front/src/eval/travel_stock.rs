@@ -49,11 +49,20 @@ impl SectionTravelStock {
     }
 
     pub(crate) fn clear(&self, from: Point, to: Point) -> bool {
-        !self.material.intersects_capsule(
-            self.frame.local(from),
-            self.frame.local(to),
-            self.radius * (1.0 + LINK_MARGIN_FRACTION),
-        )
+        self.clear_at(from, to, self.radius * (1.0 + LINK_MARGIN_FRACTION))
+    }
+
+    /// Check a fed floor chord against the section mask at the tool radius.
+    /// A caller must also prove continuous scheduled-stock clearance at
+    /// that radius. Cell-centre occupancy alone can miss sub-cell stock.
+    pub(crate) fn fed_travel_clear_at_true_radius(&self, from: Point, to: Point) -> bool {
+        self.clear_at(from, to, self.radius)
+    }
+
+    fn clear_at(&self, from: Point, to: Point, radius: f64) -> bool {
+        !self
+            .material
+            .intersects_capsule(self.frame.local(from), self.frame.local(to), radius)
     }
 
     pub(crate) fn stamp(&mut self, from: PathPoint, to: PathPoint) {
