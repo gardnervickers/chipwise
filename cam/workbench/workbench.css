@@ -79,7 +79,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 .issue .why{margin:2px 0 0 20px;font-size:12.5px;line-height:1.4;color:var(--ink-2)}
 .issue .why.cause .link{font-size:12.5px;padding:0}
 .issue .items{margin:4px 0 0 20px;font-size:12.5px}
-.issue .items summary{cursor:pointer;color:var(--ink-2)}
+.issue .items summary{cursor:pointer;color:var(--ink-2);list-style:none}
+.issue .items summary::-webkit-details-marker{display:none}
+.issue .items summary::before{content:"\25B8";display:inline-block;width:1em}
+.issue .items[open] summary::before{content:"\25BE"}
 .issue .items ul{margin:4px 0 0;padding-left:16px}
 .issue .items li{margin:2px 0}
 .issue .items .link{text-align:left;padding:0;font-size:12.5px}

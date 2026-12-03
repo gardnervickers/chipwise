@@ -534,10 +534,18 @@ fn explain(
         {
             add_fix(issue, fix);
         }
-        return (
-            "The part doesn't fit on this machine".into(),
-            text.to_owned(),
-        );
+        let detail = text
+            .split_once(": the machine leaves ")
+            .map(|(held, room)| {
+                let held = held.split_once(" don't fit").map_or(held, |(held, _)| held);
+                format!(
+                    "{held} need more room: the {} leaves {}",
+                    job.machine.unwrap_or("selected"),
+                    room.replace(" at the ", " at its ")
+                )
+            })
+            .unwrap_or_else(|| text.to_owned());
+        return ("The part doesn't fit on this machine".into(), detail);
     }
     if text.starts_with("A required cleanup cut has no toolpath") && issue["deletedOp"] == true {
         issue["cleanupDeleted"] = json!(true);
@@ -622,7 +630,7 @@ fn explain(
     if let Some(count) = text.strip_suffix(" places with material left") {
         return (
             format!("{count} places with material left"),
-            "Each place is listed in this panel. Add a toolpath that reaches it, or accept it if it's fine.".into(),
+            "The simulation shows them on the part; the ones it can point to are listed here. Add a toolpath that reaches them, or accept them if they're fine.".into(),
         );
     }
     if text.contains("machine profile does not declare") {
@@ -1112,7 +1120,7 @@ mod tests {
         });
         let fit = |setup: &str| {
             json!({"severity":"blocks-post","source":"readiness","kind":"machine_fit",
-            "text":format!("Setup {setup}: The stock and vise (124 \u{d7} 84 mm, 150 mm vise) don't fit on the xyzac-table-table table. Choose a larger machine."),
+            "text":format!("Setup {setup}: The stock and vise (124 \u{d7} 84 mm, 150 mm vise) don't fit on the xyzac-table-table table: the machine leaves 92 mm clear across X at the Left cradle cheek. Choose a larger machine or a smaller fixture."),
             "target":{"setup":setup,"fix":{"settings":{"machine.profileId":DEFAULT_MACHINE}}}})
         };
         let corner = |n: u64, y: f64| {
@@ -1164,6 +1172,10 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with("The stock and vise")
+        );
+        assert_eq!(
+            fit["detail"],
+            "The stock and vise (124 \u{d7} 84 mm, 150 mm vise) need more room: the xyzac-table-table leaves 92 mm clear across X at its Left cradle cheek. Choose a larger machine or a smaller fixture."
         );
         assert_eq!(fit["fixes"][0]["label"], "Use the 3-axis mill");
         assert_eq!(

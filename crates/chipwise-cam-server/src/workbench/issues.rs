@@ -77,6 +77,7 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "id": format!("blocker:{}", out.len()),
             "severity": "blocks-post",
             "source": "readiness",
+            "kind": blocker["kind"],
             "text": blocker["text"],
             "target": blocker["target"],
             "fix": blocker["fix"],
