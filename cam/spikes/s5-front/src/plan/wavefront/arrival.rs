@@ -2,10 +2,11 @@
 
 use crate::{
     clearance::ClearedColumns,
-    section::{Level, MoveKind, PathPoint, Point},
+    eval::FinishStretch,
+    section::{Level, MoveKind, PassFamily, PathPoint, Point},
 };
 
-use super::super::{Block, EPS, Join, Planner, Trial, motion::CutReplay};
+use super::super::{Block, EPS, Join, Planner, Trial, geometry::distance, motion::CutReplay};
 use super::chart::Chart;
 
 #[derive(Clone)]
@@ -109,4 +110,56 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
         }
     }
     Ok(())
+}
+
+/// The unscheduled planner lacks the world-section load replay above. Test a
+/// chosen peel and its finishing records in the independent chart first.
+pub(super) fn planar_load(planner: &Planner<'_>, trial: &Trial) -> Result<(), Block> {
+    if planner.closed_arrivals.is_some() {
+        return Ok(());
+    }
+    let Some(&start) = trial.chain.first() else {
+        return Ok(());
+    };
+    super::crossings::in_world(|level, chart| {
+        let mut draft = planner.clone();
+        draft.profile = Default::default();
+        draft.commit_as(trial.clone(), PassFamily::CornerPeel);
+        let path: Vec<_> = draft.path.iter().map(|&p| chart.world_pose(p)).collect();
+        let finish: Vec<_> = draft.finish_stretches.iter().map(|span| {
+            let [from, to] = [span.from, span.to].map(|point| chart.world(point));
+            FinishStretch { from, to, length_mm: distance(from, to) }
+        }).collect();
+        let at = trial.chain.last().copied().unwrap_or(start);
+        let (_, verification) = crate::eval::evaluate_tagged_after(
+            level,
+            &path,
+            &finish,
+            finish.iter().map(|span| span.length_mm).sum(),
+            &draft.pass_tags,
+            &draft.lead_tags,
+            &draft.path_exceptions,
+        ).map_err(|_| Block {
+            at,
+            reason: "terminal peel cannot be replayed in the independent section chart",
+        })?;
+        if verification.non_climb_mm > 0.0 {
+            return Err(Block {
+                at,
+                reason: "terminal peel has left-side stock in the independent section chart",
+            });
+        }
+        if verification.over_normal_unrecorded_mm > 0.0
+            || verification.over_finishing_limit_mm > 0.0
+            || verification.unmatched_finish_stretches > 0
+            || !verification.finish_budget_ok
+        {
+            return Err(Block {
+                at,
+                reason: "terminal peel exceeds its recorded allowance in the independent section chart",
+            });
+        }
+        Ok(())
+    })
+    .unwrap_or(Ok(()))
 }

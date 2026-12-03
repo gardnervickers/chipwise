@@ -1,6 +1,6 @@
 //! Protect same-family paths before and after replay chart quantization.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use crate::{
     eval::Frame,
@@ -15,6 +15,7 @@ use super::chart::Chart;
 
 thread_local! {
     static CROSSING_FRAME: Cell<Option<(Chart, Frame)>> = const { Cell::new(None) };
+    static WORLD_SECTION: RefCell<Option<(Level, Chart)>> = const { RefCell::new(None) };
 }
 
 pub(super) fn with_frame<T>(
@@ -24,9 +25,15 @@ pub(super) fn with_frame<T>(
 ) -> Result<T, String> {
     let frame = Frame::new(level, &level.before_path)?;
     let saved = CROSSING_FRAME.replace(Some((chart, frame)));
+    let world = WORLD_SECTION.replace(Some((level.clone(), chart)));
     let result = plan();
+    WORLD_SECTION.replace(world);
     CROSSING_FRAME.set(saved);
     result
+}
+
+pub(super) fn in_world<T>(check: impl FnOnce(&Level, Chart) -> T) -> Option<T> {
+    WORLD_SECTION.with_borrow(|frame| frame.as_ref().map(|(level, chart)| check(level, *chart)))
 }
 
 pub(super) fn crosses_prior(planner: &Planner<'_>, prior: &CutChords, chord: &[Point]) -> bool {
