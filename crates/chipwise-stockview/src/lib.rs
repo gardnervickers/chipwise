@@ -202,6 +202,34 @@ pub trait StockView: Send + Sync {
             .collect()
     }
 
+    /// Return engaged flank bands above `height` for lateral tool travel.
+    /// Results retain the sample order and errors of [`Self::engagement_batch`].
+    fn engaged_flanks_above(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+        height: f64,
+    ) -> Vec<Result<Vec<EngagementBand>>> {
+        self.engagement_batch(cutter, queries, density)
+            .into_iter()
+            .map(|result| {
+                result.map(|engagement| {
+                    engagement
+                        .bands
+                        .into_iter()
+                        .filter(|band| {
+                            engagement.ae_mm.is_some()
+                                && band.sample_z_mm > height
+                                && band.axial_mm[0] < band.axial_mm[1]
+                                && !band.angles.is_empty()
+                        })
+                        .collect()
+                })
+            })
+            .collect()
+    }
+
     /// A part-frame enclosure for current material. An empty snapshot has
     /// no enclosure. Implementations may return the original blank bounds.
     fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
@@ -558,6 +586,18 @@ impl<M: Model + Send> StockView for M {
     ) -> Vec<Result<Engagement>> {
         engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
             prepared.at(self, pose, heading)
+        })
+    }
+
+    fn engaged_flanks_above(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+        height: f64,
+    ) -> Vec<Result<Vec<EngagementBand>>> {
+        engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
+            prepared.engaged_flanks_above(self, pose, heading, height)
         })
     }
 

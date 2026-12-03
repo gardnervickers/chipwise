@@ -96,7 +96,9 @@ struct LinkProfile {
     // Accepted links, certificate calls, and maximum certificate calls for one piece.
     by_kind: [(usize, usize, usize); 6],
     retry_queries: usize,
+    stock_certificate_hits: usize,
     commit_time: Duration,
+    finish_time: Duration,
 }
 
 impl LinkProfile {
@@ -110,10 +112,12 @@ impl LinkProfile {
     fn log(self, op: &str, commits: usize, queries: usize) {
         let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
         eprintln!(
-            "chipwise-camcore: {op} links [start, direct, stay-down, minimum-lift, full-retract, pivot] {:?} (links, certs, max certs/link), {queries} sweep/bound certs, {} on retries, {commits} stock commits in {:.3?}, load {}",
+            "chipwise-camcore: {op} links [start, direct, stay-down, minimum-lift, full-retract, pivot] {:?} (links, certs, max certs/link), {queries} sweep/bound certs, {} on retries, {} cached stock certs, {commits} stock commits in {:.3?}, finish-stock passes and entries in {:.3?}, load {}",
             self.by_kind,
             self.retry_queries,
+            self.stock_certificate_hits,
             self.commit_time,
+            self.finish_time,
             load.trim()
         );
     }
@@ -435,10 +439,10 @@ impl<'a> StandardLinker<'a> {
         let mut state = links::State::default();
         let mut snapshot: Option<Arc<dyn StockView>> = None;
         let mut stock_commits = 0;
-        let mut local_profile = (local_scope.is_some()
-            && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some())
-        .then(LocalClearanceStats::default);
-        let mut link_profile = local_profile.is_some().then(LinkProfile::default);
+        let profile = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+        let mut local_profile =
+            (profile && local_scope.is_some()).then(LocalClearanceStats::default);
+        let mut link_profile = profile.then(LinkProfile::default);
         let add_local_stats = |total: &mut LocalClearanceStats, stock: &LocalStockClearance<'_>| {
             let batch = stock.stats();
             total.cache_hits += batch.cache_hits;
@@ -473,12 +477,12 @@ impl<'a> StandardLinker<'a> {
         } else {
             schedule.len()
         };
+        let mut stock_certificates = StockCertificates::default();
         let mut cursor = 0;
         while cursor < schedule.len() {
             let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
             {
-                let stock_certificates = StockCertificates::default();
                 // The clearance source follows the latest accepted snapshot.
                 // Until a batch commits, its uncut predecessor is conservative.
                 let successor = snapshot.as_deref();
@@ -598,7 +602,11 @@ impl<'a> StandardLinker<'a> {
                     stats::record(|total| total.merge(work));
                     let pass = pass?;
                     if let Some(check) = finish_stock {
+                        let start = link_profile.as_ref().map(|_| Instant::now());
                         check.pass(pass.as_ref())?;
+                        if let Some((profile, start)) = link_profile.as_mut().zip(start) {
+                            profile.finish_time += start.elapsed();
+                        }
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
                     let result = state.piece(&checks, surface, pass.as_ref(), *item);
@@ -648,7 +656,11 @@ impl<'a> StandardLinker<'a> {
                 if let Some(check) = finish_stock {
                     // Check every emitted cutting approach and departure before
                     // it can contribute to the next stock snapshot.
+                    let start = link_profile.as_ref().map(|_| Instant::now());
                     check.entries(&state.spans[from..])?;
+                    if let Some((profile, start)) = link_profile.as_mut().zip(start) {
+                        profile.finish_time += start.elapsed();
+                    }
                 }
                 if let (Some(total), Some(stock)) = (&mut local_profile, &local_successor) {
                     add_local_stats(total, stock);
@@ -696,6 +708,10 @@ impl<'a> StandardLinker<'a> {
                             }
                             snapshot = Some(next);
                             stock_commits += 1;
+                            if let Some(profile) = &mut link_profile {
+                                profile.stock_certificate_hits += stock_certificates.hits();
+                            }
+                            stock_certificates = StockCertificates::default();
                         }
                         Err(StockError::AnalyticCommit) if rolling_limits.is_none() => {
                             simulate = false;
@@ -724,7 +740,8 @@ impl<'a> StandardLinker<'a> {
             }
             eprintln!("chipwise-camcore: {} local stock boxes {work:?}", job.op.0);
         }
-        if let Some(profile) = link_profile {
+        if let Some(mut profile) = link_profile {
+            profile.stock_certificate_hits += stock_certificates.hits();
             profile.log(&job.op.0, stock_commits, count.load(Ordering::Relaxed));
         }
 
