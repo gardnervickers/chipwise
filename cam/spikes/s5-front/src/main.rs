@@ -188,7 +188,7 @@ fn plan_directory(
                 Some(stock) => plan::plan_with_stock(level, mode, Some(stock)),
                 None => plan::plan_with_fronts(level, mode),
             })
-                .map_err(|err| format!("{}: {err}", file.display()))
+            .map_err(|err| format!("{}: {err}", file.display()))
         };
         let retry_stock = stock
             .as_ref()
@@ -201,7 +201,9 @@ fn plan_directory(
         let mut planned = if let Some(probes) = env::var_os("S5_ORIENTATION_PROBES") {
             let probes = read_json(Path::new(&probes))?;
             let trace = out.join(format!("level-{index}-orientation.json"));
-            plan::orientation_trace::write(probes, &trace, || plan(&dump.level, mode, stock.as_ref()))??
+            plan::orientation_trace::write(probes, &trace, || {
+                plan(&dump.level, mode, stock.as_ref())
+            })??
         } else {
             plan(&dump.level, mode, stock.as_ref())?
         };
@@ -260,18 +262,20 @@ fn plan_directory(
             link_checks = Some(checks);
             stock = Some(prior);
         }
+        let blocked_stepper = retry_stock.is_some() && planned.stepper_access_blocked();
         if let Some(mut prior_stock) = retry_stock
             && let Some(current) = &link_checks
-            && current.omitted_cut_mm > dump.level.tool_radius
-            && current.omitted_cut_chords * 9
-                > planned
-                    .after_path
-                    .iter()
-                    .filter(|p| p.kind.is_cut_pass())
-                    .count()
+            && (blocked_stepper
+                || (current.omitted_cut_mm > dump.level.tool_radius
+                    && current.omitted_cut_chords * 9
+                        > planned
+                            .after_path
+                            .iter()
+                            .filter(|p| p.kind.is_cut_pass())
+                            .count()))
         {
             // Keep the frozen front input unless stock prevents access to a
-            // substantial part of its output and the kernel has an open entry.
+            // substantial part of its output or the stepper has no approach.
             let retry = std::time::Instant::now();
             clearance::admit_open_floor_stock(&mut dump.level, prior_stock.model);
             let mut alternate = plan(
@@ -284,7 +288,12 @@ fn plan_directory(
             )?;
             let alternate_checks = alternate.certify_links(&dump.level, &mut prior_stock)?;
             let retry_ms = retry.elapsed().as_secs_f64() * 1000.0;
-            if alternate_checks.omitted_cut_mm < current.omitted_cut_mm
+            let improves_access = if blocked_stepper {
+                alternate_checks.omitted_cut_chords == 0
+            } else {
+                alternate_checks.omitted_cut_mm < current.omitted_cut_mm
+            };
+            if improves_access
                 && alternate_checks.omitted_entry_chords == 0
                 && alternate.after_path.iter().any(|p| p.kind.is_cut_pass())
             {

@@ -89,6 +89,10 @@ pub(super) struct Counts {
 }
 
 impl Counts {
+    pub(super) fn all_approaches_inaccessible(&self) -> bool {
+        self.approaches > 0 && self.approaches == self.inaccessible && self.passes == 0
+    }
+
     pub(super) fn retire(&mut self, reason: Refusal) {
         *self.retired.entry(reason).or_default() += 1;
     }

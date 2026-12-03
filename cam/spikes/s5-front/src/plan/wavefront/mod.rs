@@ -75,6 +75,14 @@ struct EndingCounts {
     wall_lead: usize,
 }
 
+impl Stats {
+    pub(super) fn stepper_access_blocked(&self) -> bool {
+        self.stepper
+            .as_ref()
+            .is_some_and(stepper::Counts::all_approaches_inaccessible)
+    }
+}
+
 fn is_zero(count: &usize) -> bool {
     *count == 0
 }

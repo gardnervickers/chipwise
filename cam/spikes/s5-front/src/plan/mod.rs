@@ -285,6 +285,16 @@ fn plan_section(
 }
 
 impl Planned {
+    pub(crate) fn stepper_access_blocked(&self) -> bool {
+        self.wavefront
+            .as_ref()
+            .is_some_and(wavefront::Stats::stepper_access_blocked)
+            && !self
+                .after_path
+                .iter()
+                .any(|p| p.kind.is_cut_pass() || p.kind.is_entry())
+    }
+
     pub(crate) fn uses_schedule_arrivals(&self) -> bool {
         self.fallbacks
             .iter()
