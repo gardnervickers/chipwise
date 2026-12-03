@@ -9,7 +9,7 @@ use super::super::{
     contour::Contour,
     geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
 };
-use super::{contour_edges, passes};
+use super::{contour_edges, frame::Frame, passes};
 
 pub(super) fn dump_tolerance(radius: f64) -> f64 {
     radius * 2e-4
@@ -130,6 +130,50 @@ pub(super) fn covers(planner: &Planner<'_>, wall: &Contour, active: &[Point]) ->
     active
         .iter()
         .all(|&p| material.clear_capsule(p, p, planner.radius))
+}
+
+pub(super) fn coalesce_trial(
+    planner: &mut Planner<'_>,
+    trial: &mut Trial,
+    finishing: bool,
+    frame: Frame,
+) {
+    // Polygon clipping can introduce tiny edges where nearly coincident
+    // boundaries intersect. Coalesce only inside the selected wall run,
+    // keeping the approach, departure and live-stock result of the trial.
+    let Some(start) = trial.wall_contour_start else {
+        return;
+    };
+    let tolerance = dump_tolerance(planner.radius) / 8.0;
+    let mut chain = trial.chain.clone();
+    loop {
+        let remove = (start + 1..chain.len().saturating_sub(1))
+            .filter_map(|i| {
+                let [a, b, c] = [chain[i - 1], chain[i], chain[i + 1]];
+                (distance(a, b).min(distance(b, c)) < tolerance && planner.legal(a, c))
+                    .then(|| (segment_distance(b, a, c), frame.key(b), i))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let Some((_, _, index)) = remove else {
+            break;
+        };
+        chain.remove(index);
+    }
+    if chain.len() == trial.chain.len() {
+        return;
+    }
+    if let Ok(mut corrected) = passes::certify_with_join(planner, chain, finishing, trial.join)
+        && corrected
+            .material
+            .residue_cells()
+            .eq(trial.material.residue_cells())
+    {
+        corrected.wall_contour_start = Some(start);
+        record_finishing_runs(&mut corrected, planner.spacing);
+        if planner.finish_budget(&corrected) {
+            *trial = corrected;
+        }
+    }
 }
 
 pub(super) fn subdivide(wall: &mut Contour, spacing: f64) {

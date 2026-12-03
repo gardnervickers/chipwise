@@ -1,5 +1,17 @@
 # S5 run 18w wavefront proof
 
+## Run 19w Bracket posted-motion checkpoint
+
+The full seven-level Bracket schedule passes the unchanged production `s5_after_camcheck` test. L6 now posts all 975 reconstructed cut moves. The previous receipt had two additional reconstructed moves of 0.000003962 and 0.000011501 mm near (−4.088, 76.634). Their endpoints fell in the same 0.0001 mm posted coordinate cells. All seven levels have zero cut and entry omissions. The production replay also reports zero fed-link stock contact, wrong-direction cutting and rapid-stock collisions.
+
+The wavefront coalesces near-coincident vertices inside its selected wall run. The replacement chord must pass the existing legal and protected-stock checks. The planner recertifies the complete run with its original engagement ceiling and requires identical live stock on the planning raster and the existing finishing allowance. Coalescing before choosing wall runs passed camcheck but reopened the Bracket right-end notch and was discarded.
+
+On the frozen Bracket schedule the independent replay measures 24.662, 24.653 and 23.994 mm² of reachable residue on L0–L2, matching the pre-change schedule. The right end remains clear on all three. Levels L3–L5 have zero reachable residue and L6 has 0.062 mm². The independent planar check still counts one uncleared link on L1 and one on L6. L6 also retains a 0.234 mm unrecorded over-ceiling stretch. The full posted cycle is 810.405 s, including 663.094 s of cutting. L6 plans in 4.11 s with two field solves averaging 0.010 ms.
+
+The focused repeated-level test passed. All eight variants of a, b and c passed tagged replay and match their previously gated paths and annotations. [Coupon measurements](coupons.md#run-19w-recheck-after-termination-and-wall-trimming)
+
+To reproduce, build the release spike in the project Nix shell and plan the full `target/s5/bracket` schedule with `--fronts wavefront`. Set `S5_POST_MODEL` to `cam/design/multiaxis/s5/iter4/run15d/bracket/after-camcheck.json`. Replay the result with the release `s5_after_camcheck` test, `S5_SAMPLE=bracket` and `S5_AFTER_DIR` set to the absolute output directory. Run `s5 compare target/s5/bracket "$S5_AFTER_DIR" --levels 0,1,2,3,4,5,6` for the independent section results.
+
 ## Run 19w stop at n-short-side-band
 
 Coupons a, b and c passed all eight variants. The focused repeated-level, frozen-section termination and shared exact-fit tests passed. The coupon proof stopped on n. [Eight-variant measurements](coupons.md#run-19w-recheck-after-termination-and-wall-trimming)

@@ -586,6 +586,7 @@ impl Planner<'_> {
                         candidate.trial.wall_contour_start.get_or_insert(0);
                         wall::record_finishing_runs(&mut candidate.trial, self.spacing);
                         if self.finish_budget(&candidate.trial) {
+                            wall::coalesce_trial(self, &mut candidate.trial, finishing, grid.frame);
                             if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                                 eprintln!(
                                     "wavefront wall accepted: strip={} length={:.3}",
