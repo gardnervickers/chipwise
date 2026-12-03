@@ -72,6 +72,12 @@ When checking two machine bodies, their margins add.
 zero-angle work frame. `Setup::work_offset` rebases carriage travel limits
 to controller machine coordinates. It does not translate collision geometry,
 which shares the profile's rotary and body datum.
+`Setup::table_from_work` translates the part and workholding onto the
+profile's table bodies for machine-body clearance only; program coordinates
+and the kinematic solve still use `work_from_part`. `table_seat::seat_on_table`
+centres a work envelope on the innermost table rotary's bodies and rests it on
+their top, and `check_table_fit` reports the first other body that envelope
+overlaps at zero rotary angles.
 
 `shape: box` uses full lengths `size: [x, y, z]`. `shape: cylinder` uses
 `diameter`, `length` and an optional `axis` vector (default +Z). The

@@ -486,6 +486,68 @@ fn plan_inner(
     }
 }
 
+/// One setup-level blocker when the setup's stock and workholding cannot be
+/// mounted on the machine's table bodies at zero rotary angles.
+fn machine_fit_blocker(
+    kinematics: &chipwise_kinematics::MachineModel,
+    machine: &str,
+    setup_id: &str,
+    setup: &Value,
+) -> Result<Option<Value>, String> {
+    let Some(Err(error)) = engine::environment::table_fit(kinematics, setup)? else {
+        return Ok(None);
+    };
+    let envelope = engine::environment::work_envelope(setup)?;
+    let stock: Bounds =
+        serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
+    let size = |i: usize| stock.max[i] - stock.min[i];
+    let held = match setup["vise"]["jawWidth"].as_f64() {
+        Some(jaw) => format!(
+            "The stock and vise ({} × {} mm, {} mm vise)",
+            plan::r(size(0)),
+            plan::r(size(1)),
+            plan::r(jaw)
+        ),
+        None if setup["fixtures"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()) =>
+        {
+            format!(
+                "The stock and fixtures ({} × {} mm)",
+                plan::r(envelope.max.x - envelope.min.x),
+                plan::r(envelope.max.y - envelope.min.y)
+            )
+        }
+        None => format!("The stock ({} × {} mm)", plan::r(size(0)), plan::r(size(1))),
+    };
+    let blocked_axis = (0..2).find_map(|i| {
+        let width = error.clear_width[i]?;
+        (envelope.max[i] - envelope.min[i] > width).then_some((["X", "Y"][i], width))
+    });
+    let room = match blocked_axis {
+        Some((axis, width)) => format!(
+            "the machine leaves {} mm clear across {axis} at the {}",
+            plan::r(width),
+            error.body
+        ),
+        None => format!("it reaches the {}", error.body),
+    };
+    let suggestion = (machine != cutting::DEFAULT_MACHINE).then_some(cutting::DEFAULT_MACHINE);
+    let mut target = json!({"setup":setup_id});
+    if let Some(profile) = suggestion {
+        target["fix"] = json!({"settings":{"machine.profileId":profile}});
+    }
+    Ok(Some(json!({
+        "kind":"machine_fit", "severity":"error",
+        "text":format!(
+            "Setup {setup_id}: {held} don't fit on the {machine} table: {room}. Choose a larger machine or a smaller fixture."
+        ),
+        "target":target,
+        "diagnostic":{"body":error.body, "support":error.seat.support,
+            "clearWidthMm":error.clear_width, "envelope":{"min":envelope.min.to_array(), "max":envelope.max.to_array()}},
+    })))
+}
+
 fn cutting_setup(setup: &Value) -> Value {
     json!({
         "stock":setup["stock"],
@@ -697,6 +759,10 @@ fn plan_with_assemblies(
             .as_str()
             .ok_or("setup has no work offset")?
             .to_owned();
+        if let Some(blocker) = machine_fit_blocker(&kinematics, &job.machine, &setup_id, setup)? {
+            blocking_reasons.push(blocker["text"].as_str().expect("fit text").to_owned());
+            blockers.push(blocker);
+        }
         let flip_blocker = if let Some(predecessor) =
             setup["automatic_flip"]["predecessor"].as_str().filter(|_| {
                 !outline

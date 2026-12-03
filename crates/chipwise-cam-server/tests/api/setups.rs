@@ -434,3 +434,62 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     assert_eq!(op_by_id(&restored, roughing)["status"], "generated");
     assert_eq!(restored["fixtures"]["items"], json!([]));
 }
+
+fn machine_fit(snapshot: &Value) -> Vec<&Value> {
+    snapshot["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|blocker| blocker["kind"] == "machine_fit")
+        .collect()
+}
+
+#[tokio::test]
+async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
+    let (job, snapshot) = bracket().await;
+    assert!(machine_fit(&snapshot).is_empty());
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"xyzac-table-table"}}),
+            rev(&snapshot),
+        )
+        .await;
+    let fits = machine_fit(&snapshot);
+    assert!(!fits.is_empty(), "{}", snapshot["readiness"]);
+    let top = fits
+        .iter()
+        .find(|blocker| blocker["target"]["setup"] == "top")
+        .expect("top setup fit blocker");
+    let text = top["text"].as_str().unwrap();
+    assert!(
+        text.contains("124 × 84 mm, 150 mm vise")
+            && text.contains("xyzac-table-table")
+            && text.contains("92 mm clear across X at the Left cradle cheek"),
+        "{text}"
+    );
+    assert_eq!(
+        top["target"]["fix"],
+        json!({"settings":{"machine.profileId":"generic-mill"}})
+    );
+    let report = job.verify(rev(&snapshot)).await;
+    assert_simulation_available(&report);
+}
+
+#[tokio::test]
+async fn a_small_unclamped_part_seats_on_the_trunnion_platter() {
+    let job = Job::cube().await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"xyzac-table-table"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    assert!(
+        machine_fit(&snapshot).is_empty(),
+        "{}",
+        snapshot["readiness"]
+    );
+    let report = job.verify(rev(&snapshot)).await;
+    assert_simulation_available(&report);
+}

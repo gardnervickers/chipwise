@@ -101,7 +101,8 @@ impl<'a> MachineBodyChecker<'a> {
         backend: ContactBackend,
     ) -> Result<Self, Error> {
         let frame = Frame::new(setup.work_from_part)?;
-        let origin = Vec3::from_array(frame.work_point([0.0; 3]));
+        let origin = Vec3::from_array(frame.work_point([0.0; 3]))
+            + Vec3::from_array(setup.table_from_work.unwrap_or_default());
         let x = Unit3::new(Vec3::from_array(frame.work_vector([1.0, 0.0, 0.0])))
             .ok_or(Error::InvalidPose)?;
         let y = Unit3::new(Vec3::from_array(frame.work_vector([0.0, 1.0, 0.0])))
