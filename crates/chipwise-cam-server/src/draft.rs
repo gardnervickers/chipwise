@@ -1773,6 +1773,13 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 )
             });
         }
+        ValueKind::Heights => {
+            return if value.is_null() {
+                None
+            } else {
+                chipwise_cam::engine::spec::heights::Heights::parse(value).err()
+            };
+        }
         ValueKind::TabPositions => {
             return value
                 .as_array()

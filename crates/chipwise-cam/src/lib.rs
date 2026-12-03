@@ -552,6 +552,12 @@ fn machine_fit_blocker(
     })))
 }
 
+/// Resolve an operation's Fusion-style heights in its own frame and write
+/// the plane levels its planner reads. Returns the resolved readout.
+fn apply_heights(operation: &mut Operation, setup: &Value) -> Result<Option<Value>, String> {
+    engine::spec::heights::apply(&operation.kind, &mut operation.overrides, setup)
+}
+
 fn cutting_setup(setup: &Value) -> Value {
     json!({
         "stock":setup["stock"],
@@ -951,7 +957,7 @@ fn plan_with_assemblies(
                     return None;
                 }
                 let mut indexed_target;
-                let (target, chart) = if let Some(mount) = &mount {
+                let (target, operation_setup) = if let Some(mount) = &mount {
                     // The requested axis determines the cutting chart. Nearby
                     // joints only select the winding used by the final path.
                     let index =
@@ -970,13 +976,15 @@ fn plan_with_assemblies(
                         &chain_geometry,
                     )
                     .ok()?;
-                    (&indexed_target, chart.as_ref().map(cutting_setup))
+                    (&indexed_target, chart)
                 } else {
                     if operation.orientation.is_some() {
                         return None;
                     }
                     (target, None)
                 };
+                apply_heights(&mut operation, operation_setup.as_ref().unwrap_or(&*setup)).ok()?;
+                let chart = operation_setup.as_ref().map(cutting_setup);
                 job::CutContext {
                     setup: chart.as_ref().unwrap_or(&setup_inputs),
                     roughing_full_depth: roughing_full_depth(at),
@@ -1009,6 +1017,9 @@ fn plan_with_assemblies(
                     continue;
                 }
                 let mut operation = operation.clone();
+                if apply_heights(&mut operation, setup).is_err() {
+                    continue;
+                }
                 inputs.update_operation(&mut operation, target);
                 let Some(cut) = operation.calculated.as_ref() else {
                     continue;
@@ -1114,7 +1125,22 @@ fn plan_with_assemblies(
                 facing_handoff: facing_handoffs[target_index],
                 ..cut_context
             };
+            let heights = if operation.enabled && !target["refusal"].is_string() {
+                apply_heights(operation, operation_setup.as_ref().unwrap_or(&*setup))
+                    .unwrap_or_else(|reason| {
+                        outcome["diagnostic"] = json!({
+                            "code":"invalid_heights", "stage":"Selection", "detail":reason,
+                        });
+                        target["refusal"] = json!(reason);
+                        None
+                    })
+            } else {
+                None
+            };
             inputs.update_operation(operation, target);
+            if let Some(heights) = heights {
+                operation.readouts["heights"] = heights;
+            }
             if let Some(error) = job_policy::SetupAssemblies::refusal(&setup_stickouts, operation) {
                 outcome["diagnostic"] = error.diagnostic(setup);
                 target["refusal"] = json!(error.to_string());

@@ -12,6 +12,7 @@ use crate::chain::{PlanInput, plan_roughing};
 mod capabilities;
 mod cutting;
 mod display;
+pub mod heights;
 pub(crate) mod naming;
 pub mod params;
 pub mod settings;
@@ -77,6 +78,8 @@ pub enum ValueKind {
     Containment,
     ProfileStart,
     TabPositions,
+    /// Fusion-style clearance, retract, feed, top and bottom heights.
+    Heights,
 }
 
 /// Spellings for which the server supplies the setting's unit as a fallback.
@@ -160,6 +163,7 @@ pub enum Widget {
     Height,
     ProfileStart,
     TabPositions,
+    Heights,
 }
 
 impl Widget {
@@ -177,6 +181,7 @@ impl Widget {
             Self::Height => "height",
             Self::ProfileStart => "profileStart",
             Self::TabPositions => "tabPositions",
+            Self::Heights => "heights",
         }
     }
 }
@@ -409,6 +414,8 @@ pub struct StrategySpec {
     pub(crate) finishing: FinishClass,
     pub display: DisplaySpec,
     pub(crate) template: Option<TemplateSpec>,
+    /// Heights the planner honors beyond those implied by its settings.
+    pub heights: heights::HeightSupport,
 }
 
 impl StrategySpec {
@@ -441,12 +448,14 @@ impl StrategySpec {
             finishing: FinishClass::None,
             display: DisplaySpec::DEFAULT,
             template: None,
+            heights: heights::HeightSupport::MILLING,
         }
     }
 
     const fn hole(ui_kinds: &'static [UiKind], settings: &'static [&'static Setting]) -> Self {
         Self {
             coolant: CoolantLookup::OverridesFirst,
+            heights: heights::HeightSupport::HOLES,
             ..Self::new(ui_kinds, settings, capabilities::HOLES, || {
                 Box::new(holes::Planner)
             })
@@ -532,7 +541,7 @@ macro_rules! ui_kinds {
 
 use settings::*;
 
-const CLEARANCE_LAST: &[&Setting] = &[&CLEARANCE];
+const CLEARANCE_LAST: &[&Setting] = &[&CLEARANCE, &HEIGHTS];
 const FINISH_SELECTION: &[&Setting] = fields!(&[&RA, &FLOOR_Z, &CUT_DIRECTION], FINISH_LIMITS);
 
 macro_rules! client_aliases {

@@ -27,6 +27,7 @@ mod contour;
 pub mod environment;
 mod facing;
 mod frame;
+mod heights;
 pub use frame::OperationFrame;
 mod holes;
 pub(crate) use holes::{breakthroughs, hole_notes};
@@ -508,6 +509,19 @@ pub(crate) fn run(
         part: part.bbox,
         stock: &job.stock,
     });
+    // Hole cycles read their heights in the hole adapter.
+    let milling_heights = spec::heights::resolve_for(&operation.kind, &operation.overrides, operation_setup)
+        .map_err(|message| input_error(operation, message))?
+        .filter(|_| {
+            strategy.is_some_and(|strategy| !spec::heights::HeightSupport::for_spec(strategy).holes)
+        })
+        .map(|resolved| {
+            frame
+                .as_ref()
+                .map(|frame| heights::MillingHeights::new(resolved, *frame))
+                .map_err(|message| input_error(operation, message.clone()))
+        })
+        .transpose()?;
     let input = NextPlanInput {
         job,
         operation,
@@ -527,8 +541,13 @@ pub(crate) fn run(
         chain: &operation_chain,
         contact_backend: inputs.contact_backend,
     };
-    let mut planned = planner.plan(input, &|op, link_options| {
-        operation_chain.with_input(op, link_options, |input| {
+    let mut planned = planner.plan(input, &|op, mut link_options| {
+        if let Some(heights) = &milling_heights {
+            heights
+                .link(&mut link_options)
+                .map_err(|message| input_error(operation, message))?;
+        }
+        let planned = operation_chain.with_input(op, link_options, |input| {
             #[cfg(test)]
             if tests::stock_timing::measure_rest(operation) {
                 return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
@@ -555,7 +574,16 @@ pub(crate) fn run(
                     })
                 }
             }
-        })
+        });
+        match (planned, &milling_heights) {
+            (Ok(mut planned), Some(heights)) => {
+                if let Some(path) = &mut planned.path {
+                    heights.feed(path, op.feeds.plunge);
+                }
+                Ok(planned)
+            }
+            (planned, _) => planned,
+        }
     })?;
     spindle::emit(operation, &mut planned);
     Ok(planned)

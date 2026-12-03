@@ -94,6 +94,7 @@ settings! {
     TOOL = ("toolId", "tool", "Tool", None, ValueKind::Text, None, Panel, maps = false, family = SettingFamily::Tool, widget = Some(Widget::Tool));
     PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     CLEARANCE = ("clearance", "clearance_z_mm", "Clearance Z", Mm, Signed, None, Standard, family = SettingFamily::Heights);
+    HEIGHTS = ("heights", "heights", "Heights", None, ValueKind::Heights, None, Panel, compound = true, family = SettingFamily::Heights, widget = Some(Widget::Heights));
 
     STEPDOWN = ("stepdown", "stepdown_mm", "Stepdown", Mm, Positive, None, Essential);
     STEPOVER = ("stepover", "stepover_mm", "Stepover", Mm, Positive, None, Essential);
@@ -255,7 +256,7 @@ pub fn display_unit(key: &str) -> Unit {
 
 pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT];
 pub const REST_COMMON: &[&Setting] = &[
-    &TOOL, &PLUNGE, &STEPOVER, &FLOOR_Z, &CLEARANCE, &SLOPE_MIN, &SLOPE_MAX,
+    &TOOL, &PLUNGE, &STEPOVER, &FLOOR_Z, &CLEARANCE, &HEIGHTS, &SLOPE_MIN, &SLOPE_MAX,
 ];
 // Derive the typed family from the native list until its ownership can move.
 pub const REST_FIELDS: &[&Setting] = &{

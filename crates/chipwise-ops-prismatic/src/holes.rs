@@ -170,6 +170,18 @@ pub struct Holes {
     /// Optional initial plane as an absolute signed level in the operation chart.
     /// When absent, the stock and part envelope plus clearance margin is used.
     pub initial_clearance_mm: Option<f64>,
+    /// Explicit R plane for every hole. When absent, each hole's R plane is
+    /// `retract_mm` above its local stock surface.
+    pub r_plane: Option<RPlane>,
+}
+
+/// A user-chosen cycle R plane. It must stay above the stock at every hole.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub enum RPlane {
+    /// Signed level along the hole axis in the operation chart.
+    Level(f64),
+    /// Distance above each hole's own mouth.
+    AboveMouth(f64),
 }
 
 /// A hole excluded from the planned toolpath and its part-frame location.
@@ -441,7 +453,18 @@ impl Holes {
                     "The remaining stock needs more axial cutting reach than this tool provides.",
                 ));
             }
-            let r_level = surface + self.retract_mm;
+            let r_level = match self.r_plane {
+                None => surface + self.retract_mm,
+                Some(RPlane::Level(level)) => level,
+                Some(RPlane::AboveMouth(distance)) => mouth_level + distance,
+            };
+            if self.r_plane.is_some() && r_level.is_finite() && r_level - surface <= 1e-6 {
+                return Err(invalid(
+                    job,
+                    Some(hole.mouth),
+                    "The retract height is at or below the stock at this hole.",
+                ));
+            }
             if !r_level.is_finite() || !tip_level.is_finite() || r_level - surface <= 1e-6 {
                 return Err(invalid(
                     job,
