@@ -1,8 +1,6 @@
 //! Capture cutting results at the job and standalone calculator entry points.
 
-use std::{collections::BTreeSet, fs, path::Path};
-
-use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, path::Path};
 
 use super::*;
 use crate::{Job, Planner, analyse_step, engine::NextRegistry, spec::specs};
@@ -21,13 +19,14 @@ const SAMPLES: [(&str, &[u8]); 3] = [
 const MATERIALS: [&str; 3] = ["aluminum", "steel_1018", "acetal"];
 const MACHINES: [&str; 2] = ["generic-mill", "tormach_770"];
 
-fn sha256(value: &Value) -> String {
-    format!("{:x}", Sha256::digest(value.to_string()))
-}
+#[path = "stable_json.rs"]
+mod stable_json;
 
+// Results are recorded as values (small) or summaries (large) and compared
+// within a tolerance, so the golden holds on every platform.
 fn outcome(result: Result<Value, String>) -> Value {
     match result {
-        Ok(values) => json!({"sha256": sha256(&values)}),
+        Ok(values) => stable_json::record(&values),
         Err(error) => json!({"error": error}),
     }
 }
@@ -51,11 +50,11 @@ impl Capture {
             "case": name,
             "kind": operation.kind,
             "overrides": wanted,
-            "targetSha256": sha256(target),
+            "target": stable_json::record(target),
             "roughingFullDepth": context.roughing_full_depth,
             "calculate": outcome(calculated),
             "update": {
-                "sha256": sha256(&json!([updated.calculated, updated.params, updated.readouts, updated.regions])),
+                "result": stable_json::record(&json!([updated.calculated, updated.params, updated.readouts, updated.regions])),
                 "calculationNote": updated.readouts["calculationNote"],
             },
         }));
@@ -64,32 +63,7 @@ impl Capture {
     fn check(self) {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cutting_capture.json");
-        let rows = self
-            .0
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join(",\n    ");
-        let actual = format!(
-            "{{\n  \"caseCount\": {},\n  \"cases\": [\n    {rows}\n  ]\n}}\n",
-            self.0.len(),
-        );
-        println!("Captured {} cutting cases", self.0.len());
-        if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
-            fs::write(&path, &actual).unwrap();
-        }
-        let expected = fs::read_to_string(&path).unwrap();
-        if actual != expected {
-            let first_difference = actual
-                .lines()
-                .zip(expected.lines())
-                .position(|(a, b)| a != b);
-            panic!(
-                "cutting capture differs from {} at line {:?}",
-                path.display(),
-                first_difference.map(|line| line + 1)
-            );
-        }
+        stable_json::check_golden(&path, "cutting", &self.0);
     }
 }
 
