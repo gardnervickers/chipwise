@@ -1,0 +1,16 @@
+run,case,family,cut_mm,below_half_aim_mm,below_half_pct_in_type,below_half_pct_of_all_cutting
+baseline-final,bracket-l3,interior ring,444.645401,344.986577,77.586899,21.307996
+baseline-final,bracket-l3,lead,71.196040,32.261665,45.313847,1.992632
+baseline-final,bracket-l3,open front,687.584909,262.607805,38.192782,16.219895
+baseline-final,bracket-l3,wall run,415.621153,37.948543,9.130561,2.343881
+baseline-final,bracket-l5,interior ring,445.303561,445.303561,100.000000,27.105428
+baseline-final,bracket-l5,lead,80.197822,75.979072,94.739570,4.624812
+baseline-final,bracket-l5,open front,706.358163,346.519555,49.057203,21.092490
+baseline-final,bracket-l5,wall run,410.997997,330.181365,80.336490,20.097991
+baseline-final,mold-l11,lead,1110.653138,737.937154,66.441730,14.160710
+baseline-final,mold-l11,open front,3852.502047,994.010818,25.801695,19.074658
+baseline-final,mold-l11,wall run,248.004121,47.957499,19.337380,0.920285
+candidate-final,bracket-l3,lead,163.596947,32.764762,20.027734,11.964734
+candidate-final,bracket-l3,wall run,110.247521,107.398944,97.416198,39.218957
+candidate-final,mold-l11,lead,101.285088,25.658228,25.332681,8.354970
+candidate-final,mold-l11,wall run,205.816284,64.583131,31.379019,21.029906
