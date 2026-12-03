@@ -1,0 +1,8 @@
+level,kernel_residue_mm2,wavefront_residue_mm2,left_fillet_mm2,left_fillet_status,same_family_crossings,unexcepted_tiny,fed_air_pct,protected_chords,illegal_chords,uncleared_travel_chords,rapid_collisions,omitted_cuts,omitted_entries,reconstructed_cut_chords,posted_cut_chords,cut_s,plan_s,solves,mean_solve_ms
+0,17.262,91.195,24.548,pending-wedge,49,42,3.72,0,0,0,0,0,0,5638,5638,335.437,45.834,73,0.285
+1,14.959,87.478,24.662,pending-wedge,29,44,3.93,0,0,1,0,0,0,6140,6140,362.816,35.057,61,0.306
+2,13.975,22.729,22.729,pending-wedge,18,13,5.37,0,0,0,0,0,0,1515,1515,83.847,4.104,21,0.151
+3,0.000,115.796,,,15,29,7.83,0,0,3,0,0,0,1539,1539,96.731,5.825,36,0.052
+4,0.000,0.000,,,2,4,1.46,0,0,0,0,0,0,1562,1562,86.589,5.976,8,0.161
+5,0.000,0.000,,,10,8,92.78,0,0,0,0,0,0,1890,1890,109.495,12.738,14,0.114
+6,0.000,147.120,,,52,52,24.87,0,0,3,0,0,0,739,739,49.204,3.319,51,0.009
