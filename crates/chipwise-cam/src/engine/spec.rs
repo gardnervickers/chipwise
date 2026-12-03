@@ -1035,6 +1035,18 @@ pub fn spec_for_client(kind: &str) -> Option<&'static StrategySpec> {
         .find(|strategy| strategy.client_kinds.iter().any(|client| client.id == kind))
 }
 
+/// Whether coverage notes of this client kind mark edges left sharp for hand
+/// work: the primary client kind of a strategy offered in the Edges group.
+pub fn leaves_edges_for_hand_work(kind: &str) -> bool {
+    spec_for_client(kind).is_some_and(|strategy| {
+        strategy
+            .client_kinds
+            .first()
+            .is_some_and(|client| client.id == kind)
+            && strategy.ui_kinds.iter().any(|ui| ui.group == Group::Edges)
+    })
+}
+
 pub fn spec_for_display(kind: &str) -> Option<&'static StrategySpec> {
     specs().iter().find(|strategy| {
         strategy.native_kind == kind || strategy.native_display_aliases.contains(&kind)
@@ -1047,6 +1059,18 @@ mod tests {
 
     use super::*;
     use crate::engine::NextRegistry;
+
+    #[test]
+    fn only_the_primary_chamfer_kind_leaves_edges_for_hand_work() {
+        let kinds = specs()
+            .iter()
+            .flat_map(|strategy| strategy.client_kinds)
+            .map(|client| client.id)
+            .filter(|kind| leaves_edges_for_hand_work(kind))
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, ["chamfer"]);
+        assert!(!leaves_edges_for_hand_work("left"));
+    }
 
     #[test]
     fn production_registry_preserves_kind_order_and_planner_families() {
