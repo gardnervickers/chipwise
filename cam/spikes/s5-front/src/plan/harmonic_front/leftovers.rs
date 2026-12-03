@@ -42,6 +42,18 @@ pub(in crate::plan) struct LeftoverRegion {
     far_patch: Option<Point>,
 }
 
+impl LeftoverRegion {
+    pub(in crate::plan) fn restore_chart(&mut self, chart: crate::plan::Chart) {
+        self.location = chart.world(self.location);
+        self.far_patch = self.far_patch.map(|p| chart.world(p));
+        self.centre_width_mm *= chart.mm_per_unit;
+        let area = chart.mm_per_unit.powi(2);
+        self.area_mm2 *= area;
+        self.interior_stock_mm2 *= area;
+        self.residue_mm2 *= area;
+    }
+}
+
 struct LeftoverField {
     grid: Grid,
     far: Point,

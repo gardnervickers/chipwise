@@ -45,7 +45,7 @@ pub(super) enum Work {
     SourceEntryChords,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(super) struct Counters {
     distance_updates: usize,
     contour_traces: usize,
@@ -84,7 +84,7 @@ pub(super) struct GuardCheck {
     pub limit: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(super) struct StageMs {
     fields: f64,
     field_solve: f64,

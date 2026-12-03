@@ -307,7 +307,7 @@ mod tests {
             },
             before_path: Vec::new(),
         };
-        let field = Field::new(&level).unwrap();
+        let field = Field::new(&level, false).unwrap();
         let rails = open_edge_rails(&field, &level.section.edges, 2.0, 0.6, 0.25, 200);
         assert_eq!(rails.len(), 1);
         let points = &rails[0].points;

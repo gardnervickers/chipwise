@@ -3,13 +3,14 @@ use std::f64::consts::{PI, TAU};
 
 pub(super) mod field;
 
-use field::{DistanceGrid, WallRegion, area};
+use field::{DistanceGrid, WallRegion};
 
 use crate::section::{PassFamily, Point, bounds};
 
 use super::{
     Block, EPS, Join, MAX_PASSES, MAX_VERTICES, Notice, Planner, Shape, Stage, Trial, Work,
     contour::{Contour, tangent_runup},
+    fronts_pde::area,
     geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
     motion::roll,
     pocket::{align_at_seam, contains},

@@ -41,7 +41,7 @@ pub(super) struct Field {
 }
 
 impl Field {
-    pub(super) fn new(level: &Level) -> Result<Self, String> {
+    pub(super) fn new(level: &Level, geometry_chart: bool) -> Result<Self, String> {
         let section = &level.section;
         let pitch = (level.tool_radius / 16.0).min(level.stepover / 3.0);
         let band = level.tool_radius + 2.0 * level.stepover;
@@ -59,7 +59,22 @@ impl Field {
             )
         })
         .unwrap_or(([0.0; 2], [0.0; 2]));
-        let origin = low.map(|v| v - band - pitch);
+        let (origin, high) = if geometry_chart && !section.local_refinement {
+            let origin = std::array::from_fn(|axis| {
+                let span = high[axis] - low[axis];
+                let intervals = ((span + 2.0 * band) / pitch).ceil();
+                low[axis] + 0.5 * (span - intervals * pitch)
+            });
+            // Leave a half-cell after the final station. Both ends then use
+            // the same padding even when the extent is not a pitch multiple.
+            let end: Point = std::array::from_fn(|axis| low[axis] + high[axis] - origin[axis]);
+            (
+                origin,
+                std::array::from_fn(|axis| end[axis] - band + 0.5 * pitch),
+            )
+        } else {
+            (low.map(|v| v - band - pitch), high)
+        };
         let refinement = section
             .local_refinement
             .then(|| bounds(&section.centre_domain_polylines))
@@ -924,16 +939,19 @@ mod tests {
             local_refinement: false,
             edges: Vec::new(),
         };
-        let mut field = Field::new(&Level {
-            level: 0,
-            top: 1.0,
-            depth: 0.0,
-            tool_radius: 1.0,
-            stepover: 0.4,
-            max_engagement_rad: 0.8,
-            section,
-            before_path: Vec::new(),
-        })
+        let mut field = Field::new(
+            &Level {
+                level: 0,
+                top: 1.0,
+                depth: 0.0,
+                tool_radius: 1.0,
+                stepover: 0.4,
+                max_engagement_rad: 0.8,
+                section,
+                before_path: Vec::new(),
+            },
+            false,
+        )
         .unwrap();
         assert!(!field.clear_link([-1.0, -1.0], [1.0, 1.0], 1.05));
         for sweep in [

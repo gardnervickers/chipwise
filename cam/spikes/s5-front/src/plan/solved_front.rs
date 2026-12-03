@@ -81,6 +81,16 @@ pub(super) struct SolvedAttempt {
     trimmed_mm: f64,
 }
 
+impl SolvedAttempt {
+    pub(super) fn restore_chart(&mut self, chart: super::Chart) {
+        if let Some((point, width)) = &mut self.nearest_sub_pitch_neck {
+            *point = chart.world(*point);
+            *width *= chart.mm_per_unit;
+        }
+        self.trimmed_mm *= chart.mm_per_unit;
+    }
+}
+
 struct RegionGrid {
     grid: Grid,
     equation: Equation,
@@ -195,13 +205,21 @@ impl RegionGrid {
                 Cell::Unknown
             }
         };
-        let mut grid = if trimmed && channel.is_some() {
-            Grid::solve_partitioned(outer, coarse, source, neck, mask)
-        } else {
-            Grid::solve_refined(outer, coarse, source, refined_neck, mask)
-        }?;
-        let neck_complement = neck.map(|(p, width)| {
+        let split = trimmed && channel.is_some();
+        let mut grid = Grid::solve_region(
+            outer,
+            coarse,
+            source,
+            if split { neck } else { refined_neck },
+            split,
+            planner.geometry_chart,
+            mask,
+        )?;
+        let neck_complement = neck.and_then(|(p, width)| {
             let [x, y] = grid.nearest_station(p);
+            if x == 0 || x + 1 >= grid.width || y == 0 || y + 1 >= grid.height {
+                return None;
+            }
             let i = y * grid.width + x;
             let values = [i, i - 1, i + 1, i - grid.width, i + grid.width].map(|j| grid.values[j]);
             if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
@@ -209,7 +227,7 @@ impl RegionGrid {
                     "region={index} wall neck={p:?} width={width:.6} complement (centre, left, right, below, above)={values:?}"
                 );
             }
-            values
+            Some(values)
         });
         if !poisson {
             for value in &mut grid.values {
@@ -269,8 +287,9 @@ impl RegionGrid {
             Equation::Laplace => -self.complement(phase),
             Equation::Poisson => phase * self.scale,
         };
-        self.grid
-            .trace(iso)
+        let raw = self.grid.trace(iso);
+        super::orientation_trace::fronts("traced isolines", iso, &raw);
+        let contours: Vec<_> = raw
             .into_iter()
             .filter_map(|mut contour| {
                 // Low field faces the cleared side. Cutter motion needs that
@@ -299,7 +318,9 @@ impl RegionGrid {
                 }
                 Some(contour)
             })
-            .collect()
+            .collect();
+        super::orientation_trace::fronts("eligible isolines", iso, &contours);
+        contours
     }
 
     fn complement(&self, phase: f64) -> f64 {
@@ -665,6 +686,7 @@ impl Planner<'_> {
             let _timer = self.profile.measure(Stage::Fields);
             RegionGrid::new(self, index, core, open, false)
         };
+        super::orientation_trace::harmonic(field.as_ref().map(|field| &field.grid));
         let solve_ms = started.elapsed().as_secs_f64() * 1000.0;
         let Some(field) = field else {
             self.field_notice(

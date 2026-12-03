@@ -523,9 +523,9 @@ impl Twin {
         for point in points.iter_mut() {
             *point = self.point(*point);
         }
-        if matches!(self, Self::Mirror) {
+        if matches!(self, Self::Mirror) && let Some(rest) = points.get_mut(1..) {
             // Restore winding while retaining the corresponding ring seam.
-            points[1..].reverse();
+            rest.reverse();
         }
     }
 }

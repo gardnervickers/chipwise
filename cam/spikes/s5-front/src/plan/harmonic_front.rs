@@ -2,12 +2,12 @@
 
 #[path = "harmonic_front/corridor.rs"]
 mod corridor;
+#[path = "harmonic_front/interval.rs"]
+mod interval;
 #[path = "harmonic_front/leftovers.rs"]
 mod leftovers;
 #[path = "harmonic_front/pocket.rs"]
 mod pocket;
-#[path = "harmonic_front/interval.rs"]
-mod interval;
 #[path = "harmonic_front/pocket_start.rs"]
 mod pocket_start;
 #[path = "harmonic_front/simple_pocket.rs"]
@@ -771,6 +771,7 @@ impl Planner<'_> {
     ) -> (Vec<Vec<Point>>, f64) {
         let mut points = contour.points.clone();
         if points.len() < 3 {
+            crate::plan::orientation_trace::trims(0.0, &[]);
             return (Vec::new(), 0.0);
         }
         if contour.closed {
@@ -831,7 +832,9 @@ impl Planner<'_> {
         let total: f64 = chords.iter().map(|c| c.0).sum();
         let loaded_len: f64 = chords.iter().filter(|c| c.3 && c.2).map(|c| c.0).sum();
         if contour.closed && loaded_len >= LAP_LOADED_SHARE * total && chords.iter().all(|c| c.2) {
-            return (vec![points], 0.0);
+            let intervals = vec![points];
+            crate::plan::orientation_trace::trims(0.0, &intervals);
+            return (intervals, 0.0);
         }
 
         // Open above the floor and close below half of it. Start the
@@ -932,7 +935,9 @@ impl Planner<'_> {
             kept_mm += arc_mm;
             intervals.push(points[a..=b].to_vec());
         }
-        (intervals, (total - kept_mm).max(0.0))
+        let skipped = (total - kept_mm).max(0.0);
+        crate::plan::orientation_trace::trims(skipped, &intervals);
+        (intervals, skipped)
     }
 
     fn entry_circle(&self, core: Core) -> Option<Vec<Point>> {
@@ -980,7 +985,11 @@ impl Planner<'_> {
     ) -> Result<(CertifiedFront, usize), Block> {
         if points.len() < 2 {
             return Err(Block {
-                at: points.first().copied().or_else(|| self.current()).unwrap_or_default(),
+                at: points
+                    .first()
+                    .copied()
+                    .or_else(|| self.current())
+                    .unwrap_or_default(),
                 reason: "harmonic contour has no chord",
             });
         }

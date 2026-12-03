@@ -184,7 +184,13 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             })
             .cloned();
         let preparation_ms = preparation.elapsed().as_secs_f64() * 1000.0;
-        let mut planned = plan(&dump.level)?;
+        let mut planned = if let Some(probes) = env::var_os("S5_ORIENTATION_PROBES") {
+            let probes = read_json(Path::new(&probes))?;
+            let trace = out.join(format!("level-{index}-orientation.json"));
+            plan::orientation_trace::write(probes, &trace, || plan(&dump.level))??
+        } else {
+            plan(&dump.level)?
+        };
         let mut link_checks = stock
             .as_mut()
             .map(|stock| planned.certify_links(&dump.level, stock))
@@ -254,6 +260,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             link_checks.is_some(),
             uncertified,
             boundary_fed,
+            planned.link_margin_mm,
         );
         let link_checks = link_checks.map(serde_json::to_value).transpose()?;
         write_json(
@@ -326,6 +333,7 @@ fn classify_links(
     physical: bool,
     uncertified: &[usize],
     boundary_fed: &[usize],
+    link_margin_mm: f64,
 ) -> Vec<LinkTag> {
     let mut lead_chords = vec![false; path.len()];
     for lead in leads {
@@ -355,7 +363,7 @@ fn classify_links(
             } else {
                 "centre_chord_and_planar_live_stock_capsule"
             },
-            stock_margin_mm: if boundary { 0.0 } else { plan::LINK_MARGIN },
+            stock_margin_mm: if boundary { 0.0 } else { link_margin_mm },
         });
         if let Some(tag) = tags.last_mut().filter(|tag| {
             tag.kind == kind && tag.last_chord + 1 == chord && tag.certificate == certificate

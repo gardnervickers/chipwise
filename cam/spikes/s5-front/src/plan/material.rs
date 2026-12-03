@@ -20,7 +20,7 @@ pub(super) struct Material {
 }
 
 impl Material {
-    pub(super) fn new(level: &Level) -> Result<Self, String> {
+    pub(super) fn new(level: &Level, geometry_chart: bool) -> Result<Self, String> {
         let radius = level.tool_radius;
         let pitch = radius / 64.0;
         let section = &level.section;
@@ -33,7 +33,7 @@ impl Material {
             .local_refinement
             .then(|| bounds(&section.centre_domain_polylines))
             .flatten();
-        let (origin, end) = scoped.map_or((full_origin, full_end), |(lo, hi)| {
+        let (mut origin, end) = scoped.map_or((full_origin, full_end), |(lo, hi)| {
             // Keep the original lattice stations. Every certified centre is
             // inside this domain and its inflated footprint fits in the pad.
             let first = |i: usize| {
@@ -53,6 +53,11 @@ impl Material {
             };
             (span / pitch).ceil() as usize
         });
+        if geometry_chart && scoped.is_none() {
+            for (axis, count) in [width, height].into_iter().enumerate() {
+                origin[axis] = lo[axis] + 0.5 * (hi[axis] - lo[axis] - count as f64 * pitch);
+            }
+        }
         if width.saturating_mul(height) > 100_000_000 {
             return Err(format!(
                 "unsupported planning probe raster {width} × {height}"

@@ -7,6 +7,7 @@ use crate::section::{Point, bounds, segments};
 use super::{EPS, Planner, WALL_MARGIN};
 use crate::plan::{
     contour::{Contour, marching_squares},
+    fronts_pde::area,
     geometry::{distance, segment_distance},
     pocket::contains,
 };
@@ -24,9 +25,11 @@ impl<'a> WallRegion<'a> {
         // The open envelope is a computational stock boundary. It has no
         // corresponding wall-offset ring in the section dump.
         let open = !section.local_refinement
-            && outer.iter().any(|&p| !planner.field.inside_stock(p))
-            && !segments(&section.wall_offset_polylines)
-                .any(|(a, b)| segment_distance(outer[0], a, b) < WALL_MARGIN);
+            && outer.iter().any(|&p| {
+                !planner.field.inside_stock(p)
+                    && !segments(&section.wall_offset_polylines)
+                        .any(|(a, b)| segment_distance(p, a, b) < WALL_MARGIN)
+            });
         let mut walls = Vec::new();
         if !open {
             walls.push(outer.as_slice());
@@ -216,12 +219,4 @@ impl WallTree {
                 .fold(best, |best, e| best.min(segment_distance(p, e.a, e.b)))
         }
     }
-}
-
-pub(super) fn area(ring: &[Point]) -> f64 {
-    ring.iter()
-        .zip(ring.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
-        .sum::<f64>()
-        * 0.5
 }
