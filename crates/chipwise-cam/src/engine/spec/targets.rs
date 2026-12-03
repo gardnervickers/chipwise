@@ -309,3 +309,15 @@ const FACE_MILLING: &[&str] = &["facing"];
 pub(crate) fn face_mills(kind: &str) -> bool {
     FACE_MILLING.contains(&kind)
 }
+
+pub(crate) const COUNTERBORE_KIND: &str = "counterbore";
+pub(crate) const EDGE_CHAMFER: &str = "edge_chamfer";
+pub(crate) const PARALLEL_FINISH: &str = "parallel_finish";
+pub(crate) const SPOT: &str = "spot";
+pub(crate) const SWARF_FINISH: &str = "swarf_finish";
+pub(crate) const TAP_KIND: &str = "tap";
+pub(crate) const TRACE: &str = "trace";
+pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
+
+/// Feature family in the STEP analysis document.
+pub(crate) const HOLE_FEATURE_FAMILY: &str = "holes";

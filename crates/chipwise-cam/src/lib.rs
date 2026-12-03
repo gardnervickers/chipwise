@@ -51,6 +51,10 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "../tests/support/plan_template_capture.rs"]
+mod plan_template_capture;
+
 pub struct Part {
     pub sha256: String,
     pub bbox: Bounds,
@@ -639,14 +643,16 @@ fn plan_with_assemblies(
         .operations
         .iter()
         .filter(|operation| {
-            matches!(operation.kind.as_str(), "tap" | "thread")
-                && operation.targets.is_none()
+            matches!(
+                operation.kind.as_str(),
+                strategy_targets::TAP_KIND | strategy_targets::THREAD
+            ) && operation.targets.is_none()
                 && operation.geometry.is_none()
                 && operation
                     .id
                     .starts_with(&format!("{}-{}-", operation.setup, operation.kind))
         })
-        .map(|operation| operation.kind == "tap")
+        .map(|operation| operation.kind == strategy_targets::TAP_KIND)
         .max();
     let options = plan::Options {
         stock: Some(stock),
@@ -912,8 +918,8 @@ fn plan_with_assemblies(
                     && target.get("refusal").is_none()
             })
         };
-        let wall_finish = last_finish("wall_finish");
-        let outside_profile = last_finish("outside_profile");
+        let wall_finish = last_finish(strategy_targets::WALL_FINISH);
+        let outside_profile = last_finish(strategy_targets::OUTSIDE_PROFILE);
         // A later wall finish needs exterior clearance to the full floor
         // unless a profile will remove the lower stock.
         let roughing_full_depth = |at| {
@@ -1813,8 +1819,8 @@ fn normalize_operations(
                 operation.kind = kind.into();
             }
         }
-        if operation.kind == "swarf" && operation.geometry.is_some() {
-            operation.kind = "swarf_finish".into();
+        if operation.kind == spec::SWARF_CLIENT && operation.geometry.is_some() {
+            operation.kind = strategy_targets::SWARF_FINISH.into();
         }
         if operation.geometry.is_some() || operation.targets.is_some() {
             if operation.id.is_empty() {
@@ -1882,9 +1888,10 @@ fn normalize_operations(
                 side,
                 fixture: Some(SetupFixture::Vise),
                 work_offset: saved.map(|saved| saved.work_offset).unwrap_or_default(),
-                secondary_roughing: document["operations"]
-                    .as_array()
-                    .is_some_and(|ops| ops.iter().any(|op| op["kind"] == "roughing")),
+                secondary_roughing: document["operations"].as_array().is_some_and(|ops| {
+                    ops.iter()
+                        .any(|op| op["kind"] == strategy_targets::ROUGHING)
+                }),
                 generated: Some(GeneratedSetup::Flip),
                 ..Setup::default()
             }
@@ -1894,9 +1901,10 @@ fn normalize_operations(
                 side,
                 origin: job.origin.unwrap_or_default(),
                 secondary_roughing: setup_index > 0
-                    && document["operations"]
-                        .as_array()
-                        .is_some_and(|ops| ops.iter().any(|op| op["kind"] == "roughing")),
+                    && document["operations"].as_array().is_some_and(|ops| {
+                        ops.iter()
+                            .any(|op| op["kind"] == strategy_targets::ROUGHING)
+                    }),
                 generated: (setup_index == 0 && flip_primary)
                     .then_some(GeneratedSetup::FlipPrimary),
                 ..Setup::default()
@@ -1967,8 +1975,12 @@ fn normalize_operations(
             })
             .ok_or("setup has no operations")?;
         let surface = operation_targets::SurfaceTargets::new(part, document);
-        let roughing = templates.iter().find(|op| op["kind"] == "roughing");
-        let facing = templates.iter().find(|op| op["kind"] == "facing");
+        let roughing = templates
+            .iter()
+            .find(|op| op["kind"] == strategy_targets::ROUGHING);
+        let facing = templates
+            .iter()
+            .find(|op| op["kind"] == strategy_targets::FACING);
         let mut entries = Vec::new();
         let mut auto_deburr = job
             .prefs
@@ -1977,7 +1989,7 @@ fn normalize_operations(
                 templates
                     .iter()
                     .filter(|template| {
-                        template["kind"] == "edge_chamfer"
+                        template["kind"] == strategy_targets::EDGE_CHAMFER
                             && template["auto_deburr"] == true
                             && template["target_filter"] != "edgeSelection"
                     })
@@ -1990,7 +2002,11 @@ fn normalize_operations(
             })
             .filter(|regions| !regions.is_empty());
         // A single stable preference-driven operation can cover several Z levels.
-        let old_deburr_id = operation_id(&id, "edge_chamfer", &json!({"target_key":"job-deburr"}));
+        let old_deburr_id = operation_id(
+            &id,
+            strategy_targets::EDGE_CHAMFER,
+            &json!({"target_key":"job-deburr"}),
+        );
         if auto_deburr.is_none() {
             authored.remove(&old_deburr_id);
         }
@@ -2002,8 +2018,7 @@ fn normalize_operations(
                 let Some(regions) = auto_deburr.take() else {
                     continue;
                 };
-                geometry =
-                    json!({"kind":"edge_chamfer","target_key":"job-deburr","regions":regions});
+                geometry = json!({"kind":strategy_targets::EDGE_CHAMFER,"target_key":"job-deburr","regions":regions});
             }
             let kind = geometry["kind"]
                 .as_str()
@@ -2016,14 +2031,14 @@ fn normalize_operations(
             // An existing pocket floor keeps its saved identity and
             // settings. New jobs mill the same geometry as a slot.
             if geometry.get("replaces_slot_floor").is_some_and(|floor| {
-                authored.contains_key(&operation_id(&id, "flat_finish", floor))
+                authored.contains_key(&operation_id(&id, strategy_targets::FLAT_FINISH, floor))
             }) || geometry["slot_floor_fallback"] == true && !authored.contains_key(&template_id)
             {
                 continue;
             }
             let mut saved = authored.remove(&template_id);
-            if saved.is_none() && kind == "thread" && !rigid_tap {
-                let tap_id = operation_id(&id, "tap", &geometry);
+            if saved.is_none() && kind == strategy_targets::THREAD && !rigid_tap {
+                let tap_id = operation_id(&id, strategy_targets::TAP_KIND, &geometry);
                 if authored.get(&tap_id).is_some_and(|op| {
                     op.geometry.is_none()
                         && op.targets.is_none()
@@ -2044,7 +2059,7 @@ fn normalize_operations(
                 // A standalone bottom setup faces to size by default. Offer
                 // a separate finish of that plane as an opt-in operation.
                 enabled: !(standalone_bottom
-                    && kind == "flat_finish"
+                    && kind == strategy_targets::FLAT_FINISH
                     && facing.is_some_and(|target| job::facing_covers_finish(target, &geometry))),
                 ..Operation::default()
             });
@@ -2075,7 +2090,7 @@ fn normalize_operations(
                     .is_some_and(|geometry| geometry.get("template").is_some());
             let mut geometry = match if selected {
                 operation_targets::geometry(&operation, &templates, &surface)
-            } else if operation.kind == "swarf_finish" {
+            } else if operation.kind == strategy_targets::SWARF_FINISH {
                 operation
                     .geometry
                     .as_ref()
@@ -2097,7 +2112,7 @@ fn normalize_operations(
                 Ok(geometry) => {
                     if !selected
                         && operation.orientation.is_none()
-                        && operation.kind != "swarf_finish"
+                        && operation.kind != strategy_targets::SWARF_FINISH
                     {
                         operation
                             .geometry_frame
@@ -2200,8 +2215,10 @@ fn normalize_operations(
         {
             continue;
         }
-        if matches!(operation.kind.as_str(), "facing" | "wall_finish")
-            && operation.geometry.is_none()
+        if matches!(
+            operation.kind.as_str(),
+            strategy_targets::FACING | strategy_targets::WALL_FINISH
+        ) && operation.geometry.is_none()
             && operation.targets.is_none()
             && operation.enabled
             && operation.overrides.is_empty()
@@ -2515,7 +2532,7 @@ fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {
         .or_else(|| geometry.get("identity_faces"))
         .or_else(|| geometry.get("faces"))
         .or_else(|| {
-            if kind == "spot" {
+            if kind == strategy_targets::SPOT {
                 None
             } else {
                 geometry.get("target_key")
@@ -2553,49 +2570,24 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
     if let Some(refusal) = object.get("refusal").and_then(Value::as_str) {
         return Err(refusal.to_owned());
     }
-    let mut geometry = json!({});
-    let keys: &[&str] = match kind {
-        "facing" | "flat_finish" | "waterline_finish" => &["floor_z"],
-        "trace" => &["points", "top_z", "floor_z"],
-        "outside_profile" => &[
-            "outer",
-            "holes",
-            "boundaries",
-            "floor_z",
-            "top_z",
-            "profile_entry",
-        ],
-        "holes" => &[
-            "centers",
-            "diameter",
-            "top_z",
-            "bore_top_z",
-            "bottom_z",
-            "bottom",
-            "exit_clear_mm",
-        ],
-        "counterbore" => &["centers", "diameter", "top_z", "floor_z"],
-        "slot" => &[
-            "a", "b", "width", "top_z", "rim_z", "floor_z", "bottom", "ends",
-        ],
-        kind if operation_targets::rest_kind(kind) => &["floor_z"],
-        "swarf_finish" => &["lower_guide", "upper_guide"],
-        "roughing" | "parallel_finish" => {
-            geometry = roughing
-                .filter(|target| target.get("refusal").is_none())
-                .ok_or("no qualified setup surface is available")?
-                .clone();
-            &["floor_z"]
-        }
-        _ => return Err("this operation kind cannot be authored directly".into()),
+    let template = spec::native_spec(kind)
+        .and_then(|strategy| strategy.template)
+        .ok_or("this operation kind cannot be authored directly")?;
+    let mut geometry = if template.seed_from_roughing {
+        roughing
+            .filter(|target| target.get("refusal").is_none())
+            .ok_or("no qualified setup surface is available")?
+            .clone()
+    } else {
+        json!({})
     };
     for (key, value) in object {
-        if !keys.contains(&key.as_str()) {
+        if !template.authored_fields.contains(&key.as_str()) {
             return Err(format!("unknown geometry field {key}"));
         }
         geometry[key] = value.clone();
     }
-    if kind == "holes" && geometry["bore_top_z"].is_null() {
+    if kind == strategy_targets::HOLES && geometry["bore_top_z"].is_null() {
         geometry["bore_top_z"] = geometry["top_z"].clone();
     }
     Ok(geometry)

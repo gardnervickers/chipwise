@@ -2,7 +2,7 @@
 //! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
 //! minimum corner of the rotated original blank and Z0 is on its top.
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
-use crate::spec::targets as strategy_targets;
+use crate::spec::targets::{self as strategy_targets, HOLE_FEATURE_FAMILY};
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -770,7 +770,10 @@ fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thre
         .into_iter()
         .flatten()
         .collect();
-    let holes: Vec<&&Value> = features.iter().filter(|f| f["family"] == "holes").collect();
+    let holes: Vec<&&Value> = features
+        .iter()
+        .filter(|f| f["family"] == HOLE_FEATURE_FAMILY)
+        .collect();
     let faces_of = |f: &Value| -> Vec<u64> {
         f["faces"]
             .as_array()
@@ -802,7 +805,7 @@ fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thre
         };
         let own = faces_of(feature);
         let affected = holes.iter().filter(|hole| {
-            if feature["family"] == "holes" {
+            if feature["family"] == HOLE_FEATURE_FAMILY {
                 feature["id"] == hole["id"]
             } else {
                 let faces = faces_of(hole);
@@ -1219,7 +1222,7 @@ fn hole_operations(holes: &[Hole]) -> Vec<Value> {
                 .and_then(|thread| thread["start_diameter"].as_f64())
                 .unwrap_or(h.diameter);
             let mut op = json!({
-                "kind": "holes", "diameter": diameter, "top_z": h.top_z, "bore_top_z": h.bore_top_z,
+                "kind": strategy_targets::HOLES, "diameter": diameter, "top_z": h.top_z, "bore_top_z": h.bore_top_z,
                 "bottom_z": h.bottom_z, "bottom": h.bottom,
                 "centers": g.members.iter().map(|m| m.center.clone()).collect::<Vec<_>>(),
                 "features": g.members.iter().map(|m| m.feature.clone()).collect::<Vec<_>>(),
@@ -1260,7 +1263,7 @@ fn counterbore_operations(holes: &[Hole]) -> Vec<Value> {
     groups
         .into_iter()
         .map(|(e, centers, features)| {
-            json!({"kind": "counterbore", "diameter": e.0, "top_z": e.1, "floor_z": e.2, "centers": centers, "features": features})
+            json!({"kind": strategy_targets::COUNTERBORE_KIND, "diameter": e.0, "top_z": e.1, "floor_z": e.2, "centers": centers, "features": features})
         })
         .collect()
 }
@@ -1292,7 +1295,7 @@ fn thread_operations(holes: &[Hole]) -> Vec<Value> {
         .into_iter()
         .map(|(thread, members)| {
             let mut target = thread.clone();
-            target["kind"] = json!("thread");
+            target["kind"] = json!(strategy_targets::THREAD);
             target["centers"] = json!(members.iter().map(|hole| &hole.center).collect::<Vec<_>>());
             target["features"] =
                 json!(members.iter().map(|hole| &hole.feature).collect::<Vec<_>>());
@@ -1386,7 +1389,7 @@ fn slot_operation(feature: &Value, cx: &Context) -> Result<Option<(&'static str,
         return Ok(Some((
             name,
             json!({
-                "kind": "slot", "width": r(width), "length": r(hi - lo),
+                "kind": strategy_targets::SLOT, "width": r(width), "length": r(hi - lo),
                 "a": [r(a[0]), r(a[1])], "b": [r(b[0]), r(b[1])],
                 "top_z": r(top), "rim_z": r(wall_top), "floor_z": r(floor),
                 "bottom": if gap.is_some() { "blind" } else { "through" },
@@ -1724,7 +1727,7 @@ fn edge_operations(
         let targets: std::collections::BTreeSet<_> =
             outer.iter().map(|segment| segment.2).collect();
         let mut geometry = json!({
-            "kind": "wall_finish", "outer": outline, "floor_z": r(floor), "target_faces": targets, "needs_roughing": true
+            "kind": strategy_targets::WALL_FINISH, "outer": outline, "floor_z": r(floor), "target_faces": targets, "needs_roughing": true
         });
         operation_geometry::attach_exterior_wall_band(
             &mut geometry,
@@ -1738,7 +1741,7 @@ fn edge_operations(
         ops.push(geometry);
     }
     ops.push(json!({
-        "kind": "edge_chamfer", "radius": r(radius), "width": r(radius * (2. - 2f64.sqrt())), "top_z": r(part_top),
+        "kind": strategy_targets::EDGE_CHAMFER, "radius": r(radius), "width": r(radius * (2. - 2f64.sqrt())), "top_z": r(part_top),
         "outer": outline, "holes": inner, "boundaries": match (outside, inner.is_empty()) {
             (true, true) => "outer",
             (true, false) => "all",
@@ -1765,7 +1768,7 @@ fn finish_surface(
         .filter(|feature| {
             matches!(
                 feature["family"].as_str(),
-                Some("holes" | "chamfers" | "oriented_chamfers")
+                Some(HOLE_FEATURE_FAMILY | "chamfers" | "oriented_chamfers")
             )
         })
         .flat_map(|feature| {
@@ -2068,7 +2071,7 @@ fn plan_impl(
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|f| f["family"].as_str() == Some("holes"))
+            .filter(|f| f["family"].as_str() == Some(HOLE_FEATURE_FAMILY))
             .collect();
         let hole_faces: std::collections::HashSet<u64> = holes
             .iter()
@@ -2173,7 +2176,7 @@ fn plan_impl(
         .ok_or("features is not a list")?;
     let hole_faces: HashMap<_, _> = all_features
         .iter()
-        .filter(|feature| feature["family"] == "holes")
+        .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
         .filter_map(|feature| {
             let walls: Vec<_> = feature["faces"]
                 .as_array()?
@@ -2222,7 +2225,7 @@ fn plan_impl(
     for feature in all_features {
         let family = feature["family"].as_str().unwrap_or("");
         let id = feature["id"].as_str().unwrap_or("");
-        if family == "holes" {
+        if family == HOLE_FEATURE_FAMILY {
             match hole_geometry(feature, &cx, asked.get(id))? {
                 Ok((name, hole, w)) => {
                     by_setup.entry(name).or_default().push(hole);
@@ -2294,7 +2297,7 @@ fn plan_impl(
                     .collect();
                 targets.sort_unstable();
                 let mut facing = json!({
-                    "kind": "facing", "floor_z": r(part_top), "target_faces": targets
+                    "kind": strategy_targets::FACING, "floor_z": r(part_top), "target_faces": targets
                 });
                 if flip.is_some() {
                     facing["required_flip_cut"] = json!(true);
@@ -2312,7 +2315,7 @@ fn plan_impl(
                         .flatten()
                         .map(Value::to_string)
                         .collect();
-                    ops.push(json!({"kind": "roughing", "refusal": format!(
+                    ops.push(json!({"kind": strategy_targets::ROUGHING, "refusal": format!(
                         "faces [{}] did not triangulate: roughing requires a complete part mesh",
                         list.join(", ")
                     )}));
@@ -2334,7 +2337,7 @@ fn plan_impl(
                         .flat_map(|p| frame.point([p[0], p[1], p[2]]).map(r))
                         .collect();
                     ops.push(json!({
-                        "kind": "roughing",
+                        "kind": strategy_targets::ROUGHING,
                         "top_z": r(frame.stock.1[2]),
                         "floor_z": r(floor),
                         "web_mm": r((floor - part_bottom).max(0.)),
@@ -2348,7 +2351,7 @@ fn plan_impl(
                     if *name == rough_from {
                         let hole_faces = all_features
                             .iter()
-                            .filter(|feature| feature["family"] == "holes")
+                            .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
                             .flat_map(|feature| feature["faces"].as_array().into_iter().flatten())
                             .filter_map(Value::as_u64)
                             .collect();
@@ -2397,7 +2400,7 @@ fn plan_impl(
                     );
                     if solid_ops
                         .last()
-                        .is_some_and(|op| op["kind"] == "outside_profile")
+                        .is_some_and(|op| op["kind"] == strategy_targets::OUTSIDE_PROFILE)
                     {
                         outside_profile = solid_ops.pop();
                     }
@@ -2427,7 +2430,7 @@ fn plan_impl(
                             })
                         {
                             let mut finish = roughing.clone();
-                            finish["kind"] = json!("parallel_finish");
+                            finish["kind"] = json!(strategy_targets::PARALLEL_FINISH);
                             finish["floor_z"] = json!(r((z - error).max(floor)));
                             // These suggestions project against the tessellated
                             // surface. Reserve its measured approximation error
@@ -2440,7 +2443,7 @@ fn plan_impl(
                             finish["target_faces"] = json!(targets);
                             if split {
                                 let mut steep = finish.clone();
-                                steep["kind"] = json!("waterline_finish");
+                                steep["kind"] = json!(strategy_targets::WATERLINE_FINISH);
                                 steep["slope_from_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                 steep["slope_to_deg"] = json!(90.);
                                 // A corner-radius end mill fits smaller floor blends
@@ -2481,7 +2484,7 @@ fn plan_impl(
                 }
             }
             if let Some(mut profile) = flip.and_then(|flip| flip.profile.clone()) {
-                profile["kind"] = json!("outside_profile");
+                profile["kind"] = json!(strategy_targets::OUTSIDE_PROFILE);
                 profile["target_key"] = json!("flip-outside");
                 profile["top_z"] = json!(r(part_top));
                 profile["required_flip_cut"] = json!(true);
@@ -2503,7 +2506,7 @@ fn plan_impl(
         let mut thread_ops = thread_operations(holes);
         for thread in &mut thread_ops {
             if options.tap_threads && thread["left_hand"] != true {
-                thread["kind"] = json!("tap");
+                thread["kind"] = json!(strategy_targets::TAP_KIND);
             }
         }
         hole_ops.extend(thread_ops);
@@ -2547,7 +2550,7 @@ fn plan_impl(
         if let (Some(m), Some(all), true) = (
             mesh,
             triangles.as_deref(),
-            *name == rough_from && ops.iter().any(|o| o["kind"] == "roughing"),
+            *name == rough_from && ops.iter().any(|o| o["kind"] == strategy_targets::ROUGHING),
         ) {
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
             let floor = (part.0[2] + options.skin).min(part.1[2]);
@@ -2563,10 +2566,12 @@ fn plan_impl(
                 &setup_slots,
             )?;
             if options.finish_outer
-                && !edges.iter().any(|op| op["kind"] == "wall_finish")
+                && !edges
+                    .iter()
+                    .any(|op| op["kind"] == strategy_targets::WALL_FINISH)
                 && let Some(error) = ops
                     .iter()
-                    .find(|op| op["kind"] == "roughing")
+                    .find(|op| op["kind"] == strategy_targets::ROUGHING)
                     .and_then(|op| op["surface_error_mm"].as_f64())
                 && let Some(profile) =
                     operation_geometry::outer_wall_target(m, all, frame, &faces, floor, error)?
@@ -2577,7 +2582,7 @@ fn plan_impl(
             ops.extend(
                 edges
                     .into_iter()
-                    .filter(|op| !has_profile || op["kind"] != "wall_finish"),
+                    .filter(|op| !has_profile || op["kind"] != strategy_targets::WALL_FINISH),
             );
             skipped.retain(|s: &Value| {
                 !chamfered
@@ -2705,7 +2710,7 @@ fn plan_impl(
             .as_array()
             .into_iter()
             .flatten()
-            .any(|o| o["kind"] == "roughing" && o.get("refusal").is_none())
+            .any(|o| o["kind"] == strategy_targets::ROUGHING && o.get("refusal").is_none())
     });
     if !roughs && triangles.is_some() {
         for id in covered.drain(..) {
@@ -2789,12 +2794,12 @@ fn plan_impl(
                         .find(|setup| setup["id"] == candidate.primary_setup)
                 }) {
                     for operation in primary["operations"].as_array_mut().into_iter().flatten() {
-                        if operation["kind"] == "facing" {
+                        if operation["kind"] == strategy_targets::FACING {
                             operation["flip_preparation_z"] = operation["floor_z"].clone();
                         }
                         if let Some(profile) = &candidate.lower_profile
-                            && (operation["kind"] == "outside_profile"
-                                || operation["kind"] == "wall_finish"
+                            && (operation["kind"] == strategy_targets::OUTSIDE_PROFILE
+                                || operation["kind"] == strategy_targets::WALL_FINISH
                                     && operation["needs_roughing"] == true)
                         {
                             operation["flip_preparation_z"] = json!(profile.primary_z_mm[1]);
