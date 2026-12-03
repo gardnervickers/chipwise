@@ -52,38 +52,143 @@ pub fn record(value: &Value) -> Value {
 }
 
 fn summary(value: &Value) -> Value {
-    let mut floats = Vec::new();
-    let skeleton = skeleton(value, &mut floats);
+    let mut collected = Collected::default();
+    let skeleton = skeleton(value, &mut collected);
+    let floats = &collected.floats;
     let sum: f64 = floats.iter().sum();
     let absolute: f64 = floats.iter().map(|value| value.abs()).sum();
     let extreme = |pick: fn(f64, f64) -> f64| floats.iter().copied().reduce(pick);
-    json!({
-        "structureSha256": format!("{:x}", Sha256::digest(skeleton.to_string())),
+    let mut summary = json!({
+        "structureSha256": format!("{:x}", Sha256::digest(canonical_text(&skeleton))),
         "floats": floats.len(),
         "sum": sum,
         "absSum": absolute,
         "min": extreme(f64::min),
         "max": extreme(f64::max),
         "first": floats.iter().take(SAMPLE_COUNT).collect::<Vec<_>>(),
-    })
+    });
+    if !collected.face_areas.is_empty() {
+        summary["faceAreas"] = json!(collected.face_areas);
+    }
+    summary
+}
+
+#[derive(Default)]
+struct Collected {
+    floats: Vec<f64>,
+    face_areas: Vec<f64>,
 }
 
 /// The value with every float replaced by a marker; integers, strings and
 /// layout stay, so the hash covers counts and topology but no coordinates.
-fn skeleton(value: &Value, floats: &mut Vec<f64>) -> Value {
+/// A triangle mesh keeps its vertices but not its triangulation, which
+/// differs between platforms for curved faces: its indices and face ranges
+/// become the face count, and each face's area joins the summary.
+fn skeleton(value: &Value, collected: &mut Collected) -> Value {
     match value {
         Value::Number(number) if number.is_f64() => {
-            floats.push(number.as_f64().unwrap());
+            collected.floats.push(number.as_f64().unwrap());
             json!("#f")
         }
-        Value::String(text) => json!(text_skeleton(text, floats)),
-        Value::Array(items) => items.iter().map(|item| skeleton(item, floats)).collect(),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, item)| (key.clone(), skeleton(item, floats)))
-                .collect(),
-        ),
+        Value::String(text) => json!(text_skeleton(text, &mut collected.floats)),
+        Value::Array(items) => items.iter().map(|item| skeleton(item, collected)).collect(),
+        Value::Object(map) => {
+            let mesh = ["positions", "indices", "face_ranges"]
+                .iter()
+                .all(|key| map.contains_key(*key));
+            let mut out = serde_json::Map::new();
+            for (key, item) in map {
+                if mesh && (key == "indices" || key == "face_ranges") {
+                    continue;
+                }
+                out.insert(key.clone(), skeleton(item, collected));
+            }
+            if mesh {
+                let areas = face_areas(map);
+                out.insert("meshFaces".into(), json!(areas.len()));
+                collected.face_areas.extend(areas);
+            }
+            Value::Object(out)
+        }
         _ => value.clone(),
+    }
+}
+
+/// The area of each mesh face, from `face_ranges` of `[first, count]`
+/// triangles (or index entries, when the counts add up to the index count).
+fn face_areas(mesh: &serde_json::Map<String, Value>) -> Vec<f64> {
+    let numbers = |key: &str| -> Vec<f64> {
+        mesh[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .collect()
+    };
+    let positions = numbers("positions");
+    let indices: Vec<usize> = numbers("indices").into_iter().map(|i| i as usize).collect();
+    let ranges: Vec<(usize, usize)> = mesh["face_ranges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|range| {
+            let at = |i: usize| range[i].as_u64().unwrap_or(0) as usize;
+            (at(0), at(1))
+        })
+        .collect();
+    let total: usize = ranges.iter().map(|(_, count)| count).sum();
+    let scale = if total == indices.len() { 1 } else { 3 };
+    let point = |i: usize| [positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]];
+    ranges
+        .iter()
+        .map(|&(first, count)| {
+            (first * scale..(first + count) * scale)
+                .step_by(3)
+                .filter_map(|at| indices.get(at..at + 3))
+                .map(|corners| {
+                    let [a, b, c] = [point(corners[0]), point(corners[1]), point(corners[2])];
+                    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                    let n = [
+                        u[1] * v[2] - u[2] * v[1],
+                        u[2] * v[0] - u[0] * v[2],
+                        u[0] * v[1] - u[1] * v[0],
+                    ];
+                    (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() / 2.
+                })
+                .sum()
+        })
+        .collect()
+}
+
+/// JSON text with object keys sorted, independent of insertion order
+/// (serde_json may preserve it through feature unification).
+fn canonical_text(value: &Value) -> String {
+    match value {
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(canonical_text)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort();
+            let fields = keys
+                .into_iter()
+                .map(|key| {
+                    format!(
+                        "{}:{}",
+                        Value::from(key.as_str()),
+                        canonical_text(&map[key])
+                    )
+                })
+                .collect::<Vec<_>>();
+            format!("{{{}}}", fields.join(","))
+        }
+        _ => value.to_string(),
     }
 }
 
@@ -105,52 +210,41 @@ enum Token<'a> {
     Decimal(f64),
 }
 
-/// Splits text into plain runs and decimal numbers (with a fraction), so a
-/// message such as "at Z -2.0000000001 mm" compares numerically.
+/// Splits text into plain runs and decimal numbers, so a message such as
+/// "at Z -2.0000000001 mm" compares numerically. Only a whole word that is a
+/// number with a fraction counts; identifiers such as "pockets:22.25.26.29"
+/// or "v1.2" stay text.
 fn tokens(text: &str) -> Vec<Token<'_>> {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || b"._:-+".contains(&byte);
     let bytes = text.as_bytes();
     let mut tokens = Vec::new();
     let (mut plain, mut index) = (0, 0);
     while index < bytes.len() {
-        let preceded = index > 0
-            && (bytes[index - 1].is_ascii_alphanumeric()
-                || bytes[index - 1] == b'.'
-                || bytes[index - 1] == b'_');
-        if !bytes[index].is_ascii_digit() || preceded {
+        if !word(bytes[index]) {
             index += 1;
             continue;
         }
-        let start = if index > 0 && bytes[index - 1] == b'-' {
+        let start = index;
+        while index < bytes.len() && word(bytes[index]) {
+            index += 1;
+        }
+        // A sentence may end right after a number.
+        let end = if bytes[index - 1] == b'.' {
             index - 1
         } else {
             index
         };
-        let mut end = index;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
-        if end + 1 >= bytes.len() || bytes[end] != b'.' || !bytes[end + 1].is_ascii_digit() {
-            index = end;
-            continue;
-        }
-        end += 1;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
-        if end + 1 < bytes.len() && matches!(bytes[end], b'e' | b'E') {
-            let digits = end + 1 + usize::from(matches!(bytes[end + 1], b'-' | b'+'));
-            if bytes.get(digits).is_some_and(u8::is_ascii_digit) {
-                end = digits;
-                while end < bytes.len() && bytes[end].is_ascii_digit() {
-                    end += 1;
-                }
+        let candidate = &text[start..end];
+        if candidate.contains('.')
+            && candidate.bytes().any(|byte| byte.is_ascii_digit())
+            && let Ok(value) = candidate.parse::<f64>()
+        {
+            if plain < start {
+                tokens.push(Token::Text(&text[plain..start]));
             }
+            tokens.push(Token::Decimal(value));
+            plain = end;
         }
-        if plain < start {
-            tokens.push(Token::Text(&text[plain..start]));
-        }
-        tokens.push(Token::Decimal(text[start..end].parse().unwrap()));
-        (plain, index) = (end, end);
     }
     if plain < bytes.len() {
         tokens.push(Token::Text(&text[plain..]));
@@ -190,7 +284,9 @@ fn differences(
                 differences(&format!("{path}[{index}]"), a, b, tolerance, out);
             }
         }
-        (Value::Object(a), Value::Object(b)) if a.len() == b.len() && a.keys().eq(b.keys()) => {
+        (Value::Object(a), Value::Object(b))
+            if a.len() == b.len() && a.keys().all(|key| b.contains_key(key)) =>
+        {
             for (key, a) in a {
                 let tolerance = if key == "summary" {
                     SUMMARY_TOLERANCE
@@ -259,6 +355,18 @@ fn tolerant_comparison() {
         ["case.v: expected 1, actual 1.001"]
     );
     assert_eq!(near(json!("edge-12"), json!("edge-13")).len(), 1);
+    // Identifiers with dots stay text; whole-word decimals compare as numbers.
+    assert_eq!(
+        near(json!("pockets:22.25.26"), json!("pockets:22.25.27")).len(),
+        1
+    );
+    assert!(
+        near(
+            json!("Ends 1.5000000000001 mm short."),
+            json!("Ends 1.5 mm short.")
+        )
+        .is_empty()
+    );
     assert_eq!(near(json!({"n": 3}), json!({"n": 4})).len(), 1);
     let large = |offset: f64| {
         record(&json!(
@@ -270,4 +378,37 @@ fn tolerant_comparison() {
     assert!(large(0.0)["summary"].is_object());
     assert!(near(large(0.0), large(1e-12)).is_empty());
     assert!(!near(large(0.0), large(1e-3)).is_empty());
+}
+
+#[test]
+fn summaries_ignore_key_order_and_triangulation() {
+    let mesh = |indices: Value, ranges: Value| {
+        let mut value = serde_json::Map::new();
+        value.insert("face_ranges".into(), ranges);
+        value.insert("indices".into(), indices);
+        value.insert("label".into(), json!("square"));
+        value.insert(
+            "positions".into(),
+            json!([
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5, 0.0
+            ]),
+        );
+        Value::Object(value)
+    };
+    // The same unit square as two or four triangles, with keys inserted in
+    // a different order.
+    let two = mesh(json!([0, 1, 2, 0, 2, 3]), json!([[0, 2]]));
+    let mut four = serde_json::Map::new();
+    for key in ["positions", "label", "indices", "face_ranges"] {
+        let value = match key {
+            "indices" => json!([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]),
+            "face_ranges" => json!([[0, 4]]),
+            _ => two[key].clone(),
+        };
+        four.insert(key.into(), value);
+    }
+    let [two, four] = [summary(&two), summary(&Value::Object(four))];
+    assert_eq!(two["structureSha256"], four["structureSha256"]);
+    assert_eq!(two["faceAreas"], json!([1.0]));
+    assert_eq!(four["faceAreas"], json!([1.0]));
 }
