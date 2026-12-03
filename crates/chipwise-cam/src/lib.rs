@@ -506,12 +506,14 @@ fn plan_with_assemblies(
         finish_selection::normalize_slopes(&mut op.overrides);
     }
     job.validate(&part.sha256)?;
-    let generated_flips: HashSet<_> = job
+    // A saved automatic flip keeps its origin and work offset when replanned.
+    let saved_flips: Vec<Setup> = job
         .setups
         .iter()
         .filter(|setup| setup.generated == Some(GeneratedSetup::Flip))
-        .map(|setup| setup.id.clone())
+        .cloned()
         .collect();
+    let generated_flips: HashSet<_> = saved_flips.iter().map(|setup| setup.id.clone()).collect();
     job.setups
         .retain(|setup| !generated_flips.contains(&setup.id));
     let implicit_primary = job.setups.is_empty()
@@ -597,10 +599,17 @@ fn plan_with_assemblies(
             tolerance_mm: job.finish_tolerance_mm,
         }),
         tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
+        flip_origin: saved_flips.first().map(|setup| setup.origin),
         ..plan::Options::default()
     };
     let automatic_flip = (implicit_primary && job.prefs.auto_flip).then(|| {
-        if primary_fixture == Workholding::Vise && job.fixtures.supports_automatic_flip_vise() {
+        if primary_fixture == Workholding::Vise
+            && job.fixtures.supports_automatic_flip_vise(
+                job.setups
+                    .first()
+                    .map_or(rough_from.as_str(), |setup| setup.id.as_str()),
+            )
+        {
             plan::AutomaticFlip::Vise {
                 clearance_mm: job.fixtures.vise_side_clearance(),
             }
@@ -613,6 +622,13 @@ fn plan_with_assemblies(
         cache.geometry(part, &options, automatic_flip)?
     };
     let mut geometry = (*setup_geometry).clone();
+    for document in geometry["setups"].as_array_mut().into_iter().flatten() {
+        if document["automatic_flip"].is_object()
+            && let Some(saved) = saved_flips.iter().find(|setup| document["id"] == setup.id)
+        {
+            document["saved_flip"] = json!(saved);
+        }
+    }
     job.operations.retain(|op| {
         !generated_flips.contains(&op.setup)
             || op.targets.is_some()
@@ -1561,6 +1577,10 @@ fn plan_with_assemblies(
             setup["workholding_adequacy"] = json!(assessment);
         }
     }
+    for blocker in fixtures::plan_blockers(&geometry) {
+        blocking_reasons.push(blocker["text"].as_str().unwrap_or_default().to_owned());
+        blockers.push(blocker);
+    }
     let export = ExportEligibility {
         eligible: blocking_reasons.is_empty(),
         blocking_reasons,
@@ -1598,15 +1618,17 @@ fn plan_with_assemblies(
         }))
     }));
     if let Some(refusal) = geometry.get("flip_refusal") {
-        let reason = format!(
-            "{} {}",
-            refusal["detail"]
-                .as_str()
-                .unwrap_or("Automatic flip workholding is unavailable."),
-            refusal["suggestion"]
-                .as_str()
-                .unwrap_or("Choose a fixture for the second setup."),
-        );
+        let reason = fixtures::flip_refusal_reason(&geometry, &job.fixtures).unwrap_or_else(|| {
+            format!(
+                "{} {}",
+                refusal["detail"]
+                    .as_str()
+                    .unwrap_or("Automatic flip workholding is unavailable."),
+                refusal["suggestion"]
+                    .as_str()
+                    .unwrap_or("Choose a fixture for the second setup."),
+            )
+        });
         notes.push(json!({
             "kind":"flip_workholding_refused", "severity":"warning", "text":reason,
             "target":{"setup":geometry["flip_candidate"]["primary_setup"], "oppositeSide":refusal["setup"], "faces":refusal["face_ids"]},
@@ -1768,11 +1790,27 @@ fn normalize_operations(
             .to_owned();
         let generated_flip = document["automatic_flip"].is_object();
         let mut setup = if generated_flip {
+            // Keep the origin and work offset a saved job gives this flip.
+            let saved = document
+                .as_object_mut()
+                .and_then(|document| document.remove("saved_flip"))
+                .and_then(|saved| serde_json::from_value::<Setup>(saved).ok())
+                .or_else(|| {
+                    job.setups
+                        .iter()
+                        .find(|saved| {
+                            saved.id == id && saved.generated == Some(GeneratedSetup::Flip)
+                        })
+                        .cloned()
+                });
             Setup {
                 id: id.clone(),
+                origin: saved
+                    .as_ref()
+                    .map_or_else(plan::flip_origin, |saved| saved.origin),
                 side,
                 fixture: Some(SetupFixture::Vise),
-                origin: plan::flip_origin(),
+                work_offset: saved.map(|saved| saved.work_offset).unwrap_or_default(),
                 secondary_roughing: document["operations"]
                     .as_array()
                     .is_some_and(|ops| ops.iter().any(|op| op["kind"] == "roughing")),
@@ -1807,7 +1845,15 @@ fn normalize_operations(
         let offset_override = (!generated_flip)
             .then(|| settings::setup_offset_override(job, setup_index == 0))
             .flatten();
-        let offset_source = if offset_override.is_some() || !setup.work_offset.is_empty() {
+        let automatic = chipwise_post::WorkOffset::CODES
+            .iter()
+            .copied()
+            .find(|offset| !used_offsets.contains(*offset));
+        // A flip that keeps the offset it would be given anyway is still automatic.
+        let offset_source = if offset_override.is_some()
+            || !setup.work_offset.is_empty()
+                && !(generated_flip && automatic == Some(setup.work_offset.as_str()))
+        {
             "job"
         } else {
             "auto"

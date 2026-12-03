@@ -91,6 +91,9 @@ pub struct Options {
     /// Include opposite-side work that the primary setup leaves in stock.
     pub flip_detection: Option<FlipDetection>,
     pub setups: Vec<Setup>,
+    /// The origin a saved job gives its automatic flip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flip_origin: Option<Origin>,
     /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
 }
@@ -118,6 +121,7 @@ impl Default for Options {
             finish_outer: false,
             flip_grip: None,
             flip_detection: None,
+            flip_origin: None,
             setups: Vec::new(),
             tap_threads: false,
         }
@@ -2028,7 +2032,8 @@ fn plan_impl(
         .map(|(name, _, _)| {
             let primary = *name == rough_from;
             if automatic_setup.is_some() && *name == opposite {
-                return (*name, Frame::new(name, stock, stock, part, flip_origin()));
+                let origin = options.flip_origin.unwrap_or_else(flip_origin);
+                return (*name, Frame::new(name, stock, stock, part, origin));
             }
             let origin = options
                 .setups
@@ -2735,7 +2740,8 @@ fn plan_impl(
         mesh,
         triangles.as_deref(),
     ) {
-        let opposite_frame = Frame::new(opposite, stock, stock, part, flip_origin());
+        let origin = options.flip_origin.unwrap_or_else(flip_origin);
+        let opposite_frame = Frame::new(opposite, stock, stock, part, origin);
         let tolerance = options
             .flip_detection
             .expect("automatic flip has detection inputs")

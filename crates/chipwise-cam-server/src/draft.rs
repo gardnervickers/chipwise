@@ -1200,9 +1200,17 @@ impl Draft {
             .iter()
             .position(|setup| setup.id == id)
             .ok_or_else(|| format!("unknown setup {id}"))?;
+        // The planner holds an automatic flip in its own vise model.
+        let flip = self.engine.setups[index].generated == Some(GeneratedSetup::Flip);
         let mut values = self.setup_settings.remove(id).unwrap_or_else(|| json!({}));
         for (key, value) in object(body, "setup settings")? {
             match key.as_str() {
+                "fixture" if flip && !value.is_null() => {
+                    return Err(
+                        "The automatic flip is held in the vise. Add a manual setup on this side to choose its fixture."
+                            .into(),
+                    );
+                }
                 "origin" if !value.is_null() => {
                     object(value, "origin")?;
                     compat::configure_origin(native_origin(value)?, value)?;
