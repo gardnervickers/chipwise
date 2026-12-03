@@ -1,24 +1,20 @@
-# S5 run 18w stopped at b-convex-band
+# S5 run 18w stopped at c-round-pocket
 
-The clarified start rule lets the planner cut a full first lap on the symmetric coupon. The second lap continues through a certified tangential blend. The planner clears all independently measured reachable stock. After the contours open against the keep offset, the terminal moves cross earlier passes. Coupon b fails X, T and the visual gate. Coupon a passes its regression replay. [Coupon results](coupons.md)
+The fixed-wall wavefront mode passes the straight and convex bands. The convex band has two open crescent cuts, zero loaded crossings and zero reachable residue. The reflected crescent centrelines differ by at most 1.40 mm on the 1.5 mm field. Each cut starts and ends with a certified tangent continuation. [Coupon measurements and pictures](coupons.md)
 
-![Coupon b wavefront machining view showing the two outside laps, crossing open fronts around the keep, and the final wall offset in yellow.](b-convex-band-wavefront.png)
+![Round pocket with the source helix and its swept area on the left, and the full uncut pocket after the wavefront stop on the right.](c-round-pocket-fixed-wall.png)
 
-## Where the replay fails
+## Round-pocket stop
 
-The first same-family intersection is at (9.009, 45.151) mm. Chord 1034, the first cutting chord of pass 7, crosses chord 947 inside pass 5. Both passes are open wavefronts. The new cut leaves a swept-clear rapid at (8.650, 45.217) and continues to (9.388, 45.082). The full replay reports 43 same-family crossings and 20 unexcepted tiny runs. For example, chords 1034–1057 form a 17.836 mm fed stretch, below the 36 mm tiny-run threshold. [Harmonic comparison](b-convex-band-harmonic.png)
+The circular centre domain has equal principal moments. The wavefront lattice now uses the actual operation start pose to orient the grid in that case. The lattice resolves the pocket and reports `active component has no cleared centre at its boundary`. The planner emits zero entry chords and takes zero Poisson solves. The independent reach raster measures 907.453 mm² of reachable residue. This is the full reachable area.
 
-The first two laps use the cleared collar and then the swept material of the preceding lap. The open traces approach the keep offset and their ends turn toward the wall. Trimming and rolling off those ends can produce legal climb chords that begin cutting while they cross a previously swept track. The engagement certificate permits that transition because the load stays within limit. The independent verifier measured a 50.0° maximum, zero wrong-direction length, zero protected overlap and zero uncleared travel chords.
+The input contains a 432-chord source helix. The harmonic comparison replays all 432 chords with the existing entry checks and begins its lateral clearing from the resulting floor footprint. The shared `reuse_entries` method also invokes legacy pocket clearing. The replay-and-stamp method `reuse_entry` and its path verifier `entry_sweeps` are private to `plan/entry.rs`. The wavefront needs an entry-only call to that verified path before classifying the live raster. Exposing that call requires a change to the Mac-owned entry module, outside the permitted edit scope for this run. [Existing entry wrapper and verifier](../../../../../spikes/s5-front/src/plan/entry.rs) · [Harmonic replay](c-round-pocket-harmonic.png)
 
-The continuation used the existing chord certificate and stock stamp. Closed seams are ranked by distance from the live incoming pose when present. Without a pose, the seam comes from the section's principal frame, with signs resolved by sorted geometric signatures of the section boundaries. The lap is rebuilt from that seam, including its closing chord. The wall lap retains the vector wall vertices. The historical symmetry picture shows the first lap that previously went uncut. [Previous stop figure](b-convex-band-closed-start.svg)
-
-Smoothing the sampled traces and correcting the level against the measured maximum reduced the number of short, lightly loaded passes. A shallower roll-off reduced crossings and still produced the witness above. The tests used the Neumann field and selected ends by current stock and chord certification. A geometry-only ending rule that passes b remains unresolved.
-
-The conjugate-gradient solve averaged 0.090–0.092 ms over 39 solves. The complete plan took 3.610–3.839 s. The primary replay spent 2.466 s in engagement checks, including rejected trials. The comparison used the current harmonic planner on the same frozen input. Five focused spike tests passed. The proof stopped at b before enclosed-entry integration, channel validation, later coupons, twins or real levels.
+The straight and convex bands produced byte-identical paths and tags after the lattice change. Five focused spike tests passed. The proof reached c. Later coupons, twins and real levels remain unverified.
 
 ## Reproduce
 
-Run from the worktree root. The `compare` command writes the machinist picture and replay metrics. The plan JSON holds the solve timer and pass tags.
+Run from the worktree root. The independent reach command supplies the residue figures in the coupon table. The comparison image also shows the spike evaluator's own raster estimate.
 
 ```sh
 export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=1
@@ -28,15 +24,16 @@ nix develop ~/src/github.com/gardnervickers/chipwise -c bash -eu -c '
   cargo build -j 8 --offline --release --manifest-path "$spike/Cargo.toml"
   s5="$spike/target/release/s5"
   out=$(mktemp -d /tmp/s5-run18w.XXXXXX)
-  for coupon in b-convex-band a-straight-band; do
+  for coupon in a-straight-band b-convex-band c-round-pocket; do
     input="$spike/coupons/run16/$coupon"
     for mode in wavefront harmonic-trial; do
       dir="$out/$coupon/$mode"
-      "$s5" plan "$input" "$dir" --fronts "$mode"
+      S5_TRACE_SOLVED_FIELD=1 "$s5" plan "$input" "$dir" --fronts "$mode"
       "$s5" compare "$input" "$dir" --levels 0
       "$s5" coupons reach "$input" "$dir"
     done
   done
+  cargo test -j 8 --offline --release --manifest-path "$spike/Cargo.toml" plan::tests
   printf "%s\n" "$out"
 '
 ```

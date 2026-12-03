@@ -7,7 +7,7 @@ use crate::section::{Point, segments};
 use super::super::{
     Planner,
     contour::{Contour, marching_squares},
-    geometry::{add, distance, dot, lerp, scale, sub},
+    geometry::{add, distance, dot, left, lerp, scale, sub, unit},
 };
 use super::frame::Frame;
 
@@ -41,7 +41,7 @@ pub(super) struct Component {
     pub(super) points: Vec<Point>,
     indices: Vec<usize>,
     pub(super) seed: Point,
-    anchored: bool,
+    pub(super) touches_clear: bool,
 }
 
 impl Grid {
@@ -75,12 +75,22 @@ impl Grid {
                 ),
             )
         });
-        if difference.hypot(product) < 1e-9 {
-            return None;
-        }
-        let angle = 0.5 * product.atan2(difference);
-        let (sine, cosine) = angle.sin_cos();
-        let axes = [[cosine, sine], [-sine, cosine]];
+        let axis = if difference.hypot(product) >= 1e-9 {
+            let angle = 0.5 * product.atan2(difference);
+            let (sine, cosine) = angle.sin_cos();
+            [cosine, sine]
+        } else {
+            // With repeated principal moments the actual operation start
+            // can supply a direction. It transforms with the section.
+            let start = planner
+                .current()
+                .or_else(|| planner.level.before_path.first().map(|pose| pose.xy()))?;
+            if distance(start, centre) <= planner.radius * 1e-8 {
+                return None;
+            }
+            unit(sub(start, centre))
+        };
+        let axes = [axis, left(axis)];
         let extents = rings.iter().flatten().fold([0.0_f64; 2], |size, &p| {
             let d = sub(p, centre);
             [
@@ -172,7 +182,7 @@ impl Grid {
                 continue;
             }
             seen[i] = true;
-            let mut anchored = false;
+            let mut touches_clear = false;
             let mut queue = VecDeque::from([i]);
             let mut indices = Vec::new();
             let mut points = Vec::new();
@@ -184,7 +194,7 @@ impl Grid {
                 sum = add(sum, p);
                 for k in self.neighbors[j].into_iter().flatten() {
                     if self.cells[k] == Cell::Clear {
-                        anchored = true;
+                        touches_clear = true;
                     } else if self.cells[k] == Cell::Active && !seen[k] {
                         seen[k] = true;
                         queue.push_back(k);
@@ -196,7 +206,7 @@ impl Grid {
                 points,
                 indices,
                 seed,
-                anchored,
+                touches_clear,
             });
         }
         components
@@ -250,9 +260,6 @@ impl Grid {
     }
 
     pub(super) fn solve(&mut self, component: &Component) -> bool {
-        if !component.anchored {
-            return false;
-        }
         let ids = &component.indices;
         let mut local = vec![None; self.cells.len()];
         for (row, &i) in ids.iter().enumerate() {

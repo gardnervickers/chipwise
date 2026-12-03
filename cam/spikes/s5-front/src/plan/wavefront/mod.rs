@@ -84,8 +84,12 @@ impl Planner<'_> {
             }) else {
                 break;
             };
-            let result = if let Some(Ok(wall)) = self.wavefront_wall(&component, grid.frame, false)
-            {
+            let result = if !component.touches_clear {
+                Err(Block {
+                    at: component.seed,
+                    reason: "active component has no cleared centre at its boundary",
+                })
+            } else if let Some(Ok(wall)) = self.wavefront_wall(&component, grid.frame, false) {
                 Ok((wall, PassFamily::WallOffset))
             } else {
                 let time = Instant::now();
@@ -110,7 +114,7 @@ impl Planner<'_> {
                 } else {
                     Err(Block {
                         at: component.seed,
-                        reason: "Poisson component lacks cleared contact or CG did not converge",
+                        reason: "wavefront Poisson CG did not converge",
                     })
                 }
             };

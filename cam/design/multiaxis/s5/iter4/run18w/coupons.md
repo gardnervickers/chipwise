@@ -10,11 +10,14 @@ The replay uses the run 16 gate order E D C X O V T R M G. Gate X requires zero 
 | a-straight-band / harmonic-trial | FAIL | P P P F — P F F F P | 44.5/52.0 | 0.000 / 0 | 1 / 0 | 5/5 | 8.4% | 44.569/351.343 | 755.05 | 3.570 | [Machinist view](a-straight-band-harmonic.png) |
 | b-convex-band / wavefront | Pass | P P P P — P P P P P | 42.0/50.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1413.59 | 2.165 | [Machinist view](b-convex-band-fixed-wall.png) |
 | b-convex-band / harmonic-trial | Pass | P P P P — P P P P P | 40.0/46.5 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1256.02 | 0.332 | [Machinist view](b-convex-band-harmonic.png) |
+| c-round-pocket / wavefront | STOP | — — P P — P P F F P | — | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 907.453/907.453 | 0.00 | 0.054 | [Source entry and stopped replay](c-round-pocket-fixed-wall.png) |
+| c-round-pocket / harmonic-trial | FAIL | P P P F — F F F F P | 34.0/47.0 | 0.000 / 0 | 60 / 20 | 40/40 | 47.0% | 729.615/907.453 | 77.94 | 0.412 | [Machinist view](c-round-pocket-harmonic.png) |
 
 | Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | a-straight-band | 3 | 0.147 | 0.049 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
 | b-convex-band | 11 | 1.569 | 0.143 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| c-round-pocket | 0 | 0.000 | — | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
 
 On a, three one-way fronts retreat to tangent exits and the final exact wall pass reaches already-cleared centres at both ends. All 44 at-depth rapid chords passed the independent clearance replay. The source is `s = 0.05 / L²`, where `L` is the maximum of the component's coarse-grid radius about its centroid and the grid pitch. Scaling the coupon and tool together preserves the dimensionless stencil source `s · pitch²`. The solver uses `u = 0` at cleared faces and `u = 1` at wall faces.
 
