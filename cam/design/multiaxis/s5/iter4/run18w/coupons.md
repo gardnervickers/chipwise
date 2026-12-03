@@ -2,18 +2,25 @@
 
 ## Fixed-wall Poisson replay
 
-The replay uses the run 16 gate order E D C X O V T R M G. Gate X is the run 17 same-family measure. Posted gate O is unmeasured for these isolated coupons. Harmonic-trial rows use the unchanged planner and the same frozen input.
+The replay uses the run 16 gate order E D C X O V T R M G. Gate X requires zero loaded crossings. The replay also reports the run 17 same-family measure. Posted gate O is unmeasured for these isolated coupons. Harmonic-trial rows use the unchanged planner and the same frozen input.
 
 | Coupon / mode | Result | Gates | P95/max ° | Wrong / contact | Cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Evidence |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| a-straight-band / wavefront | Pass | P P P P — P P P P P | 45.5/45.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 218.72 | 0.612 | [Machinist view](a-straight-band-fixed-wall.png) |
+| a-straight-band / wavefront | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 226.62 | 0.286 | [Machinist view](a-straight-band-fixed-wall.png) |
 | a-straight-band / harmonic-trial | FAIL | P P P F — P F F F P | 44.5/52.0 | 0.000 / 0 | 1 / 0 | 5/5 | 8.4% | 44.569/351.343 | 755.05 | 3.570 | [Machinist view](a-straight-band-harmonic.png) |
+| b-convex-band / wavefront | Pass | P P P P — P P P P P | 42.0/50.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/1277.736 | 1413.59 | 2.165 | [Machinist view](b-convex-band-fixed-wall.png) |
+| b-convex-band / harmonic-trial | Pass | P P P P — P P P P P | 40.0/46.5 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1256.02 | 0.332 | [Machinist view](b-convex-band-harmonic.png) |
 
 | Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| a-straight-band | 3 | 0.174 | 0.058 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| a-straight-band | 3 | 0.147 | 0.049 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
+| b-convex-band | 11 | 1.569 | 0.143 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
 
-On a, three one-way fronts retreat to tangent exits and the final exact wall pass reaches already-cleared centres at both ends. All 30 at-depth rapid chords passed the independent clearance replay. The source is `s = 0.05 / L²`, where `L` is the maximum of the component's coarse-grid radius about its centroid and the grid pitch. Scaling the coupon and tool together preserves the dimensionless stencil source `s · pitch²`. The solver uses `u = 0` at cleared faces and `u = 1` at wall faces.
+On a, three one-way fronts retreat to tangent exits and the final exact wall pass reaches already-cleared centres at both ends. All 44 at-depth rapid chords passed the independent clearance replay. The source is `s = 0.05 / L²`, where `L` is the maximum of the component's coarse-grid radius about its centroid and the grid pitch. Scaling the coupon and tool together preserves the dimensionless stencil source `s · pitch²`. The solver uses `u = 0` at cleared faces and `u = 1` at wall faces.
+
+On b, six full fronts blend through five spiral joins, then two open cuts follow the remaining crescents. A single full exact wall lap finishes the strip. The two wall tags identify the fed spans on either side of a cleared interval in that lap. The evaluator finds zero loaded, same-family and between-family crossings. The independent rapid replay passes. The wall lap records 0.098 mm above the normal engagement limit, or 0.0069% of the lateral cut. The measured maximum is 50.0°.
+
+Reflecting the two open cuts about the coupon's centreline gives a 0.68 mm median, 1.26 mm P95 and 1.40 mm maximum nearest-centreline distance, measured at their fed chord endpoints. Both cuts have matching C shapes at the 1.5 mm field pitch. The respective fed lengths are 73.92 and 73.53 mm. The outside spiral has its continuous seam on the side determined by the incoming pose.
 
 ## Earlier Neumann replay
 

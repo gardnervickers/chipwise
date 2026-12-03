@@ -7,7 +7,7 @@ use crate::section::{Point, segments};
 use super::super::{
     Planner,
     contour::{Contour, marching_squares},
-    geometry::{add, distance, dot, intersection, lerp, scale, sub},
+    geometry::{add, distance, dot, lerp, scale, sub},
 };
 use super::frame::Frame;
 
@@ -27,7 +27,7 @@ pub(super) struct Grid {
     cells: Vec<Cell>,
     values: Vec<f64>,
     clear_faces: Vec<[Option<f64>; 4]>,
-    wall_faces: Vec<[Option<f64>; 4]>,
+    wall_faces: Vec<[Option<(usize, f64)>; 4]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,7 +57,7 @@ impl Grid {
         let centre = edges.clone().fold([0.0; 2], |mean, (a, b)| {
             add(mean, scale(lerp(a, b, 0.5), distance(a, b) / perimeter))
         });
-        let pitch = planner.radius / 4.0;
+        let pitch = planner.radius * super::FIELD_PITCH_RADIUS;
         let [difference, product] = edges.clone().fold([0.0; 2], |sum, (a, b)| {
             let weight = distance(a, b) / perimeter;
             let sample = |p| {
@@ -138,13 +138,12 @@ impl Grid {
             for (neighbor, wall_face) in row.iter_mut().zip(&mut wall_faces[i]) {
                 let Some(j) = *neighbor else { continue };
                 if !planner.field.legal(points[i], points[j]) {
-                    let fraction = edges
-                        .clone()
-                        .filter_map(|(a, b)| intersection(points[i], points[j], a, b))
-                        .map(|(t, _)| t)
-                        .min_by(f64::total_cmp)
-                        .unwrap_or(0.0);
-                    *wall_face = Some(fraction.max(fraction_floor));
+                    let fraction = interface_fraction(|t| {
+                        planner
+                            .field
+                            .legal(points[i], lerp(points[i], points[j], t))
+                    });
+                    *wall_face = Some((j, fraction.max(fraction_floor)));
                     *neighbor = None;
                 }
             }
@@ -241,17 +240,11 @@ impl Grid {
                 let Some(j) = neighbor.filter(|&j| self.cells[j] == Cell::Clear) else {
                     continue;
                 };
-                let (mut active, mut clear) = (0.0, 1.0);
-                for _ in 0..6 {
-                    let fraction = (active + clear) * 0.5;
-                    let p = lerp(a, self.points[j], fraction);
-                    if planner.material.clear_capsule(p, p, planner.radius) {
-                        clear = fraction;
-                    } else {
-                        active = fraction;
-                    }
-                }
-                *face = Some(((active + clear) * 0.5_f64).max(planner.material.pitch / self.pitch));
+                let fraction = interface_fraction(|t| {
+                    let p = lerp(a, self.points[j], t);
+                    !planner.material.clear_capsule(p, p, planner.radius)
+                });
+                *face = Some(fraction.max(planner.material.pitch / self.pitch));
             }
         }
     }
@@ -271,7 +264,11 @@ impl Grid {
             .iter()
             .map(|&i| {
                 let interior = self.neighbors[i].map(|j| j.and_then(|k| local[k]));
-                let wall_weight: f64 = self.wall_faces[i].iter().flatten().map(|d| d.recip()).sum();
+                let wall_weight: f64 = self.wall_faces[i]
+                    .iter()
+                    .flatten()
+                    .map(|(_, d)| d.recip())
+                    .sum();
                 let clear_weight: f64 = self.clear_faces[i]
                     .iter()
                     .flatten()
@@ -352,6 +349,7 @@ impl Grid {
     pub(super) fn trace(&self, component: &Component, iso: f64) -> Vec<Contour> {
         let mut values = vec![0.0; self.values.len()];
         let mut count = vec![0_u8; values.len()];
+        let mut wall_values = vec![0.0_f64; values.len()];
         for &i in &component.indices {
             values[i] = self.values[i];
             for (j, fraction) in self.neighbors[i].iter().zip(self.clear_faces[i]) {
@@ -360,19 +358,39 @@ impl Grid {
                     count[j] += 1;
                 }
             }
+            for &(j, fraction) in self.wall_faces[i].iter().flatten() {
+                if self.cells[j] == Cell::Wall {
+                    // Extend through the sampled wall along the same arm
+                    // used by the solve. A wall next to cleared centres alone
+                    // has no high-value extension from this component.
+                    let ghost = self.values[i] + (WALL_VALUE - self.values[i]) / fraction;
+                    wall_values[j] = wall_values[j].max(ghost);
+                }
+            }
         }
         for (value, count) in values.iter_mut().zip(count) {
             if count > 0 {
                 *value /= f64::from(count);
             }
         }
-        for (value, &cell) in values.iter_mut().zip(&self.cells) {
-            if cell == Cell::Wall {
-                *value = WALL_VALUE;
-            }
+        for (value, ghost) in values.iter_mut().zip(wall_values) {
+            *value += ghost;
         }
         marching_squares(self.width, self.height, &values, iso, |x, y| {
             self.points[y * self.width + x]
         })
     }
+}
+
+fn interface_fraction(inside: impl Fn(f64) -> bool) -> f64 {
+    let (mut lower, mut upper) = (0.0, 1.0);
+    for _ in 0..6 {
+        let middle = (lower + upper) * 0.5;
+        if inside(middle) {
+            lower = middle;
+        } else {
+            upper = middle;
+        }
+    }
+    (lower + upper) * 0.5
 }

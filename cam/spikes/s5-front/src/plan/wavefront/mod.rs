@@ -35,6 +35,9 @@ struct EndingCounts {
     lift: usize,
 }
 
+const SHORT_FRONT_DIAMETERS: f64 = 3.0;
+const FIELD_PITCH_RADIUS: f64 = 0.25;
+
 impl EndingCounts {
     fn record(&mut self, ending: Ending) {
         match ending {
@@ -81,15 +84,29 @@ impl Planner<'_> {
             }) else {
                 break;
             };
-            let result = if let Some(wall) = self.wavefront_wall(&component, grid.frame) {
-                wall.map(|candidate| (candidate, PassFamily::WallOffset))
+            let result = if let Some(Ok(wall)) = self.wavefront_wall(&component, grid.frame, false)
+            {
+                Ok((wall, PassFamily::WallOffset))
             } else {
                 let time = Instant::now();
                 let solved = grid.solve(&component);
                 stats.solves += 1;
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 if solved {
-                    self.next_wavefront(&grid, &component)
+                    self.next_wavefront(&grid, &component).and_then(|(candidate, family)| {
+                        if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
+                            return Ok((candidate, family));
+                        }
+                        if let Some(Ok(wall)) = self.wavefront_wall(&component, grid.frame, true) {
+                            return Ok((wall, PassFamily::WallOffset));
+                        }
+                        passes::merge_tip(self, candidate)
+                            .map(|tip| (tip, family))
+                            .ok_or(Block {
+                                at: component.seed,
+                                reason: "short front exceeds the exact wall allowance and cannot continue the previous pass",
+                            })
+                    })
                 } else {
                     Err(Block {
                         at: component.seed,
@@ -277,39 +294,39 @@ impl Planner<'_> {
         &mut self,
         component: &poisson::Component,
         frame: frame::Frame,
+        finishing_tip: bool,
     ) -> Option<Result<Candidate, Block>> {
         let section = &self.level.section;
         let walls = &section.wall_offset_polylines;
         let candidates = self.exact_wall_spans();
-        if !component
-            .points
-            .iter()
-            .all(|&p| segments(walls).any(|(a, b)| segment_distance(p, a, b) <= self.step))
-            || candidates.iter().any(|contour| {
-                contour.points.windows(2).any(|w| {
-                    let heading = super::geometry::unit(super::geometry::sub(w[1], w[0]));
-                    let normal = super::geometry::left(heading);
-                    let count = (distance(w[0], w[1]) / self.spacing).ceil().max(1.0) as usize;
-                    (0..=count).any(|i| {
-                        let wall = lerp(w[0], w[1], i as f64 / count as f64);
-                        if !component
-                            .points
-                            .iter()
-                            .any(|&p| distance(p, wall) <= self.step + self.radius / 4.0)
-                        {
-                            return false;
-                        }
-                        [1.0, -1.0].into_iter().any(|side| {
-                            let p = super::geometry::add(
-                                wall,
-                                super::geometry::scale(normal, side * self.step),
-                            );
-                            self.field.legal(wall, p)
-                                && !self.material.clear_capsule(p, p, self.radius)
+        if !finishing_tip
+            && (!component
+                .points
+                .iter()
+                .all(|&p| segments(walls).any(|(a, b)| segment_distance(p, a, b) <= self.step))
+                || candidates.iter().any(|contour| {
+                    contour.points.windows(2).any(|w| {
+                        let heading = super::geometry::unit(super::geometry::sub(w[1], w[0]));
+                        let normal = super::geometry::left(heading);
+                        let count = (distance(w[0], w[1]) / self.spacing).ceil().max(1.0) as usize;
+                        (0..=count).any(|i| {
+                            let wall = lerp(w[0], w[1], i as f64 / count as f64);
+                            if !component.points.iter().any(|&p| {
+                                distance(p, wall) <= self.step + self.radius * FIELD_PITCH_RADIUS
+                            }) {
+                                return false;
+                            }
+                            [1.0, -1.0].into_iter().any(|side| {
+                                let p = super::geometry::add(
+                                    wall,
+                                    super::geometry::scale(normal, side * self.step),
+                                );
+                                self.field.legal(wall, p)
+                                    && !self.material.clear_capsule(p, p, self.radius)
+                            })
                         })
                     })
-                })
-            })
+                }))
         {
             return None;
         }
@@ -344,13 +361,17 @@ impl Planner<'_> {
             if support(&contour) < 0.0 {
                 contour.points.reverse();
             }
-            match passes::prepare(self, &contour, false, true, frame) {
+            match passes::prepare(self, &contour, finishing_tip, true, frame) {
                 Ok(mut candidate)
                     if !candidate
                         .endings
-                        .is_some_and(|[_, end]| end == Ending::Lift) =>
+                        .is_some_and(|[_, end]| end == Ending::Lift)
+                        && (!finishing_tip
+                            || component.points.iter().all(|&p| {
+                                candidate.trial.material.clear_capsule(p, p, self.radius)
+                            })) =>
                 {
-                    candidate.trial.wall_contour_start = Some(0);
+                    candidate.trial.wall_contour_start.get_or_insert(0);
                     return Some(Ok(candidate));
                 }
                 Ok(_) => {}
