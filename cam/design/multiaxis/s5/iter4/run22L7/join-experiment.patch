@@ -1,0 +1,411 @@
+diff --git a/cam/spikes/s5-front/src/plan/motion.rs b/cam/spikes/s5-front/src/plan/motion.rs
+index c4d48ff7..05c233be 100644
+--- a/cam/spikes/s5-front/src/plan/motion.rs
++++ b/cam/spikes/s5-front/src/plan/motion.rs
+@@ -1385,6 +1385,11 @@ struct Connections<'a> {
+ /// third block of the planner's retract/rapid/plunge triple. Native entry
+ /// blocks and all cut chords remain outside the transfer.
+ fn transfer_end(path: &[PathPoint], first: usize, depth: f64) -> Option<usize> {
++    let (end, has_retract) = next_floor_cut(path, first, depth)?;
++    has_retract.then_some(end)
++}
++
++fn next_floor_cut(path: &[PathPoint], first: usize, depth: f64) -> Option<(usize, bool)> {
+     let mut i = first;
+     let mut has_retract = false;
+     while let Some(p) = path.get(i) {
+@@ -1401,14 +1406,103 @@ fn transfer_end(path: &[PathPoint], first: usize, depth: f64) -> Option<usize> {
+         }
+         i += 1;
+     }
+-    (has_retract
+-        && i > first
++    (i > first
+         && path.get(i).is_some_and(|p| p.kind.is_cut_pass())
+         && (path[i - 1].z_chart_depth - depth).abs() <= EPS)
+-        .then_some(i)
++        .then_some((i, has_retract))
+ }
+ 
+ impl Connections<'_> {
++    fn bridge_floor(
++        &mut self,
++        output: &mut Vec<PathPoint>,
++        source: &[PathPoint],
++        stock: &crate::clearance::ClearedColumns,
++    ) -> bool {
++        let [from, .., target] = source else {
++            return false;
++        };
++        self.record_travel_stock(output);
++        let clear = |a, b| {
++            self.domain.legal(a, b)
++                && (stock.clear_link(a, b, self.depth) && self.section_clear(a, b)
++                    || self.travel_stock.as_ref().is_some_and(|section| {
++                        section.fed_travel_clear_at_true_radius(a, b)
++                            && (stock.retraces_cut(a, b, self.depth)
++                                || stock.clear_fed_strip(a, b, self.depth))
++                    }))
++        };
++        let distance = distance(from.xy(), target.xy());
++        if distance > super::wavefront::TRACKED_BRIDGE_RADII * self.radius {
++            return false;
++        }
++        let end_height = self.depth + 1.0;
++        let transit = end_height.max(
++            stock.clear_height(from.xy(), target.xy(), LINK_MARGIN) + LINK_MARGIN,
++        );
++        let lifted = lifted_path(*from, *target, stock, transit, [target.xy()]);
++        let price = |route: &[PathPoint]| {
++            std::iter::once(from)
++                .chain(route)
++                .zip(route)
++                .map(|(&a, &b)| crate::eval::posted_block_seconds(a, b, stock.model))
++                .sum::<f64>()
++        };
++        let mut best_time = price(&lifted);
++        let mut best = None;
++        let mut offer = |waypoints: &[PathPoint]| {
++            let route: Vec<_> = waypoints
++                .iter()
++                .filter(|p| (p.z_chart_depth - self.depth).abs() <= EPS)
++                .scan(from.xy(), |previous, p| {
++                    let next = p.xy();
++                    let take = (next != *previous).then(|| at(next, self.depth, MoveKind::Link));
++                    *previous = next;
++                    Some(take)
++                })
++                .flatten()
++                .collect();
++            let time = price(&route);
++            if time >= best_time {
++                return;
++            }
++            let mut length = 0.0;
++            for (a, b) in std::iter::once(from).chain(&route).zip(&route) {
++                length += super::geometry::distance(a.xy(), b.xy());
++                if length > super::wavefront::TRACKED_BRIDGE_RADII * self.radius
++                    || !clear(a.xy(), b.xy())
++                {
++                    return;
++                }
++            }
++            best_time = time;
++            best = Some(route);
++        };
++        offer(&[*target]);
++        let floor_prefix = source[1..source.len() - 1]
++            .iter()
++            .take_while(|p| (p.z_chart_depth - self.depth).abs() <= EPS);
++        for &via in floor_prefix.take(8) {
++            offer(&[via, *target]);
++        }
++        offer(&source[1..]);
++        let Some(route) = best else {
++            return false;
++        };
++        self.seconds += best_time;
++        self.fed += usize::from(!route.is_empty());
++        for point in route {
++            let last = *output.last().unwrap();
++            if !stock.clear_link(last.xy(), point.xy(), self.depth)
++                || !self.section_clear(last.xy(), point.xy())
++            {
++                self.boundary_fed_chords.push(output.len());
++            }
++            output.push(point);
++        }
++        true
++    }
++
+     fn record_travel_stock(&mut self, output: &[PathPoint]) {
+         if let Some(section) = &mut self.travel_stock {
+             for chord in output[self.travel_stock_cursor..].windows(2) {
+@@ -1872,6 +1966,15 @@ impl super::Planned {
+             .map(|[a, b]| (a.map(f64::to_bits), b.map(f64::to_bits)))
+             .collect::<std::collections::BTreeSet<_>>();
+         let mut kept = vec![false; original.len()];
++        let mut floor_joins = std::collections::BTreeSet::new();
++        let track_joins = self.tracks_levels() && super::wavefront::tracked_bridges_enabled();
++        let tagged_cut = |index| {
++            to_source(index).is_some_and(|source| {
++                self.pass_tags.iter().any(|tag| {
++                    (tag.first_chord..=tag.last_chord).contains(&source)
++                })
++            })
++        };
+         let open_front = |index| {
+             self.wavefront.is_some()
+                 && to_source(index).is_some_and(|chord| {
+@@ -2014,6 +2117,17 @@ impl super::Planned {
+             if !a.kind.is_cut_pass() || adjacent {
+                 attempted_staged = false;
+             }
++            if track_joins && adjacent && a.kind.is_cut_pass() && on_floor(a)
++                && !b.kind.is_cut_pass()
++                && let Some((end, _)) = next_floor_cut(ordinary, i, level.depth)
++                && tagged_cut(i - 1) && tagged_cut(end)
++                && connections.bridge_floor(&mut output, &ordinary[i - 1..end], stock)
++            {
++                floor_joins.insert(end);
++                remap[i..end].fill(output.len() - 1);
++                i = end;
++                continue;
++            }
+             if self.wavefront.is_some() && current.kind.is_cut_pass() && !b.kind.is_cut_pass() {
+                 let started = std::time::Instant::now();
+                 let transfer = super::wavefront::departure::connect(
+@@ -2639,8 +2753,11 @@ impl super::Planned {
+             }
+             spans
+         };
++        let source_cuts: std::collections::BTreeSet<_> = original.iter().enumerate()
++            .filter_map(|(i, p)| p.kind.is_cut_pass().then(|| to_source(i)).flatten())
++            .collect();
+         let tracked_runs = |first: usize, last: usize| {
+-            if !tracked || source_order.is_some() {
++            if !tracked || (source_order.is_some() && !track_joins) {
+                 return runs(first, last);
+             }
+             let mut spans = Vec::new();
+@@ -2658,7 +2775,7 @@ impl super::Planned {
+                         }
+                     }
+                     pending = Some((pending.map_or(dest, |(begin, _)| begin), dest));
+-                } else if original[i].kind.is_cut_pass()
++                } else if source_cuts.contains(&i)
+                     && let Some(span) = pending.take()
+                 {
+                     spans.push(span);
+@@ -2667,20 +2784,32 @@ impl super::Planned {
+             spans.extend(pending);
+             spans
+         };
+-        self.pass_tags = self
+-            .pass_tags
+-            .iter()
+-            .flat_map(|tag| {
+-                tracked_runs(tag.first_chord, tag.last_chord)
+-                    .into_iter()
+-                    .map(|(first_chord, last_chord)| crate::section::PassTag {
+-                        first_chord,
+-                        last_chord,
+-                        family: tag.family,
+-                    })
+-            })
++        let joined_posted: std::collections::BTreeSet<_> = floor_joins
++            .into_iter()
++            .filter_map(|i| destinations[i])
+             .collect();
+-        self.pass_tags.sort_by_key(|tag| tag.first_chord);
++        let mut pass_tags: Vec<crate::section::PassTag> = Vec::new();
++        for tag in &self.pass_tags {
++            for (first_chord, last_chord) in tracked_runs(tag.first_chord, tag.last_chord) {
++                pass_tags.push(crate::section::PassTag { first_chord, last_chord, family: tag.family });
++            }
++        }
++        pass_tags.sort_by_key(|tag| tag.first_chord);
++        self.pass_tags.clear();
++        for tag in pass_tags {
++            if joined_posted.contains(&tag.first_chord)
++                && let Some(prior) = self.pass_tags.last_mut()
++                && prior.family == tag.family
++                && prior.last_chord < tag.first_chord
++                && output[prior.last_chord + 1..tag.first_chord].iter().all(|p| {
++                    on_floor(*p) && matches!(p.kind, MoveKind::Link | MoveKind::Rapid)
++                })
++            {
++                prior.last_chord = tag.last_chord;
++            } else {
++                self.pass_tags.push(tag);
++            }
++        }
+         self.lead_tags = self
+             .lead_tags
+             .iter()
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/level_track.rs b/cam/spikes/s5-front/src/plan/wavefront/level_track.rs
+index 15cc0374..56f18ffb 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/level_track.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/level_track.rs
+@@ -753,18 +753,34 @@ fn bridge_restart<F: Fn(Point) -> Sample>(
+     let direct = [end];
+     let direct_heading = unit(sub(end, at));
+     let direct_offer = dot(direct_heading, heading) > 0.5 && dot(direct_heading, incoming) > 0.5;
+-    let (route, receipt) =
+-        if direct_offer && let Ok(receipt) = search.price_bridge(planner, at, &direct, end) {
+-            (&direct[..], receipt)
+-        } else {
+-            match search.price_bridge(planner, at, points, end) {
+-                Ok(receipt) => (points, receipt),
+-                Err(reason) => {
+-                    counts.air_bridges.refuse(reason);
++    let direct_route = direct_offer
++        .then(|| search.price_bridge(planner, at, &direct, end).ok())
++        .flatten()
++        .map(|receipt| (direct.to_vec(), receipt));
++    let route = direct_route.or_else(|| {
++        match search.price_bridge(planner, at, points, end) {
++            Ok(receipt) => return Some((points.to_vec(), receipt)),
++            Err(reason) => counts.air_bridges.refuse(reason),
++        }
++        if !direct_offer || points.len() != 1 {
++            return None;
++        }
++        let clear_side = left(direct_heading);
++        let middle = lerp(at, end, 0.5);
++        [length, 2.0 * length, 4.0 * length]
++            .into_iter()
++            .find_map(|offset| {
++                let via = add(middle, scale(clear_side, offset));
++                if dot(unit(sub(via, at)), incoming) <= 0.5
++                    || dot(unit(sub(end, via)), heading) <= 0.5
++                {
+                     return None;
+                 }
+-            }
+-        };
++                let route = vec![via, end];
++                search.price_bridge(planner, at, &route, end).ok().map(|receipt| (route, receipt))
++            })
++    });
++    let (route, receipt) = route?;
+     let restart = match certify_chord(
+         planner, search, field, end, next, heading, length, target, true, counts,
+     ) {
+@@ -775,7 +791,7 @@ fn bridge_restart<F: Fn(Point) -> Sample>(
+         }
+     };
+     Some(AirBridge {
+-        points: route.to_vec(),
++        points: route,
+         restart,
+         receipt,
+     })
+@@ -1078,16 +1094,31 @@ fn wall_arc_start<F: Fn(Point) -> Sample>(
+                     field.project(add(lane, scale(tangent, f64::from(i) * step)), target)?;
+                 let tangent = field.tangent(point)?;
+                 let ahead = field.project(add(point, scale(tangent, 2.0 * step)), target)?;
+-                if !search.clear_move(planner, point, point)
+-                    || !Search::legal(planner, point, ahead)
++                if !Search::legal(planner, point, ahead)
+                     || !stepper::removes(&planner.material, point, ahead)
+                 {
+                     return None;
+                 }
++                let bridge = bridges_enabled().then(|| {
++                    let last = planner.path.last()?;
++                    if (last.z_chart_depth - planner.level.depth).abs() > EPS
++                        || distance(last.xy(), point) <= EPS
++                        || dot(unit(sub(point, last.xy())), tangent) <= 0.0
++                    {
++                        return None;
++                    }
++                    let receipt = search.price_bridge(planner, last.xy(), &[point], point).ok()?;
++                    Some(Access::Bridge(point, receipt))
++                }).flatten();
++                let access = bridge.or_else(|| {
++                    search.clear_move(planner, point, point)
++                        .then(|| search.access(planner, point, Some(point)))
++                        .flatten()
++                })?;
+                 Some(Start {
+                     point,
+                     tangent,
+-                    access: search.access(planner, point, Some(point))?,
++                    access,
+                     blend: false,
+                     on_level: true,
+                     continuation: false,
+@@ -1103,8 +1134,9 @@ fn wall_arc_start<F: Fn(Point) -> Sample>(
+             let tolerance = 4.0 * field.tolerance;
+             let travel_bin =
+                 |start: &Start| (distance(reference, start.point) / tolerance).round() as i64;
+-            travel_bin(a)
+-                .cmp(&travel_bin(b))
++            let lift = |start: &Start| matches!(start.access, Access::Outside(_));
++            lift(a).cmp(&lift(b))
++                .then_with(|| travel_bin(a).cmp(&travel_bin(b)))
+                 .then_with(|| start_extreme(grid, b, pitch).cmp(&start_extreme(grid, a, pitch)))
+                 .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
+         })
+@@ -1497,6 +1529,9 @@ impl Tracker {
+                 break;
+             };
+             if let Some(route) = access.take() {
++                if let Access::Bridge(_, receipt) = route {
++                    counts.air_bridges.take(receipt);
++                }
+                 search.emit_access(planner, route, start.point);
+                 first_chord = planner.path.len();
+             }
+@@ -1775,6 +1810,9 @@ impl Tracker {
+                 ));
+             }
+             if let Some(route) = access.take() {
++                if let Access::Bridge(_, receipt) = route {
++                    counts.air_bridges.take(receipt);
++                }
+                 search.emit_access(planner, route, start.point);
+                 first_chord = planner.path.len();
+             }
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/mod.rs b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+index 78542a0b..c54eb48c 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -18,6 +18,11 @@ mod frame;
+ pub(super) mod inline_departure;
+ mod inventory;
+ mod level_track;
++pub(super) const TRACKED_BRIDGE_RADII: f64 = 8.0;
++
++pub(super) fn tracked_bridges_enabled() -> bool {
++    level_track::bridges_enabled()
++}
+ mod passes;
+ mod poisson;
+ mod retessellate;
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/stepper.rs b/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
+index 12a89ef2..40e39b97 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
+@@ -30,7 +30,7 @@ const FIELD_DEFLECTION: f64 = 15.0_f64.to_radians();
+ const AIM_ERROR_FRACTION: f64 = 0.05;
+ const FALLBACK_BRACKET: f64 = std::f64::consts::FRAC_PI_4;
+ const FALLBACK_TRIES: usize = 30;
+-pub(super) const BRIDGE_RADII: f64 = 8.0;
++pub(super) use super::TRACKED_BRIDGE_RADII as BRIDGE_RADII;
+ 
+ pub(super) fn enabled() -> bool {
+     std::env::var_os("S5_STEPPER").is_some_and(|value| value == "1")
+@@ -1049,6 +1049,7 @@ impl Search {
+         let gradient = grid.streamline(component);
+         let radius = planner.radius;
+         let aim = Self::aim_advance(planner);
++        let can_join = super::level_track::enabled() && super::level_track::bridges_enabled();
+         let incoming = planner.wavefront_pose().unwrap_or(component.seed);
+         let mut stations = Vec::new();
+         let (points, neighbors) = grid.centre_graph();
+@@ -1095,8 +1096,7 @@ impl Search {
+                 let Some((start, approach)) = offsets.into_iter().find_map(|offset| {
+                     let point = sub(start, scale(heading, offset));
+                     let landing = if offset == 0.0 { air } else { point };
+-                    if super::level_track::bridges_enabled()
+-                        && !leftovers.is_empty()
++                    if can_join
+                         && let Some(from) = planner.path.last().filter(|pose| {
+                             (pose.z_chart_depth - planner.level.depth).abs() <= EPS
+                                 && distance(pose.xy(), point) > EPS
+@@ -1153,8 +1153,11 @@ impl Search {
+             access.push((0.0, incoming, route, unit(left(slope))));
+         }
+         access.sort_by(|a, b| {
+-            distance_to_leftover(a.1)
+-                .total_cmp(&distance_to_leftover(b.1))
++            let lift = |offer: &(f64, Point, Access, Point)| {
++                can_join && matches!(offer.2, Access::Outside(_))
++            };
++            lift(a).cmp(&lift(b))
++                .then_with(|| distance_to_leftover(a.1).total_cmp(&distance_to_leftover(b.1)))
+                 .then_with(|| a.0.total_cmp(&b.0))
+                 .then_with(|| {
+                     distance(component.seed, a.1).total_cmp(&distance(component.seed, b.1))

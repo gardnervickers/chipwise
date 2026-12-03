@@ -1,0 +1,164 @@
+--- a/cam/spikes/s5-front/src/eval.rs
++++ b/cam/spikes/s5-front/src/eval.rs
+@@ -816,6 +816,7 @@
+     let mut lift_groups = 0;
+     let mut in_lift = false;
+     let mut loaded_chords = Vec::new();
++    let mut trace_removal = Vec::new();
+     let mut clear_transits = Vec::new();
+     let mut fed = vec![None; motions.len()];
+ 
+@@ -957,6 +958,7 @@
+             let mut loaded_chord = false;
+             run.length += lateral;
+             run.time += cutting_time;
++            let removed_before = run.removed;
+             run.removed += material.stamp(a, radius);
+             recent.stamp(a);
+             if !entry {
+@@ -1048,6 +1050,9 @@
+                 previous = point;
+                 previous_t = t;
+             }
++            if is_pass && verifier.is_some() && run.removed > removed_before {
++                trace_removal.push((motion.chord_index, run.removed - removed_before));
++            }
+             if is_pass && loaded_chord && motion.is_planar_at(level.depth) {
+                 loaded_chords.push(motion);
+             }
+@@ -1135,6 +1140,9 @@
+     finish_pass(&mut result.metrics, &mut pass_length, 2.0 * radius);
+     result.metrics.pass_count = result.passes.len();
+     result.metrics.in_cut_reversals = result.reversals.len();
++    if verifier.is_some() {
++        eprintln!("TRACE_REMOVAL,{},{}", level.level, serde_json::json!(trace_removal));
++    }
+     result.orderliness = orderliness::measure(
+         level,
+         &motions,
+--- a/cam/spikes/s5-front/src/plan/wavefront/level_track.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/level_track.rs
+@@ -1466,6 +1466,12 @@
+             trace.start = Some(start.point);
+         }
+         let limit = 8 * component.points.len().max(1);
++        let approach = start.access.trace_kind();
++        let start_kind = if start.continuation { "lap blend" }
++            else if start.on_level { "clear-bank wall arc" }
++            else if start.blend { "clear-bank blend" }
++            else if !start.lead.is_empty() { "extended exterior tangent" }
++            else { "exterior or clear-bank tangent" };
+         let mut access = Some(start.access);
+         let mut chain = vec![start.point];
+         let mut at = start.point;
+@@ -1913,6 +1919,9 @@
+             let last = (first..planner.path.len())
+                 .rfind(|&i| planner.path[i].kind.is_cut_pass())
+                 .unwrap_or(first);
++            eprintln!("TRACE_PASS,{},{},{},tracker,{},{},{},{}", planner.level.level,
++                first, last, start_kind, approach, log.end,
++                match log.scalar_family { Family::Poisson => "poisson", Family::Wall => "wall" });
+             planner.pass_tags.push(PassTag {
+                 first_chord: first,
+                 last_chord: last,
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -341,7 +341,7 @@
+                     }
+                 };
+                 remaining = candidate.remaining;
+-                self.commit_wall(candidate, &mut stats);
++                self.commit_wall(candidate, &mut stats, true);
+                 wall_only_iterations += 1;
+                 continue;
+             }
+@@ -439,7 +439,7 @@
+                     Ok(candidate) => {
+                         let sweep = candidate.run.cut.trial.chain.clone();
+                         remaining = candidate.remaining;
+-                        self.commit_wall(candidate, &mut stats);
++                        self.commit_wall(candidate, &mut stats, false);
+                         grid.update(self, &sweep);
+                         finishing_tips = false;
+                         continue;
+@@ -1103,7 +1103,7 @@
+         })
+     }
+ 
+-    fn commit_wall(&mut self, scheduled: ScheduledWall, stats: &mut Stats) {
++    fn commit_wall(&mut self, scheduled: ScheduledWall, stats: &mut Stats, terminal: bool) {
+         let ScheduledWall { run, bridges, .. } = scheduled;
+         let Candidate { trial, endings } = run.cut;
+         if let Some([start, end]) = endings {
+@@ -1115,7 +1115,28 @@
+                 stats.exact_wall_bridges.take(bridge.receipt);
+             }
+         }
++        let approach = match trial.join {
++            super::Join::Continue => "current pose",
++            super::Join::Down => "clear feed",
++            super::Join::ClearRapid => "clear rapid",
++            super::Join::Lift(_) => "lift",
++        };
++        let reason = match endings.map(|pair| pair[1]) {
++            Some(Ending::Cleared) => "cleared wall run-out",
++            Some(Ending::Tangent) => "tangent wall run-out",
++            Some(Ending::RollOff) => "wall roll-off",
++            Some(Ending::Retrace) => "exact wall retrace",
++            Some(Ending::Lift) => "wall dead end",
++            Some(Ending::WallLead(_)) => "wall lead",
++            None => "wall span complete",
++        };
++        let kind = if terminal { "terminal wall offer" } else { "active wall strip offer" };
++        let tag_start = self.pass_tags.len();
+         self.commit_with_air(trial, PassFamily::WallOffset, bridges);
++        for tag in &self.pass_tags[tag_start..] {
++            eprintln!("TRACE_PASS,{},{},{},exact wall,{},{},{},wall", self.level.level,
++                tag.first_chord, tag.last_chord, kind, approach, reason);
++        }
+         if let Some(at) = self.current() {
+             let record = match endings {
+                 Some([_, Ending::Retrace]) => Some((
+--- a/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
+@@ -165,6 +165,18 @@
+     Clear(Point),
+     Bridge(Point, BridgeReceipt),
+     Outside(Point),
++}
++
++impl Access {
++    pub(super) fn trace_kind(&self) -> &'static str {
++        match self {
++            Self::Current => "current pose",
++            Self::Retrace(_) => "exact retrace",
++            Self::Clear(_) => "clear feed",
++            Self::Bridge(_, _) => "priced air bridge",
++            Self::Outside(_) => "exterior access",
++        }
++    }
+ }
+ 
+ struct Target {
+@@ -1183,6 +1195,7 @@
+         if let Access::Bridge(_, receipt) = access {
+             counts.leftover_bridges.take(receipt);
+         }
++        let approach = access.trace_kind();
+         self.emit_access(planner, access, start);
+         let first_chord = planner.path.len();
+         let mut chain = vec![start];
+@@ -1201,7 +1214,13 @@
+             };
+         };
+         planner.field.update();
++        let tag_start = planner.pass_tags.len();
+         planner.tag_passes_from(first_chord, PassFamily::OneWayOffset);
++        let start_kind = if leftovers.is_empty() { "clear-bank bite" } else { "leftover bite" };
++        for tag in &planner.pass_tags[tag_start..] {
++            eprintln!("TRACE_PASS,{},{},{},bite,{},{},{},", planner.level.level,
++                tag.first_chord, tag.last_chord, start_kind, approach, stop.description());
++        }
+         if stop == Refusal::NoRemoval {
+             let at = step.cursor.point;
+             let to = add(
