@@ -29,7 +29,8 @@ use grid::{Lattice, Mask};
 pub(crate) use leads::cut_chords_cross;
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
 pub(crate) use motion::{
-    posted_block_seconds, posted_model, posted_rapid_seconds, with_posted_model,
+    exact_stop_block_seconds, posted_block_seconds, posted_model, posted_rapid_seconds,
+    with_posted_model,
 };
 pub(crate) use travel_stock::SectionTravelStock;
 pub(crate) use verify::{FinishStretch, RapidChecks, TravelDomain, Verification};

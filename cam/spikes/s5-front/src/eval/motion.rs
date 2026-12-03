@@ -221,7 +221,7 @@ pub(crate) fn posted_rapid_seconds(a: PathPoint, b: PathPoint) -> f64 {
     exact_stop_block_seconds(a, b, f64::INFINITY)
 }
 
-fn exact_stop_block_seconds(a: PathPoint, b: PathPoint, feed_mm_min: f64) -> f64 {
+pub(crate) fn exact_stop_block_seconds(a: PathPoint, b: PathPoint, feed_mm_min: f64) -> f64 {
     let delta = [
         (b.x - a.x).abs(),
         (b.y - a.y).abs(),

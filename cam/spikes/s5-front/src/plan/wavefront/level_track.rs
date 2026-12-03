@@ -13,7 +13,7 @@ use crate::{
 use super::{
     Planner,
     poisson::{Component, Grid},
-    stepper::{self, Access, Refusal, Search},
+    stepper::{self, Access, BRIDGE_RADII, BridgeCounts, BridgeReceipt, Refusal, Search},
 };
 use crate::plan::{
     EPS,
@@ -36,6 +36,7 @@ pub(super) struct Counts {
     laps: usize,
     spiral_continuations: usize,
     boundary_chords: usize,
+    air_bridges: BridgeCounts,
     cheap_load_samples: usize,
     certificates: usize,
     emitted_chords: usize,
@@ -610,6 +611,161 @@ fn boundary_step<F: Fn(Point) -> Sample>(
     Err(refusal)
 }
 
+struct AirBridge {
+    points: Vec<Point>,
+    restart: Chord,
+    receipt: BridgeReceipt,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bridge_restart<F: Fn(Point) -> Sample>(
+    planner: &Planner<'_>,
+    search: &mut Search,
+    field: &Level<'_, F>,
+    at: Point,
+    incoming: Point,
+    points: &[Point],
+    end: Point,
+    heading: Point,
+    length: f64,
+    target: f64,
+    counts: &mut Counts,
+) -> Option<AirBridge> {
+    let next = field.project(add(end, scale(heading, length)), target)?;
+    if !Search::legal(planner, end, next) || !stepper::removes(&planner.material, end, next) {
+        return None;
+    }
+    // A single fed chord is the shortest possible connector. Retain the
+    // contour route when the shortcut crosses the domain or stock.
+    let direct = [end];
+    let direct_heading = unit(sub(end, at));
+    let direct_offer = dot(direct_heading, heading) > 0.5 && dot(direct_heading, incoming) > 0.5;
+    let (route, receipt) =
+        if direct_offer && let Ok(receipt) = search.price_bridge(planner, at, &direct, end) {
+            (&direct[..], receipt)
+        } else {
+            match search.price_bridge(planner, at, points, end) {
+                Ok(receipt) => (points, receipt),
+                Err(reason) => {
+                    counts.air_bridges.refuse(reason);
+                    return None;
+                }
+            }
+        };
+    let restart = match certify_chord(
+        planner, search, field, end, next, heading, length, target, true, counts,
+    ) {
+        Ok(chord) => chord,
+        Err(reason) => {
+            counts.air_bridges.refuse(reason.description());
+            return None;
+        }
+    };
+    Some(AirBridge {
+        points: route.to_vec(),
+        restart,
+        receipt,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn air_bridge<F: Fn(Point) -> Sample>(
+    planner: &Planner<'_>,
+    search: &mut Search,
+    field: &Level<'_, F>,
+    at: Point,
+    heading: Point,
+    length: f64,
+    choice: &CandidateLevel,
+    counts: &mut Counts,
+) -> Option<AirBridge> {
+    let target = choice.level;
+    let cap = BRIDGE_RADII * planner.radius;
+    let mut points = Vec::new();
+    let mut end = at;
+    let mut tangent = heading;
+    let mut travel = 0.0;
+    for _ in 0..(2.0 * cap / length).ceil() as usize {
+        let Some(next) = field.project(add(end, scale(tangent, length)), target) else {
+            break;
+        };
+        let delta = sub(next, end);
+        if dot(delta, tangent) < 0.5 * length || distance(end, next) > 1.5 * length {
+            break;
+        }
+        if !search.clear_floor_chord(planner, end, next) {
+            if !points.is_empty()
+                && let Some(bridge) = bridge_restart(
+                    planner, search, field, at, heading, &points, end, tangent, length, target,
+                    counts,
+                )
+            {
+                return Some(bridge);
+            }
+            break;
+        }
+        travel += distance(end, next);
+        if travel > cap {
+            counts.air_bridges.refuse("length cap");
+            break;
+        }
+        points.push(next);
+        end = next;
+        tangent = field
+            .tangent(end)
+            .filter(|&direction| dot(direction, tangent) > 0.25)
+            .unwrap_or(tangent);
+    }
+
+    let mut offers: Vec<_> = choice
+        .stations
+        .iter()
+        .copied()
+        .filter(|&(point, tangent)| {
+            let toward = unit(sub(point, at));
+            distance(at, point) <= cap + planner.radius
+                && dot(heading, toward) > 0.5
+                && dot(tangent, toward) > 0.5
+        })
+        .collect();
+    offers.sort_by(|a, b| distance(at, a.0).total_cmp(&distance(at, b.0)));
+    for (station, tangent) in offers.into_iter().take(16) {
+        for i in 0..=8 {
+            let Some(end) = field.project(
+                sub(station, scale(tangent, f64::from(i) * length / 2.0)),
+                target,
+            ) else {
+                continue;
+            };
+            let distance = distance(at, end);
+            let direct = unit(sub(end, at));
+            if distance < length / 2.0 || dot(direct, heading) <= 0.5 || dot(direct, tangent) <= 0.5
+            {
+                continue;
+            }
+            if let Some(bridge) = bridge_restart(
+                planner,
+                search,
+                field,
+                at,
+                heading,
+                &[end],
+                end,
+                tangent,
+                length,
+                target,
+                counts,
+            ) {
+                return Some(bridge);
+            }
+        }
+    }
+    counts
+        .air_bridges
+        .refuse("no forward removing continuation");
+    None
+}
+
 fn edge_incidence(planner: &Planner<'_>, point: Point, tangent: Point, tolerance: f64) -> f64 {
     let edges = segments(&planner.level.section.stock_polylines);
     let nearest = edges
@@ -994,6 +1150,7 @@ impl Tracker {
         let mut clear_loop = false;
         let mut clear_visits = HashMap::new();
         let mut following_boundary = false;
+        let mut bridge_tried = false;
         for _ in 0..limit {
             let mut accepted = None;
             let mut drop_cause = None;
@@ -1158,6 +1315,27 @@ impl Tracker {
                     Err(error) => reason = error,
                 }
             }
+            if on_level
+                && removed
+                && (accepted.is_none()
+                    || (!bridge_tried && accepted.is_some_and(|chord| chord.clear)))
+            {
+                bridge_tried = true;
+                if let Some(bridge) =
+                    air_bridge(planner, search, &field, at, tangent, chord, &choice, counts)
+                {
+                    for next in bridge.points {
+                        planner.emit(next, planner.level.depth, MoveKind::Link);
+                        travel += distance(at, next);
+                        chain.push(next);
+                        at = next;
+                    }
+                    counts.air_bridges.take(bridge.receipt);
+                    accepted = Some(bridge.restart);
+                    tangent = field.tangent(at).unwrap_or(tangent);
+                    drop_cause = None;
+                }
+            }
             let Some(chord_step) = accepted else {
                 exhausted = false;
                 break;
@@ -1211,6 +1389,9 @@ impl Tracker {
             chain.push(next);
             travel += distance(at, next);
             removed |= removing;
+            if removing {
+                bridge_tried = false;
+            }
             let heading = unit(sub(next, at));
             if let Some(mark) = seam {
                 let mark: Seam = mark;

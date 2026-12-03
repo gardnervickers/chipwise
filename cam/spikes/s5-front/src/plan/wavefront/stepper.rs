@@ -7,7 +7,10 @@ use serde::Serialize;
 
 use crate::{
     clearance::ClearedColumns,
-    eval::{EngagementAngles, engagement_angles, engagement_degrees, forward_engagement},
+    eval::{
+        EngagementAngles, engagement_angles, engagement_degrees, exact_stop_block_seconds,
+        forward_engagement,
+    },
     section::{Level, MoveKind, PassFamily, PathPoint, Point, segments},
 };
 
@@ -27,6 +30,7 @@ const FIELD_DEFLECTION: f64 = 15.0_f64.to_radians();
 const AIM_ERROR_FRACTION: f64 = 0.05;
 const FALLBACK_BRACKET: f64 = std::f64::consts::FRAC_PI_4;
 const FALLBACK_TRIES: usize = 30;
+pub(super) const BRIDGE_RADII: f64 = 8.0;
 
 pub(super) fn enabled() -> bool {
     std::env::var_os("S5_STEPPER").is_some_and(|value| value == "1")
@@ -83,9 +87,33 @@ pub(super) struct Counts {
     terminal_pass_ends: usize,
     half_pass_ends: usize,
     tangent_exits: usize,
+    leftover_bridges: BridgeCounts,
     station_refusals: BTreeMap<Refusal, usize>,
     pass_ends: BTreeMap<Refusal, usize>,
     retired: BTreeMap<Refusal, usize>,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct BridgeCounts {
+    taken: Vec<BridgeReceipt>,
+    refused: BTreeMap<&'static str, usize>,
+}
+
+impl BridgeCounts {
+    pub(super) fn refuse(&mut self, reason: &'static str) {
+        *self.refused.entry(reason).or_default() += 1;
+    }
+
+    pub(super) fn take(&mut self, bridge: BridgeReceipt) {
+        self.taken.push(bridge);
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct BridgeReceipt {
+    length_radius: f64,
+    fed_seconds: f64,
+    lift_seconds: f64,
 }
 
 impl Counts {
@@ -135,6 +163,7 @@ pub(super) enum Access {
     Current,
     Retrace(usize),
     Clear(Point),
+    Bridge(Point, BridgeReceipt),
     Outside(Point),
 }
 
@@ -776,6 +805,61 @@ impl Search {
         })
     }
 
+    pub(super) fn price_bridge(
+        &self,
+        planner: &Planner<'_>,
+        from: Point,
+        points: &[Point],
+        landing: Point,
+    ) -> Result<BridgeReceipt, &'static str> {
+        let depth = planner.level.depth;
+        let local = |p, z| pose(p, z, MoveKind::Link);
+        let contact = |p, z| {
+            let point = local(p, z);
+            // The fixed intrinsic model keeps unscheduled similarity twins
+            // on the same route. Scheduled cuts use their actual post feeds.
+            match &self.committed {
+                Some(_) => self.chart.world_pose(point),
+                None => point,
+            }
+        };
+        let [cut, entry] = self.committed.as_ref().map_or([3000.0, 714.0], |stock| {
+            [stock.model.cut_feed_mm_min, stock.model.entry_feed_mm_min]
+        });
+        let mut start = from;
+        let mut length = 0.0;
+        let mut fed_seconds = 0.0;
+        for &end in points {
+            length += distance(start, end);
+            if length > BRIDGE_RADII * planner.radius {
+                return Err("length cap");
+            }
+            if !Self::legal(planner, start, end) {
+                return Err("domain clearance");
+            }
+            if !self.clear_floor_chord(planner, start, end) {
+                return Err("stock clearance");
+            }
+            fed_seconds +=
+                exact_stop_block_seconds(contact(start, depth), contact(end, depth), cut);
+            start = end;
+        }
+        let [up, across] = [from, landing].map(|p| contact(p, planner.safe_z));
+        let landed = contact(landing, depth);
+        let lift_seconds = exact_stop_block_seconds(contact(from, depth), up, f64::INFINITY)
+            + exact_stop_block_seconds(up, across, f64::INFINITY)
+            + exact_stop_block_seconds(across, landed, entry)
+            + exact_stop_block_seconds(landed, contact(start, depth), cut);
+        if fed_seconds >= lift_seconds {
+            return Err("lift faster");
+        }
+        Ok(BridgeReceipt {
+            length_radius: length / planner.radius,
+            fed_seconds,
+            lift_seconds,
+        })
+    }
+
     pub(super) fn access(
         &self,
         planner: &Planner<'_>,
@@ -795,7 +879,10 @@ impl Search {
                 return Some(Access::Clear(to));
             }
         }
-        let air = outside?;
+        self.outside_access(planner, to, outside?)
+    }
+
+    fn outside_access(&self, planner: &Planner<'_>, to: Point, air: Point) -> Option<Access> {
         let into_station = distance(air, to) <= EPS
             || (Self::legal(planner, air, to)
                 && planner.material.clear_capsule(air, to, planner.radius)
@@ -827,7 +914,9 @@ impl Search {
                     planner.emit(point, depth, MoveKind::Link);
                 }
             }
-            Access::Clear(point) => planner.emit(point, depth, MoveKind::Link),
+            Access::Clear(point) | Access::Bridge(point, _) => {
+                planner.emit(point, depth, MoveKind::Link);
+            }
             Access::Outside(air) => {
                 planner.travel_above(air, depth);
                 if distance(air, to) > EPS {
@@ -1005,6 +1094,20 @@ impl Search {
                 let Some((start, approach)) = offsets.into_iter().find_map(|offset| {
                     let point = sub(start, scale(heading, offset));
                     let landing = if offset == 0.0 { air } else { point };
+                    if !leftovers.is_empty()
+                        && let Some(from) = planner.path.last().filter(|pose| {
+                            (pose.z_chart_depth - planner.level.depth).abs() <= EPS
+                                && distance(pose.xy(), point) > EPS
+                        })
+                    {
+                        match self.price_bridge(planner, from.xy(), &[point], landing) {
+                            Ok(bridge) => return Some((point, Access::Bridge(point, bridge))),
+                            Err(reason) => counts.leftover_bridges.refuse(reason),
+                        }
+                        return self
+                            .outside_access(planner, point, landing)
+                            .map(|route| (point, route));
+                    }
                     self.access(planner, point, Some(landing))
                         .map(|route| (point, route))
                 }) else {
@@ -1075,6 +1178,9 @@ impl Search {
         let Some((start, access, first)) = first else {
             return Err(Refusal::Station);
         };
+        if let Access::Bridge(_, receipt) = access {
+            counts.leftover_bridges.take(receipt);
+        }
         self.emit_access(planner, access, start);
         let first_chord = planner.path.len();
         let mut chain = vec![start];
