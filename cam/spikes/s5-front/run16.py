@@ -25,6 +25,7 @@ TWINS = ("rotate", "shift", "mirror", "double")
 # Construction twins, synthetic coupons only: wall 1 um outside / inside R,
 # and built at production dump tolerances.
 COUPON_TWINS = TWINS + ("wall-plus", "wall-minus", "dump")
+COUPON_COUNT = 19
 EXACT_FIT_COUPON = "m-tool-diameter"
 REPEATS = ((1, 1), (1, 2), (1, 3), (4, 1), (4, 2), (4, 3))
 
@@ -59,8 +60,8 @@ def setups(include_real):
             source = ROOT / "target/s5" / sample / f"level-{level}.json"
             shutil.copyfile(source, dest / source.name)
             cases.append((name, level, dest))
-    if len(cases) != 18 + (len(SAMPLES) if include_real else 0):
-        raise RuntimeError("Expected eighteen coupon fixtures")
+    if len(cases) != COUPON_COUNT + (len(SAMPLES) if include_real else 0):
+        raise RuntimeError(f"Expected {COUPON_COUNT} coupon fixtures")
     return cases
 
 

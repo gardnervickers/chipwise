@@ -469,14 +469,19 @@ pub(super) fn leads<'a>(
 
 /// A live wall strip can fall between the final field stations. Test exact
 /// wall chords after the sampled bank stops, including each side of a corner.
-pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
+pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) -> bool {
     if planner.reused_entry_chords == 0 {
-        super::wedge::finish_exterior_rim(planner, frame);
-        return;
+        return super::wedge::finish_exterior_rim(planner, frame);
     }
     if !has_pocket_wall(planner) {
-        return;
+        return false;
     }
+    let mut budget = super::COMPONENT_ITERATION_LIMIT;
+    while budget > 0 && finish_pocket_walls(planner, frame, &mut budget) {}
+    false
+}
+
+fn finish_pocket_walls(planner: &mut Planner<'_>, frame: Frame, budget: &mut usize) -> bool {
     let mut spans = Vec::new();
     let mut tips = Vec::new();
     for mut wall in wall::contours_at_spacing(planner, 0.5 * planner.spacing) {
@@ -546,8 +551,7 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
     }
 
     let mut remaining = planner.material.residue_cells().count();
-    let mut budget = super::COMPONENT_ITERATION_LIMIT;
-    while budget > 0 {
+    while *budget > 0 {
         let current = planner.current();
         spans.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
         let mut next = None;
@@ -591,7 +595,7 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
             break;
         };
         planner.commit_as(trial, PassFamily::WallOffset);
-        budget -= 1;
+        *budget -= 1;
         remaining = after;
         if endings.is_some_and(|[_, end]| end == Ending::Lift)
             && let Some(at) = planner.current()
@@ -603,7 +607,7 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
         let Some(&end) = span.points.last() else {
             continue;
         };
-        if budget == 0
+        if *budget == 0
             || planner.material.clear_capsule(end, end, planner.radius)
             || !tips
                 .iter()
@@ -635,10 +639,12 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
             planner.commit_as(trial, PassFamily::WallOffset);
             super::wedge::withdraw(planner, &route);
             remaining = after;
-            budget -= 1;
+            *budget -= 1;
         }
     }
-    super::closed_corner::finish(planner, &tips, &mut budget);
+    let before = *budget;
+    super::closed_corner::finish(planner, &tips, budget);
+    *budget < before
 }
 
 fn inset_straight_strip(planner: &Planner<'_>, strip: &Contour) -> Option<Contour> {

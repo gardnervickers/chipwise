@@ -1576,7 +1576,7 @@ impl super::Planned {
             require_clear_capsule: self
                 .wavefront
                 .as_ref()
-                .is_some_and(|stats| stats.closed_regions),
+                .is_some_and(|stats| stats.closed_regions || stats.exterior_rim),
             planar_transfer: self
                 .wavefront
                 .as_ref()

@@ -270,6 +270,12 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
 
 /// Check the emitted wall approach and each subsequent chord in schedule order.
 pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Block> {
+    let Some(start) = trial.lead.first().or_else(|| trial.chain.first()).copied() else {
+        return Err(Block {
+            at: planner.field.origin,
+            reason: "wall recovery has no usable chord",
+        });
+    };
     if !wall_retry(planner) {
         return check(planner, trial);
     }
@@ -281,7 +287,6 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
     let (Some(mut stock), Some(mut section)) = (replay.stock.clone(), replay.section.clone()) else {
         return Ok(());
     };
-    let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
     let world = |point| replay.chart.world(point);
     let depth = replay.depth;
     let current = planner

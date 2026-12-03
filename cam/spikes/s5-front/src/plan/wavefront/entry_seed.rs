@@ -114,11 +114,7 @@ pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
             return;
         };
         let prior = super::closed::prior_bodies(planner, PassFamily::Spiral);
-        if trial
-            .chain
-            .windows(2)
-            .any(|chord| super::crossings::crosses_prior(planner, &prior, chord))
-        {
+        if trial.chain.windows(2).any(|chord| super::crossings::crosses_prior(planner, &prior, chord)) {
             return;
         }
         if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
