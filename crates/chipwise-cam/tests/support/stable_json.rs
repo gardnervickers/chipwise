@@ -67,8 +67,8 @@ fn summary(value: &Value) -> Value {
         "max": extreme(f64::max),
         "first": floats.iter().take(SAMPLE_COUNT).collect::<Vec<_>>(),
     });
-    if !collected.face_areas.is_empty() {
-        summary["faceAreas"] = json!(collected.face_areas);
+    if !collected.meshes.is_empty() {
+        summary["meshes"] = json!(collected.meshes);
     }
     summary
 }
@@ -76,14 +76,15 @@ fn summary(value: &Value) -> Value {
 #[derive(Default)]
 struct Collected {
     floats: Vec<f64>,
-    face_areas: Vec<f64>,
+    meshes: Vec<Value>,
 }
 
 /// The value with every float replaced by a marker; integers, strings and
 /// layout stay, so the hash covers counts and topology but no coordinates.
-/// A triangle mesh keeps its vertices but not its triangulation, which
-/// differs between platforms for curved faces: its indices and face ranges
-/// become the face count, and each face's area joins the summary.
+/// A triangle mesh is summarized apart from the other floats, because the
+/// mesher places some curved-face vertices and triangles differently on each
+/// platform: the summary keeps its vertex count, bounds and each face's area,
+/// and the skeleton keeps only its face count.
 fn skeleton(value: &Value, collected: &mut Collected) -> Value {
     match value {
         Value::Number(number) if number.is_f64() => {
@@ -98,7 +99,7 @@ fn skeleton(value: &Value, collected: &mut Collected) -> Value {
                 .all(|key| map.contains_key(*key));
             let mut out = serde_json::Map::new();
             for (key, item) in map {
-                if mesh && (key == "indices" || key == "face_ranges") {
+                if mesh && ["positions", "indices", "face_ranges"].contains(&key.as_str()) {
                     continue;
                 }
                 out.insert(key.clone(), skeleton(item, collected));
@@ -106,12 +107,41 @@ fn skeleton(value: &Value, collected: &mut Collected) -> Value {
             if mesh {
                 let areas = face_areas(map);
                 out.insert("meshFaces".into(), json!(areas.len()));
-                collected.face_areas.extend(areas);
+                collected
+                    .meshes
+                    .push(mesh_summary(&map["positions"], areas));
             }
             Value::Object(out)
         }
         _ => value.clone(),
     }
+}
+
+fn mesh_summary(positions: &Value, face_areas: Vec<f64>) -> Value {
+    let coordinates: Vec<f64> = positions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect();
+    let bound = |pick: fn(f64, f64) -> f64| {
+        (0..3)
+            .map(|axis| {
+                coordinates
+                    .iter()
+                    .skip(axis)
+                    .step_by(3)
+                    .copied()
+                    .reduce(pick)
+            })
+            .collect::<Vec<_>>()
+    };
+    json!({
+        "vertices": coordinates.len() / 3,
+        "min": bound(f64::min),
+        "max": bound(f64::max),
+        "faceAreas": face_areas,
+    })
 }
 
 /// The area of each mesh face, from `face_ranges` of `[first, count]`
@@ -409,6 +439,10 @@ fn summaries_ignore_key_order_and_triangulation() {
     }
     let [two, four] = [summary(&two), summary(&Value::Object(four))];
     assert_eq!(two["structureSha256"], four["structureSha256"]);
-    assert_eq!(two["faceAreas"], json!([1.0]));
-    assert_eq!(four["faceAreas"], json!([1.0]));
+    assert_eq!(two["floats"], 0);
+    assert_eq!(
+        two["meshes"],
+        json!([{"vertices": 5, "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0], "faceAreas": [1.0]}])
+    );
+    assert_eq!(four["meshes"], two["meshes"]);
 }
