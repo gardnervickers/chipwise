@@ -50,6 +50,21 @@ All eight paths are continuous from the helix, with eleven analytic coils, five 
 | dump | Match | P P P P — P P P P P | 44.5/47.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.123/907.734 | 580.34 | 0.353 | 5 / 0.233 | [dump](c-round-pocket-run19w-trim-dump.png) |
 | harmonic-trial | Pass | P P P P — P P P — P | 43.0/49.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 2.531/907.453 | 712.81 | 0.244 | — | [harmonic-trial](c-round-pocket-run19w-trim-harmonic-trial.png) |
 
+### n-short-side-band
+
+All variants return. The base and six variants have two same-family crossings. The dump has ten, exceeds the residue limit and changes the pass-family histogram. The tiny-move gate also fails. Cut lengths and areas are normalized for double.
+
+| Variant | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Same-family / loaded / reversal | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Field solves / mean ms | View |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| base | P P P F — P F P — P | 46.0/50.0 | 0.000 / 0 | 2 / 1 / 0 | 6 | 0.6% | 0.000/1528.506 | 1029.47 | 5.996 | 8 / 0.122 | [base](n-short-side-band-run19w-stop-base.png) |
+| rotate | P P P F — P F P — P | 46.0/50.0 | 0.000 / 0 | 2 / 1 / 0 | 6 | 0.6% | 0.000/1528.506 | 1029.47 | 5.835 | 8 / 0.131 | — |
+| shift | P P P F — P F P — P | 46.0/50.0 | 0.000 / 0 | 2 / 1 / 0 | 6 | 0.6% | 0.000/1528.506 | 1029.47 | 5.756 | 8 / 0.129 | — |
+| mirror | P P P F — P F P — P | 46.0/50.0 | 0.000 / 0 | 2 / 1 / 0 | 6 | 0.6% | 0.000/1528.506 | 1029.47 | 5.817 | 8 / 0.126 | — |
+| double | P P P F — P F P — P | 46.0/50.0 | 0.000 / 0 | 2 / 1 / 0 | 6 | 0.6% | 0.000/1528.506 | 1029.47 | 4.411 | 8 / 0.100 | — |
+| wall-plus | P P P F — P F P — P | 46.0/50.0 | 0.000 / 0 | 2 / 1 / 0 | 6 | 0.6% | 0.000/1528.506 | 1029.47 | 3.881 | 8 / 0.106 | — |
+| wall-minus | P P P F — P F P — P | 46.0/50.0 | 0.000 / 0 | 2 / 1 / 0 | 6 | 0.6% | 0.000/1528.506 | 1029.47 | 3.496 | 8 / 0.100 | — |
+| dump | P P P F — P F F — P | 45.5/49.5 | 0.000 / 0 | 10 / 2 / 0 | 8 | 0.6% | 23.599/1528.506 | 1488.10 | 2.940 | 24 / 0.051 | [dump](n-short-side-band-run19w-stop-dump.png) |
+| harmonic-trial | P P P P — P F P — P | 44.5/45.5 | 0.000 / 0 | 0 / 0 / 0 | 3 | 0.0% | 0.281/1528.506 | 1134.19 | 0.319 | — | [harmonic-trial](n-short-side-band-run19w-stop-harmonic-trial.png) |
 
 ## Run 19w eight-variant gate
 

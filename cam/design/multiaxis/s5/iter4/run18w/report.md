@@ -1,5 +1,19 @@
 # S5 run 18w wavefront proof
 
+## Run 19w stop at n-short-side-band
+
+Coupons a, b and c passed all eight variants. The focused repeated-level, frozen-section termination and shared exact-fit tests passed. The coupon proof stopped on n. [Eight-variant measurements](coupons.md#run-19w-recheck-after-termination-and-wall-trimming)
+
+Coupon n's production dump leaves 23.599 mm² reachable, down from 140.528 mm² on the guarded baseline. The largest planner gap is a 22.034 mm² strip near (53.8, 82.4). The base and its six other variants leave zero reachable residue. The dump exceeds both the absolute 7.643 mm² limit and the 1 mm² twin allowance.
+
+![Coupon n on the production dump. Field passes revisit the left corners and a wall strip remains along the top face.](n-short-side-band-run19w-stop-dump.png)
+
+Each of the seven variants other than the dump has two proper same-family crossings and six unexcepted tiny moves. The crossings lie where adjacent loaded one-way approaches meet the thick-side front near (121.6, 87.5) and (123.1, 85.6) in the base section. The dump has ten same-family crossings and eight tiny moves. Its field cuts intersect around the opposite shoulder near (−2.9, 84.4) and carry farther along the wall. The base has six one-way offsets and seven wall passes. The dump has sixteen one-way offsets and three wall passes. The dump's 1488.097 mm of cut is 44.5% longer than the base's 1029.469 mm. [Base view](n-short-side-band-run19w-stop-base.png)
+
+The all-or-nothing proximity check in wall reconciliation can discard safe corrections on a long face along with an unrelated boundary mismatch. Removing that check reduced dump residue to 1.169 mm², with nine same-family crossings and three extra wall passes relative to the base. The same change increased reachable residue to 73.46 mm² on Bracket L0 and 71.60 mm² on L2, reopening the right-end gap. A smaller padding correction bounded by the original proximity check did not produce a usable n dump within its driver budget. Widening the wall-turn search left the intersecting approaches. Splitting closed wall motion at long cleared spans and reducing in-plane clearance padding produced 35 uncleared travel chords on n's dump and five on the convex-band dump. The stop candidate discards these trials.
+
+To reproduce n inside the project Nix shell, build the release spike with `cargo build --release --offline -j 8 --manifest-path cam/spikes/s5-front/Cargo.toml` and run `python cam/spikes/s5-front/run16.py coupon-twins --fronts wavefront --coupon n-short-side-band --out target/run19w/coupon-n`. The status is based on the independent geometry and residue metrics. The runner's per-variant messages report whether planning and tagged replay completed.
+
 ## Run 19w Bracket stock trimming
 
 The wavefront now tests locally thin strips on the exact wall while thicker adjoining regions still have field work. The test samples one stepover into the legal centre domain. The strip must still admit a certified climb cut with cleared ends. A failed full wall lap can leave other wall stretches legal, so the planner certifies the locally loaded spans individually. Straight tangent searches bound the legal prefix of the ray before sampling for a cleared end. Each committed chord still passes the existing certificate.
@@ -8,9 +22,9 @@ The independent replay no longer finds the right-end residue component near (92.
 
 | Isolated level | Cut length before → after, mm | Same-family crossings before → after | Tiny moves before → after | Reachable residue before → after, mm² | Plan s after |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Bracket L0 | 6271.15 → 3389.74 | 55 → 24 | 35 → 33 | 90.483 → 24.662 | 23.09 |
-| Bracket L1 | 6738.97 → 3446.96 | 38 → 32 | 50 → 43 | 87.855 → 24.662 | 23.68 |
-| Bracket L2 | 1417.62 → 1384.75 | 20 → 20 | 13 → 13 | 73.705 → 23.994 | 6.61 |
+| Bracket L0 | 6271.15 → 3389.74 | 55 → 24 | 35 → 33 | 90.483 → 24.662 | 13.43 |
+| Bracket L1 | 6738.97 → 3446.96 | 38 → 32 | 50 → 43 | 87.855 → 24.662 | 13.97 |
+| Bracket L2 | 1417.62 → 1384.75 | 20 → 20 | 13 → 13 | 73.705 → 23.994 | 3.51 |
 
 ![Bracket L0, kernel and wavefront replay after local wall trimming.](run19w-bracket-l0-wall-trim.png)
 
