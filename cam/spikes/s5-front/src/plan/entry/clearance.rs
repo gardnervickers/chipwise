@@ -74,6 +74,7 @@ struct AxialCache {
     cleared: BTreeSet<[u64; 3]>,
     pending: BTreeMap<[u64; 3], AxialAccess>,
     generation: usize,
+    candidate_sweeps: Vec<u64>,
 }
 
 impl Clone for AxialCache {
@@ -470,7 +471,7 @@ impl ClearedColumns {
             return known;
         }
 
-        let answer = self.classify_axial_access(p, depth);
+        let answer = self.classify_axial_access(p, depth, &mut cache.candidate_sweeps);
         if answer == AxialAccess::Clear {
             cache.cleared.insert(key);
         } else {
@@ -479,7 +480,12 @@ impl ClearedColumns {
         answer
     }
 
-    fn classify_axial_access(&self, p: Point, depth: f64) -> AxialAccess {
+    fn classify_axial_access(
+        &self,
+        p: Point,
+        depth: f64,
+        candidate_sweeps: &mut Vec<u64>,
+    ) -> AxialAccess {
         let top = self.model.blank_max[2];
         let depth = depth.max(self.model.blank_min[2]);
         let flute = self.model.flute_length_mm;
@@ -504,22 +510,36 @@ impl ClearedColumns {
         let bound = self.radius + NATIVE_ENTRY_PAD - POST_PAD;
         let lo_bin = self.key(p.map(|axis| axis - bound));
         let hi_bin = self.key(p.map(|axis| axis + bound));
-        let mut indices = Vec::new();
+        // A sweep can occupy several bins. Mark each one once and then
+        // visit the set bits in the original chronological order.
+        let word_bits = u64::BITS as usize;
+        candidate_sweeps.resize(self.sweeps.len().div_ceil(word_bits), 0);
+        candidate_sweeps.fill(0);
         for y in lo_bin[1]..=hi_bin[1] {
             for x in lo_bin[0]..=hi_bin[0] {
                 if let Some(bin) = self.sweep_bins.get(&[x, y]) {
-                    indices.extend(bin.iter().copied());
+                    for &index in bin {
+                        candidate_sweeps[index / word_bits] |= 1 << (index % word_bits);
+                    }
                 }
             }
         }
-        indices.sort_unstable();
-        indices.dedup();
+        let indices = candidate_sweeps.iter().enumerate().flat_map(|(word, &bits)| {
+            let mut remaining = bits;
+            std::iter::from_fn(move || {
+                if remaining == 0 {
+                    return None;
+                }
+                let index = word * word_bits + remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                Some(index)
+            })
+        });
 
         let near = |[a, b]: [Point; 2], radius: f64| {
             segment_distance_sq(p, a, b) <= (self.radius + radius).powi(2)
         };
         let sweeps: Vec<_> = indices
-            .into_iter()
             .filter_map(|index| {
                 let [a, b] = self.sweeps[index];
                 let uncertainty = sweep_pad(a, b, self.radius) - POST_PAD;
