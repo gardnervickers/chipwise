@@ -333,7 +333,15 @@ fn differences(
 
 /// Writes the rows with UPDATE_GOLDEN=1; otherwise compares them with the
 /// golden at `path` row by row, by case name, within the tolerances above.
-pub fn check_golden(path: &Path, what: &str, rows: &[Value]) {
+/// Rows in `known_cross_platform` skip only their summaries' `sum` and
+/// `absSum`; every other field is still compared.
+pub fn check_golden(path: &Path, what: &str, rows: &[Value], known_cross_platform: &[&str]) {
+    for name in known_cross_platform {
+        assert!(
+            rows.iter().any(|row| row["case"] == *name),
+            "known cross-platform case {name} no longer exists; remove it from the list"
+        );
+    }
     // One record per line lets a diff identify each affected case.
     let text = format!(
         "{{\n  \"caseCount\": {},\n  \"cases\": [\n    {}\n  ]\n}}\n",
@@ -359,7 +367,15 @@ pub fn check_golden(path: &Path, what: &str, rows: &[Value]) {
     }
     for (expected, actual) in expected.iter().zip(rows) {
         let case = expected["case"].as_str().unwrap_or("?");
-        differences(case, expected, actual, VALUE_TOLERANCE, &mut out);
+        let mut found = Vec::new();
+        differences(case, expected, actual, VALUE_TOLERANCE, &mut found);
+        if known_cross_platform.contains(&case) {
+            found.retain(|line| {
+                let field = line.split(": expected").next().unwrap_or_default();
+                !(field.ends_with(".summary.sum") || field.ends_with(".summary.absSum"))
+            });
+        }
+        out.extend(found);
     }
     assert!(
         out.is_empty(),
