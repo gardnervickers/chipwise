@@ -11,7 +11,8 @@ import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { adderHtml } from './ui/adder.js';
-import { itemsAfter, toModel } from './ui/items.js';
+import { itemsAfter, toModel, toWork } from './ui/items.js';
+import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
@@ -649,16 +650,71 @@ function withPending(op) {
 }
 
 function renderInspector() {
+  renderPane();
+  syncPlanes();
+}
+
+function renderPane() {
   if (S.adding && S.doc) return renderAdder();
   if (S.sel && S.doc && !S.selected) return renderSelection();
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
-    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null};
+    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
   else inspector.close();
+}
+
+// ---------- height planes ----------
+
+// The open toolpath's heights: its control, its value, its readout and the
+// frame of the setup it belongs to. Null when it takes no heights.
+function heightsOf(op) {
+  const field = S.manifest.fields(op.kind).find((f) => compound[widgetOf(f)] === compound.heights);
+  if (!field) return null;
+  const setup = S.job.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  return {field, block:S.manifest.kind(op.kind)?.schema?.heights, value:stateOf(op.params?.[field.key]).value,
+    readout:op.readouts?.[field.key], frame:setup?.frame};
+}
+
+// While the Heights section of the open toolpath is open, its planes cross
+// the part: one per height, the hovered or picked one stronger, plus the
+// level under the cursor while picking.
+function syncPlanes() {
+  const op = S.doc && S.selected && S.doc.ops.get(S.selected);
+  const open = op && S.doc.opSetup.get(op.id) === viewport.active && $('#rbody details[data-id="height-settings"]')?.open;
+  const info = open && heightsOf(withPending(op));
+  const chart = info?.readout?.chart;
+  if (!chart) { viewport.setPlanes([]); return; }
+  const live = S.live?.op === op.id ? S.live.slot : null;
+  const work = (corners) => corners.map((c) => toWork(info.frame, c));
+  const rows = heightLevels(info.block, info.value, info.readout);
+  const planes = rows.filter((row) => row.z != null).map((row, i) => ({
+    corners:work(planeCorners(chart, row.z)), color:row.color, label:row.label, text:levelText(row),
+    strong:S.heightHover === row.key || live === row.key, at:.12 + .19*i,
+  }));
+  const ghost = S.heightGhost?.op === op.id && rows.find((row) => row.key === S.heightGhost.key);
+  if (ghost) planes.push({corners:work(planeCorners(chart, S.heightGhost.z)), color:ghost.color, ghost:true, strong:true,
+    label:ghost.label, text:levelText({z:S.heightGhost.z}), at:.5});
+  viewport.setPlanes(planes);
+}
+
+// While a height is being picked, the level under the cursor with the
+// height's offset, and what the lens says about it.
+function heightHover(op, hit) {
+  const info = heightsOf(op);
+  const chart = info?.readout?.chart;
+  if (!chart || !hit) { S.heightGhost = null; syncPlanes(); return null; }
+  const key = S.live.slot;
+  const draft = inspector.drafts.get(`${op.id}:${info.field.key}`)?.parts?.[`${key}.offset`];
+  const offset = Number(draft ?? info.value?.[key]?.offset ?? 0) || 0;
+  const at = levelAt(chart, toModel(info.frame, hit.point.toArray()));
+  S.heightGhost = {op:op.id, key, z:at + offset};
+  syncPlanes();
+  const row = heightLevels(info.block, info.value, info.readout).find((r) => r.key === key);
+  return `${row?.label ?? 'Height'} · Z ${levelText({z:at})}${offset ? ` ${offset > 0 ? '+' : '−'} ${levelText({z:Math.abs(offset)})} → ${levelText({z:at + offset})}` : ''} · Click to use`;
 }
 
 // ---------- status ----------
@@ -798,7 +854,14 @@ function action(target, name, data) {
   if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
   const op = target.op;
-  if (name === 'live-field') { S.live = data.key ? {op:op.id, key:data.key} : null; renderInspector(); return; }
+  if (name === 'live-field') {
+    S.live = data.key ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
+    S.heightGhost = null;
+    renderInspector();
+    return;
+  }
+  if (name === 'section') { syncPlanes(); return; }
+  if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
   if (name === 'change-kind') {
     if (!data.kind || data.kind === op.kind) return;
     const setup = S.doc.opSetup.get(op.id);
@@ -963,10 +1026,27 @@ viewport.addEventListener('hover', ({detail}) => hover(detail));
 function hover(detail) {
   if (!detail) {
     $('#lens').hidden = true;
+    if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
   const hit = viewport.pick(detail.x, detail.y);
+  const open = S.live?.slot && openOp();
+  if (open && S.live.op === open.id) {
+    const text = heightHover(open, hit);
+    const lens = $('#lens');
+    lens.hidden = !text;
+    if (text) {
+      const r = viewport.canvas.getBoundingClientRect();
+      lens.className = '';
+      lens.innerHTML = `<div class="what">${h(text)}</div>`;
+      lens.style.left = `${detail.x - r.left + 16}px`;
+      lens.style.top = `${detail.y - r.top + 14}px`;
+    }
+    S.hover = null;
+    viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
+    return;
+  }
   const feature = featureAt(hit);
   const tag = showTag(detail, feature, hit);
   const key = `${feature?.id}:${tag?.light}`;
@@ -1045,10 +1125,11 @@ function pickPoint(op, live, point) {
   const draft = `${op.id}:${live.field.key}`;
   const ctx = {kind:S.manifest.kind(op.kind), readouts:op.readouts};
   const parts = inspector.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
-  const result = live.control.pick(parts, live.state, ctx, model);
+  const result = live.control.pick(parts, live.state, ctx, model, S.live?.slot);
   if (!result.value) { if (result.error) toast(result.error, true); return; }
   inspector.drafts.delete(draft);
   S.live = null;
+  S.heightGhost = null;
   enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
 }
 
@@ -1196,7 +1277,7 @@ window.addEventListener('keydown', (e) => {
   // selection, the open toolpath, then working in one setup.
   if (e.key === 'Escape') {
     if (leaveAdding()) return;
-    if (S.live) { S.live = null; renderInspector(); return; }
+    if (S.live) { S.live = null; S.heightGhost = null; renderInspector(); return; }
     if (!$('#menu').hidden) closeMenu();
     else if (S.sel) setSelection(null);
     else if (S.doc?.ops.has(S.selected)) { S.selected = null; viewport.undive(); renderTree(); renderInspector(); }

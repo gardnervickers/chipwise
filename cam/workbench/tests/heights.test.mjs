@@ -13,14 +13,26 @@ const ctx = {kind:{schema:{heights:block}}, readouts:{heights:{clearance:{z:17}}
 const field = {key:'heights'};
 const control = compound.heights;
 
-test('only supported heights get a row, with the resolved level beside it', () => {
-  const html = control.render(field, {value:null}, {editable:true, ctx});
+test('only supported heights get a row, each with a real level and where it came from', () => {
+  const html = control.render(field, {value:{clearance:{from:'stockTop', offset:15}}}, {editable:true, ctx});
   assert.match(html, /Clearance/);
-  assert.match(html, /now Z 17/);
+  assert.match(html, />17</);
+  assert.match(html, /Set by you · 15 above stock top/);
   assert.doesNotMatch(html, /<b>Feed<\/b>/);
   assert.match(html, /Drill tip through bottom/);
+  const auto = control.render(field, {value:null}, {editable:true, ctx:{...ctx, readouts:{heights:{used:{bottom:{z:-18, how:'deepest cut'}}}}}});
+  assert.match(auto, /Auto · deepest cut/);
+  assert.match(auto, />-18</);
+  assert.match(auto, /Auto · shown once planned/);
   const none = control.render(field, {value:null}, {editable:true, ctx:{kind:{schema:{}}}});
   assert.match(none, /automatic/);
+});
+
+test('a row picks its own height on the part, keeping its offset', () => {
+  const parts = {...control.parts({value:null}, ctx), 'bottom.offset':'-0.5'};
+  assert.deepEqual(control.pick(parts, {value:null}, ctx, [1, 2, -12], 'bottom').value, {bottom:{from:'selection', offset:-0.5, point:[1, 2, -12]}});
+  const html = control.render(field, {value:null}, {editable:true, ctx:{...ctx, live:'heights', liveSlot:'bottom'}});
+  assert.match(html, /Click the part where the bottom should be/);
 });
 
 test('a height is a reference plus an offset; Automatic everywhere resets', () => {

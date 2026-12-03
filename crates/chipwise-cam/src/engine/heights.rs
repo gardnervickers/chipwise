@@ -9,9 +9,11 @@ use chipwise_camcore::link::{ClearanceChoice, LinkOptions};
 use chipwise_geom::{Curve3, Point3, PointIn};
 use chipwise_toolpath::{Feed, Move, MoveKind, Span, Toolpath};
 
+use serde_json::{Value, json};
+
 use super::{
     frame::OperationFrame,
-    spec::heights::{Resolved, Retraction, Slot},
+    spec::heights::{HeightFrame, Resolved, Retraction, Slot},
 };
 
 /// Smallest piece kept when a rapid is split at the feed height, in mm.
@@ -115,5 +117,158 @@ impl MillingHeights {
         } else {
             out.push(fed(from));
         }
+    }
+}
+
+/// Levels along the operation axis that a planned toolpath actually used,
+/// so the client can show real numbers for heights left automatic.
+#[derive(Default)]
+struct Used {
+    clearance: Option<f64>,
+    retract: Option<f64>,
+    feed: Option<(f64, f64)>,
+    top: Option<f64>,
+    bottom: Option<f64>,
+}
+
+/// Two levels closer than this are the same plane, in mm.
+const SAME_LEVEL: f64 = 1e-6;
+
+impl Used {
+    fn high(slot: &mut Option<f64>, z: f64) {
+        *slot = Some(slot.map_or(z, |was| was.max(z)));
+    }
+
+    fn low(slot: &mut Option<f64>, z: f64) {
+        *slot = Some(slot.map_or(z, |was| was.min(z)));
+    }
+
+    fn motion(&mut self, kind: MoveKind, start: f64, end: f64) {
+        match kind {
+            MoveKind::Rapid => {
+                Self::high(&mut self.clearance, start.max(end));
+                if (start - end).abs() <= SAME_LEVEL {
+                    Self::low(&mut self.retract, end);
+                } else if end < start {
+                    self.feed = Some(self.feed.map_or((end, end), |(lo, hi)| (lo.min(end), hi.max(end))));
+                }
+            }
+            MoveKind::Cut => {
+                Self::high(&mut self.top, start.max(end));
+                Self::low(&mut self.bottom, start.min(end));
+            }
+            MoveKind::Retract => Self::high(&mut self.clearance, start.max(end)),
+            kind if kind.is_cutting() => Self::low(&mut self.bottom, start.min(end)),
+            _ => {}
+        }
+    }
+
+    fn json(&self) -> Value {
+        let round = |z: f64| (z * 1000.0).round() / 1000.0;
+        let mut out = serde_json::Map::new();
+        for (key, level, how) in [
+            ("clearance", self.clearance, "highest rapid"),
+            ("retract", self.retract, "lowest rapid transfer"),
+            ("top", self.top, "highest cut"),
+            ("bottom", self.bottom, "deepest cut"),
+        ] {
+            if let Some(z) = level {
+                out.insert(key.into(), json!({"z": round(z), "how": how}));
+            }
+        }
+        if let Some((lo, hi)) = self.feed {
+            let mut feed = json!({"z": round(lo), "how": "lowest rapid before a fed move"});
+            if round(hi) > round(lo) {
+                feed["high"] = json!(round(hi));
+                feed["how"] = json!("rapids stop between these levels");
+            }
+            out.insert("feed".into(), feed);
+        }
+        Value::Object(out)
+    }
+}
+
+/// What a planned toolpath used for each height, the reference levels it
+/// was measured against, and the chart they live in, all along the
+/// operation's own axis. `None` when the setup has no chart for heights.
+pub(crate) fn report(setup: &Value, path: &Toolpath) -> Option<Value> {
+    let frame = HeightFrame::from_setup(setup).ok()?;
+    let level = |p: Point3| frame.level_of([p.x, p.y, p.z]);
+    let mut used = Used::default();
+    for span in &path.spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => {
+                for mv in moves {
+                    used.motion(mv.kind, level(mv.curve.start()), level(mv.curve.end()));
+                }
+            }
+            Span::Spline { curve, kind, .. } => {
+                used.motion(*kind, level(curve.start()), level(curve.end()));
+            }
+            Span::Simultaneous { samples, .. } => {
+                for pair in samples.windows(2) {
+                    used.motion(pair[1].kind, level(pair[0].tip), level(pair[1].tip));
+                }
+            }
+            Span::Cycle { axis, holes, .. } => {
+                for hole in holes {
+                    let r = level(hole.top);
+                    let tip = level(hole.top + axis.get() * -hole.depth);
+                    Used::high(&mut used.clearance, level(hole.top + axis.get() * hole.retract));
+                    Used::low(&mut used.retract, r);
+                    Used::low(&mut used.bottom, tip);
+                }
+            }
+            Span::Reposition { from, to, .. } => {
+                Used::high(&mut used.clearance, level(from.tip).max(level(to.tip)));
+            }
+            Span::Event(_) => {}
+        }
+    }
+    let round = |z: f64| (z * 1000.0).round() / 1000.0;
+    Some(json!({
+        "used": used.json(),
+        "levels": {
+            "stockTop": round(frame.stock_top),
+            "stockBottom": round(frame.stock_bottom),
+            "modelTop": round(frame.model_top),
+            "modelBottom": round(frame.model_bottom),
+        },
+        "chart": {
+            "originModel": setup["origin_model"],
+            "rotation": setup["rotation"],
+            "min": [setup["stock"]["min"][0], setup["stock"]["min"][1]],
+            "max": [setup["stock"]["max"][0], setup["stock"]["max"][1]],
+        },
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn used_levels_come_from_the_motion() {
+        let mut used = Used::default();
+        // Up to clearance, across at the transfer plane, rapid down, then cut.
+        used.motion(MoveKind::Rapid, 2.0, 17.0);
+        used.motion(MoveKind::Rapid, 6.0, 6.0);
+        used.motion(MoveKind::Rapid, 6.0, 4.0);
+        used.motion(MoveKind::Rapid, 6.0, 2.5);
+        used.motion(MoveKind::Plunge, 4.0, -3.0);
+        used.motion(MoveKind::Cut, -3.0, -3.0);
+        used.motion(MoveKind::Ramp, -3.0, -18.0);
+        used.motion(MoveKind::Link, -18.0, -18.0);
+        assert_eq!(
+            used.json(),
+            json!({
+                "clearance": {"z": 17.0, "how": "highest rapid"},
+                "retract": {"z": 6.0, "how": "lowest rapid transfer"},
+                "feed": {"z": 2.5, "high": 4.0, "how": "rapids stop between these levels"},
+                "top": {"z": -3.0, "how": "highest cut"},
+                "bottom": {"z": -18.0, "how": "deepest cut"},
+            })
+        );
+        assert_eq!(Used::default().json(), json!({}));
     }
 }

@@ -7,6 +7,7 @@
 // value: {value}, {reset:true} to go back to the calculated value, {same:true}
 // when nothing changed, or {draft, error?} while the entry is incomplete.
 import { h, num } from '../format.js';
+import { heightLevels, levelText } from './planes.js';
 
 const SOURCES = [['whole','Whole part'],['silhouette','Silhouette of the part'],['rectangle','Rectangle'],['edgeLoop','Edge loop']];
 const CUTTER = [['center','Centre stays inside'],['inside','Cutter stays inside'],['on','Centre follows the line'],['outside','Cutter stays outside']];
@@ -171,20 +172,23 @@ const avoid = {
 // Operation heights (Fusion's clearance, retract, feed, top and bottom).
 // Each comes from a reference plus an offset along the toolpath's own axis.
 // Which heights and references a kind takes comes from its schema's heights
-// block; a height left on Automatic keeps the planner's own choice. The
-// resolved levels from the last plan show beside each row.
+// block. Every row shows a real level: the one a height the user set
+// resolved to, or the one the plan used for a height left automatic. A row
+// opens to change it, or to pick its level on the part.
 const CHAMFER = new Set(['chamferWidth', 'chamferDiameter']);
 const SELECTION = 'selection';
-const RETRACTION = [['', 'Automatic'], ['minimum', 'Minimum retraction'], ['full', 'Full retraction']];
+const RETRACTION = [['', 'Automatic'], ['minimum', 'Stay low between passes'], ['full', 'Up to retract between passes']];
 
+// A set level that is not a single plane (hole-relative, chamfer), in words.
 function resolved(r) {
   if (!r) return '';
   if (r.disabled) return 'off';
-  if (r.z != null) return `now Z ${num(r.z, 2)}`;
   if (r.hole) return `hole ${r.hole}${r.offset ? ` ${r.offset > 0 ? '+' : '−'} ${num(Math.abs(r.offset), 2)}` : ''}`;
   const chamfer = Object.keys(r).find((k) => CHAMFER.has(k));
   return chamfer ? `chamfer ${num(r[chamfer], 2)}` : '';
 }
+
+const CROSSHAIR = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 0v4M8 12v4M0 8h4M12 8h4"/></svg>';
 
 const heights = {
   slots(ctx) { return (ctx.kind?.schema?.heights?.heights ?? []).filter((slot) => slot.supported); },
@@ -206,28 +210,31 @@ const heights = {
     const p = draft ?? this.parts(state, ctx);
     const now = ctx.readouts?.heights ?? {};
     const live = ctx.live === field.key;
-    const rows = slots.map((slot) => {
+    const rows = heightLevels(block, state.value, now).map((row) => {
+      const slot = slots.find((s) => s.key === row.key);
       const from = p[`${slot.key}.from`];
       const refs = [['', 'Automatic'], ...slot.references.map((r) => [r.value, r.label])];
       const point = state.value?.[slot.key]?.point;
+      const picking = live && ctx.liveSlot === slot.key;
+      const shown = row.z == null && row.set ? resolved(now[slot.key]) || '—' : levelText(row);
       let extra = '';
       if (CHAMFER.has(from)) extra = input(`${slot.key}.value`, 'Size', p[`${slot.key}.value`], {disabled:!editable});
-      if (from === SELECTION) extra = `<div class="fld"><label>Point</label><p class="ro">${point ? point.map((c) => num(c, 1)).join(', ') : 'Not picked'}</p></div>`;
-      return `<div class="hrow"><div class="hhead"><b>${h(slot.label)}</b><span class="note">${h(resolved(now[slot.key]))}</span></div>
+      if (from === SELECTION) extra = `<div class="fld"><label>Picked point</label><p class="ro">${point ? point.map((c) => num(c, 1)).join(', ') : 'Not picked'}</p></div>`;
+      const pick = editable ? `<button class="btn pick${picking ? ' on' : ''}" data-action="live-field" data-key="${h(picking ? '' : field.key)}" data-slot="${h(slot.key)}"
+        title="Pick the ${h(slot.label.toLowerCase())} on the part" aria-label="Pick the ${h(slot.label.toLowerCase())} on the part">${CROSSHAIR}</button>` : '';
+      return `<details class="hrow${row.set ? ' set' : ''}${picking ? ' live' : ''}" data-id="h-${h(slot.key)}" data-height="${h(slot.key)}" style="--hc:${row.color}"${picking ? ' open' : ''}>
+        <summary><i class="sw"></i><b>${h(slot.label)}</b><span class="num">${h(shown)}</span><small>${h(row.source)}</small></summary>
         <div class="fields">${select(`${slot.key}.from`, 'From', from, refs, !editable)}
-        ${from ? input(`${slot.key}.offset`, 'Offset', p[`${slot.key}.offset`], {disabled:!editable, placeholder:0}) : ''}${extra}</div></div>`;
+        ${from ? input(`${slot.key}.offset`, 'Offset', p[`${slot.key}.offset`], {disabled:!editable, placeholder:0}) : ''}${extra}${pick}</div>
+        ${picking ? `<p class="note"><b>Click the part where the ${h(slot.label.toLowerCase())} should be.</b> The plane follows the cursor. Esc stops picking.</p>` : ''}</details>`;
     }).join('');
-    let body = rows;
+    let body = `<div class="hrows">${rows}</div>`;
     if (block.retraction) body += select('retraction', 'Moves between passes', p.retraction, RETRACTION, !editable);
     if (block.drillTipThroughBottom) {
       body += `<label class="check"><input type="checkbox" data-part="tip" ${p.tip ? 'checked' : ''} ${editable ? '' : 'disabled'}> Drill tip through bottom</label>`;
       if (p.tip) body += `<div class="fields">${input('breakThrough', 'Break-through depth', p.breakThrough, {disabled:!editable, placeholder:0})}</div>`;
     }
-    if (editable && slots.some((slot) => p[`${slot.key}.from`] === SELECTION)) {
-      body += live ? '<p class="note"><b>Click the part where the height should be.</b> Esc stops picking.</p>'
-        : `<div class="acts"><button class="btn" data-action="live-field" data-key="${h(field.key)}">Pick the point on the part</button></div>`;
-    }
-    body += '<p class="note">Measured along this toolpath\'s own axis. A positive offset moves away from the part.</p>';
+    body += '<p class="note">Levels are along this toolpath\'s own axis, up from its work zero. A positive offset moves away from the part.</p>';
     return `<div class="${live ? 'live' : ''}">${wrap(field.key, body, error)}</div>`;
   },
   read(changed, state, ctx) {
@@ -268,10 +275,13 @@ const heights = {
     if (!Object.keys(value).length) return state.value == null ? {same:true} : {reset:true};
     return same(value, state.value) ? {same:true} : {value};
   },
-  // A point picked on the part (model frame) for every height set from the selection.
-  pick(parts, state, ctx, point) {
-    const picked = Object.fromEntries(this.slots(ctx).filter((slot) => parts[`${slot.key}.from`] === SELECTION).map((slot) => [slot.key, point]));
-    return this.read(parts, state, {...ctx, picked});
+  // A point picked on the part (model frame). With a slot, that height now
+  // comes from the picked point, keeping its offset; without one, every
+  // height set from the selection takes the point.
+  pick(parts, state, ctx, point, slot) {
+    if (slot) parts = {...parts, [`${slot}.from`]:SELECTION};
+    const keys = slot ? [slot] : this.slots(ctx).filter((s) => parts[`${s.key}.from`] === SELECTION).map((s) => s.key);
+    return this.read(parts, state, {...ctx, picked:Object.fromEntries(keys.map((key) => [key, point]))});
   },
 };
 

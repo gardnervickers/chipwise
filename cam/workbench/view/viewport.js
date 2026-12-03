@@ -143,6 +143,8 @@ export class Viewport extends EventTarget {
 
     this.ghost = new THREE.Group();
     this.work.add(this.ghost);
+    this.planes = new THREE.Group();
+    this.work.add(this.planes);
     this.marker = new THREE.Mesh(new THREE.SphereGeometry(1.6,16,10),
       new THREE.MeshBasicMaterial({color:0xffc567,depthTest:false,transparent:true}));
     this.marker.renderOrder = 12;
@@ -717,6 +719,52 @@ export class Viewport extends EventTarget {
   setMarker(point) {
     this.marker.visible = Boolean(point);
     if (point) this.marker.position.fromArray(Array.isArray(point) ? point : point.toArray());
+    this.dirty();
+  }
+
+  // Height planes in the active setup's frame: [{corners:[4 × [x,y,z]],
+  // color, label, strong, ghost}]. A strong plane is the one being looked
+  // at; a ghost is a level being picked, drawn dashed.
+  setPlanes(planes = []) {
+    for (const child of [...this.planes.children]) {
+      this.planes.remove(child);
+      child.traverse((node) => node.material?.map?.dispose());
+      dispose(child);
+    }
+    for (const plane of planes) {
+      const corners = plane.corners.map((c) => new V3(...c));
+      const color = new THREE.Color(plane.color);
+      const sheet = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([corners[0],corners[1],corners[2],corners[0],corners[2],corners[3]]),
+        new THREE.MeshBasicMaterial({color,transparent:true,opacity:plane.strong || plane.ghost ? .2 : .07,side:THREE.DoubleSide,depthWrite:false}));
+      sheet.renderOrder = 8;
+      const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(corners),
+        plane.ghost ? new THREE.LineDashedMaterial({color,dashSize:3,gapSize:2,transparent:true,depthTest:false})
+          : new THREE.LineBasicMaterial({color,transparent:true,opacity:plane.strong ? 1 : .6,depthTest:false}));
+      edge.computeLineDistances();
+      edge.renderOrder = 9;
+      this.planes.add(sheet, edge);
+      if (!plane.label) continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = 320; canvas.height = 56;
+      const g = canvas.getContext('2d');
+      g.fillStyle = 'rgba(9,22,43,.88)'; g.strokeStyle = plane.color; g.lineWidth = plane.strong ? 3 : 1.5;
+      g.beginPath(); g.roundRect(3,6,314,44,10); g.fill(); g.stroke();
+      g.textBaseline = 'middle';
+      g.fillStyle = plane.color; g.font = '600 22px Barlow Condensed, Barlow, sans-serif';
+      g.fillText(plane.label.toUpperCase(),16,29);
+      g.fillStyle = '#eaf2ff'; g.font = '500 22px JetBrains Mono, monospace'; g.textAlign = 'right';
+      g.fillText(plane.text ?? '',302,29);
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(canvas),depthTest:false,transparent:true}));
+      const s = this.setups.get(this.active);
+      const width = Math.max(18, Math.min(46, (s?.radius ?? 80)*.42));
+      sprite.scale.set(width,width*56/320,1);
+      // Labels hang off the plane's +X edge, spread along it so close
+      // levels do not cover each other.
+      sprite.position.copy(corners[1]).lerp(corners[2],plane.at ?? .5);
+      sprite.center.set(-.06,.5);
+      sprite.renderOrder = 10;
+      this.planes.add(sprite);
+    }
     this.dirty();
   }
 
