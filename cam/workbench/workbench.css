@@ -252,6 +252,12 @@ details>.fields,details>.stack{margin-top:10px}
 #lens .what + div{margin-top:2px}
 /* the live field: clicks on the part add to it */
 .sec.cuts.live{box-shadow:inset 2px 0 var(--cyan);padding-left:10px}
+.live > .cmp{box-shadow:inset 2px 0 var(--cyan);padding-left:10px}
+/* operation heights: one row per height, its resolved level beside it */
+.hrow{display:flex;flex-direction:column;gap:6px;padding:8px 0;border-top:1px solid var(--hair)}
+.hrow:first-child{border-top:0;padding-top:0}
+.hhead{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.cmp label.check{display:flex;gap:8px;align-items:center;font-size:13px;margin:6px 0}
 .chip.lit{background:rgba(143,214,255,.22);border-color:var(--cyan)}
 
 /* bottom: stock burn-down scrubber */

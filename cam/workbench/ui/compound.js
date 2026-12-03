@@ -124,14 +124,19 @@ const zoneShape = (zone) => {
   return zone.geometry?.volume ? 'a volume' : 'a boundary loop';
 };
 
+// Zones to keep away from. It can be the live field: clicks on the part then
+// add a zone around a feature, or take its zone away.
 const avoid = {
-  render(field, state, {editable, error}) {
+  render(field, state, {editable, error, ctx}) {
     const zones = Array.isArray(state.value) ? state.value : [];
     const rows = zones.map((z, i) => `<div class="zone"><span><b>${h(z.name || `Zone ${i + 1}`)}</b> <span class="note">${h(zoneShape(z))}</span></span>
       ${input(`clearance.${i}`, 'Clearance', z.clearance ?? 0, {disabled:!editable})}
       ${editable ? `<button class="x" data-cmp-op="remove.${i}" aria-label="Remove ${h(z.name)}" title="Remove this zone">×</button>` : ''}</div>`).join('');
-    return wrap(field.key, `${rows || '<p class="note">Nothing to avoid besides the fixtures.</p>'}
-      ${editable ? '<p class="note">Pick faces on the part and choose “Keep away from this” to add a zone.</p>' : ''}`, error);
+    const live = ctx?.live === field.key;
+    const pick = !editable ? '' : live
+      ? '<p class="note"><b>Click features on the part to keep away from them.</b> Click one again to stop. Esc goes back to what it cuts.</p>'
+      : `<div class="acts"><button class="btn" data-action="live-field" data-key="${h(field.key)}">Pick on the part</button></div>`;
+    return `<div class="${live ? 'live' : ''}">${wrap(field.key, `${rows || '<p class="note">Nothing to avoid besides the fixtures.</p>'}${pick}`, error)}</div>`;
   },
   read(parts, state) {
     const zones = Array.isArray(state.value) ? structuredClone(state.value) : [];
@@ -147,15 +152,130 @@ const avoid = {
     if (!zones.length) return {reset:true};
     return same(zones, state.value) ? {same:true} : {value:zones};
   },
-  // A new zone around a picked feature's faces.
-  add(state, feature, name) {
+  // Whether a feature already has a zone, by its faces.
+  has(state, feature) {
+    const key = JSON.stringify([...feature.faces ?? []].sort());
+    return (Array.isArray(state?.value) ? state.value : []).some((z) => JSON.stringify([...z.faces ?? []].sort()) === key);
+  },
+  // A zone around a picked feature's faces, or that zone taken away again.
+  toggle(state, feature, name) {
     const zones = Array.isArray(state?.value) ? structuredClone(state.value) : [];
-    zones.push({name, faces:[...feature.faces ?? []], clearance:0});
-    return zones;
+    const key = JSON.stringify([...feature.faces ?? []].sort());
+    const at = zones.findIndex((z) => JSON.stringify([...z.faces ?? []].sort()) === key);
+    if (at >= 0) zones.splice(at, 1);
+    else zones.push({name, faces:[...feature.faces ?? []], clearance:0});
+    return zones.length ? zones : null;
   },
 };
 
-export const compound = {boundary, height, containment, avoid};
+// Operation heights (Fusion's clearance, retract, feed, top and bottom).
+// Each comes from a reference plus an offset along the toolpath's own axis.
+// Which heights and references a kind takes comes from its schema's heights
+// block; a height left on Automatic keeps the planner's own choice. The
+// resolved levels from the last plan show beside each row.
+const CHAMFER = new Set(['chamferWidth', 'chamferDiameter']);
+const SELECTION = 'selection';
+const RETRACTION = [['', 'Automatic'], ['minimum', 'Minimum retraction'], ['full', 'Full retraction']];
+
+function resolved(r) {
+  if (!r) return '';
+  if (r.disabled) return 'off';
+  if (r.z != null) return `now Z ${num(r.z, 2)}`;
+  if (r.hole) return `hole ${r.hole}${r.offset ? ` ${r.offset > 0 ? '+' : '−'} ${num(Math.abs(r.offset), 2)}` : ''}`;
+  const chamfer = Object.keys(r).find((k) => CHAMFER.has(k));
+  return chamfer ? `chamfer ${num(r[chamfer], 2)}` : '';
+}
+
+const heights = {
+  slots(ctx) { return (ctx.kind?.schema?.heights?.heights ?? []).filter((slot) => slot.supported); },
+  parts(state, ctx) {
+    const v = state.value ?? {};
+    const p = {retraction:v.retraction ?? '', tip:Boolean(v.drillTipThroughBottom), breakThrough:v.breakThroughDepth ?? ''};
+    for (const slot of this.slots(ctx)) {
+      const one = v[slot.key] ?? {};
+      p[`${slot.key}.from`] = one.from ?? '';
+      p[`${slot.key}.offset`] = one.offset ?? '';
+      p[`${slot.key}.value`] = one.value ?? '';
+    }
+    return p;
+  },
+  render(field, state, {editable, draft, error, ctx}) {
+    const block = ctx.kind?.schema?.heights;
+    const slots = this.slots(ctx);
+    if (!block || !slots.length) return wrap(field.key, '<p class="note">Heights are automatic for this toolpath.</p>', error);
+    const p = draft ?? this.parts(state, ctx);
+    const now = ctx.readouts?.heights ?? {};
+    const live = ctx.live === field.key;
+    const rows = slots.map((slot) => {
+      const from = p[`${slot.key}.from`];
+      const refs = [['', 'Automatic'], ...slot.references.map((r) => [r.value, r.label])];
+      const point = state.value?.[slot.key]?.point;
+      let extra = '';
+      if (CHAMFER.has(from)) extra = input(`${slot.key}.value`, 'Size', p[`${slot.key}.value`], {disabled:!editable});
+      if (from === SELECTION) extra = `<div class="fld"><label>Point</label><p class="ro">${point ? point.map((c) => num(c, 1)).join(', ') : 'Not picked'}</p></div>`;
+      return `<div class="hrow"><div class="hhead"><b>${h(slot.label)}</b><span class="note">${h(resolved(now[slot.key]))}</span></div>
+        <div class="fields">${select(`${slot.key}.from`, 'From', from, refs, !editable)}
+        ${from ? input(`${slot.key}.offset`, 'Offset', p[`${slot.key}.offset`], {disabled:!editable, placeholder:0}) : ''}${extra}</div></div>`;
+    }).join('');
+    let body = rows;
+    if (block.retraction) body += select('retraction', 'Moves between passes', p.retraction, RETRACTION, !editable);
+    if (block.drillTipThroughBottom) {
+      body += `<label class="check"><input type="checkbox" data-part="tip" ${p.tip ? 'checked' : ''} ${editable ? '' : 'disabled'}> Drill tip through bottom</label>`;
+      if (p.tip) body += `<div class="fields">${input('breakThrough', 'Break-through depth', p.breakThrough, {disabled:!editable, placeholder:0})}</div>`;
+    }
+    if (editable && slots.some((slot) => p[`${slot.key}.from`] === SELECTION)) {
+      body += live ? '<p class="note"><b>Click the part where the height should be.</b> Esc stops picking.</p>'
+        : `<div class="acts"><button class="btn" data-action="live-field" data-key="${h(field.key)}">Pick the point on the part</button></div>`;
+    }
+    body += '<p class="note">Measured along this toolpath\'s own axis. A positive offset moves away from the part.</p>';
+    return `<div class="${live ? 'live' : ''}">${wrap(field.key, body, error)}</div>`;
+  },
+  read(changed, state, ctx) {
+    const parts = {...this.parts(state, ctx), ...changed};
+    const value = {};
+    for (const slot of this.slots(ctx)) {
+      const from = parts[`${slot.key}.from`];
+      if (!from) continue;
+      const one = {from};
+      const raw = String(parts[`${slot.key}.offset`] ?? '').trim();
+      if (raw !== '') {
+        const offset = number(raw);
+        if (!Number.isFinite(offset)) return {draft:parts, error:`Enter the ${slot.label.toLowerCase()} offset in mm, or leave it empty.`};
+        if (offset) one.offset = offset;
+      }
+      if (CHAMFER.has(from)) {
+        const size = number(parts[`${slot.key}.value`]);
+        if (!(size > 0)) return {draft:parts, error:'Enter the chamfer size in mm.'};
+        one.value = size;
+      }
+      if (from === SELECTION) {
+        const point = ctx.picked?.[slot.key] ?? state.value?.[slot.key]?.point;
+        if (!point) return {draft:parts, error:`Pick the point for the ${slot.label.toLowerCase()} on the part.`};
+        one.point = point;
+      }
+      value[slot.key] = one;
+    }
+    if (parts.retraction) value.retraction = parts.retraction;
+    if (parts.tip) {
+      value.drillTipThroughBottom = true;
+      const raw = String(parts.breakThrough ?? '').trim();
+      if (raw !== '') {
+        const depth = number(raw);
+        if (!(depth >= 0)) return {draft:parts, error:'Break-through depth is 0 mm or more.'};
+        if (depth) value.breakThroughDepth = depth;
+      }
+    }
+    if (!Object.keys(value).length) return state.value == null ? {same:true} : {reset:true};
+    return same(value, state.value) ? {same:true} : {value};
+  },
+  // A point picked on the part (model frame) for every height set from the selection.
+  pick(parts, state, ctx, point) {
+    const picked = Object.fromEntries(this.slots(ctx).filter((slot) => parts[`${slot.key}.from`] === SELECTION).map((slot) => [slot.key, point]));
+    return this.read(parts, state, {...ctx, picked});
+  },
+};
+
+export const compound = {boundary, height, containment, avoid, heights};
 
 // Collects the parts of one compound control.
 export function partsOf(container) {

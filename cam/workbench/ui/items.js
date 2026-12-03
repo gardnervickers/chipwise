@@ -19,7 +19,7 @@ const toWork = (frame, p) => {
   const d = p.map((v, i) => v - o[i]);
   return r.map((row) => row[0]*d[0] + row[1]*d[1] + row[2]*d[2]);
 };
-const toModel = (frame, p) => {
+export const toModel = (frame, p) => {
   const r = frame?.rotation ?? [[1,0,0],[0,1,0],[0,0,1]], o = frame?.originModel ?? [0,0,0];
   return [0,1,2].map((i) => r[0][i]*p[0] + r[1][i]*p[1] + r[2][i]*p[2] + o[i]);
 };
