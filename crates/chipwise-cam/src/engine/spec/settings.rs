@@ -93,6 +93,7 @@ settings! {
     STICKOUT = ("stickout", "stickout_mm", "Stickout", Mm, Positive, None, Standard, family = SettingFamily::Tool);
     TOOL = ("toolId", "tool", "Tool", None, ValueKind::Text, None, Panel, maps = false, family = SettingFamily::Tool, widget = Some(Widget::Tool));
     PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
+    RAMP_ANGLE = ("rampAngle", "ramp_angle_deg", "Ramp angle", Deg, Positive, None, Standard, family = SettingFamily::Leads);
     CLEARANCE = ("clearance", "clearance_z_mm", "Clearance Z", Mm, Signed, None, Standard, family = SettingFamily::Heights);
     HEIGHTS = ("heights", "heights", "Heights", None, ValueKind::Heights, None, Panel, compound = true, family = SettingFamily::Heights, widget = Some(Widget::Heights));
 

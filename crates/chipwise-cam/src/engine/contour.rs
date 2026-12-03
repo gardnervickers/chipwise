@@ -262,7 +262,10 @@ impl NextPlanner for Planner {
         // When the horizontal lead cannot start in air, feed from outside the
         // blank or ramp along a checked straight portion of the contour.
         let span = Vec3::from_array(stock.max) - Vec3::from_array(stock.min);
-        let ramp_angle = 8.0_f64.to_radians();
+        let ramp_angle = params::ramp_angle_deg(params::RAMP_ANGLE.get(&settings))
+            .map_err(invalid)?
+            .unwrap_or(8.0)
+            .to_radians();
         links.entry = vec![
             EntryStyle::FromOutsideStock {
                 max_distance: span.length(),

@@ -21,6 +21,8 @@ pub struct Pocket<'a> {
     pub feed_mm_min: f64,
     /// Ramp feed, in mm/min.
     pub entry_feed_mm_min: f64,
+    /// Helix and contour ramp incline from the level plane, in radians.
+    pub ramp_angle: f64,
 }
 
 impl Pattern for Pocket<'_> {
@@ -30,6 +32,7 @@ impl Pattern for Pocket<'_> {
             levels: self.levels,
             feed_mm_min: self.feed_mm_min,
             entry_feed_mm_min: self.entry_feed_mm_min,
+            ramp_angle: self.ramp_angle,
         }
         .generate(ctx)
     }

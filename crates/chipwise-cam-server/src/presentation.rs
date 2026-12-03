@@ -1572,7 +1572,6 @@ fn calculated_params(
                 Some(strategy) => strategy,
             };
             add("strategy", &json!(strategy), "auto");
-            add("chipClearance", &json!(true), "auto");
         }
         CalculatedParams::Chamfer => add("chamferWidth", &geometry["width"], "auto"),
         CalculatedParams::Depth { top, bottom } => {

@@ -13,7 +13,8 @@ use chipwise_geom::{
 };
 use chipwise_toolpath::{Feed, MoveKind};
 
-const RAMP_ANGLE: f64 = PI / 60.0;
+/// Default helix and contour ramp incline, 3 degrees.
+pub const DEFAULT_RAMP_ANGLE: f64 = PI / 60.0;
 const MAX_TURNS: usize = 1_000;
 
 pub(super) fn air_candidates(
@@ -62,6 +63,7 @@ impl Helix {
         descent: f64,
         tolerance: f64,
         clockwise: bool,
+        ramp_angle: f64,
         reaches_stock: impl Fn(Point2) -> bool,
     ) -> Option<Self> {
         let bounds = centre.bounds();
@@ -96,7 +98,7 @@ impl Helix {
         if radius <= tolerance.max(1e-6) {
             return None;
         }
-        let advance = TAU * radius * trig::tan(RAMP_ANGLE) * (1.0 - 128.0 * f64::EPSILON);
+        let advance = TAU * radius * trig::tan(ramp_angle) * (1.0 - 128.0 * f64::EPSILON);
         let turns = (descent / advance).ceil().max(1.0) as usize;
         let max_angle = 2.0 * trig::acos(1.0 - (tolerance / radius).min(0.5));
         let segments_per_turn = (TAU / max_angle).ceil().max(24.0) as usize;
@@ -169,6 +171,7 @@ pub(super) fn contour_ramp(
     descent: f64,
     tolerance: f64,
     clockwise: bool,
+    ramp_angle: f64,
     legal: impl Fn(Point2, Point2) -> bool,
 ) -> Option<ContourRamp> {
     if helix.radius >= radius / 2.0 {
@@ -210,7 +213,7 @@ pub(super) fn contour_ramp(
         if boundary.holes.is_empty() && length <= TAU * helix.radius {
             continue;
         }
-        let turns = (descent / (length * trig::tan(RAMP_ANGLE))).ceil().max(1.0) as usize;
+        let turns = (descent / (length * trig::tan(ramp_angle))).ceil().max(1.0) as usize;
         if turns > MAX_TURNS || points.len().saturating_mul(turns + 1) > 200_000 {
             continue;
         }
@@ -233,17 +236,35 @@ mod tests {
         let radius = 6.0;
         let descent = 12.0;
         let tolerance = 0.005;
-        let helix = Helix::fit(&centre, radius, descent, tolerance, true, |_| true).unwrap();
-        let ramp = contour_ramp(&centre, &helix, radius, descent, tolerance, true, |a, b| {
-            [a, a.lerp(b, 0.5), b]
-                .into_iter()
-                .all(|p| centre.signed_clearance(p) > 0.0)
-        })
+        let helix = Helix::fit(
+            &centre,
+            radius,
+            descent,
+            tolerance,
+            true,
+            DEFAULT_RAMP_ANGLE,
+            |_| true,
+        )
+        .unwrap();
+        let ramp = contour_ramp(
+            &centre,
+            &helix,
+            radius,
+            descent,
+            tolerance,
+            true,
+            DEFAULT_RAMP_ANGLE,
+            |a, b| {
+                [a, a.lerp(b, 0.5), b]
+                    .into_iter()
+                    .all(|p| centre.signed_clearance(p) > 0.0)
+            },
+        )
         .unwrap();
 
         assert!(ramp.points.iter().any(|p| p.x >= 7.0));
         assert!(ramp.points.iter().any(|p| p.x <= -7.0));
-        assert!(descent / ramp.distance <= trig::tan(RAMP_ANGLE));
+        assert!(descent / ramp.distance <= trig::tan(DEFAULT_RAMP_ANGLE));
         assert!(ramp.turns < helix.turns / 10);
     }
 
@@ -252,15 +273,31 @@ mod tests {
         let centre =
             Region2::rectangle(Point2::new(-7.0, -0.024), Point2::new(7.0, 0.024)).unwrap();
         let descent = 13.0;
-        let helix = Helix::fit(&centre, 6.0, descent, 0.005, true, |_| true).unwrap();
+        let helix = Helix::fit(
+            &centre,
+            6.0,
+            descent,
+            0.005,
+            true,
+            DEFAULT_RAMP_ANGLE,
+            |_| true,
+        )
+        .unwrap();
         assert!(!helix.within_motion_budget());
 
-        let ramp = contour_ramp(&centre, &helix, 6.0, descent, 0.005, true, |a, b| {
-            centre.signed_clearance(a) > 0.0 && centre.signed_clearance(b) > 0.0
-        })
+        let ramp = contour_ramp(
+            &centre,
+            &helix,
+            6.0,
+            descent,
+            0.005,
+            true,
+            DEFAULT_RAMP_ANGLE,
+            |a, b| centre.signed_clearance(a) > 0.0 && centre.signed_clearance(b) > 0.0,
+        )
         .unwrap();
         assert!(ramp.turns < 20);
-        assert!(descent / ramp.distance <= trig::tan(RAMP_ANGLE));
+        assert!(descent / ramp.distance <= trig::tan(DEFAULT_RAMP_ANGLE));
     }
 
     #[test]
@@ -269,7 +306,16 @@ mod tests {
         let top = 3.0;
         let floor = -2.0;
         let tool_radius = 4.0;
-        let helix = Helix::fit(&centre, tool_radius, top - floor, 0.005, true, |_| true).unwrap();
+        let helix = Helix::fit(
+            &centre,
+            tool_radius,
+            top - floor,
+            0.005,
+            true,
+            DEFAULT_RAMP_ANGLE,
+            |_| true,
+        )
+        .unwrap();
         let path = helix.chart_path(top, floor, 500.0);
         assert_eq!(path.segments.len(), helix.turns * 2);
         assert_eq!(path.segments[0].from(), helix.point(0));
@@ -284,7 +330,7 @@ mod tests {
                 .all(|(arc, heights)| {
                     matches!(arc, Seg2::Arc { ccw: false, .. })
                         && heights[0] > heights[1]
-                        && (heights[0] - heights[1]) / arc.length() <= trig::tan(RAMP_ANGLE)
+                        && (heights[0] - heights[1]) / arc.length() <= trig::tan(DEFAULT_RAMP_ANGLE)
                 })
         );
     }

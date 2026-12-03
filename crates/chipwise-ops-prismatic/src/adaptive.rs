@@ -6,11 +6,15 @@ mod raster;
 mod refinement;
 mod traversal;
 
+pub use entry::DEFAULT_RAMP_ANGLE;
 pub use levels::{
     AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
 };
 
-use std::{f64::consts::PI, sync::OnceLock};
+use std::{
+    f64::consts::{FRAC_PI_2, PI},
+    sync::OnceLock,
+};
 
 use chipwise_camcore::{
     link::LinkOptions,
@@ -53,16 +57,18 @@ pub struct Adaptive<'a> {
     pub feed_mm_min: f64,
     /// Ramp feed, in mm/min.
     pub entry_feed_mm_min: f64,
+    /// Helix and contour ramp incline from the level plane, in radians.
+    pub ramp_angle: f64,
 }
 
 /// The pattern supplies its own fitted entries. The shared linker certifies
-/// access, withdrawals, and connections between continuous passes.
+/// access, withdrawals, and connections between continuous passes. Clearing
+/// never withdraws periodically to clear chips.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
         entry: Vec::new(),
         stock_margin: 0.0,
         rapid_air_links: true,
-        chip_clearance: true,
         ..Default::default()
     }
 }
@@ -97,12 +103,14 @@ impl Pattern for Adaptive<'_> {
             && positive(params.max_engagement)
             && params.max_engagement <= PI
             && positive(self.feed_mm_min)
-            && positive(self.entry_feed_mm_min))
+            && positive(self.entry_feed_mm_min)
+            && positive(self.ramp_angle)
+            && self.ramp_angle < FRAC_PI_2)
         {
             return Err(error(
                 ctx,
                 PlanErrorKind::InvalidInput,
-                "Supply a finite floor, nonnegative allowances, positive feeds, stepdown and stepover, and engagement of at most 180 degrees.",
+                "Supply a finite floor, nonnegative allowances, positive feeds, stepdown and stepover, engagement of at most 180 degrees, and a ramp angle below 90 degrees.",
             ));
         }
 

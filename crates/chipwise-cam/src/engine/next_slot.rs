@@ -2,7 +2,7 @@
 
 use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection};
 use chipwise_geom::{Point2, PointIn};
-use chipwise_ops_prismatic::slot::{Slot, SlotEnd, SlotOptions, Slotting};
+use chipwise_ops_prismatic::slot::{DEFAULT_RAMP_ANGLE_DEG, Slot, SlotEnd, SlotOptions, Slotting};
 use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -95,6 +95,9 @@ impl NextPlanner for Planner {
             extra_clearance_mm: optional_number(&params::CLEARANCE)?
                 .map_or(0.0, |z| (z - stock_top).max(0.0)),
             chip_clearance,
+            ramp_angle_deg: params::ramp_angle_deg(parameter(op, &params::RAMP_ANGLE))
+                .map_err(invalid)?
+                .unwrap_or(DEFAULT_RAMP_ANGLE_DEG),
         };
         let pattern = Slotting::new(slot, options)
             .with_mesh_reserve(geometry.slot_mesh_reserve_mm.unwrap_or(0.0));

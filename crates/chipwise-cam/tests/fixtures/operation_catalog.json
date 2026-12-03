@@ -39,7 +39,7 @@
       "max_engagement_pct",
       "strategy",
       "cut_direction",
-      "chip_clearance",
+      "ramp_angle_deg",
       "clearance_z_mm",
       "heights"
     ]
@@ -187,6 +187,7 @@
       "lead_out_type",
       "lead_out_mm",
       "start_point",
+      "ramp_angle_deg",
       "clearance_z_mm",
       "heights"
     ]
@@ -322,6 +323,7 @@
       "bottom_allowance_mm",
       "floor_z_mm",
       "chip_clearance",
+      "ramp_angle_deg",
       "clearance_z_mm",
       "heights"
     ]
