@@ -274,8 +274,9 @@ impl Planner<'_> {
         let mut contour = Contour {
             points: result,
             closed: true,
-        }
-        .resample(self.spacing * 0.5, MAX_VERTICES)?;
+        };
+        contour.station_from(top_seam);
+        let mut contour = contour.resample(self.spacing * 0.5, MAX_VERTICES)?;
         contour.smooth(2);
         super::round_wall_notches(&mut contour.points, self.radius * 0.53, self.spacing * 0.5);
         let phase = (0..contour.points.len()).min_by(|&a, &b| {

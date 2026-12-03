@@ -255,7 +255,14 @@ impl Planner<'_> {
         for trace in previous {
             let points = &trace.points;
             let n = points.len();
-            for i in (0..points.len()).step_by(3) {
+            // The seam is already projected from entry geometry. Sample at
+            // the same offsets on both sides, since climb reverses the
+            // traversal when the part is reflected.
+            for i in (0..=n / 2)
+                .step_by(3)
+                .flat_map(|i| [i, n.saturating_sub(i)])
+                .filter(|&i| i < n)
+            {
                 let p = points[i];
                 let inward = left(unit(sub(points[(i + 1) % n], points[(i + n - 1) % n])));
                 let probe = add(p, scale(inward, -0.27 * self.step));

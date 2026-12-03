@@ -53,6 +53,7 @@ struct FrontHistory {
     finishing_leftovers: bool,
     probe: Option<leftovers::LeftoverProbe>,
     cutting_leftover: bool,
+    schedule_arrivals: bool,
     wall_bands: bool,
     cleanup_return: Vec<Point>,
     clearance: Option<(usize, crate::clearance::ClearedColumns)>,
@@ -122,7 +123,10 @@ impl Planner<'_> {
                 "sub-threshold centre neck removed from the area guide",
             );
         }
-        let mut history = FrontHistory::default();
+        let mut history = FrontHistory {
+            schedule_arrivals: open && self.front_mode.schedule_arrivals,
+            ..FrontHistory::default()
+        };
         let first_pass = self.pass_tags.len();
         let trim = FrontTrim {
             channel: field.channel,
@@ -138,6 +142,14 @@ impl Planner<'_> {
             consolidate: false,
         };
         self.cut_exterior_rungs(index, open, field, trim, false, &mut progress, &mut history);
+        if history.schedule_arrivals && progress.advanced {
+            self.field_notice(
+                "scheduled_harmonic_arrival",
+                at,
+                "the schedule must certify arrival to the open harmonic fronts on committed stock",
+            );
+        }
+        history.schedule_arrivals = false;
         // An open domain with no terminal vector wall has no wall pass
         // to fall back on. Retain live-stock recovery for that case if
         // the harmonic rungs left the stock untouched.
@@ -846,20 +858,24 @@ impl Planner<'_> {
             return (intervals, 0.0);
         }
 
-        // Open above the floor and close below half of it. Start the
-        // cyclic scan at a break so hysteresis also works at the seam.
+        // Group stock on the climb side before choosing an approach. Keep
+        // each connected low-floor span with a loaded chord, including
+        // spans across a closed seam.
         let count = chords.len();
-        let seam = if contour.closed {
-            chords.iter().position(|c| !c.2 || !c.4).unwrap_or(0)
-        } else {
-            0
-        };
         let mut keep = vec![false; count];
-        let mut cutting = false;
-        for i in (seam..seam + count).map(|i| i % count) {
-            let chord = chords[i];
-            cutting = chord.2 && (chord.1 || (cutting && chord.4));
-            keep[i] = cutting;
+        let sweep = count * (1 + usize::from(contour.closed));
+        for reverse in [false, true] {
+            let mut cutting = false;
+            for k in 0..sweep {
+                let i = if reverse {
+                    count - 1 - k % count
+                } else {
+                    k % count
+                };
+                let chord = chords[i];
+                cutting = chord.2 && (chord.1 || (cutting && chord.4));
+                keep[i] |= cutting;
+            }
         }
         // Bridge short dropouts at the neck shoulders. Keep the broader
         // air breaks, and never bridge an illegal centre chord.
@@ -872,8 +888,9 @@ impl Planner<'_> {
         } else {
             0.30 * self.radius
         };
+        let major = keep.clone();
         for i in 0..count {
-            if !keep[i] || (i + 1 == count && !contour.closed) {
+            if !major[i] || (i + 1 == count && !contour.closed) {
                 continue;
             }
             let mut gap = Vec::new();
@@ -886,7 +903,7 @@ impl Planner<'_> {
                 if !chords[k].2 || length >= feed_through {
                     break;
                 }
-                if keep[k] {
+                if major[k] {
                     for k in gap {
                         keep[k] = true;
                     }
@@ -924,6 +941,8 @@ impl Planner<'_> {
             if !wall && arc_mm < minimum {
                 continue;
             }
+            // The oriented contour puts material on the right. The longer
+            // approach provides tangent landing room at its climb start.
             let mut a = start;
             let mut b = end;
             let runout = self.spacing;
@@ -1002,7 +1021,7 @@ impl Planner<'_> {
                 reason: "harmonic contour has no chord",
             });
         }
-        let structural = self.structural_leftovers();
+        let structural = self.structural_leftovers() && !history.schedule_arrivals;
         let profile = std::rc::Rc::clone(&self.profile);
         let _timer = profile.measure(Stage::Checks);
         let end = points.len() - 1;
@@ -1442,12 +1461,15 @@ impl Planner<'_> {
             join,
             finishing,
             allow_prefix,
-            (!self.structural_leftovers()).then_some(&history.loaded),
+            (!self.structural_leftovers() || history.schedule_arrivals).then_some(&history.loaded),
             &mut history.checks,
         );
         self.cut_chords = saved;
         result.and_then(|front| {
-            if self.structural_leftovers() && !self.leftover_arrival_clear(&front.trial, history) {
+            if self.structural_leftovers()
+                && !history.schedule_arrivals
+                && !self.leftover_arrival_clear(&front.trial, history)
+            {
                 return Err(Block {
                     at: front.trial.chain[0],
                     reason: "arrival or initial clear link lacked a swept-stock certificate",
@@ -1631,7 +1653,7 @@ impl Planner<'_> {
         }
         self.commit_as(front.trial, family);
         history.accepted += 1;
-        if !self.structural_leftovers() {
+        if !self.structural_leftovers() || history.schedule_arrivals {
             for [a, b] in front.loaded_chords {
                 history.loaded.insert(a, b, self.step);
             }

@@ -186,6 +186,7 @@ pub(crate) struct FrontMode {
     pub(crate) legacy: bool,
     pub(crate) solved: Option<Equation>,
     pub(crate) inspect_incomplete: bool,
+    pub(crate) schedule_arrivals: bool,
 }
 
 impl FrontMode {
@@ -196,6 +197,7 @@ impl FrontMode {
             legacy: false,
             solved: None,
             inspect_incomplete: false,
+            schedule_arrivals: false,
         }
     }
 }
@@ -247,6 +249,12 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
 }
 
 impl Planned {
+    pub(crate) fn uses_schedule_arrivals(&self) -> bool {
+        self.fallbacks
+            .iter()
+            .any(|notice| notice.kind == "scheduled_harmonic_arrival")
+    }
+
     fn section_gap(level: &Level, reason: Cow<'static, str>, started: Instant) -> Self {
         let rings = &level.section.removable_polylines;
         let area: f64 = rings.iter().map(|ring| fronts_pde::area(ring)).sum();

@@ -1,5 +1,7 @@
 # S5 run 17b — harmonic planner orientation
 
+Run 17d closes the k rotation and retains the shift and 2× matches. Mirror acceptance remains open. The follow-up records the stock-state differences ahead of trimming, the direction-dependent arrivals, and the posted recovery of Mold L12. [Run 17d](run17d.md)
+
 Run 17c continues this audit. It closes the convex-band rotation discrepancy and restores cutting on the mirrored one-boss pocket. Strict mirror invariance remains open. The follow-up includes the five-way comparison, the independent geometry checks and the numbered changes to this audit. [Run 17c](run17c.md)
 
 Run 17b remains incomplete. The rotation and similarity changes apply to isolated `harmonic-trial` planning. The posted schedules retain the physical machine chart for blank clearance, inter-level transfers and axis-specific timing.
@@ -82,6 +84,15 @@ Paths in this list are relative to `cam/spikes/s5-front/src`. Items marked open 
 25. **Twin winding contract.** `coupons.rs:527` restores polygon winding after reflection and `coupons.rs:538` rewinds closed entry laps. This is appropriate for checking corresponding directed ramp geometry, but misses reliance on arbitrary input ring winding. The new nesting test reflects and permutes its input before classifying ring roles. The twin command also now handles an empty auxiliary ring.
 
 For a loaded open segment, reflection swaps its climb entry and exit under the same spindle sense. The harness allows this endpoint swap when comparing corresponding stations. It still reports the raw directed-start distance. A strict motion-cost preference can also change when the reflected pass enters at its other end. A unique mapped seam on a symmetric blank requires a supplied physical pose or a comparison modulo that symmetry. Those constraints do not account for the remaining differences in pass counts and residue on asymmetric cases.
+
+## Run 17d findings
+
+- **#1, chart datum.** When geometric ranking ties, derive the frame from a supplied stock-boundary edge or radial vertex. The datum moves with the section. Reindexing an exactly symmetric boundary can still change the chosen datum. k now matches its 37° rotation.
+- **#7 and #16, vector stationing.** Project the offset datum onto the Clipper contour before arc-length resampling. This removes Clipper's first vertex from the sample phase. Open-pass station ownership and directed wall transitions still differ under reflection.
+- **#12, pocket phase.** Sample the prepared pocket front at equal offsets on both sides of the entry seam. This removes the earlier isovalue discrepancies on d and e. The exterior predictor still samples from its directed contour order.
+- **#13, trim grouping.** A legal low-floor span belongs to a loaded interval when it connects to a loaded chord in either direction. Bridge decisions use the original loaded groups. The longer climb approach and shorter runout retain their existing extent and use the motion certificate. Closed-seam caps and start ranking remain open. The symmetric-cap control preserved Mold L6 and worsened L11's reachable residue.
+- **#26, swept predecessor.** The entry blend expands through the first part of the climb traversal. Reflection reverses the part of the loop that receives that blend first. The next rung can therefore see different high-floor stock even with the same sampled phase. d, e and i exhibit this before trim grouping can affect a pass.
+- **#27, scheduled arrival.** A local harmonic trial can lack a clear axial start even when the posted schedule can reach it using a certified lead from the live stock. An open rung can now use that scheduled certificate. If any source cut or entry chord is omitted, the schedule replans with local arrival checks from the same incoming stock.
 
 ## Verification and scope
 

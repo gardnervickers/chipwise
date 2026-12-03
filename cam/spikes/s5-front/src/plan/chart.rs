@@ -103,13 +103,13 @@ impl Chart {
             x = unit(sub(*p, stock_centre));
             anchor = stock_centre;
         } else if tied {
-            // A symmetric outline can distinguish an undirected axis
-            // without distinguishing its ends. Keep the stock axis in
-            // that case and use the caller's frame only for its sign.
+            // Geometric ranking exhausted the landmarks. Retain a datum
+            // from the stock boundary to break its remaining symmetry, so
+            // the sign and seam are carried through a section transform.
+            let (a, b) = segments(rings).find(|&(a, b)| distance(a, b) >= longest - quantum)?;
             x = match stock_axes.as_slice() {
-                &[axis] if axis[0] < 0.0 => scale(axis, -1.0),
-                &[axis] => axis,
-                _ => [1.0, 0.0],
+                &[_] | &[_, _] => unit(sub(b, a)),
+                _ => unit(sub(a, stock_centre)),
             };
             anchor = stock_centre;
         }
