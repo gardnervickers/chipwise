@@ -447,11 +447,7 @@ impl Grid {
         faces
     }
 
-    pub(super) fn level_field(
-        &self,
-        component: &Component,
-    ) -> impl Fn(Point) -> Option<(f64, Point)> {
-        let values = self.trace_values(component);
+    pub(super) fn level_field(&self, values: &[f64]) -> impl Fn(Point) -> Option<(f64, Point)> {
         let origin = self.points[0];
         let x = unit(sub(self.points[1], origin));
         let y = unit(sub(self.points[self.width], origin));
@@ -475,6 +471,38 @@ impl Grid {
                 scale(add(scale(x, du), scale(y, dv)), self.pitch.recip()),
             ))
         }
+    }
+
+    /// Sample crossings on sparse lattice lines without assembling contours.
+    /// A short component also uses its immediate edges between those lines.
+    pub(super) fn probe_edges(
+        &self,
+        component: &Component,
+        values: &[f64],
+        spacing: f64,
+    ) -> Vec<[(Point, f64); 2]> {
+        let stride = (spacing / self.pitch).round().max(1.0) as usize;
+        let mut active = vec![false; self.points.len()];
+        for &i in component.indices() {
+            active[i] = true;
+        }
+        let mut edges = Vec::new();
+        for &i in component.indices() {
+            let [x, y] = [i % self.width, i / self.width];
+            for (side, neighbor) in self.neighbors[i].into_iter().enumerate() {
+                let line = if side < 2 { y } else { x };
+                if component.points.len() > 4 * stride && line % stride != 0 {
+                    continue;
+                }
+                if let Some(j) = neighbor.or(self.wall_faces[i][side].map(|(j, _)| j))
+                    && (i < j || !active[j])
+                    && values[i] != values[j]
+                {
+                    edges.push([i, j].map(|k| (self.points[k], values[k])));
+                }
+            }
+        }
+        edges
     }
 
     pub(super) fn streamline(&self, component: &Component) -> impl Fn(Point) -> Point {
@@ -572,7 +600,7 @@ impl Grid {
         })
     }
 
-    fn trace_values(&self, component: &Component) -> Vec<f64> {
+    pub(super) fn trace_values(&self, component: &Component) -> Vec<f64> {
         let mut values = vec![0.0; self.values.len()];
         let mut count = vec![0_u8; values.len()];
         let mut wall_values = vec![0.0_f64; values.len()];
