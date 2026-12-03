@@ -75,6 +75,7 @@ pub(super) struct Stats {
     wall_refusals: Vec<WallRefusal>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     field_retirements: Vec<FieldRetirement>,
+    exact_wall_bridges: stepper::BridgeCounts,
 }
 
 #[derive(Serialize)]
@@ -87,7 +88,24 @@ struct WallRefusal {
 struct FieldRetirement {
     reason: &'static str,
     stage: &'static str,
+    visits: usize,
+    seed: Point,
+    active_sites: usize,
+    tracker_refusal: Option<stepper::Refusal>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     sites: Vec<Point>,
+}
+
+pub(super) struct WallBridge {
+    pub(super) first: usize,
+    pub(super) route: Vec<Point>,
+    receipt: stepper::BridgeReceipt,
+}
+
+struct ScheduledWall {
+    run: wall::Run,
+    remaining: usize,
+    bridges: Option<Vec<WallBridge>>,
 }
 
 #[derive(Default, Serialize)]
@@ -116,12 +134,11 @@ impl Stats {
         for refusal in &mut self.wall_refusals {
             refusal.at = map(refusal.at);
         }
-        for point in self
-            .field_retirements
-            .iter_mut()
-            .flat_map(|entry| &mut entry.sites)
-        {
-            *point = map(*point);
+        for retirement in &mut self.field_retirements {
+            retirement.seed = map(retirement.seed);
+            for point in &mut retirement.sites {
+                *point = map(*point);
+            }
         }
     }
 
@@ -222,6 +239,10 @@ impl Planner<'_> {
         stats.closed_regions = grid.enclosed;
         let interior = wall::interior_boundary(self);
         let walls = wall::contours(self);
+        let mm_per_unit =
+            crossings::in_world(|_, chart| chart.local_length(1.0).recip()).unwrap_or(1.0);
+        let skin_radius =
+            (self.radius - crate::eval::wall_skin::tolerance(self.radius, mm_per_unit)).max(0.0);
         let mut wall_only_iterations = 0;
         let mut wall_refused_at = None;
         let mut deferred_tips = HashSet::new();
@@ -234,30 +255,61 @@ impl Planner<'_> {
         loop {
             let mut components = grid.components();
             if components.is_empty() {
-                if tracking || (stepper.is_some() && !grid.enclosed) {
+                if (tracking && !tracker.finishes_walls())
+                    || (!tracking && stepper.is_some() && !grid.enclosed)
+                {
                     break;
                 }
                 // A cutter can remove a strip that has no active field site.
                 // Its exact wall is still eligible on the fine stock raster.
-                if wall_only_iterations == COMPONENT_ITERATION_LIMIT {
+                if !tracking && wall_only_iterations == COMPONENT_ITERATION_LIMIT {
                     self.stops.push(Block {
                         at: self.field.origin,
                         reason: "wavefront wall strips reached their iteration limit",
                     });
                     break;
                 }
-                let Ok((candidate, after)) = self.scheduled_wavefront_wall(
-                    &walls,
+                let exact_walls: Vec<_> = if tracking {
+                    walls
+                        .iter()
+                        .filter(|wall| {
+                            contour_edges(wall)
+                                .any(|(a, b)| !self.material.clear_capsule(a, b, skin_radius))
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if tracking && exact_walls.is_empty() {
+                    break;
+                }
+                let candidate = match self.scheduled_wavefront_wall(
+                    if tracking { &exact_walls } else { &walls },
                     grid.frame,
                     remaining,
                     0.0,
                     &mut retessellation_stock,
-                ) else {
-                    break;
+                    stepper.as_mut().filter(|_| tracker.finishes_walls()),
+                    &mut stats.exact_wall_bridges,
+                ) {
+                    Ok(result) => result,
+                    Err(block) => {
+                        if trace_geometry {
+                            stats.wall_refusals.push(WallRefusal {
+                                at: block.at,
+                                reason: block.reason,
+                            });
+                        }
+                        if tracking {
+                            self.stops.push(block);
+                        }
+                        break;
+                    }
                 };
+                remaining = candidate.remaining;
                 self.commit_wall(candidate, &mut stats);
                 wall_only_iterations += 1;
-                remaining = after;
                 continue;
             }
             if !finishing_tips {
@@ -338,7 +390,7 @@ impl Planner<'_> {
                     component.points.len()
                 );
             }
-            if visits <= COMPONENT_ITERATION_LIMIT
+            if (tracking || visits <= COMPONENT_ITERATION_LIMIT)
                 && wall_refused_at != Some(remaining)
                 && (!tracking || level_track::Tracker::wall_strip(self, &component, &grid))
             {
@@ -348,11 +400,13 @@ impl Planner<'_> {
                     remaining,
                     SHORT_FRONT_DIAMETERS * 2.0 * self.radius,
                     &mut retessellation_stock,
+                    stepper.as_mut().filter(|_| tracker.finishes_walls()),
+                    &mut stats.exact_wall_bridges,
                 ) {
-                    Ok((candidate, after)) => {
-                        let sweep = candidate.cut.trial.chain.clone();
+                    Ok(candidate) => {
+                        let sweep = candidate.run.cut.trial.chain.clone();
+                        remaining = candidate.remaining;
                         self.commit_wall(candidate, &mut stats);
-                        remaining = after;
                         grid.update(self, &sweep);
                         finishing_tips = false;
                         continue;
@@ -379,12 +433,18 @@ impl Planner<'_> {
                     usize::from(component.touches_clear && family != level_track::Family::Wall);
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 let mut stage = "bite handoff";
+                let mut tracker_refusal = None;
                 let mut outcome = "tracked";
-                let result = if solved && visits <= COMPONENT_ITERATION_LIMIT {
+                let first = self.path.len().saturating_sub(1);
+                let result = if solved {
                     *track_counts.field_attempts.entry(family).or_default() += 1;
                     tracker
                         .pass(self, search, &grid, &component, family, track_counts)
-                        .or_else(|_| {
+                        .or_else(|refusal| {
+                            tracker_refusal = Some(refusal);
+                            if self.material.residue_cells().count() < remaining {
+                                return Ok(self.path[first..].iter().map(|p| p.xy()).collect());
+                            }
                             outcome = "bite";
                             if family != level_track::Family::Poisson {
                                 let time = Instant::now();
@@ -408,27 +468,41 @@ impl Planner<'_> {
                 } else {
                     stage = if !component.touches_clear {
                         "no adjoining cleared face"
-                    } else if !solved {
-                        "Poisson solve before tracking"
                     } else {
-                        "component visit budget"
+                        "Poisson solve before tracking"
                     };
                     Err(stepper::Refusal::Field)
                 };
-                track_counts.finish_decision(if result.is_ok() { outcome } else { stage });
+                let after = self.material.residue_cells().count();
+                let progressed = after < remaining;
+                track_counts.finish_decision(if progressed { outcome } else { stage });
                 match result {
-                    Ok(sweep) => {
-                        remaining = self.material.residue_cells().count();
+                    Ok(sweep) if progressed => {
+                        remaining = after;
                         grid.update(self, &sweep);
                     }
-                    Err(refusal) => {
-                        if trace_geometry {
-                            stats.field_retirements.push(FieldRetirement {
-                                reason: refusal.description(),
-                                stage,
-                                sites: component.points.clone(),
-                            });
-                        }
+                    Err(_) if progressed => {
+                        remaining = after;
+                        let sweep: Vec<_> = self.path[first..].iter().map(|p| p.xy()).collect();
+                        grid.update(self, &sweep);
+                    }
+                    result => {
+                        // A visit exhausts the available tracker and bite offers.
+                        // Every repeat consumes live stock or retires active sites.
+                        let refusal = result.err().unwrap_or(stepper::Refusal::NoRemoval);
+                        stats.field_retirements.push(FieldRetirement {
+                            reason: refusal.description(),
+                            stage,
+                            visits,
+                            seed: component.seed,
+                            active_sites: component.points.len(),
+                            tracker_refusal,
+                            sites: if trace_geometry {
+                                component.points.clone()
+                            } else {
+                                Vec::new()
+                            },
+                        });
                         bite_counts.retire(refusal);
                         grid.retire(&component);
                         self.stops.extend(component.points.iter().map(|&at| Block {
@@ -838,6 +912,7 @@ impl Planner<'_> {
         frame: frame::Frame,
         remaining: usize,
         minimum_wall_body: f64,
+        exact_skin: bool,
     ) -> Result<(wall::Run, usize), Block> {
         let current = self.wavefront_pose();
         let mut runs: Vec<_> = walls
@@ -854,6 +929,11 @@ impl Planner<'_> {
             reason: "no loaded wall run with certified climb and engagement",
         };
         let mut split = Vec::new();
+        let advances = |material: &Material| {
+            let after = material.residue_cells().count();
+            let minimum = if exact_skin { 1 } else { MIN_REMOVED_CELLS };
+            (remaining.saturating_sub(after) >= minimum).then_some(after)
+        };
         for (run, from_lap) in runs {
             // The live chord replay measures the strip's engagement. A run
             // that exceeds the allowance yields to another interior front.
@@ -890,9 +970,7 @@ impl Planner<'_> {
             }
             match result {
                 Ok(candidate) => {
-                    if let Some(after) =
-                        remaining_after_pass(remaining, &candidate.cut.trial.material)
-                    {
+                    if let Some(after) = advances(&candidate.cut.trial.material) {
                         return Ok((candidate, after));
                     }
                 }
@@ -920,9 +998,7 @@ impl Planner<'_> {
         for span in split {
             match wedge::recover_wall(self, &span, remaining, minimum_wall_body) {
                 Ok(candidate) => {
-                    if let Some(after) =
-                        remaining_after_pass(remaining, &candidate.cut.trial.material)
-                    {
+                    if let Some(after) = advances(&candidate.cut.trial.material) {
                         return Ok((candidate, after));
                     }
                 }
@@ -937,6 +1013,7 @@ impl Planner<'_> {
         Err(failure)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scheduled_wavefront_wall(
         &mut self,
         walls: &[Contour],
@@ -944,25 +1021,63 @@ impl Planner<'_> {
         remaining: usize,
         minimum_wall_body: f64,
         retessellation_stock: &mut retessellate::Stock,
-    ) -> Result<(wall::Run, usize), Block> {
-        let (candidate, _) = self.wavefront_wall(walls, frame, remaining, minimum_wall_body)?;
-        let mut checked = if arrival::wall_retry(self) {
-            wedge::scheduled_wall(self, candidate, remaining, minimum_wall_body)?
-        } else {
-            candidate
-        };
-        retessellate::wall(self, retessellation_stock, &mut checked, minimum_wall_body);
-        let after = checked.cut.trial.material.residue_cells().count();
-        Ok((checked, after))
+        search: Option<&mut stepper::Search>,
+        counts: &mut stepper::BridgeCounts,
+    ) -> Result<ScheduledWall, Block> {
+        let exact_skin = search.is_some() && minimum_wall_body == 0.0;
+        let (mut run, _) =
+            self.wavefront_wall(walls, frame, remaining, minimum_wall_body, exact_skin)?;
+        let mut bridges = None;
+        if arrival::wall_retry(self) && !run.scheduled {
+            if let Some(search) = search.filter(|_| level_track::bridges_enabled())
+                && !self.contour_air(&run.cut.trial).is_empty()
+            {
+                match arrival::check_wall(self, &mut run.cut.trial) {
+                    Ok(()) => run.scheduled = true,
+                    Err(block) if block.reason == wall::AIR_TRANSFER_REFUSAL => {
+                        // check_wall certified the original approach before
+                        // reporting this failure inside the contour.
+                        match wall::air_bridges(self, search, &run) {
+                            Ok(proof) => {
+                                bridges = Some(proof);
+                                run.scheduled = true;
+                            }
+                            Err(reason) => counts.refuse(reason),
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            run = wedge::scheduled_wall(self, run, remaining, minimum_wall_body)?;
+        }
+        retessellate::wall(self, retessellation_stock, &mut run, minimum_wall_body);
+        let after = run.cut.trial.material.residue_cells().count();
+        if after >= remaining {
+            return Err(Block {
+                at: self.field.origin,
+                reason: "certified wall run removes no replayed stock",
+            });
+        }
+        Ok(ScheduledWall {
+            run,
+            remaining: after,
+            bridges,
+        })
     }
 
-    fn commit_wall(&mut self, run: wall::Run, stats: &mut Stats) {
+    fn commit_wall(&mut self, scheduled: ScheduledWall, stats: &mut Stats) {
+        let ScheduledWall { run, bridges, .. } = scheduled;
         let Candidate { trial, endings } = run.cut;
         if let Some([start, end]) = endings {
             stats.open_starts.record(start);
             stats.open_ends.record(end);
         }
-        self.commit_as(trial, PassFamily::WallOffset);
+        if let Some(bridges) = &bridges {
+            for bridge in bridges {
+                stats.exact_wall_bridges.take(bridge.receipt);
+            }
+        }
+        self.commit_with_air(trial, PassFamily::WallOffset, bridges);
         if let Some(at) = self.current() {
             let record = match endings {
                 Some([_, Ending::Retrace]) => Some((

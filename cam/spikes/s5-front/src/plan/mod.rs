@@ -1185,10 +1185,21 @@ impl Planner<'_> {
         self.commit_as(trial, family);
     }
 
-    fn commit_as(&mut self, mut trial: Trial, family: PassFamily) {
+    fn commit_as(&mut self, trial: Trial, family: PassFamily) {
+        self.commit_with_air(trial, family, None);
+    }
+
+    fn commit_with_air(
+        &mut self,
+        mut trial: Trial,
+        family: PassFamily,
+        bridges: Option<Vec<wavefront::WallBridge>>,
+    ) {
         let first = self.path.len();
         let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
-        self.prefer_stay_down(&mut trial, start);
+        if bridges.is_none() {
+            self.prefer_stay_down(&mut trial, start);
+        }
         let depth = self.level.depth;
         // A legacy wall rail can run across faces whose previous levels
         // already cleared the whole band.
@@ -1227,6 +1238,8 @@ impl Planner<'_> {
         }
         drop(links);
         let air = self.contour_air(&trial);
+        let bridged = bridges.is_some();
+        let mut bridges = bridges.unwrap_or_default().into_iter().peekable();
         // A certified prefix can end within its proposed lead, or replace
         // part of that lead with a lift. Tag only the contiguous fed prefix
         // that actually emits one chord per chain step.
@@ -1251,7 +1264,11 @@ impl Planner<'_> {
                     .map(|w| distance(w[0], w[1]))
                     .sum::<f64>();
                 air_mm += span_mm;
-                if down {
+                if let Some(bridge) = bridges.next_if(|bridge| bridge.first == first) {
+                    for point in bridge.route {
+                        self.emit(point, depth, MoveKind::Link);
+                    }
+                } else if down {
                     // Front trials verified the complete live capsule for
                     // each chord of this span before committing the cut.
                     let kind = if trial.shape == Shape::Front && span_mm >= 2.0 * self.radius {
@@ -1335,7 +1352,20 @@ impl Planner<'_> {
                 last_chord: first_chain_chord + n - 1,
             });
         }
-        self.tag_passes_from(first, family);
+        if bridged {
+            let mut cutting = first.max(1)..self.path.len();
+            if let Some(first_chord) = cutting.clone().find(|&i| self.path[i].kind.is_cut_pass())
+                && let Some(last_chord) = cutting.rfind(|&i| self.path[i].kind.is_cut_pass())
+            {
+                self.pass_tags.push(PassTag {
+                    first_chord,
+                    last_chord,
+                    family,
+                });
+            }
+        } else {
+            self.tag_passes_from(first, family);
+        }
     }
 
     fn tag_passes_from(&mut self, first: usize, family: PassFamily) {

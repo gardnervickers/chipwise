@@ -1033,7 +1033,7 @@ impl Search {
         component: &Component,
         counts: &mut Counts,
     ) -> Result<Vec<Point>, Refusal> {
-        self.pass_near(planner, grid, component, &[], counts)
+        self.pass_near(planner, grid, component, &[], counts, MAX_STATIONS)
     }
 
     pub(super) fn pass_near(
@@ -1043,6 +1043,7 @@ impl Search {
         component: &Component,
         leftovers: &[Point],
         counts: &mut Counts,
+        station_limit: usize,
     ) -> Result<Vec<Point>, Refusal> {
         self.sync(planner);
         let gradient = grid.streamline(component);
@@ -1078,7 +1079,7 @@ impl Search {
                 .then_with(|| distance(component.seed, *a).total_cmp(&distance(component.seed, *b)))
         });
         let mut access = Vec::new();
-        for (active, clear, normal) in stations.into_iter().take(MAX_STATIONS) {
+        for (active, clear, normal) in stations.into_iter().take(station_limit) {
             let (mut a, mut b) = (clear, active);
             for _ in 0..10 {
                 let mid = lerp(a, b, 0.5);
@@ -1160,7 +1161,7 @@ impl Search {
                 })
         });
         let mut first = None;
-        for (_, start, access, heading) in access.into_iter().take(MAX_STATIONS) {
+        for (_, start, access, heading) in access.into_iter().take(station_limit) {
             counts.stations += 1;
             let cursor = Cursor {
                 point: start,

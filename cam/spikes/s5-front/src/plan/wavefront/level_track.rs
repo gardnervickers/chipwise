@@ -1321,6 +1321,10 @@ impl Tracker {
         })
     }
 
+    pub(super) fn finishes_walls(&self) -> bool {
+        self.walls.is_some()
+    }
+
     pub(super) fn bites(
         &mut self,
         planner: &mut Planner<'_>,
@@ -1353,12 +1357,23 @@ impl Tracker {
                 .map(|point| (index, point))
         });
         let Some((index, station)) = next else {
-            return search.pass(planner, grid, component, bite_counts);
+            return search.pass_near(planner, grid, component, &[], bite_counts, usize::MAX);
         };
         counts.leftover_handoffs += 1;
-        let sweep = search.pass_near(planner, grid, component, &[station], bite_counts)?;
-        self.leftovers.remove(index);
-        Ok(sweep)
+        match search.pass_near(
+            planner,
+            grid,
+            component,
+            &[station],
+            bite_counts,
+            usize::MAX,
+        ) {
+            Ok(sweep) => {
+                self.leftovers.remove(index);
+                Ok(sweep)
+            }
+            Err(_) => search.pass_near(planner, grid, component, &[], bite_counts, usize::MAX),
+        }
     }
 
     pub(super) fn pass(

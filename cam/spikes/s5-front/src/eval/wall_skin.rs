@@ -12,6 +12,10 @@ use super::{
 
 const MIN_WALL_SKIN_TOLERANCE_MM: f64 = 0.05;
 
+pub(crate) fn tolerance(radius: f64, mm_per_unit: f64) -> f64 {
+    (MIN_WALL_SKIN_TOLERANCE_MM / mm_per_unit).max(radius / CELLS_PER_RADIUS)
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Report {
     stock_to_leave_mm: Option<f64>,
@@ -46,7 +50,7 @@ pub(super) fn measure(
     stock_to_leave_mm: Option<f64>,
 ) -> Report {
     let pitch = level.tool_radius / CELLS_PER_RADIUS;
-    let tolerance_mm = MIN_WALL_SKIN_TOLERANCE_MM.max(pitch * mm_per_unit);
+    let tolerance_mm = tolerance(level.tool_radius, mm_per_unit) * mm_per_unit;
     let mut report = Report {
         stock_to_leave_mm,
         tolerance_mm,

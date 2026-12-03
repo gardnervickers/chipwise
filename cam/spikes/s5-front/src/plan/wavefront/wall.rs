@@ -10,11 +10,15 @@ use super::super::{
     geometry::{add, distance, left, lerp, scale, segment_distance, sub, unit},
 };
 use super::{
-    arrival, closed, contour_edges,
+    WallBridge, arrival, closed, contour_edges,
     frame::Frame,
     passes::{self, Candidate, Ending},
     remaining_after_pass,
+    stepper::Search,
 };
+
+pub(super) const AIR_TRANSFER_REFUSAL: &str =
+    "wall recovery air span has no transfer or axial arrival on scheduled stock";
 
 pub(super) fn interior_boundary(planner: &Planner<'_>) -> Polylines {
     let domain = &planner.level.section.centre_domain_polylines;
@@ -153,6 +157,77 @@ pub(super) struct Run {
     pub(super) cut: Candidate,
     pub(super) exit: Vec<Point>,
     pub(super) scheduled: bool,
+}
+
+/// Recheck an exact wall run after an air-span refusal. The caller has
+/// already certified its approach, and the actual bridge route is emitted
+/// without stamping it as cutting stock.
+pub(super) fn air_bridges(
+    planner: &Planner<'_>,
+    search: &mut Search,
+    run: &Run,
+) -> Result<Vec<WallBridge>, &'static str> {
+    search.sync(planner);
+    let mut replay = search.clone();
+    let mut draft = planner.clone();
+    let trial = &run.cut.trial;
+    let mut spans = planner.contour_air(trial).into_iter().peekable();
+    let mut bridges = Vec::new();
+    let cut = |a, b, replay: &mut Search, draft: &mut Planner<'_>| -> Result<(), &'static str> {
+        let finish = trial
+            .finish
+            .iter()
+            .any(|span| span.from == a && span.to == b);
+        replay
+            .check(draft, a, b, finish)
+            .map_err(|err| err.description())?;
+        Search::emit_cut(draft, a, b, finish);
+        Ok(())
+    };
+    for chord in trial.lead.windows(2) {
+        cut(chord[0], chord[1], &mut replay, &mut draft)?;
+    }
+    let mut i = 0;
+    while i + 1 < trial.chain.len() {
+        let a = trial.chain[i];
+        if let Some((first, last, _)) = spans.next_if(|&(first, _, _)| first == i) {
+            let end = trial.chain[last];
+            let direct = [end];
+            let contour = &trial.chain[first + 1..=last];
+            let (route, receipt) = replay
+                .price_bridge(&draft, a, &direct, end)
+                .map(|receipt| (&direct[..], receipt))
+                .or_else(|_| {
+                    replay
+                        .price_bridge(&draft, a, contour, end)
+                        .map(|receipt| (contour, receipt))
+                })?;
+            bridges.push(WallBridge {
+                first,
+                route: route.to_vec(),
+                receipt,
+            });
+            i = last;
+        } else {
+            let b = trial.chain[i + 1];
+            if trial.clear_chords[i] {
+                if !replay.clear_floor_chord(&draft, a, b) {
+                    return Err("wall clearance outside air span");
+                }
+            } else {
+                cut(a, b, &mut replay, &mut draft)?;
+            }
+            i += 1;
+        }
+    }
+    let mut at = trial.chain[i];
+    for &point in &run.exit {
+        if !replay.clear_floor_chord(&draft, at, point) {
+            return Err("wall departure clearance");
+        }
+        at = point;
+    }
+    Ok(bridges)
 }
 
 pub(super) fn open_lap(wall: &Contour, failure: Block, frame: Frame) -> Contour {
