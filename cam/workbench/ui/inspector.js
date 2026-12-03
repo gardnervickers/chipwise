@@ -136,8 +136,14 @@ export class Inspector {
     if (essential.length) out += `<div class="sec"><div class="fields">${renderFields(essential, values, fctx)}</div></div>`;
     const more = tiers(['standard','advanced']);
     if (more.length) out += `<div class="sec"><details data-id="more"><summary>More settings</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
+    // Heights get their own section, named the way Fusion names it.
+    const heightFields = tiers(['panel']).filter((f) => compound[widgetOf(f)] === compound.heights);
+    if (heightFields.length) {
+      const set = heightFields.some((f) => stateOf(values[f.key]).value != null);
+      out += `<div class="sec"><details data-id="height-settings"><summary>Heights${set ? '' : ' · automatic'}</summary><div class="fields">${renderFields(heightFields, values, fctx)}</div></details></div>`;
+    }
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
-    const limits = tiers(['panel']).filter((f) => !lead.includes(f) &&
+    const limits = tiers(['panel']).filter((f) => !lead.includes(f) && !heightFields.includes(f) &&
       !(widgetOf(f) === 'containment' && hasBoundary && stateOf(values[f.key]).value == null));
     if (limits.length) out += `<div class="sec"><details data-id="limits"><summary>Cutting area and limits</summary><div class="fields">${renderFields(limits, values, fctx)}</div></details></div>`;
     const readouts = Object.entries(op.readouts ?? {}).filter(([k, v]) => typeof v === 'number' && !k.endsWith('Unit'));
