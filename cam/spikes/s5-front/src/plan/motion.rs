@@ -1385,6 +1385,11 @@ struct Connections<'a> {
 /// third block of the planner's retract/rapid/plunge triple. Native entry
 /// blocks and all cut chords remain outside the transfer.
 fn transfer_end(path: &[PathPoint], first: usize, depth: f64) -> Option<usize> {
+    let (end, has_retract) = next_floor_cut(path, first, depth)?;
+    has_retract.then_some(end)
+}
+
+fn next_floor_cut(path: &[PathPoint], first: usize, depth: f64) -> Option<(usize, bool)> {
     let mut i = first;
     let mut has_retract = false;
     while let Some(p) = path.get(i) {
@@ -1401,14 +1406,102 @@ fn transfer_end(path: &[PathPoint], first: usize, depth: f64) -> Option<usize> {
         }
         i += 1;
     }
-    (has_retract
-        && i > first
+    (i > first
         && path.get(i).is_some_and(|p| p.kind.is_cut_pass())
         && (path[i - 1].z_chart_depth - depth).abs() <= EPS)
-        .then_some(i)
+        .then_some((i, has_retract))
 }
 
 impl Connections<'_> {
+    fn bridge_floor(
+        &mut self,
+        output: &mut Vec<PathPoint>,
+        source: &[PathPoint],
+        stock: &crate::clearance::ClearedColumns,
+    ) -> bool {
+        let [from, .., target] = source else {
+            return false;
+        };
+        self.record_travel_stock(output);
+        let clear = |a, b| {
+            self.domain.legal(a, b)
+                && (stock.clear_link(a, b, self.depth) && self.section_clear(a, b)
+                    || self.travel_stock.as_ref().is_some_and(|section| {
+                        section.fed_travel_clear_at_true_radius(a, b)
+                            && (stock.retraces_cut(a, b, self.depth)
+                                || stock.clear_fed_strip(a, b, self.depth))
+                    }))
+        };
+        let distance = distance(from.xy(), target.xy());
+        if distance > super::wavefront::TRACKED_BRIDGE_RADII * self.radius {
+            return false;
+        }
+        let end_height = self.depth + 1.0;
+        let transit =
+            end_height.max(stock.clear_height(from.xy(), target.xy(), LINK_MARGIN) + LINK_MARGIN);
+        let lifted = lifted_path(*from, *target, stock, transit, [target.xy()]);
+        let price = |route: &[PathPoint]| {
+            std::iter::once(from)
+                .chain(route)
+                .zip(route)
+                .map(|(&a, &b)| crate::eval::posted_block_seconds(a, b, stock.model))
+                .sum::<f64>()
+        };
+        let mut best_time = price(&lifted);
+        let mut best = None;
+        let mut offer = |waypoints: &[PathPoint]| {
+            let route: Vec<_> = waypoints
+                .iter()
+                .filter(|p| (p.z_chart_depth - self.depth).abs() <= EPS)
+                .scan(from.xy(), |previous, p| {
+                    let next = p.xy();
+                    let take = (next != *previous).then(|| at(next, self.depth, MoveKind::Link));
+                    *previous = next;
+                    Some(take)
+                })
+                .flatten()
+                .collect();
+            let time = price(&route);
+            if time >= best_time {
+                return;
+            }
+            let mut length = 0.0;
+            for (a, b) in std::iter::once(from).chain(&route).zip(&route) {
+                length += super::geometry::distance(a.xy(), b.xy());
+                if length > super::wavefront::TRACKED_BRIDGE_RADII * self.radius
+                    || !clear(a.xy(), b.xy())
+                {
+                    return;
+                }
+            }
+            best_time = time;
+            best = Some(route);
+        };
+        offer(&[*target]);
+        let floor_prefix = source[1..source.len() - 1]
+            .iter()
+            .take_while(|p| (p.z_chart_depth - self.depth).abs() <= EPS);
+        for &via in floor_prefix.take(8) {
+            offer(&[via, *target]);
+        }
+        offer(&source[1..]);
+        let Some(route) = best else {
+            return false;
+        };
+        self.seconds += best_time;
+        self.fed += usize::from(!route.is_empty());
+        for point in route {
+            let last = output.last().copied().unwrap_or(*from);
+            if !stock.clear_link(last.xy(), point.xy(), self.depth)
+                || !self.section_clear(last.xy(), point.xy())
+            {
+                self.boundary_fed_chords.push(output.len());
+            }
+            output.push(point);
+        }
+        true
+    }
+
     fn record_travel_stock(&mut self, output: &[PathPoint]) {
         if let Some(section) = &mut self.travel_stock {
             for chord in output[self.travel_stock_cursor..].windows(2) {
@@ -1872,6 +1965,15 @@ impl super::Planned {
             .map(|[a, b]| (a.map(f64::to_bits), b.map(f64::to_bits)))
             .collect::<std::collections::BTreeSet<_>>();
         let mut kept = vec![false; original.len()];
+        let mut floor_joins = std::collections::BTreeSet::new();
+        let track_joins = self.tracks_levels() && super::wavefront::tracked_bridges_enabled();
+        let tagged_cut = |index| {
+            to_source(index).is_some_and(|source| {
+                self.pass_tags
+                    .iter()
+                    .any(|tag| (tag.first_chord..=tag.last_chord).contains(&source))
+            })
+        };
         let open_front = |index| {
             self.wavefront.is_some()
                 && to_source(index).is_some_and(|chord| {
@@ -2013,6 +2115,21 @@ impl super::Planned {
             let adjacent = same_pose(current, a);
             if !a.kind.is_cut_pass() || adjacent {
                 attempted_staged = false;
+            }
+            if track_joins
+                && adjacent
+                && a.kind.is_cut_pass()
+                && on_floor(a)
+                && !b.kind.is_cut_pass()
+                && let Some((end, _)) = next_floor_cut(ordinary, i, level.depth)
+                && tagged_cut(i - 1)
+                && tagged_cut(end)
+                && connections.bridge_floor(&mut output, &ordinary[i - 1..end], stock)
+            {
+                floor_joins.insert(end);
+                remap[i..end].fill(output.len() - 1);
+                i = end;
+                continue;
             }
             if self.wavefront.is_some() && current.kind.is_cut_pass() && !b.kind.is_cut_pass() {
                 let started = std::time::Instant::now();
@@ -2639,8 +2756,13 @@ impl super::Planned {
             }
             spans
         };
+        let source_cuts: std::collections::BTreeSet<_> = original
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.kind.is_cut_pass().then(|| to_source(i)).flatten())
+            .collect();
         let tracked_runs = |first: usize, last: usize| {
-            if !tracked || source_order.is_some() {
+            if !tracked || (source_order.is_some() && !track_joins) {
                 return runs(first, last);
             }
             let mut spans = Vec::new();
@@ -2658,7 +2780,7 @@ impl super::Planned {
                         }
                     }
                     pending = Some((pending.map_or(dest, |(begin, _)| begin), dest));
-                } else if original[i].kind.is_cut_pass()
+                } else if source_cuts.contains(&i)
                     && let Some(span) = pending.take()
                 {
                     spans.push(span);
@@ -2667,20 +2789,36 @@ impl super::Planned {
             spans.extend(pending);
             spans
         };
-        self.pass_tags = self
-            .pass_tags
-            .iter()
-            .flat_map(|tag| {
-                tracked_runs(tag.first_chord, tag.last_chord)
-                    .into_iter()
-                    .map(|(first_chord, last_chord)| crate::section::PassTag {
-                        first_chord,
-                        last_chord,
-                        family: tag.family,
-                    })
-            })
+        let joined_posted: std::collections::BTreeSet<_> = floor_joins
+            .into_iter()
+            .filter_map(|i| destinations[i])
             .collect();
-        self.pass_tags.sort_by_key(|tag| tag.first_chord);
+        let mut pass_tags: Vec<crate::section::PassTag> = Vec::new();
+        for tag in &self.pass_tags {
+            for (first_chord, last_chord) in tracked_runs(tag.first_chord, tag.last_chord) {
+                pass_tags.push(crate::section::PassTag {
+                    first_chord,
+                    last_chord,
+                    family: tag.family,
+                });
+            }
+        }
+        pass_tags.sort_by_key(|tag| tag.first_chord);
+        self.pass_tags.clear();
+        for tag in pass_tags {
+            if joined_posted.contains(&tag.first_chord)
+                && let Some(prior) = self.pass_tags.last_mut()
+                && prior.family == tag.family
+                && prior.last_chord < tag.first_chord
+                && output[prior.last_chord + 1..tag.first_chord]
+                    .iter()
+                    .all(|p| on_floor(*p) && matches!(p.kind, MoveKind::Link | MoveKind::Rapid))
+            {
+                prior.last_chord = tag.last_chord;
+            } else {
+                self.pass_tags.push(tag);
+            }
+        }
         self.lead_tags = self
             .lead_tags
             .iter()

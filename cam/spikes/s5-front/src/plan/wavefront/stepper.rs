@@ -30,7 +30,7 @@ const FIELD_DEFLECTION: f64 = 15.0_f64.to_radians();
 const AIM_ERROR_FRACTION: f64 = 0.05;
 const FALLBACK_BRACKET: f64 = std::f64::consts::FRAC_PI_4;
 const FALLBACK_TRIES: usize = 30;
-pub(super) const BRIDGE_RADII: f64 = 8.0;
+pub(super) use super::TRACKED_BRIDGE_RADII as BRIDGE_RADII;
 
 pub(super) fn enabled() -> bool {
     std::env::var_os("S5_STEPPER").is_some_and(|value| value == "1")

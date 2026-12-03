@@ -753,18 +753,36 @@ fn bridge_restart<F: Fn(Point) -> Sample>(
     let direct = [end];
     let direct_heading = unit(sub(end, at));
     let direct_offer = dot(direct_heading, heading) > 0.5 && dot(direct_heading, incoming) > 0.5;
-    let (route, receipt) =
-        if direct_offer && let Ok(receipt) = search.price_bridge(planner, at, &direct, end) {
-            (&direct[..], receipt)
-        } else {
-            match search.price_bridge(planner, at, points, end) {
-                Ok(receipt) => (points, receipt),
-                Err(reason) => {
-                    counts.air_bridges.refuse(reason);
+    let direct_route = direct_offer
+        .then(|| search.price_bridge(planner, at, &direct, end).ok())
+        .flatten()
+        .map(|receipt| (direct.to_vec(), receipt));
+    let (route, receipt) = direct_route.or_else(|| {
+        match search.price_bridge(planner, at, points, end) {
+            Ok(receipt) => return Some((points.to_vec(), receipt)),
+            Err(reason) => counts.air_bridges.refuse(reason),
+        }
+        if !direct_offer || points.len() != 1 {
+            return None;
+        }
+        let clear_side = left(direct_heading);
+        let middle = lerp(at, end, 0.5);
+        [length, 2.0 * length, 4.0 * length]
+            .into_iter()
+            .find_map(|offset| {
+                let via = add(middle, scale(clear_side, offset));
+                if dot(unit(sub(via, at)), incoming) <= 0.5
+                    || dot(unit(sub(end, via)), heading) <= 0.5
+                {
                     return None;
                 }
-            }
-        };
+                let route = vec![via, end];
+                search
+                    .price_bridge(planner, at, &route, end)
+                    .ok()
+                    .map(|receipt| (route, receipt))
+            })
+    })?;
     let restart = match certify_chord(
         planner, search, field, end, next, heading, length, target, true, counts,
     ) {
@@ -775,7 +793,7 @@ fn bridge_restart<F: Fn(Point) -> Sample>(
         }
     };
     Some(AirBridge {
-        points: route.to_vec(),
+        points: route,
         restart,
         receipt,
     })

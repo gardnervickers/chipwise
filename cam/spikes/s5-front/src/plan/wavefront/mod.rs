@@ -18,6 +18,11 @@ mod frame;
 pub(super) mod inline_departure;
 mod inventory;
 mod level_track;
+pub(super) const TRACKED_BRIDGE_RADII: f64 = 8.0;
+
+pub(super) fn tracked_bridges_enabled() -> bool {
+    level_track::bridges_enabled()
+}
 mod passes;
 mod poisson;
 mod retessellate;
