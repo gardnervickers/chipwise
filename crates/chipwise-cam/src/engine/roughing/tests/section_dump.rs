@@ -29,6 +29,8 @@ use super::{
     json, oracles, post_sample, sample_job,
 };
 
+mod contact;
+
 const CHORD_ERROR_MM: f64 = 0.01;
 const DEPTH_MATCH_MM: f64 = 1e-3;
 const ORIENTATION: &str = "ccw_outer_cw_holes";
@@ -1133,8 +1135,10 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
         .iter()
         .find(|op| op.id == id)
         .unwrap();
-    let (replay, cutting_quality) = measure_camcheck(&part, &planned, operation, path, &params);
+    let (replay, cutting_quality, _, _) =
+        measure_camcheck(&part, &planned, operation, path, &params);
     let baseline = camcheck_json(&replay, &cutting_quality, &before_sources, sections.len());
+    drop(replay);
     if let Some(directory) = after_dir {
         let after = replay_after(
             &part, &planned, operation, path, frame, &params, &sections, directory,
@@ -1271,7 +1275,12 @@ fn measure_camcheck(
     operation: &Operation,
     path: &Toolpath,
     params: &RoughingParams,
-) -> (PostedReplay, CuttingQuality) {
+) -> (
+    PostedReplay,
+    CuttingQuality,
+    chipwise_camcheck::Case,
+    chipwise_sim::tool::Tool,
+) {
     let (case, posted) = post_sample(part, planned, operation, path).unwrap();
     let replay = posted.replay(&case, REPLAY_SPACING).unwrap();
     let tool = case.tools[0].simulator().unwrap();
@@ -1287,7 +1296,7 @@ fn measure_camcheck(
             SpindleDirection::Cw,
         ),
     );
-    (replay, engagement.cutting_quality)
+    (replay, engagement.cutting_quality, case, tool)
 }
 
 fn camcheck_json(
@@ -1296,7 +1305,8 @@ fn camcheck_json(
     sources: &BTreeMap<(usize, usize), usize>,
     level_count: usize,
 ) -> Value {
-    let mut entries = vec![0.0; level_count];
+    let mut splits: Vec<_> = (0..level_count).map(|_| CycleSplit::default()).collect();
+    let mut unassigned = CycleSplit::default();
     let motion = &replay.sweep.motion;
     for ((origin, timed), &rapid) in motion
         .origins
@@ -1304,16 +1314,37 @@ fn camcheck_json(
         .zip(&motion.moves)
         .zip(&replay.commanded_rapid)
     {
-        if !rapid && matches!(origin.kind, MoveKind::Ramp | MoveKind::Plunge) {
-            entries[sources[&(origin.span, origin.item)]] += timed.t1 - timed.t0;
-        }
+        let duration = timed.t1 - timed.t0;
+        let split = sources
+            .get(&(origin.span, origin.item))
+            .map_or(&mut unassigned, |&level| &mut splits[level]);
+        let bucket = if rapid {
+            &mut split.rapid_s
+        } else {
+            match origin.kind {
+                MoveKind::Cut | MoveKind::Lead => &mut split.cutting_s,
+                MoveKind::Ramp | MoveKind::Plunge => &mut split.entry_s,
+                _ => &mut split.fed_links_s,
+            }
+        };
+        *bucket += duration;
     }
     let cycle = CycleSplit::measure(replay);
-    assert!((entries.iter().sum::<f64>() - cycle.entry_s).abs() < 1e-6);
-    let levels: Vec<_> = entries
-        .into_iter()
+    assert!((splits.iter().map(|s| s.entry_s).sum::<f64>() - cycle.entry_s).abs() < 1e-6);
+    let seconds = |s: &CycleSplit| s.cutting_s + s.entry_s + s.fed_links_s + s.rapid_s + s.other_s;
+    assert!(
+        (splits.iter().map(seconds).sum::<f64>() + seconds(&unassigned) + cycle.other_s
+            - seconds(&cycle))
+        .abs()
+            < 1e-6
+    );
+    let levels: Vec<_> = splits
+        .iter()
         .enumerate()
-        .map(|(level, entry_s)| json!({"level": level, "entry_s": entry_s}))
+        .map(|(level, split)| {
+            json!({"level": level, "entry_s": split.entry_s,
+            "total_s": seconds(split), "cycle_split": split})
+        })
         .collect();
     json!({
         "cycle_split": cycle,
@@ -1321,12 +1352,24 @@ fn camcheck_json(
         "direction_gate": quality.direction_gate(),
         "link_gate": quality.link_gate(),
         "levels": levels,
+        "unassigned_cycle_split": unassigned,
     })
 }
 
 #[derive(Deserialize)]
 struct AfterFile {
     after_path: Vec<PathPoint<String>>,
+    #[serde(default)]
+    replay_source_entries: bool,
+    #[serde(default)]
+    link_tags: Vec<AfterLink>,
+}
+
+#[derive(Deserialize)]
+struct AfterLink {
+    first_chord: usize,
+    last_chord: usize,
+    kind: String,
 }
 
 fn replay_after(
@@ -1367,9 +1410,24 @@ fn replay_after(
     let feed = Feed::PerMinute(super::parameter(operation, "feed_mm_min").unwrap());
     let entry = Feed::PerMinute(super::parameter(operation, "plunge_mm_min").unwrap());
     let continuity = ValidateOptions::default().continuity;
+    let source_entries: Vec<_> = chart_moves(before, frame)
+        .into_iter()
+        .filter(|m| matches!(m.kind, MoveKind::Ramp | MoveKind::Plunge))
+        .map(|m| {
+            let Span::ConstantAxis { moves, .. } = &before.spans[m.span] else {
+                unreachable!()
+            };
+            let original = &moves[m.item];
+            (m, original)
+        })
+        .collect();
     let mut moves = Vec::new();
     let mut sources = BTreeMap::new();
     let mut previous: Option<Point3> = None;
+    let mut chords = BTreeMap::new();
+    let mut link_sources = BTreeMap::new();
+    let mut native_entries = 0;
+    let mut merged_chords = 0;
     let mut stitch_chords = 0;
     let mut stitch_mm = 0.0;
     let movement = |from: Point3, to: Point3, kind| {
@@ -1408,13 +1466,18 @@ fn replay_after(
                 .windows(2)
                 .filter(|pair| pair[0].distance(pair[1]) > continuity)
             {
+                sources.insert((0, moves.len()), level);
                 moves.push(movement(pair[0], pair[1], MoveKind::Rapid));
                 stitch_chords += 1;
                 stitch_mm += pair[0].distance(pair[1]);
             }
         }
-        for pair in file.after_path.windows(2) {
-            let (from, to) = (pair[0].point(), pair[1].point());
+        let mut tags = file.link_tags.iter().peekable();
+        let mut index = 0;
+        while index + 1 < file.after_path.len() {
+            let pair = &file.after_path[index..=index + 1];
+            index += 1;
+            let (from, mut to) = (pair[0].point(), pair[1].point());
             if from == to {
                 continue;
             }
@@ -1437,9 +1500,68 @@ fn replay_after(
                     section.level.depth,
                 );
             }
+            let first_chord = index;
+            while tags.peek().is_some_and(|tag| tag.last_chord < index) {
+                tags.next();
+            }
+            if file.replay_source_entries
+                && kind == MoveKind::Cut
+                && tags.peek().is_none_or(|tag| tag.first_chord > index)
+            {
+                let run = (to - from).normalize();
+                let mut extent = from.distance(to);
+                while let Some(next) = file
+                    .after_path
+                    .get(index + 1)
+                    .filter(|next| next.kind == pair[1].kind)
+                {
+                    let delta = next.point() - from;
+                    let along = delta.dot(run);
+                    if along <= extent
+                        || (delta - run * along).length() > 1e-8
+                        || tags.peek().is_some_and(|tag| tag.first_chord <= index + 1)
+                    {
+                        break;
+                    }
+                    to = next.point();
+                    extent = along;
+                    index += 1;
+                    merged_chords += 1;
+                }
+            }
             let item = moves.len();
             sources.insert((0, item), level);
-            moves.push(movement(from, to, kind));
+            chords.insert((0, item), (level, first_chord));
+            if let Some(tag) = tags.peek().filter(|tag| tag.first_chord <= index) {
+                link_sources.insert((0, item), (level, tag.first_chord, tag.kind.as_str()));
+            }
+            let source =
+                (file.replay_source_entries && matches!(kind, MoveKind::Ramp | MoveKind::Plunge))
+                    .then(|| {
+                        source_entries.iter().find(|(source, _)| {
+                            source.kind == kind
+                                && from.distance(source.points[0]) < 1e-7
+                                && file
+                                    .after_path
+                                    .get(index..index + source.points.len() - 1)
+                                    .is_some_and(|chords| {
+                                        chords.iter().zip(&source.points[1..]).all(
+                                            |(chord, point)| {
+                                                chord.kind == pair[1].kind
+                                                    && chord.point().distance(*point) < 1e-7
+                                            },
+                                        )
+                                    })
+                        })
+                    })
+                    .flatten();
+            if let Some((source, original)) = source {
+                moves.push((*original).clone());
+                native_entries += 1;
+                index += source.points.len() - 2;
+            } else {
+                moves.push(movement(from, to, kind));
+            }
         }
         previous = file.after_path.last().map(PathPoint::point);
     }
@@ -1450,8 +1572,57 @@ fn replay_after(
         }],
         ..before.clone()
     };
-    let (replay, quality) = measure_camcheck(part, planned, operation, &after, params);
+    let (replay, quality, case, tool) = measure_camcheck(part, planned, operation, &after, params);
+    let contacts = contact::check(
+        &replay,
+        &case,
+        &tool,
+        planned.job.stock.bounds(part.bbox).unwrap(),
+        frame,
+        &chords,
+    );
+    assert!(
+        (contacts.iter().map(|c| c.engaged_link_mm).sum::<f64>() - quality.engaged_link_mm).abs()
+            < 1e-7
+    );
+    assert!(
+        (contacts.iter().map(|c| c.wrong_direction_mm).sum::<f64>() - quality.wrong_direction_mm)
+            .abs()
+            < 1e-7
+    );
+    assert_eq!(
+        contacts.iter().map(|c| c.engaged_link_moves).sum::<usize>(),
+        quality.engaged_link_moves
+    );
+    assert_eq!(
+        contacts
+            .iter()
+            .map(|c| c.wrong_direction_moves)
+            .sum::<usize>(),
+        quality.wrong_direction_moves
+    );
     let mut result = camcheck_json(&replay, &quality, &sources, sections.len());
+    result["chord_contacts"] = json!(contacts);
+    let mut link_seconds = BTreeMap::new();
+    for (origin, timed) in replay
+        .sweep
+        .motion
+        .origins
+        .iter()
+        .zip(&replay.sweep.motion.moves)
+    {
+        if let Some(&key) = link_sources.get(&(origin.span, origin.item)) {
+            *link_seconds.entry(key).or_insert(0.0) += timed.t1 - timed.t0;
+        }
+    }
+    result["link_times"] = json!(
+        link_seconds
+            .into_iter()
+            .map(|((level, chord, kind), time_s)| json!({
+                "level": level, "first_chord": chord, "kind": kind, "time_s": time_s,
+            }))
+            .collect::<Vec<_>>()
+    );
     let location_in_chart = |location: &Location| {
         let level = location
             .span
@@ -1478,6 +1649,26 @@ fn replay_after(
             .map(location_in_chart)
     );
     result["chart_to_part"] = json!(frame);
+    let stock = planned.job.stock.bounds(part.bbox).unwrap();
+    let chart = |point| {
+        frame
+            .inverse()
+            .apply_point(PointIn::new(Point3::from_array(point)))
+            .into_inner()
+    };
+    let a = chart(stock.min);
+    let b = chart(stock.max);
+    result["planner_model"] = json!({
+        "cut_feed_mm_min": super::parameter(operation, "feed_mm_min").unwrap(),
+        "entry_feed_mm_min": super::parameter(operation, "plunge_mm_min").unwrap(),
+        "flute_length_mm": tool.flute_length.min(tool.stickout),
+        "blank_min": a.min(b).to_array(),
+        "blank_max": a.max(b).to_array(),
+    });
+    result["posted_representation"] = json!({
+        "native_source_entry_blocks": native_entries,
+        "merged_collinear_cut_chords": merged_chords,
+    });
     result["inter_level_replay_rapids"] = json!({
         "chords": stitch_chords,
         "distance_mm": stitch_mm,

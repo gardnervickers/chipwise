@@ -8,11 +8,12 @@ use crate::{
 };
 
 use super::{
-    EPS, Join, LINK_MARGIN, Planner, Shape, Stage, Trial, Work,
+    EPS, Join, LINK_MARGIN, Planner, Stage, Trial, Work,
     geometry::{distance, lerp},
 };
 
-const MAX_EXPANSIONS: usize = 20_000;
+const MAX_EXPANSIONS: usize = 3_000;
+const ROUTE_EXPANSIONS: usize = 480;
 const CHORD_TOLERANCE: f64 = 0.02;
 
 /// Retain the run 7 link policy for the controlled comparison.
@@ -42,7 +43,7 @@ impl Planner<'_> {
             (route, Work::RetracedLinks)
         } else {
             (
-                self.lattice_link(from, to, self.radius * 0.5, MAX_EXPANSIONS)?,
+                self.lattice_link(from, to, self.radius * 0.5, ROUTE_EXPANSIONS)?,
                 Work::LatticeLinks,
             )
         };
@@ -58,10 +59,7 @@ impl Planner<'_> {
     /// Only search for a return once the next cut has been selected. Rejected
     /// cut candidates cannot consume the shared route search budget.
     pub(super) fn prefer_stay_down(&self, trial: &mut Trial, start: Point) {
-        if legacy_links()
-            || !matches!(trial.join, Join::Lift(None))
-            || !(trial.front || trial.shape == Shape::Front)
-        {
+        if legacy_links() || !matches!(trial.join, Join::Lift(None)) {
             return;
         }
         let Some(current) = self
@@ -84,20 +82,18 @@ impl Planner<'_> {
         let _timer = self.profile.measure(Stage::Links);
         let (mut route, work) = if self.pocket_link_clear(from, start) {
             (vec![start], Work::DirectLinks)
-        } else if let Some(route) = self
-            .lattice_link(from, start, self.radius * 0.5, 750)
-            .or_else(|| self.lattice_link(from, start, self.radius / 8.0, 1_500))
-        {
-            (route, Work::LatticeLinks)
         } else if let Some(route) = self.retrace_link(from, start) {
             (self.shortcut_link(from, &route), Work::RetracedLinks)
+        } else if let Some(route) = self
+            .lattice_link(from, start, self.radius * 0.5, ROUTE_EXPANSIONS / 3)
+            .or_else(|| self.lattice_link(from, start, self.radius / 8.0, ROUTE_EXPANSIONS))
+        {
+            (route, Work::LatticeLinks)
         } else {
             return;
         };
         route = self.round_link(from, &route);
-        if trial.wall_front_lead.is_some()
-            && !self.down_is_faster(&route, trial.chain.get(1).copied(), MoveKind::Rapid)
-        {
+        if !self.down_is_faster(&route, trial.chain.get(1).copied(), MoveKind::Rapid) {
             self.profile.count(Work::SlowerLinks);
             return;
         }

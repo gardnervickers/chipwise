@@ -17,8 +17,9 @@ use crate::section::{
 };
 pub(crate) use grid::capsule_x_span;
 use grid::{Lattice, Mask};
+pub(crate) use motion::with_posted_model;
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
-pub(crate) use verify::{FinishStretch, RapidChecks, Verification};
+pub(crate) use verify::{FinishStretch, RapidChecks, TravelDomain, Verification};
 
 const ANGLE_STEP: f64 = 0.5;
 const ANGLE_BINS: usize = 360;
@@ -68,6 +69,7 @@ pub(crate) struct Metrics {
     pub enclosed_reachable_residue_mm2: f64,
     pub total_residue_mm2: f64,
     pub est_cycle_s: f64,
+    pub est_entry_s: f64,
     pub cut_s: f64,
     pub link_s: f64,
     pub rapid_s: f64,
@@ -515,6 +517,9 @@ pub(crate) fn evaluate(level: &Level, path: &[PathPoint]) -> Result<Evaluation, 
 }
 
 pub(crate) fn path_seconds(path: &[PathPoint]) -> f64 {
+    if let Some(seconds) = motion::posted_seconds(path) {
+        return seconds;
+    }
     timed(path)
         .iter()
         .map(|motion| motion.duration(0.0, 1.0))
@@ -661,6 +666,7 @@ fn replay(
             // Entry distance includes the descent. The angle can only be
             // measured where the projected entry cuts the dumped plane.
             result.metrics.entry_mm += motion.length();
+            result.metrics.est_entry_s += duration;
             reversal.break_run();
         } else {
             result.metrics.lateral_cut_mm += cutting_length;
@@ -945,6 +951,7 @@ pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
         metrics.enclosed_reachable_residue_mm2 += m.enclosed_reachable_residue_mm2;
         metrics.total_residue_mm2 += m.total_residue_mm2;
         metrics.est_cycle_s += m.est_cycle_s;
+        metrics.est_entry_s += m.est_entry_s;
         metrics.cut_s += m.cut_s;
         metrics.link_s += m.link_s;
         metrics.rapid_s += m.rapid_s;

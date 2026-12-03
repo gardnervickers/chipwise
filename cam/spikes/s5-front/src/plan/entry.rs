@@ -164,6 +164,8 @@ impl Planner<'_> {
         let first_entry_chord = self.path.len();
         self.path.extend_from_slice(&entry[1..]);
         self.reused_entry_chords += entry.len() - 1;
+        self.profile.count(Work::SourceEntryGroups);
+        self.profile.add(Work::SourceEntryChords, entry.len() - 1);
         for &[from, to] in &sweeps {
             let n = (distance(from, to) / self.material.pitch).ceil() as usize;
             self.material.stamp(from);

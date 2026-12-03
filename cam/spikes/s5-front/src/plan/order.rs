@@ -6,7 +6,7 @@ use crate::{
     section::{MoveKind, PathPoint, Point},
 };
 
-use super::{Planner, geometry::distance, link::legacy_links};
+use super::{Planner, Stage, Work, geometry::distance, link::legacy_links};
 
 const EXACT_REGIONS: usize = 12;
 const ORDER_CHECKS: usize = 200_000;
@@ -18,21 +18,20 @@ pub(super) struct RegionPose {
 
 impl Planner<'_> {
     pub(super) fn region_order(&self, regions: &[RegionPose]) -> Vec<usize> {
+        let _timer = self.profile.measure(Stage::Links);
         let n = regions.len();
         if n < 2 || legacy_links() {
             return (0..n).collect();
         }
-        let start = self
-            .path
-            .last()
-            .copied()
-            .unwrap_or_else(|| path_point([0.0, 0.0], self.safe_z, MoveKind::Rapid));
+        let start = self.path.last().copied();
         let exact = n <= EXACT_REGIONS;
         let motion_cost = |from: Option<usize>, to: usize| {
-            let from = from.map_or(start, |i| {
-                path_point(regions[i].exit, self.level.depth, MoveKind::Cut)
-            });
+            self.profile.count(Work::OrderEdges);
             let to = regions[to].entry;
+            let from = from
+                .map(|i| path_point(regions[i].exit, self.level.depth, MoveKind::Cut))
+                .or(start)
+                .unwrap_or_else(|| path_point(to.xy(), self.safe_z, MoveKind::Rapid));
             let via_safe = path_seconds(&[
                 from,
                 path_point(from.xy(), self.safe_z, MoveKind::Retract),
