@@ -11,8 +11,8 @@ use clipper2_rust::{EndType, FillRule, JoinType, PathsD, PointD, difference_d, i
 use serde::{Deserialize, Serialize};
 
 use crate::section::{
-    Edge, EdgeKind, Level, MoveKind, Orientation, Path as ToolPath, PathPoint, Point, Polylines,
-    segments,
+    Approximation, Edge, EdgeKind, Level, MoveKind, Orientation, Path as ToolPath, PathPoint,
+    Point, Polylines, RegionApproximation, segments,
 };
 use crate::{eval::coupon_reach, level_files, read_json, read_level, write_json};
 
@@ -360,6 +360,14 @@ fn coupon_with_wall(
         .chain(edge_list(&protected, false))
         .collect();
     let before_path = entries.iter().flat_map(|entry| entry.points()).collect();
+    let approximation = |chord_error_mm| {
+        dump.then_some(RegionApproximation {
+            approximation: Approximation {
+                chord_error_mm,
+                quantization_grid_mm: DUMP_GRID,
+            },
+        })
+    };
     Coupon {
         schema_version: 1,
         name,
@@ -386,6 +394,9 @@ fn coupon_with_wall(
                 centre_domain_polylines,
                 wall_offset_polylines,
                 protected_polylines: protected,
+                protected_geometry: approximation(DUMP_CHORD),
+                wall_geometry: approximation(DUMP_OFFSET_CHORD),
+                domain_geometry: approximation(0.0),
                 local_refinement: false,
                 approach_stock_polylines: None,
                 edges,
@@ -764,6 +775,7 @@ impl Twin {
             level.depth *= 2.0;
             level.tool_radius *= 2.0;
             level.stepover *= 2.0;
+            level.section.scale_approximation(2.0);
             for point in &mut level.before_path {
                 point.z_chart_depth *= 2.0;
             }

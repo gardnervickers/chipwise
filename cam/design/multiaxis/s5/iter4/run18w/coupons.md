@@ -1,5 +1,9 @@
 # S5 run 18w coupon audit
 
+## Run 19b re-gate
+
+Coupons a and c pass all eight variants. The remaining stops and Bracket L0–L6 are in the [run 19b report](run19b/report.md). [Full variant table](run19b/coupons.csv)
+
 ## Run 19w recheck after termination and wall trimming
 
 ### a-straight-band

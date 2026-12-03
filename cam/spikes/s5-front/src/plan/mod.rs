@@ -227,6 +227,8 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
     plan_with_stock(level, front_mode, None)
 }
 
+pub(crate) use wavefront::cleaned_wall_offsets;
+
 pub(crate) fn plan_with_stock(
     level: &Level,
     front_mode: FrontMode,

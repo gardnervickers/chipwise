@@ -37,6 +37,7 @@ pub(super) struct Field {
     possible_stock: Vec<bool>,
     domain: Rc<Polygon>,
     protected: Rc<Polygon>,
+    walls: Rc<Polygon>,
     exact_fit: Rc<Vec<ExactFit>>,
     stock: Rc<Polygon>,
     open_edges: Vec<(Point, Point)>,
@@ -131,10 +132,8 @@ impl Field {
             possible_stock: Vec::new(),
             domain: Rc::new(domain),
             protected: Rc::new(protected),
-            exact_fit: Rc::new(exact_fit::enclosed_cavities(
-                &section.protected_polylines,
-                level.tool_radius,
-            )),
+            walls: Rc::new(Polygon::new(&section.wall_offset_polylines)),
+            exact_fit: Rc::new(exact_fit::enclosed_cavities(section, level.tool_radius)),
             stock: Rc::new(stock),
             open_edges,
             exterior_centres: Vec::new(),
@@ -275,10 +274,44 @@ impl Field {
             && self.domain.contains_chord(a, b)
     }
 
-    pub(super) fn legal_with_tolerance(&self, a: Point, b: Point, tolerance: f64) -> bool {
-        self.exact_fit_at(a).is_none()
-            && self.exact_fit_at(b).is_none()
-            && self.domain.contains_chord_with_tolerance(a, b, tolerance)
+    pub(super) fn legal_wall(
+        &self,
+        a: Point,
+        b: Point,
+        radius: f64,
+        band: f64,
+        inside: bool,
+    ) -> bool {
+        let roundoff = crate::tolerance::chart_roundoff(radius);
+        let minimum = (radius - band).max(0.0);
+        let on_wall = self.walls.any_edge_in(
+            a[1].min(b[1]) - roundoff,
+            a[1].max(b[1]) + roundoff,
+            |c, d| crate::tolerance::on_wall_chord(a, b, c, d, radius),
+        );
+        if on_wall {
+            return (inside
+                || (self.exact_fit_at(a).is_none()
+                    && self.exact_fit_at(b).is_none()
+                    && self.domain.contains_chord_with_tolerance(a, b, band)))
+                && self.clears_protected_chord(a, b, minimum);
+        }
+        // A transition must stay inside the centre domain and keep at least
+        // the protected-stock clearance of its endpoint on the dumped wall.
+        inside
+            && [a, b].into_iter().any(|p| {
+                if !self.walls.near_boundary(p, roundoff) {
+                    return false;
+                }
+                let clearance = self
+                    .protected
+                    .edges_in(p[1] - radius, p[1] + radius)
+                    .iter()
+                    .map(|&(c, d)| point_segment_distance2(p, c, d))
+                    .fold(radius * radius, f64::min)
+                    .sqrt();
+                self.clears_protected_chord(a, b, minimum.max(clearance - roundoff))
+            })
     }
 
     pub(super) fn exact_fit_at(&self, point: Point) -> Option<usize> {
@@ -292,7 +325,10 @@ impl Field {
     }
 
     pub(super) fn clears_protected(&self, a: Point, b: Point, radius: f64) -> bool {
-        let radius = radius - 0.000_001;
+        self.clears_protected_chord(a, b, radius - 0.000_001)
+    }
+
+    fn clears_protected_chord(&self, a: Point, b: Point, radius: f64) -> bool {
         !self
             .protected
             .any_edge_in(a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, |c, d| {
@@ -984,6 +1020,9 @@ mod tests {
         let stock = vec![rectangle([-8.0, 8.0], [-2.0, 2.0])];
         let section = Section {
             orientation: Orientation::CcwOuterCwHoles,
+            protected_geometry: None,
+            wall_geometry: None,
+            domain_geometry: None,
             removable_polylines: stock.clone(),
             centre_domain_polylines: vec![rectangle([-9.0, 9.0], [-3.0, 3.0])],
             stock_polylines: stock,
@@ -1031,7 +1070,8 @@ mod tests {
     #[test]
     fn wall_tolerance_accepts_a_dump_chord_but_cannot_cross_a_hole() {
         let radius = 6.0;
-        let tolerance = radius * 2e-4;
+        let tolerance =
+            crate::tolerance::band(&crate::coupons::exact_width_fixture().section, radius);
         let outer = rectangle([-4.0, 4.0], [-4.0, 4.0]);
         let mut hole = rectangle([-1.0, 1.0], [-1.0, 1.0]);
         hole.reverse();

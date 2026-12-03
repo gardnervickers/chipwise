@@ -1,5 +1,9 @@
 # S5 run 18w wavefront proof
 
+## Run 19b declared wall tolerance
+
+The existing production schedules pass with identical motion. The first coupon stop is b dump with 1.437 mm of unrecorded over-normal engagement. [Run 19b report and evidence](run19b/report.md)
+
 ## Run 19w stop under the exact wall rule
 
 The first failed gate is protected-stock geometry on **a-straight-band, −1 µm**. All eight variants clear the reachable band with three interior fronts and one exact wall run. The independent replay flags 44 protected-stock chords on the −1 µm twin. Its first witness is at (56.04348, 1.00100) mm. The protected edge is at Y 7 mm, so the cutter intrudes by 1.000002 µm, within the specified 1.2 µm dump band for R = 6 mm. The planner admits that chord under the dump band. The file limits preserve the independent replay, whose protected-stock threshold remains 1 µm. The pass histogram matches across the twins, normalized cut length differs by at most 0.25 mm and the paths match within 0.324 mm against the 1.5 mm field pitch. All eight have zero same-family crossings and zero unexcepted tiny moves.

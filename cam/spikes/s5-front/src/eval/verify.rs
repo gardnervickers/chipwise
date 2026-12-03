@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::section::{MoveKind, Point, Section, segments};
+use crate::{
+    section::{MoveKind, Point, Section, segments},
+    tolerance::{band, chart_roundoff, on_wall_chord},
+};
 
 use super::{
     Frame, dot,
@@ -86,6 +89,8 @@ impl Verification {
 pub(super) struct Verifier<'a> {
     domain: Vec<(Point, Point)>,
     protected: Vec<(Point, Point)>,
+    walls: Vec<(Point, Point)>,
+    wall_band: f64,
     finish: &'a [FinishStretch],
     matched: Vec<bool>,
     result: Verification,
@@ -93,15 +98,26 @@ pub(super) struct Verifier<'a> {
 }
 
 impl<'a> Verifier<'a> {
-    pub(super) fn new(section: &Section, finish: &'a [FinishStretch], depth: f64) -> Self {
+    pub(super) fn new(
+        section: &Section,
+        finish: &'a [FinishStretch],
+        depth: f64,
+        radius: f64,
+    ) -> Self {
         Self {
             domain: segments(&section.centre_domain_polylines).collect(),
             protected: segments(&section.protected_polylines).collect(),
+            walls: segments(&section.wall_offset_polylines).collect(),
+            wall_band: band(section, radius),
             finish,
             matched: vec![false; finish.len()],
             result: Verification::default(),
             depth,
         }
+    }
+
+    pub(super) fn add_wall_edges(&mut self, edges: impl Iterator<Item = (Point, Point)>) {
+        self.walls.extend(edges);
     }
 
     /// Check the swept chord and return whether it has a finishing record.
@@ -115,12 +131,38 @@ impl<'a> Verifier<'a> {
     ) -> bool {
         let a = motion.point(start);
         let b = motion.point(end);
-        let outside = outside_chord(&self.domain, a, b);
+        let mut outside = outside_chord(&self.domain, a, b, 0.0);
+        let mut overlap = protected_chord(&self.protected, a, b, radius - GEOMETRY_TOL);
+        if outside.is_some() || overlap {
+            let minimum = (radius - self.wall_band).max(0.0);
+            let on_wall = |from, to| {
+                self.walls
+                    .iter()
+                    .any(|&(c, d)| on_wall_chord(from, to, c, d, radius))
+            };
+            if on_wall(a, b) {
+                outside = outside_chord(&self.domain, a, b, self.wall_band);
+                overlap = protected_chord(&self.protected, a, b, minimum);
+            } else if outside.is_none() {
+                overlap = ![a, b].into_iter().filter(|&p| on_wall(p, p)).any(|p| {
+                    let clearance = self
+                        .protected
+                        .iter()
+                        .map(|&(c, d)| point_segment_distance(p, c, d))
+                        .fold(radius, f64::min);
+                    !protected_chord(
+                        &self.protected,
+                        a,
+                        b,
+                        minimum.max(clearance - chart_roundoff(radius)),
+                    )
+                });
+            }
+        }
         if let Some(at) = outside {
             self.result.illegal_centre_chords += 1;
             self.result.first_illegal_centre_at.get_or_insert(at);
         }
-        let overlap = protected_chord(&self.protected, a, b, radius);
         if overlap {
             self.result.protected_overlap_chords += 1;
             self.result.first_protected_overlap_at.get_or_insert(a);
@@ -243,14 +285,22 @@ fn contains(edges: &[(Point, Point)], [x, y]: Point) -> bool {
     winding != 0
 }
 
-fn outside_chord(edges: &[(Point, Point)], a: Point, b: Point) -> Option<Point> {
-    if !contains(edges, a) {
+fn outside_chord(edges: &[(Point, Point)], a: Point, b: Point, band: f64) -> Option<Point> {
+    let near_edge = |from: Point, to: Point| {
+        band > 0.0
+            && edges.iter().any(|&(c, d)| {
+                [from, to]
+                    .into_iter()
+                    .all(|p| point_segment_distance(p, c, d) <= band)
+            })
+    };
+    if !contains(edges, a) && !near_edge(a, a) {
         return Some(a);
     }
     if a == b {
         return None;
     }
-    if !contains(edges, b) {
+    if !contains(edges, b) && !near_edge(b, b) {
         return Some(b);
     }
     // Each interval between boundary crossings has a constant inside/outside
@@ -266,12 +316,12 @@ fn outside_chord(edges: &[(Point, Point)], a: Point, b: Point) -> Option<Point> 
         .filter(|pair| pair[1] - pair[0] > EPS)
         .find_map(|pair| {
             let point = lerp(a, b, (pair[0] + pair[1]) * 0.5);
-            (!contains(edges, point)).then_some(point)
+            (!contains(edges, point) && !near_edge(lerp(a, b, pair[0]), lerp(a, b, pair[1])))
+                .then_some(point)
         })
 }
 
 fn protected_chord(edges: &[(Point, Point)], a: Point, b: Point, radius: f64) -> bool {
-    let radius = radius - GEOMETRY_TOL;
     overlaps_protected(edges, a, radius)
         || overlaps_protected(edges, b, radius)
         || edges.iter().any(|&(c, d)| {
@@ -300,8 +350,8 @@ impl TravelDomain {
     }
 
     pub(crate) fn legal(&self, a: Point, b: Point) -> bool {
-        outside_chord(&self.domain, a, b).is_none()
-            && !protected_chord(&self.protected, a, b, self.radius)
+        outside_chord(&self.domain, a, b, 0.0).is_none()
+            && !protected_chord(&self.protected, a, b, self.radius - GEOMETRY_TOL)
     }
 }
 

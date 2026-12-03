@@ -97,10 +97,11 @@ impl Grid {
             let [start, middle, end] = [a, lerp(a, b, 0.5), b].map(sample);
             std::array::from_fn(|i| sum[i] + (start[i] + 4.0 * middle[i] + end[i]) * weight / 6.0)
         });
-        // Below the first-order change in the second moments at the dump
-        // tolerance, the principal direction is indistinguishable from a tie.
-        let moment_uncertainty =
-            4.0 * super::wall::dump_tolerance(planner.radius) / pitch * spread.sqrt();
+        // A coordinate-grid perturbation makes smaller moment differences
+        // indistinguishable from a tie.
+        let resolution =
+            crate::tolerance::coordinate_quantum(&planner.level.section).max(planner.radius * 1e-8);
+        let moment_uncertainty = 4.0 * resolution / pitch * spread.sqrt();
         let axis = if difference.hypot(product) > moment_uncertainty {
             let angle = 0.5 * product.atan2(difference);
             let (sine, cosine) = angle.sin_cos();

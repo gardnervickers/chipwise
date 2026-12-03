@@ -30,14 +30,16 @@ pub(in super::super) fn plan_in_chart(
     let Some(chart) = Chart::new(level) else {
         // Without a resolved chart the regular planner records a lattice gap
         // if it cannot resolve the centre domain.
-        return plan_section(level, mode, None);
+        let mut level = level.clone();
+        super::wall::clean_dump(&mut level);
+        return plan_section(&level, mode, None);
     };
     // The chart is free to rotate. Rank its routes with planar costs.
     let arrivals = stock.map(|stock| super::arrival::Replay::new(level, stock, chart)).transpose()?;
+    let mut local = chart.map_level(level);
+    super::wall::clean_dump(&mut local);
     let mut plan = crate::eval::with_posted_model(None, || {
-        super::crossings::with_frame(level, chart, || {
-            plan_section(&chart.map_level(level), mode, arrivals)
-        })
+        super::crossings::with_frame(level, chart, || plan_section(&local, mode, arrivals))
     })?;
     for point in &mut plan.after_path {
         [point.x, point.y] = chart.world(point.xy());
@@ -57,6 +59,21 @@ pub(in super::super) fn plan_in_chart(
     }
     plan.finish_stretch_mm *= chart.units;
     Ok(plan)
+}
+
+pub(crate) fn cleaned_wall_offsets(level: &Level) -> Option<Polylines> {
+    let chart = Chart::new(level);
+    let mut local = chart.map_or_else(|| level.clone(), |chart| chart.map_level(level));
+    if !super::wall::clean_dump(&mut local) {
+        return None;
+    }
+    let mut walls = local.section.wall_offset_polylines;
+    if let Some(chart) = chart {
+        for p in walls.iter_mut().flatten() {
+            *p = chart.world(*p);
+        }
+    }
+    Some(walls)
 }
 
 pub(super) fn intrinsic_axis(level: &Level) -> Option<Point> {
@@ -161,7 +178,7 @@ impl Chart {
             normalize_winding(&mut mapped);
             mapped
         };
-        Level {
+        let mut mapped = Level {
             level: level.level,
             top: level.top / self.units,
             depth: level.depth / self.units,
@@ -170,6 +187,9 @@ impl Chart {
             max_engagement_rad: level.max_engagement_rad,
             section: Section {
                 orientation: Orientation::CcwOuterCwHoles,
+                protected_geometry: s.protected_geometry,
+                wall_geometry: s.wall_geometry,
+                domain_geometry: s.domain_geometry,
                 stock_polylines: filled(&s.stock_polylines),
                 removable_polylines: filled(&s.removable_polylines),
                 centre_domain_polylines: filled(&s.centre_domain_polylines),
@@ -199,7 +219,9 @@ impl Chart {
                     p
                 })
                 .collect(),
-        }
+        };
+        mapped.section.scale_approximation(self.units.recip());
+        mapped
     }
 }
 

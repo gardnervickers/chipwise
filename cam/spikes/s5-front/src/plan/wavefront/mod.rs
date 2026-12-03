@@ -36,8 +36,8 @@ use super::{
     order::RegionPose,
 };
 
+pub(crate) use chart::cleaned_wall_offsets;
 pub(super) use chart::plan_in_chart;
-pub(super) use wall::dump_tolerance;
 
 #[derive(Default, Serialize)]
 pub(super) struct Stats {
@@ -145,10 +145,8 @@ impl Planner<'_> {
                     });
                     break;
                 }
-                if wall_refused_at == Some(remaining) {
-                    break;
-                }
-                let Ok((candidate, after)) = self.wavefront_wall(&walls, grid.frame, remaining)
+                let Ok((candidate, after)) =
+                    self.wavefront_wall(&walls, grid.frame, remaining, true)
                 else {
                     break;
                 };
@@ -206,7 +204,7 @@ impl Planner<'_> {
                 );
             }
             if visits <= COMPONENT_ITERATION_LIMIT && wall_refused_at != Some(remaining) {
-                match self.wavefront_wall(&walls, grid.frame, remaining) {
+                match self.wavefront_wall(&walls, grid.frame, remaining, false) {
                     Ok((candidate, after)) => {
                         let sweep = candidate.cut.trial.chain.clone();
                         self.commit_wall(candidate, &mut stats);
@@ -542,18 +540,24 @@ impl Planner<'_> {
         walls: &[Contour],
         frame: frame::Frame,
         remaining: usize,
+        recover: bool,
     ) -> Result<(wall::Run, usize), Block> {
         let current = self.wavefront_pose();
         let mut runs: Vec<_> = walls
             .iter()
-            .flat_map(|wall| wall::loaded_spans(self, wall))
+            .flat_map(|wall| {
+                wall::loaded_spans(self, wall)
+                    .into_iter()
+                    .map(|run| (run, wall.closed))
+            })
             .collect();
-        runs.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
+        runs.sort_by(|(a, _), (b, _)| compare_contours(a, b, current, self.radius, frame));
         let mut failure = Block {
             at: self.field.origin,
             reason: "no loaded wall run with certified climb and engagement",
         };
-        for run in runs {
+        let mut split = Vec::new();
+        for (run, from_lap) in runs {
             // The live chord replay measures the strip's engagement. A run
             // that exceeds the allowance yields to another interior front.
             let mut result = if run.closed {
@@ -569,6 +573,13 @@ impl Planner<'_> {
                 trial.wall_contour_start.get_or_insert(0);
                 wall::record_finishing_runs(trial, self.spacing);
                 if !self.finish_budget(trial) {
+                    if recover && run.closed {
+                        split.push(wall::open_lap(
+                            &run,
+                            wall::finishing_block(trial, self.field.origin),
+                            frame,
+                        ));
+                    }
                     continue;
                 }
                 // A dead-end retrace is certified against the outgoing
@@ -589,6 +600,36 @@ impl Planner<'_> {
                 Err(block) => {
                     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                         eprintln!("wavefront wall at {:?}: {}", block.at, block.reason);
+                    }
+                    if recover && from_lap {
+                        if run.closed {
+                            split.extend(wall::loaded_spans(
+                                self,
+                                &wall::open_lap(&run, block, frame),
+                            ));
+                        } else {
+                            split.push(run);
+                        }
+                    }
+                    failure = block;
+                }
+            }
+        }
+        // Try split runs after the interior search is exhausted. A partial
+        // wall cut must not displace a front on stock that can still advance.
+        split.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
+        for span in split {
+            match wall::recover_span(self, &span, remaining) {
+                Ok(candidate) => {
+                    if let Some(after) =
+                        remaining_after_pass(remaining, &candidate.cut.trial.material)
+                    {
+                        return Ok((candidate, after));
+                    }
+                }
+                Err(block) => {
+                    if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                        eprintln!("wavefront wall span at {:?}: {}", block.at, block.reason);
                     }
                     failure = block;
                 }
@@ -614,6 +655,10 @@ impl Planner<'_> {
                     "wavefront_wall_roll_off",
                     "wall run dead end rolls off into its cleared swath",
                 )),
+                Some([_, Ending::Lift]) => Some((
+                    "wavefront_wall_lift",
+                    "neither a certified tangent run-out nor a roll-off reached cleared space",
+                )),
                 _ => None,
             };
             if let Some((kind, reason)) = record {
@@ -622,6 +667,9 @@ impl Planner<'_> {
                     location: at,
                     reason,
                 });
+            }
+            if endings.is_some_and(|[_, end]| end == Ending::Lift) {
+                self.emit(at, self.safe_z, MoveKind::Retract);
             }
         }
         for point in run.exit {

@@ -1,0 +1,8 @@
+level,kernel_residue_mm2,run19b_residue_mm2,candidate_residue_mm2,pending_wedge_mm2,kernel_outside_wedge_mm2,candidate_outside_wedge_mm2,candidate_outside_wedge_box_mm2,coverage_passed,same_family_crossings,loaded_crossings,unexcepted_tiny,tiny_total,fed_air_pct,protection_chords,illegal_chords,uncleared_travel_chords,rapid_collisions,omitted_cuts,omitted_entries,entry_collisions,unposted_cuts,reconstructed_cut_chords,posted_cut_chords,posted_cut_s,plan_s,solves,mean_solve_ms
+0,17.262,91.195,18.879,18.879,0.000,0.000,0.000,True,49,120,44,44,3.64,0,0,1,0,0,0,0,0,6113,6113,350.525,41.533,73,0.220
+1,14.959,87.478,18.879,18.879,0.000,0.000,0.000,True,29,139,46,46,3.80,0,0,1,0,0,0,0,0,6597,6597,377.842,34.810,61,0.310
+2,13.975,22.729,20.628,20.628,0.000,0.000,0.000,True,18,4,15,15,6.43,0,0,1,0,0,0,0,0,1530,1530,84.387,3.249,21,0.135
+3,0.000,115.796,0.000,0.000,0.000,0.000,0.000,True,3,11,8,8,2.54,0,0,0,0,0,0,0,0,1642,1642,92.143,5.486,8,0.152
+4,0.000,0.000,0.000,0.000,0.000,0.000,0.000,True,2,5,4,4,1.46,0,0,0,0,0,0,0,0,1556,1556,86.577,5.275,8,0.152
+5,0.000,0.000,0.000,0.000,0.000,0.000,0.000,True,10,1,8,8,92.78,0,0,0,0,0,0,0,0,1883,1883,109.479,9.940,14,0.085
+6,0.000,147.120,0.000,0.000,0.000,0.000,0.000,True,0,0,0,0,0.00,0,0,0,0,0,0,0,0,842,842,36.518,0.358,1,0.087
