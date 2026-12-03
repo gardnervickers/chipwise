@@ -420,15 +420,6 @@ impl Search {
     /// One angular probe with a virtual lead-in one probe pitch back.
     /// This estimates load at a station without certifying or stamping a move.
     pub(super) fn estimate_load(&self, planner: &Planner<'_>, point: Point, tangent: Point) -> f64 {
-        self.sample_load(planner, point, tangent).1
-    }
-
-    pub(super) fn sample_load(
-        &self,
-        planner: &Planner<'_>,
-        point: Point,
-        tangent: Point,
-    ) -> (f64, f64) {
         let r = self.section.radius;
         let pitch = self.section.pitch;
         let prior = sub(point, scale(tangent, pitch));
@@ -441,7 +432,7 @@ impl Search {
             pitch,
         ));
         let Some(stock) = &self.committed else {
-            return (section_load, section_load);
+            return section_load;
         };
         let units = self.chart.local_length(1.0);
         let world_point = self.chart.world(point);
@@ -460,7 +451,7 @@ impl Search {
             world_r,
             pitch / units,
         ));
-        (section_load, section_load.max(scheduled_load))
+        section_load.max(scheduled_load)
     }
 
     pub(super) fn scheduled_peak(
@@ -867,135 +858,6 @@ impl Search {
             fed_seconds,
             lift_seconds,
         })
-    }
-
-    /// Sparse occupancy samples for ranking an access offer. Execution
-    /// independently checks the complete floor strip and axial arrival.
-    pub(super) fn sampled_clear(&self, planner: &Planner<'_>, a: Point, b: Point) -> bool {
-        let depth = self.depth(planner);
-        let clear = |q| {
-            !self.section.occupied(q)
-                && self
-                    .committed
-                    .as_ref()
-                    .is_none_or(|stock| stock.point_clear(self.chart.world(q), depth + 0.0001))
-        };
-        let r = self.section.radius;
-        let diagonal = std::f64::consts::FRAC_1_SQRT_2;
-        let probes = [
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-            [-1.0, 0.0],
-            [0.0, -1.0],
-            [diagonal, diagonal],
-            [-diagonal, diagonal],
-            [-diagonal, -diagonal],
-            [diagonal, -diagonal],
-        ];
-        Self::legal(planner, a, b)
-            && std::iter::once(a)
-                .chain(samples(a, b, r / 2.0))
-                .all(|p| probes.iter().all(|&probe| clear(add(p, scale(probe, r)))))
-    }
-
-    pub(super) fn sampled_access(
-        &self,
-        planner: &Planner<'_>,
-        to: Point,
-        outside: Option<Point>,
-    ) -> Option<Access> {
-        if let Some(from) = planner
-            .path
-            .last()
-            .filter(|p| (p.z_chart_depth - planner.level.depth).abs() <= EPS)
-        {
-            if distance(from.xy(), to) <= EPS {
-                return Some(Access::Current);
-            }
-            if self.sampled_clear(planner, from.xy(), to) {
-                return Some(Access::Clear(to));
-            }
-        }
-        outside
-            .filter(|&air| self.sampled_clear(planner, air, to))
-            .map(Access::Outside)
-    }
-
-    fn estimated_seconds(&self, a: PathPoint, b: PathPoint) -> f64 {
-        if let Some(stock) = &self.committed {
-            return crate::eval::posted_block_seconds(
-                self.chart.world_pose(a),
-                self.chart.world_pose(b),
-                stock.model,
-            );
-        }
-        let feed = match b.kind {
-            MoveKind::Rapid | MoveKind::Retract => f64::INFINITY,
-            MoveKind::Plunge => 714.0,
-            _ => 3000.0,
-        };
-        exact_stop_block_seconds(a, b, feed)
-    }
-
-    pub(super) fn estimated_cut_seconds(
-        &self,
-        planner: &Planner<'_>,
-        a: Point,
-        b: Point,
-        chord: f64,
-    ) -> f64 {
-        let n = (distance(a, b) / chord).ceil().max(1.0);
-        let depth = planner.level.depth;
-        n * self.estimated_seconds(
-            pose(a, depth, MoveKind::Cut),
-            pose(lerp(a, b, n.recip()), depth, MoveKind::Cut),
-        )
-    }
-
-    pub(super) fn estimated_access_seconds(
-        &self,
-        planner: &Planner<'_>,
-        access: &Access,
-        to: Point,
-    ) -> f64 {
-        let Some(&from) = planner.path.last() else {
-            return 0.0;
-        };
-        let depth = planner.level.depth;
-        match *access {
-            Access::Current => 0.0,
-            Access::Clear(p) | Access::Bridge(p, _) => {
-                self.estimated_seconds(from, pose(p, depth, MoveKind::Link))
-            }
-            Access::Outside(air) => {
-                let transit = planner.safe_z.max(from.z_chart_depth);
-                let up = pose(from.xy(), transit, MoveKind::Retract);
-                let across = pose(air, transit, MoveKind::Rapid);
-                let land = pose(air, depth, MoveKind::Plunge);
-                self.estimated_seconds(from, up)
-                    + self.estimated_seconds(up, across)
-                    + self.estimated_seconds(across, land)
-                    + self.estimated_seconds(land, pose(to, depth, MoveKind::Link))
-            }
-            Access::Retrace(index) => {
-                let targets = self
-                    .previous
-                    .get(index..self.previous.len().saturating_sub(1))
-                    .unwrap_or_default()
-                    .iter()
-                    .rev();
-                let mut a = from;
-                targets
-                    .map(|&p| {
-                        let b = pose(p, depth, MoveKind::Link);
-                        let seconds = self.estimated_seconds(a, b);
-                        a = b;
-                        seconds
-                    })
-                    .sum()
-            }
-        }
     }
 
     pub(super) fn access(
