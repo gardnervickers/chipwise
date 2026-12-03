@@ -37,3 +37,11 @@ test('keep-out items belong to their setup and stay valid boxes', () => {
   assert.ok(itemsAfter(items, setup, {id, part:'z0', value:'99'}).error);
   assert.equal(itemsAfter(items, setup, {op:'remove', id}).items.length, 0);
 });
+
+test('a tilted setup keeps its blocks in work coordinates', () => {
+  const c = Math.SQRT1_2;
+  const tilted = {...setup, frame:{originModel:[0, 0, 0], rotation:[[1, 0, 0], [0, c, -c], [0, c, c]]}};
+  const [item] = itemsAfter([], tilted, {op:'add'}).items;
+  assert.equal(item.frame, undefined);
+  assert.equal(item.center[0], -15);
+});

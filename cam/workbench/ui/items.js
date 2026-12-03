@@ -27,6 +27,12 @@ function carry(convert, frame, box) {
   const a = convert(frame, box.min), b = convert(frame, box.max);
   return {min:a.map((v, i) => Math.min(v, b[i])), max:a.map((v, i) => Math.max(v, b[i]))};
 }
+// Whether the setup only turns the part by quarter turns, so boxes square to
+// the setup are square to the part too.
+function squareTurn(frame) {
+  const r = frame?.rotation ?? [[1,0,0],[0,1,0],[0,0,1]];
+  return r.every((row) => row.filter((v) => Math.abs(v) > 1e-9).length === 1 && row.every((v) => Math.abs(v) < 1e-9 || Math.abs(Math.abs(v) - 1) < 1e-9));
+}
 const boxOf = (item) => ({min:[item.center[0] - item.size[0]/2, item.center[1] - item.size[1]/2, item.zMin],
   max:[item.center[0] + item.size[0]/2, item.center[1] + item.size[1]/2, item.zMax]});
 const placed = (box) => ({center:[(box.min[0] + box.max[0])/2, (box.min[1] + box.max[1])/2],
@@ -66,10 +72,12 @@ export function itemsAfter(jobItems, setup, change) {
   if (change.op === 'add') {
     const b = setup.stockBounds ?? {min:[0, 0, -20], max:[100, 100, 0]};
     const n = items.filter((item) => forSetup(item, setup.id)).length + 1;
-    // Placed on the part, so it stays beside the part when the origin moves.
+    // Placed on the part, so it stays beside the part when the origin moves,
+    // unless the setup is tilted: a box square to it is not square to the part.
     const work = {min:[b.min[0] - 25, (b.min[1] + b.max[1])/2 - 15, b.min[2]], max:[b.min[0] - 5, (b.min[1] + b.max[1])/2 + 15, b.max[2] + 10]};
+    const onPart = squareTurn(setup.frame);
     items.push({id:`keepout-${setup.id}-${Date.now().toString(36)}`, name:`Clamp ${n}`, kind:'box',
-      ...placed(carry(toModel, setup.frame, work)), frame:'model', appliesTo:'all', setup:setup.id});
+      ...placed(onPart ? carry(toModel, setup.frame, work) : work), ...(onPart ? {frame:'model'} : {}), appliesTo:'all', setup:setup.id});
     return {items};
   }
   const index = items.findIndex((item) => item.id === change.id);
