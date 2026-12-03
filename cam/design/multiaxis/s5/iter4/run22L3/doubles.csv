@@ -1,0 +1,9 @@
+revision,coupon,exact_motion,exact_pass_tags,base_moves,double_moves
+step2,a,True,True,272,272
+step2,b,True,True,2199,2199
+step2,l,True,True,3610,3610
+step2,n,True,True,2413,2413
+retained-step1,a,True,True,274,274
+retained-step1,b,True,True,2379,2379
+retained-step1,l,True,True,3405,3405
+retained-step1,n,True,True,4477,4477
