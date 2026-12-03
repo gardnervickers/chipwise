@@ -175,6 +175,7 @@ struct Planner<'a> {
     leftover_regions: Vec<solved_front::LeftoverRegion>,
     front_mode: FrontMode,
     geometry_chart: bool,
+    closed_arrivals: Option<wavefront::arrival::Replay>,
 }
 
 #[derive(Clone, Copy)]
@@ -223,15 +224,27 @@ pub(crate) fn plan(level: &Level) -> Result<Planned, String> {
 }
 
 pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
-    if front_mode.wavefront {
-        return wavefront::plan_in_chart(level, front_mode);
-    }
-    plan_section(level, front_mode)
+    plan_with_stock(level, front_mode, None)
 }
 
 pub(crate) use wavefront::cleaned_wall_offsets;
 
-fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
+pub(crate) fn plan_with_stock(
+    level: &Level,
+    front_mode: FrontMode,
+    stock: Option<&crate::clearance::ClearedColumns>,
+) -> Result<Planned, String> {
+    if front_mode.wavefront {
+        return wavefront::plan_in_chart(level, front_mode, stock);
+    }
+    plan_section(level, front_mode, None)
+}
+
+fn plan_section(
+    level: &Level,
+    front_mode: FrontMode,
+    closed_arrivals: Option<wavefront::arrival::Replay>,
+) -> Result<Planned, String> {
     let started = Instant::now();
     if let Err(reason) = level.validate(&level.before_path) {
         return Ok(Planned::section_gap(level, reason.into(), started));
@@ -250,7 +263,7 @@ fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String>
     let input = mapped.as_ref().unwrap_or(level);
     let run = || {
         input.validate(&input.before_path)?;
-        plan_in_chart(input, front_mode, started, chart.is_some())
+        plan_in_chart(input, front_mode, started, chart.is_some(), closed_arrivals)
     };
     let result = if let Some(chart) = chart {
         orientation_trace::in_chart(chart, run).map(|mut planned| {
@@ -346,6 +359,7 @@ fn plan_in_chart(
     front_mode: FrontMode,
     started: Instant,
     geometry_chart: bool,
+    closed_arrivals: Option<wavefront::arrival::Replay>,
 ) -> Result<Planned, String> {
     let profile = Rc::new(Profile::default());
     let fields = profile.measure(Stage::Fields);
@@ -398,6 +412,7 @@ fn plan_in_chart(
         leftover_regions: Vec::new(),
         front_mode,
         geometry_chart,
+        closed_arrivals,
     };
     drop(fields);
     let wavefront = if front_mode.wavefront {

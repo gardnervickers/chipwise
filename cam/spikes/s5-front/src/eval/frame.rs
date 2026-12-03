@@ -11,7 +11,7 @@ const REFERENCE_RADIUS: f64 = 6.0;
 pub(super) const QUANTUM: f64 = 1.0 / (1_u64 << 26) as f64;
 
 #[derive(Clone, Copy)]
-pub(super) struct Frame {
+pub(crate) struct Frame {
     origin: Point,
     x: Point,
     y: Point,
@@ -20,7 +20,7 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    pub(super) fn new(level: &Level, path: &[PathPoint]) -> Result<Self, String> {
+    pub(crate) fn new(level: &Level, path: &[PathPoint]) -> Result<Self, String> {
         level.validate(path)?;
         let section = &level.section;
         let rings = [
@@ -135,7 +135,7 @@ impl Frame {
         })
     }
 
-    pub(super) fn local(self, p: Point) -> Point {
+    pub(crate) fn local(self, p: Point) -> Point {
         let d = [
             (p[0] - self.origin[0]) / self.mm_per_unit,
             (p[1] - self.origin[1]) / self.mm_per_unit,

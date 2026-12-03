@@ -1,0 +1,488 @@
+//! Certify the usable prefix of a directed wall run into a dead end.
+
+use crate::section::Point;
+
+use super::super::{
+    Block, EPS, Join, Planner, Shape, Trial,
+    contour::Contour,
+    geometry::{CutChords, add, distance, left, lerp, scale, segment_distance, sub, unit},
+    material::Material,
+};
+use super::{arrival, closed, passes, remaining_after_pass, wall};
+
+/// Preserve a complete wall recovery. A refused strip can instead advance
+/// from the swept side on an inset of the same directed wall.
+pub(super) fn recover_wall(
+    planner: &mut Planner<'_>,
+    span: &Contour,
+    remaining: usize,
+    minimum_body: f64,
+) -> Result<wall::Run, Block> {
+    let ordinary = wall::recover_span(planner, span, remaining, minimum_body);
+    let enclosed = span.points.windows(2).any(|chord| {
+        let inward = left(unit(sub(chord[1], chord[0])));
+        let bank = add(lerp(chord[0], chord[1], 0.5), scale(inward, planner.step));
+        planner.field.legal(bank, bank) && planner.field.enclosed_at(bank)
+    });
+    let failure = match ordinary {
+        Ok(candidate) => {
+            if enclosed || minimum_body > 0.0 {
+                arrival::check(planner, &candidate.cut.trial)?;
+            }
+            return Ok(candidate);
+        }
+        Err(failure) => failure,
+    };
+    let Some((&first, &last)) = span.points.first().zip(span.points.last()) else {
+        return Err(failure);
+    };
+    if minimum_body > 0.0 || enclosed || distance(first, last) > 3.0 * planner.radius {
+        return Err(failure);
+    }
+    let trace = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();
+    if trace {
+        eprintln!(
+            "wedge recovery {first:?} to {last:?}, {} stations: {}",
+            span.points.len(),
+            failure.reason
+        );
+    }
+    let prior = closed::prior_bodies(planner, crate::section::PassFamily::WallOffset);
+    let mut best = None;
+    let current = planner.current();
+    let mut left_at_allowance = None;
+    for run in inset_runs(planner, &span.points) {
+        let outcome = certify_run(planner, &run, true, true);
+        if trace {
+            eprintln!(
+                "wedge trial {:?} to {:?}: peak {:?}, leftover {:?}",
+                run.first(),
+                run.last(),
+                outcome.trial.as_ref().map(|t| t.peak),
+                outcome
+                    .leftover
+                    .as_ref()
+                    .map(|g| (g.location, g.area_mm2, g.reason))
+            );
+        }
+        if let Some(gap) = outcome
+            .leftover
+            .filter(|gap| gap.reason == ENGAGEMENT_AT_ALLOWANCE)
+        {
+            left_at_allowance.get_or_insert(gap);
+        }
+        if let Some(trial) = outcome.trial {
+            rank_wall(planner, &prior, &mut best, remaining, true, trial);
+        }
+        // Starting at the last wall station avoids a separate transfer
+        // through the loaded side of the wedge.
+        if let Some(current) = current {
+            for (i, &p) in run.iter().take(run.len().saturating_sub(1)).enumerate() {
+                if distance(current, p) > 0.5 * planner.step {
+                    continue;
+                }
+                let chain = std::iter::once(current)
+                    .chain(
+                        run[i..]
+                            .iter()
+                            .copied()
+                            .filter(|&p| distance(current, p) > EPS),
+                    )
+                    .collect();
+                if let Ok(candidate) = certify_chain(planner, chain, 0, true) {
+                    rank_wall(planner, &prior, &mut best, remaining, false, candidate);
+                }
+            }
+        }
+    }
+    if let Some((_, trial)) = best {
+        let (ending, exit) = exit(planner, &trial);
+        return Ok(wall::Run {
+            cut: passes::Candidate {
+                trial,
+                endings: Some([passes::Ending::Cleared, ending]),
+            },
+            exit,
+        });
+    }
+    if let Some(gap) = left_at_allowance {
+        let stop = Block {
+            at: gap.location,
+            reason: gap.reason,
+        };
+        planner.stops.push(stop);
+        return Err(stop);
+    }
+    Err(failure)
+}
+
+fn rank_wall(
+    planner: &Planner<'_>,
+    prior: &CutChords,
+    best: &mut Option<((bool, usize), Trial)>,
+    remaining: usize,
+    new_arrival: bool,
+    trial: Trial,
+) {
+    if let Some(after) = remaining_after_pass(remaining, &trial.material) {
+        let rank = (new_arrival, after);
+        if best.as_ref().is_none_or(|(current, _)| rank < *current)
+            && trial
+                .chain
+                .windows(2)
+                .all(|pair| !super::crossings::crosses_prior(planner, prior, pair))
+        {
+            *best = Some((rank, trial));
+        }
+    }
+}
+
+pub(super) const ENGAGEMENT_AT_ALLOWANCE: &str = "engagement at allowance";
+
+/// Probe across the lobe behind an acute tip. The bow puts the entry and
+/// run-out farther into the swept bank than the nose of the cut.
+pub(super) fn cross_fronts(planner: &Planner<'_>, tip: Point, inward: Point) -> Vec<Vec<Point>> {
+    let mut runs = Vec::new();
+    let forward = scale(left(inward), -1.0);
+    let domain = &planner.level.section.centre_domain_polylines;
+    let count = (2.0 * planner.radius / planner.spacing).ceil().max(2.0) as usize;
+    for depth in [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0] {
+        let nose = add(tip, scale(inward, depth * planner.step));
+        if !planner.legal(nose, nose) || planner.material.clear_capsule(nose, nose, planner.radius)
+        {
+            continue;
+        }
+        for tilt in [0.0, -0.5, 0.5] {
+            let tangent = unit(add(forward, scale(inward, tilt)));
+            for bow in [1.0, 2.0] {
+                let run = Contour {
+                    points: (0..=count)
+                        .map(|i| {
+                            let t = 2.0 * i as f64 / count as f64 - 1.0;
+                            add(
+                                nose,
+                                add(
+                                    scale(tangent, t * planner.radius),
+                                    scale(inward, bow * planner.step * t * t),
+                                ),
+                            )
+                        })
+                        .collect(),
+                    closed: false,
+                };
+                runs.extend(
+                    passes::clip(planner, &run, domain, 0.0, |a, b| planner.legal(a, b))
+                        .into_iter()
+                        .map(|span| span.points),
+                );
+            }
+        }
+    }
+    runs
+}
+
+/// Advance a small fraction of a step from the actual swept lobe. The taper
+/// leaves the preceding approach where it already has a climb heading.
+pub(super) fn bank_fronts(planner: &Planner<'_>, tip: Point) -> Vec<Vec<Point>> {
+    let mut banks = Vec::new();
+    for pass in &planner.pass_tags {
+        let Some(body) = planner
+            .path
+            .get(pass.first_chord.saturating_sub(1)..=pass.last_chord)
+        else {
+            continue;
+        };
+        let Some((nose, reach)) = body
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, distance(p.xy(), tip)))
+            .filter(|&(_, reach)| reach <= 2.0 * planner.radius)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        else {
+            continue;
+        };
+        if nose == 0 {
+            continue;
+        }
+        let end = body[nose + 1..]
+            .iter()
+            .position(|p| distance(p.xy(), body[nose].xy()) > 0.5 * planner.radius)
+            .map_or(body.len() - 1, |i| nose + 1 + i);
+        let first = body[..nose]
+            .iter()
+            .rposition(|p| distance(p.xy(), body[nose].xy()) > 1.5 * planner.radius)
+            .unwrap_or(0);
+        let bank = &body[first..=end];
+        if bank.len() >= 3 {
+            banks.push((reach, bank));
+        }
+    }
+    banks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut runs = Vec::new();
+    for (_, bank) in banks.into_iter().take(closed::START_LIMIT) {
+        for fraction in [0.0625, 0.125, 0.25, 0.375, 0.5, 0.75, 1.0] {
+            for start in [0.0, -0.5] {
+                let mut travel: f64 = 0.0;
+                let mut run = Vec::with_capacity(bank.len());
+                for (i, at) in bank.iter().enumerate() {
+                    let p = at.xy();
+                    let before = bank[i.saturating_sub(1)].xy();
+                    let after = bank.get(i + 1).map_or(p, |p| p.xy());
+                    travel += distance(before, p);
+                    let blend = (travel / planner.radius).min(1.0);
+                    let right = scale(left(unit(sub(after, before))), -1.0);
+                    let advance = start + (fraction - start) * blend;
+                    run.push(add(p, scale(right, planner.step * advance)));
+                }
+                runs.push(run);
+            }
+        }
+    }
+    runs
+}
+
+fn inset_runs(planner: &Planner<'_>, run: &[Point]) -> Vec<Vec<Point>> {
+    let mut runs = vec![run.to_vec()];
+    let Some((&first, &last)) = run.first().zip(run.last()) else {
+        return runs;
+    };
+    let normal = left(unit(sub(last, first)));
+    for fraction in [1.0, 0.75, 0.5, 0.25, 0.125] {
+        let inset = scale(normal, fraction * planner.step);
+        runs.push(run.iter().map(|&point| add(point, inset)).collect());
+    }
+    runs
+}
+
+pub(super) struct Outcome {
+    pub(super) trial: Option<Trial>,
+    pub(super) leftover: Option<Leftover>,
+}
+
+pub(super) struct Leftover {
+    pub(super) location: Point,
+    pub(super) area_mm2: f64,
+    pub(super) reason: &'static str,
+}
+
+/// The caller supplies the wall or front piece in climb order, starting on
+/// the cleared side. It owns pass tags and the withdrawal after the last cut.
+/// Finishing may spend only the planner's existing finishing allowance.
+pub(super) fn certify(planner: &mut Planner<'_>, run: &[Point], finishing: bool) -> Outcome {
+    certify_run(planner, run, finishing, false)
+}
+
+fn certify_run(
+    planner: &mut Planner<'_>,
+    run: &[Point],
+    finishing: bool,
+    search_leads: bool,
+) -> Outcome {
+    let clearance = passes::travel_radius(planner);
+    let Some(&first) = run.first().filter(|_| run.len() >= 2) else {
+        return Outcome {
+            trial: None,
+            leftover: None,
+        };
+    };
+    let pitch = planner.material.pitch;
+    let points: Vec<_> = std::iter::once(first)
+        .chain(run.windows(2).flat_map(|chord| {
+            let [a, b] = [chord[0], chord[1]];
+            let count = (distance(a, b) / (2.0 * pitch)).ceil().max(1.0) as usize;
+            (1..=count).map(move |i| lerp(a, b, i as f64 / count as f64))
+        }))
+        .collect();
+    let clear = |p| planner.legal(p, p) && planner.material.clear_capsule(p, p, clearance);
+    let loaded = |a, b| !planner.material.clear_capsule(a, b, planner.radius);
+    let start = points
+        .windows(2)
+        .rposition(|chord| loaded(chord[0], chord[1]))
+        .and_then(|last_loaded| points[..=last_loaded].iter().rposition(|&p| clear(p)));
+    let failure = Block {
+        at: first,
+        reason: "wedge wall run has no cleared start on its climb side",
+    };
+    let mut checked = start.map_or(Err(failure), |i| {
+        certify_chain(planner, points[i..].to_vec(), 0, finishing)
+    });
+    if search_leads && checked.is_err() {
+        let stride = points.len().div_ceil(closed::START_LIMIT).max(1);
+        for i in (0..points.len() - 1).step_by(stride) {
+            let tangent = unit(sub(points[i], points[i + 1]));
+            let approaches: Vec<_> =
+                closed::leads(planner, &planner.material, points[i], tangent, -1.0).collect();
+            for (mut lead, _) in approaches {
+                lead.reverse();
+                let count = lead.len().saturating_sub(1);
+                lead.extend_from_slice(&points[i + 1..]);
+                match certify_chain(planner, lead, count, finishing) {
+                    Ok(candidate) => {
+                        checked = Ok(candidate);
+                        break;
+                    }
+                    Err(block) if block.reason == "engagement above finishing ceiling" => {
+                        checked = Err(block);
+                    }
+                    Err(_) => {}
+                }
+            }
+            if checked.is_ok() {
+                break;
+            }
+        }
+    }
+    match checked {
+        Ok(trial) => {
+            let leftover = trial.blocked.map_or_else(
+                || {
+                    measure(
+                        &trial.material,
+                        &points,
+                        "stock remains beside the certified wedge run",
+                    )
+                },
+                |block| measure(&trial.material, &points, stop_reason(block, finishing)),
+            );
+            Outcome {
+                trial: Some(trial),
+                leftover,
+            }
+        }
+        Err(block) => Outcome {
+            trial: None,
+            leftover: measure(&planner.material, &points, stop_reason(block, finishing)),
+        },
+    }
+}
+
+fn certify_chain(
+    planner: &mut Planner<'_>,
+    chain: Vec<Point>,
+    lead: usize,
+    finishing: bool,
+) -> Result<Trial, Block> {
+    if chain.len() < 2 {
+        return Err(Block {
+            at: chain.first().copied().unwrap_or(planner.field.origin),
+            reason: "wedge has no usable chord",
+        });
+    }
+    let check = |planner: &mut Planner<'_>, chain: Vec<Point>, finishing| {
+        if planner.path.last().is_some_and(|p| {
+            Some(p.xy()) == chain.first().copied()
+                && (p.z_chart_depth - planner.level.depth).abs() <= EPS
+        }) {
+            let history = std::mem::take(&mut planner.cut_chords);
+            let checked = planner.try_chain(chain, Join::Continue, finishing, Shape::Front);
+            planner.cut_chords = history;
+            checked
+        } else {
+            closed::certify_span(planner, chain, finishing, true)
+        }
+    };
+    let mut trial = check(planner, chain.clone(), finishing)?;
+    let over_normal_lead = trial.chain.windows(2).enumerate().find(|(i, chord)| {
+        *i < lead
+            && trial
+                .finish
+                .iter()
+                .any(|span| *chord == [span.from, span.to])
+    });
+    if let Some((_, chord)) = over_normal_lead {
+        return Err(Block {
+            at: chord[1],
+            reason: "wedge lead exceeds the normal engagement ceiling",
+        });
+    }
+    if !planner.finish_budget(&trial) {
+        let from = trial.finish.first().map(|stretch| stretch.from);
+        trial = check(planner, chain, false)?;
+        if let Some(at) = from {
+            trial.blocked = Some(Block {
+                at,
+                reason: "wedge exhausted its finishing length allowance",
+            });
+        }
+    }
+    trial.front = true;
+    trial.wall_contour_start = Some(lead);
+    trial.wall_front_lead = (lead > 0).then_some(lead);
+    closed::certify_travel(planner, &mut trial, true);
+    arrival::check(planner, &trial)?;
+    Ok(trial)
+}
+
+fn stop_reason(block: Block, finishing: bool) -> &'static str {
+    if finishing && block.reason == "engagement above finishing ceiling" {
+        ENGAGEMENT_AT_ALLOWANCE
+    } else {
+        block.reason
+    }
+}
+
+fn exit(planner: &Planner<'_>, trial: &Trial) -> (passes::Ending, Vec<Point>) {
+    let [.., previous, at] = trial.chain.as_slice() else {
+        return (passes::Ending::Lift, Vec::new());
+    };
+    let clearance = passes::travel_radius(planner);
+    let clear = |a, b| planner.legal(a, b) && trial.material.clear_capsule(a, b, clearance);
+    let tangent = unit(sub(*at, *previous));
+    for (route, kind) in closed::leads(planner, &trial.material, *at, tangent, 1.0) {
+        if route.windows(2).all(|pair| clear(pair[0], pair[1])) {
+            return (kind, route.into_iter().skip(1).collect());
+        }
+    }
+    if trial.chain.windows(2).all(|pair| clear(pair[1], pair[0])) {
+        return (
+            passes::Ending::Retrace,
+            trial.chain.iter().rev().skip(1).copied().collect(),
+        );
+    }
+    (passes::Ending::Lift, Vec::new())
+}
+
+fn measure(material: &Material, points: &[Point], reason: &'static str) -> Option<Leftover> {
+    let end = *points.last()?;
+    let radius = material.radius;
+    let first = points
+        .iter()
+        .rposition(|&p| distance(p, end) > 2.0 * radius)
+        .unwrap_or(0);
+    let (count, sum) = material
+        .residue_near(end, 3.0 * radius)
+        .filter(|&point| {
+            points[first..]
+                .windows(2)
+                .any(|chord| segment_distance(point, chord[0], chord[1]) <= radius)
+        })
+        .fold((0, [0.0; 2]), |(count, sum), point| {
+            (count + 1, add(sum, point))
+        });
+    (count > 0).then(|| Leftover {
+        location: scale(sum, 1.0 / count as f64),
+        area_mm2: count as f64 * material.pitch.powi(2),
+        reason,
+    })
+}
+
+/// A terminal run may retreat on its own swath if the inflated capsule
+/// still clears live stock. Otherwise its withdrawal is axial at the end.
+pub(super) fn withdraw(planner: &mut Planner<'_>, run: &[Point]) {
+    let clearance = passes::travel_radius(planner);
+    if planner.current() == run.last().copied() {
+        for chord in run.windows(2).rev() {
+            let [to, from] = [chord[0], chord[1]];
+            if !planner.field.clear_link(from, to, clearance)
+                || !planner.material.clear_capsule(from, to, clearance)
+                || !arrival::clear_link(planner, from, to)
+            {
+                break;
+            }
+            planner.emit(to, planner.level.depth, crate::section::MoveKind::Link);
+        }
+    }
+    if let Some(at) = planner.current() {
+        planner.emit(at, planner.safe_z, crate::section::MoveKind::Retract);
+    }
+}

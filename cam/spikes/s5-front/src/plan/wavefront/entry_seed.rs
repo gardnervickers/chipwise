@@ -113,6 +113,10 @@ pub(super) fn grow(planner: &mut Planner<'_>, entry: &[PathPoint]) {
         let Some((_, mut trial)) = best else {
             return;
         };
+        let prior = super::closed::prior_bodies(planner, PassFamily::Spiral);
+        if trial.chain.windows(2).any(|chord| super::crossings::crosses_prior(planner, &prior, chord)) {
+            return;
+        }
         if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
             eprintln!(
                 "wavefront entry coil radius={radius:.6} -> {:.6} peak={:.3} length={:.3}",
@@ -155,7 +159,7 @@ fn coil(
         .collect()
 }
 
-fn orbit_centre(entry: &[PathPoint], pitch: f64) -> Option<Point> {
+pub(super) fn orbit_centre(entry: &[PathPoint], pitch: f64) -> Option<Point> {
     // Least-squares circle in centred coordinates. Chronological entry order
     // supplies only the incoming tangent, and does not choose a fitted station.
     let count = entry.len() as f64;

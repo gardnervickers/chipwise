@@ -559,14 +559,15 @@ pub(super) fn roll(p: Point, heading: Point, r: f64, angle: f64, spacing: f64) -
 
 /// Section stock used to recheck a cut after a failed predecessor or a new
 /// lead-in. A rejected chord is rolled back before another start is tried.
-struct CutReplay {
+#[derive(Clone)]
+pub(super) struct CutReplay {
     material: super::Material,
     angles: crate::eval::EngagementAngles,
     aim: f64,
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
-struct CutRejection {
+pub(super) struct CutRejection {
     at: Point,
     right_deg: f64,
     left_deg: f64,
@@ -588,7 +589,7 @@ impl CutRejection {
 }
 
 impl CutReplay {
-    fn new(level: &crate::section::Level) -> Result<Self, String> {
+    pub(super) fn new(level: &crate::section::Level) -> Result<Self, String> {
         Ok(Self {
             material: super::Material::new(level, false)?,
             angles: crate::eval::engagement_angles(),
@@ -596,7 +597,7 @@ impl CutReplay {
         })
     }
 
-    fn sweep(
+    pub(super) fn sweep(
         &mut self,
         a: Point,
         b: Point,
@@ -633,7 +634,7 @@ impl CutReplay {
         })
     }
 
-    fn stamp_entry(&mut self, a: PathPoint, b: PathPoint, depth: f64) {
+    pub(super) fn stamp_entry(&mut self, a: PathPoint, b: PathPoint, depth: f64) {
         let plane = depth + 0.001;
         let at = if a.z_chart_depth <= plane {
             a.xy()
@@ -646,7 +647,7 @@ impl CutReplay {
         let _ = self.sweep(at, b.xy(), false, false);
     }
 
-    fn committed_climb(
+    pub(super) fn committed_climb(
         &self,
         stock: &crate::clearance::ClearedColumns,
         from: Point,
@@ -1128,6 +1129,7 @@ struct Connections<'a> {
     domain: &'a crate::eval::TravelDomain,
     travel_stock: Option<crate::eval::SectionTravelStock>,
     travel_stock_cursor: usize,
+    require_clear_capsule: bool,
     radius: f64,
     depth: f64,
     router: Router,
@@ -1315,9 +1317,10 @@ impl Connections<'_> {
             let section_stock = self.travel_stock.as_ref();
             let section_clear = |a, b| section_stock.is_none_or(|stock| stock.clear(a, b));
             let clear_fed = |a, b| {
-                stock.retraces_cut(a, b, self.depth)
-                    || stock.clear_fed_strip(a, b, self.depth)
-                    || stock.exterior_leg(a, b, self.depth)
+                !self.require_clear_capsule
+                    && (stock.retraces_cut(a, b, self.depth)
+                        || stock.clear_fed_strip(a, b, self.depth)
+                        || stock.exterior_leg(a, b, self.depth))
             };
             let clear = |a, b| {
                 self.domain.legal(a, b)
@@ -1556,10 +1559,13 @@ impl super::Planned {
         let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
         let mut connections = Connections {
             domain: &domain,
-            travel_stock: self.wavefront.as_ref().map(|_| {
-                crate::eval::SectionTravelStock::new(level, &original)
-            }).transpose()?,
+            travel_stock: self
+                .wavefront
+                .as_ref()
+                .map(|_| crate::eval::SectionTravelStock::new(level, &original))
+                .transpose()?,
             travel_stock_cursor: 0,
+            require_clear_capsule: self.wavefront.as_ref().is_some_and(|stats| stats.closed_regions),
             radius: level.tool_radius,
             depth: level.depth,
             router: Router::default(),

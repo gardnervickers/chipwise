@@ -15,7 +15,7 @@ use super::{
     remaining_after_pass, wall,
 };
 
-const START_LIMIT: usize = 16;
+pub(super) const START_LIMIT: usize = 16;
 
 pub(super) fn owns(planner: &Planner<'_>, component: &Component) -> bool {
     planner.reused_entry_chords > 0
@@ -119,7 +119,10 @@ pub(super) fn next(
             } else {
                 PassFamily::OneWayOffset
             };
-            match prepare(planner, &contour, frame, component, remaining) {
+            match prepare(planner, &contour, frame, component, remaining).and_then(|candidate| {
+                super::arrival::check(planner, &candidate.trial)?;
+                Ok(candidate)
+            }) {
                 Ok(candidate) => {
                     let after = candidate.trial.material.residue_cells().count();
                     if best.as_ref().is_none_or(|(prior, _, _)| after < *prior) {
@@ -321,6 +324,10 @@ fn prepare_spans(
             trial.front = true;
             trial.wall_front_lead = (lead_chords > 0).then_some(lead_chords);
             trial.wall_contour_start = wall.then_some(lead_chords);
+            if let Err(block) = super::arrival::check(planner, &trial) {
+                failure = block;
+                continue;
+            }
             let candidate = Candidate {
                 trial,
                 endings: Some([start, end]),
@@ -342,7 +349,7 @@ fn interior_legal(planner: &Planner<'_>, a: Point, b: Point) -> bool {
     planner.field.legal(a, b) && planner.field.clears_protected(a, b, planner.radius)
 }
 
-fn certify_span(
+pub(super) fn certify_span(
     planner: &mut Planner<'_>,
     mut chain: Vec<Point>,
     finishing: bool,
@@ -540,7 +547,14 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
         for span in &spans {
             for strip in loaded_strips(planner, span) {
                 let candidate = prepare_spans(planner, &strip, false, true, remaining)
-                    .or_else(|_| prepare_spans(planner, &strip, true, true, remaining));
+                    .or_else(|_| prepare_spans(planner, &strip, true, true, remaining))
+                    .or_else(|block| {
+                        let Some(inset) = inset_straight_strip(planner, &strip) else {
+                            return Err(block);
+                        };
+                        prepare_spans(planner, &inset, false, true, remaining)
+                            .or_else(|_| prepare_spans(planner, &inset, true, true, remaining))
+                    });
                 match candidate {
                     Ok(candidate) => {
                         next = Some(candidate);
@@ -578,7 +592,69 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
             planner.emit(at, planner.safe_z, crate::section::MoveKind::Retract);
         }
     }
+    for span in &spans {
+        let Some(&end) = span.points.last() else {
+            continue;
+        };
+        if budget == 0
+            || planner.material.clear_capsule(end, end, planner.radius)
+            || !tips
+                .iter()
+                .any(|tip| distance(tip.at, end) <= planner.material.pitch)
+        {
+            continue;
+        }
+        let prior = prior_bodies(planner, PassFamily::WallOffset);
+        let mut outcome = super::wedge::certify(planner, &span.points, false);
+        if outcome.trial.is_none() {
+            outcome = super::wedge::certify(planner, &span.points, true);
+        }
+        if let Some(gap) = outcome.leftover.filter(|gap| gap.area_mm2 > 0.0) {
+            planner.stops.push(Block {
+                at: gap.location,
+                reason: gap.reason,
+            });
+        }
+        if let Some(trial) = outcome.trial
+            && trial.chain.windows(2).all(|chord| {
+                planner
+                    .field
+                    .clears_protected(chord[0], chord[1], planner.radius)
+                    && !super::crossings::crosses_prior(planner, &prior, chord)
+            })
+            && let Some(after) = remaining_after_pass(remaining, &trial.material)
+        {
+            let route = trial.chain.clone();
+            planner.commit_as(trial, PassFamily::WallOffset);
+            super::wedge::withdraw(planner, &route);
+            remaining = after;
+            budget -= 1;
+        }
+    }
     super::closed_corner::finish(planner, &tips, &mut budget);
+}
+
+fn inset_straight_strip(planner: &Planner<'_>, strip: &Contour) -> Option<Contour> {
+    let [first, .., last] = strip.points.as_slice() else {
+        return None;
+    };
+    let band = crate::tolerance::band(&planner.level.section, planner.radius);
+    if distance(*first, *last) <= planner.step
+        || strip.points.iter().any(|&p| {
+            segment_distance(p, *first, *last) > crate::tolerance::chart_roundoff(planner.radius)
+        })
+    {
+        return None;
+    }
+    let offset = scale(left(unit(sub(*last, *first))), 2.0 * band);
+    Some(Contour {
+        points: strip
+            .points
+            .iter()
+            .map(|&point| add(point, offset))
+            .collect(),
+        closed: false,
+    })
 }
 
 fn loaded_strips(planner: &Planner<'_>, span: &Contour) -> Vec<Contour> {

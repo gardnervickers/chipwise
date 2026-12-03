@@ -1,0 +1,219 @@
+{
+  "footprint_bbox": [
+    [
+      1.734375,
+      5.859375
+    ],
+    [
+      36.328125,
+      47.578125
+    ]
+  ],
+  "before": "/private/tmp/s5-run25/bracket-merged",
+  "candidate": "/private/tmp/s5-run25/final-bracket",
+  "levels": {
+    "0": {
+      "exact_after_path": false,
+      "before_chords": 13380,
+      "after_chords": 13607,
+      "removed": 1,
+      "added": 228,
+      "removed_cut_chords": 0,
+      "added_cut_chords": 200,
+      "removed_tally": {
+        "travel, at floor, touches B0.2": 1
+      },
+      "added_tally": {
+        "cut, at floor, touches B0.2": 186,
+        "cut, at floor, outside B0.2": 14,
+        "travel, at floor, touches B0.2": 15,
+        "travel, above floor, touches B0.2": 9,
+        "travel, at floor, outside B0.2": 3,
+        "travel, above floor, outside B0.2": 1
+      },
+      "changes": [
+        {
+          "stage": "replace",
+          "before": [
+            13361,
+            13361
+          ],
+          "candidate": [
+            13361,
+            13588
+          ],
+          "removed_bbox": [
+            [
+              -4.029008362601303,
+              -2.2501855469308794
+            ],
+            [
+              40.7062500002794,
+              43.421648947674186
+            ],
+            [
+              -4.199999999999999,
+              -4.199999999999999
+            ]
+          ],
+          "added_bbox": [
+            [
+              -4.341250000055879,
+              -1.0626051363549536
+            ],
+            [
+              38.63885742193088,
+              50.88910156255588
+            ],
+            [
+              -4.199999999999999,
+              0.05
+            ]
+          ]
+        }
+      ]
+    },
+    "1": {
+      "exact_after_path": false,
+      "before_chords": 13114,
+      "after_chords": 13340,
+      "removed": 2,
+      "added": 228,
+      "removed_cut_chords": 0,
+      "added_cut_chords": 200,
+      "removed_tally": {
+        "travel, at floor, touches B0.2": 1,
+        "travel, above floor, touches B0.2": 1
+      },
+      "added_tally": {
+        "cut, at floor, touches B0.2": 186,
+        "cut, at floor, outside B0.2": 14,
+        "travel, at floor, touches B0.2": 15,
+        "travel, above floor, touches B0.2": 11,
+        "travel, at floor, outside B0.2": 2
+      },
+      "changes": [
+        {
+          "stage": "replace",
+          "before": [
+            13097,
+            13098
+          ],
+          "candidate": [
+            13097,
+            13324
+          ],
+          "removed_bbox": [
+            [
+              -2.2501855469308794,
+              96.27496649346327
+            ],
+            [
+              -4.35074083280125,
+              40.7062500002794
+            ],
+            [
+              -8.399999999999999,
+              0.05
+            ]
+          ],
+          "added_bbox": [
+            [
+              -4.341250000055879,
+              96.27496649346327
+            ],
+            [
+              -4.35074083280125,
+              50.88910156255588
+            ],
+            [
+              -8.399999999999999,
+              0.05
+            ]
+          ]
+        }
+      ]
+    },
+    "2": {
+      "exact_after_path": false,
+      "before_chords": 4474,
+      "after_chords": 4699,
+      "removed": 2,
+      "added": 227,
+      "removed_cut_chords": 0,
+      "added_cut_chords": 197,
+      "removed_tally": {
+        "travel, at floor, touches B0.2": 1,
+        "travel, above floor, touches B0.2": 1
+      },
+      "added_tally": {
+        "cut, at floor, touches B0.2": 193,
+        "travel, at floor, outside B0.2": 3,
+        "cut, at floor, outside B0.2": 4,
+        "travel, at floor, touches B0.2": 15,
+        "travel, above floor, touches B0.2": 12
+      },
+      "changes": [
+        {
+          "stage": "replace",
+          "before": [
+            4458,
+            4459
+          ],
+          "candidate": [
+            4458,
+            4684
+          ],
+          "removed_bbox": [
+            [
+              -2.563544922042638,
+              99.44249679676336
+            ],
+            [
+              40.403056640177965,
+              87.83326666024993
+            ],
+            [
+              -10.8,
+              0.05
+            ]
+          ],
+          "added_bbox": [
+            [
+              -4.015468750614673,
+              99.44249679676336
+            ],
+            [
+              38.2363769528456,
+              87.83326666024993
+            ],
+            [
+              -10.8,
+              0.05
+            ]
+          ]
+        }
+      ]
+    },
+    "3": {
+      "exact_after_path": true,
+      "exact_all_reconstructed_fields": false,
+      "chords": 3780
+    },
+    "4": {
+      "exact_after_path": true,
+      "exact_all_reconstructed_fields": true,
+      "chords": 3612
+    },
+    "5": {
+      "exact_after_path": true,
+      "exact_all_reconstructed_fields": true,
+      "chords": 4679
+    },
+    "6": {
+      "exact_after_path": true,
+      "exact_all_reconstructed_fields": true,
+      "chords": 1360
+    }
+  }
+}

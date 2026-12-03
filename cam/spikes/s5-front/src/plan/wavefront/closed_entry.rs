@@ -1,0 +1,223 @@
+//! Access for enclosed regions separated by a legal wall or a narrow neck.
+
+use std::collections::HashMap;
+
+use crate::section::{MoveKind, PathPoint, Point, Polylines, segments};
+
+use super::super::{
+    Block, EPS, Notice, Planner,
+    field::Polygon,
+    geometry::{add, distance, segment_distance, sub},
+};
+use super::{
+    arrival, closed, entry_seed, passes,
+    poisson::{Component, Grid},
+};
+
+#[derive(Default)]
+pub(super) struct Search {
+    interior: Option<Polygon>,
+    region_of: HashMap<usize, usize>,
+    relocated: HashMap<usize, Point>,
+}
+
+impl Search {
+    pub(super) fn activate(
+        &mut self,
+        planner: &mut Planner<'_>,
+        component: &Component,
+        grid: &Grid,
+        interior: &Polylines,
+    ) -> Result<Option<Vec<Point>>, Block> {
+        if planner.level.section.centre_domain_polylines.len() < 2
+            || !closed::owns(planner, component)
+        {
+            return Ok(None);
+        }
+        let inset = self.interior.get_or_insert_with(|| Polygon::new(interior));
+        let (points, neighbors) = grid.centre_graph();
+        let mut failure = None;
+        for &seed in component.indices() {
+            if self.region_of.contains_key(&seed) {
+                continue;
+            }
+            self.region_of.insert(seed, seed);
+            if !inset.contains(points[seed]) {
+                continue;
+            }
+
+            let mut region = vec![seed];
+            let mut cursor = 0;
+            while let Some(&i) = region.get(cursor) {
+                region.extend(neighbors[i].into_iter().flatten().filter(|&j| {
+                    !self.region_of.contains_key(&j)
+                        && inset.contains_chord(points[i], points[j])
+                        && self.region_of.insert(j, seed).is_none()
+                }));
+                cursor += 1;
+            }
+            let has_floor_access = planner.path.iter().copied().any(|p| {
+                on_floor(planner, p)
+                    && (p.kind.is_entry() || p.kind.is_cut_pass() || p.kind == MoveKind::Link)
+                    && inset.contains(p.xy())
+                    && region.iter().any(|&i| {
+                        distance(p.xy(), points[i]) <= 2.0 * planner.field.pitch
+                            && inset.contains_chord(p.xy(), points[i])
+                    })
+            });
+            if has_floor_access {
+                continue;
+            }
+            if let Some(route) = feed_across(planner, region.iter().map(|&i| points[i])) {
+                return Ok(Some(route));
+            }
+
+            let eligible = component
+                .indices()
+                .iter()
+                .copied()
+                .filter(|index| self.region_of.get(index) == Some(&seed))
+                .map(|index| points[index]);
+            if let Some((centre, sweep)) = place_helix(planner, eligible, component.seed, grid) {
+                self.relocated.insert(seed, centre);
+                return Ok(Some(sweep));
+            }
+            failure = Some(Block {
+                at: points[seed],
+                reason: "enclosed region has no cleared fed route or legal source helix placement",
+            });
+        }
+        failure.map_or(Ok(None), Err)
+    }
+
+    pub(super) fn recover(
+        &mut self,
+        planner: &mut Planner<'_>,
+        component: &Component,
+        grid: &Grid,
+    ) -> Option<Vec<Point>> {
+        let region = component.indices().iter().find_map(|index| {
+            self.region_of
+                .get(index)
+                .filter(|id| self.relocated.contains_key(id))
+        })?;
+        // Try one separated footprint if a relocated entry's bank stalls.
+        let previous = *self.relocated.get(region)?;
+        let (points, _) = grid.centre_graph();
+        let diameter = 2.0 * planner.radius;
+        let eligible = component
+            .indices()
+            .iter()
+            .copied()
+            .filter(|index| self.region_of.get(index) == Some(region))
+            .map(|index| points[index])
+            .filter(|&point| distance(point, previous) >= diameter);
+        let (_, sweep) = place_helix(planner, eligible, component.seed, grid)?;
+        self.relocated.remove(region);
+        Some(sweep)
+    }
+}
+
+fn on_floor(planner: &Planner<'_>, p: PathPoint) -> bool {
+    (p.z_chart_depth - planner.level.depth).abs() <= EPS
+}
+
+fn feed_across(
+    planner: &mut Planner<'_>,
+    mut stations: impl Iterator<Item = Point>,
+) -> Option<Vec<Point>> {
+    let from = planner
+        .path
+        .last()
+        .copied()
+        .filter(|&p| on_floor(planner, p))?
+        .xy();
+    let radius = passes::travel_radius(planner);
+    let to = stations.find(|&to| {
+        planner.field.clear_link(from, to, radius)
+            && planner.material.clear_capsule(from, to, radius)
+            && arrival::clear_link(planner, from, to)
+    })?;
+    planner.emit(to, planner.level.depth, MoveKind::Link);
+    planner.fallbacks.push(Notice {
+        kind: "closed_component_entry",
+        location: to,
+        reason: "fed from the adjacent cleared cutter swath",
+    });
+    Some(vec![from, to])
+}
+
+fn place_helix(
+    planner: &mut Planner<'_>,
+    eligible: impl Iterator<Item = Point>,
+    seed: Point,
+    grid: &Grid,
+) -> Option<(Point, Vec<Point>)> {
+    let source = &planner.level.before_path;
+    let templates: Vec<_> = source
+        .chunk_by(|a, b| a.kind.is_entry() && b.kind.is_entry())
+        .filter(|path| path.len() > 2 && path.iter().all(|p| p.kind == MoveKind::Ramp))
+        .filter_map(|path| {
+            if !on_floor(planner, *path.last()?) {
+                return None;
+            }
+            let centre = entry_seed::orbit_centre(path, planner.material.pitch)?;
+            let first = source.iter().position(|p| std::ptr::eq(p, &path[0]))?;
+            let entry = source.get(first.checked_sub(1)?..first + path.len())?;
+            (entry[0].z_chart_depth >= planner.level.top - EPS).then_some((centre, entry))
+        })
+        .collect();
+    if templates.is_empty() {
+        return None;
+    }
+    let walls = &planner.level.section.centre_domain_polylines;
+    let mut placements: Vec<_> = eligible
+        .map(|point| {
+            let clearance = segments(walls)
+                .map(|(a, b)| segment_distance(point, a, b))
+                .fold(f64::INFINITY, f64::min);
+            (point, clearance)
+        })
+        .collect();
+    placements.sort_by(|&(a, a_clear), &(b, b_clear)| {
+        b_clear
+            .total_cmp(&a_clear)
+            .then_with(|| distance(a, seed).total_cmp(&distance(b, seed)))
+            .then_with(|| grid.frame.point_key(&[a]).cmp(&grid.frame.point_key(&[b])))
+    });
+    for (at, _) in placements.into_iter().take(closed::START_LIMIT) {
+        for &(centre, entry) in &templates {
+            let offset = sub(at, centre);
+            let moved: Vec<_> = entry
+                .iter()
+                .copied()
+                .map(|mut p| {
+                    [p.x, p.y] = add(p.xy(), offset);
+                    p
+                })
+                .collect();
+            if !moved
+                .windows(2)
+                .all(|chord| planner.field.legal(chord[0].xy(), chord[1].xy()))
+            {
+                continue;
+            }
+            let before = planner.reused_entry_chords;
+            planner.replay_entry_only(&moved);
+            if planner.reused_entry_chords == before {
+                continue;
+            }
+            let first = planner.path.len() - (moved.len() - 1);
+            arrival::record_entry(planner, first);
+            planner.fallbacks.push(Notice {
+                kind: "closed_component_entry",
+                location: moved.last().map_or(at, |p| p.xy()),
+                reason: "new helical descent using the verified source entry geometry",
+            });
+            entry_seed::grow(planner, &moved);
+            let sweep = planner.path[first - 1..].iter().map(|p| p.xy()).collect();
+            return Some((at, sweep));
+        }
+    }
+    None
+}

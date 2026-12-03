@@ -260,19 +260,28 @@ fn for_each_crossing<'a, T: Copy>(
 }
 
 fn proper_intersection(a: &Motion, b: &Motion) -> Option<Point> {
+    intersection(a.from, a.to, b.from, b.to, a.planar * b.planar)
+}
+
+pub(crate) fn cut_chords_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let length = |[x, y]: Point, [u, v]: Point| (u - x).hypot(v - y);
+    intersection(a, b, c, d, length(a, b) * length(c, d)).is_some()
+}
+
+fn intersection(a: Point, b: Point, c: Point, d: Point, length_product: f64) -> Option<Point> {
     let delta = |from: Point, to: Point| [to[0] - from[0], to[1] - from[1]];
     let cross = |u: Point, v: Point| u[0] * v[1] - u[1] * v[0];
-    let u = delta(a.from, a.to);
-    let v = delta(b.from, b.to);
+    let u = delta(a, b);
+    let v = delta(c, d);
     let determinant = cross(u, v);
-    if determinant.abs() <= 1e-10 * a.planar * b.planar {
+    if determinant.abs() <= 1e-10 * length_product {
         return None;
     }
-    let offset = delta(a.from, b.from);
+    let offset = delta(a, c);
     let t = cross(offset, v) / determinant;
     let s = cross(offset, u) / determinant;
     let interior = 1e-7..(1.0 - 1e-7);
-    (interior.contains(&t) && interior.contains(&s)).then(|| lerp(a.from, a.to, t))
+    (interior.contains(&t) && interior.contains(&s)).then(|| lerp(a, b, t))
 }
 
 #[cfg(test)]
