@@ -166,28 +166,29 @@ impl Planner<'_> {
                     reason: "wavefront component reached its iteration limit",
                 })
             } else if !component.touches_clear {
-                Err(Block {
+                closed::next(self, &component, grid.frame, remaining).unwrap_or(Err(Block {
                     at: component.seed,
                     reason: "active component has no cleared centre at its boundary",
-                })
+                }))
             } else if let Some(Ok(wall)) = self.wavefront_wall(&component, &grid, false, remaining)
             {
                 Ok((wall, PassFamily::WallOffset))
+            } else if let Some(next) = closed::next(self, &component, grid.frame, remaining) {
+                next
             } else {
                 let time = Instant::now();
                 let solved = grid.solve(&component);
                 stats.solves += 1;
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 if solved {
-                    closed::next(self, &component, grid.frame, remaining)
-                        .unwrap_or_else(|| self.next_wavefront(&grid, &component, &mut levels, &mut stats, remaining))
+                    self.next_wavefront(&grid, &component, &mut levels, &mut stats, remaining)
                         .and_then(|(candidate, family)| {
                             if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
                                 return Ok((candidate, family));
                             }
                             // The closed-front certificate already joined this lap
                             // tangentially to the preceding cut.
-                            if candidate.trial.spiral || closed::has_certified_arrival(self, &component, &candidate) {
+                            if candidate.trial.spiral {
                                 return Ok((candidate, family));
                             }
                             if let Some(tip) = passes::merge_tip(self, &candidate)
@@ -210,7 +211,7 @@ impl Planner<'_> {
                 }
             };
             let result = result.and_then(|(mut candidate, family)| {
-                passes::certify_travel(self, &mut candidate.trial);
+                closed::certify_travel(self, &mut candidate.trial, closed::owns(self, &component));
                 let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
                     return Err(Block {
                         at: component.seed,
@@ -413,7 +414,7 @@ impl Planner<'_> {
             .iter()
             .flat_map(|contour| passes::clip(self, contour))
             .collect();
-        if grid.enclosed && !closed::owns(self, component) {
+        if grid.enclosed {
             contours.retain(|contour| contour.closed);
         }
         if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
@@ -434,7 +435,7 @@ impl Planner<'_> {
             } else {
                 PassFamily::OneWayOffset
             };
-            match closed::prepare(self, &contour, finishing, grid.frame, component, remaining) {
+            match passes::prepare(self, &contour, finishing, false, grid.frame) {
                 Ok(candidate)
                     if remaining_after_pass(remaining, &candidate.trial.material).is_some() =>
                 {

@@ -2,33 +2,72 @@
 
 use crate::section::{PassFamily, Point, segments};
 
+use super::super::{
+    Join, MAX_VERTICES, Shape, Trial,
+    geometry::{CutChords, add, distance, dot, left, scale, segment_distance, sub, unit},
+    material::Material,
+};
 use super::{
-    Block, Contour, Planner, frame::Frame,
+    Block, Contour, Planner,
+    frame::Frame,
     passes::{self, Candidate, Ending},
     poisson::Component,
     remaining_after_pass,
-};
-use super::super::{
-    Join, MAX_VERTICES, Shape, Trial, material::Material,
-    geometry::{CutChords, add, distance, dot, left, scale, segment_distance, sub, unit},
 };
 
 const START_LIMIT: usize = 16;
 
 pub(super) fn owns(planner: &Planner<'_>, component: &Component) -> bool {
-    component.points.iter().all(|&p| planner.field.enclosed_at(p)) && !round_wall(planner)
+    planner.reused_entry_chords > 0
+        && component
+            .points
+            .iter()
+            .all(|&p| planner.field.enclosed_at(p))
+        && has_pocket_wall(planner)
 }
 
-fn round_wall(planner: &Planner<'_>) -> bool {
+fn has_pocket_wall(planner: &Planner<'_>) -> bool {
     let rings = &planner.level.section.centre_domain_polylines;
-    let [ring] = rings.as_slice() else { return false };
+    let [ring] = rings.as_slice() else {
+        return true;
+    };
     let perimeter: f64 = segments(rings).map(|(a, b)| distance(a, b)).sum();
     let area = super::super::fronts_pde::area(ring).abs();
-    perimeter - 2.0 * (std::f64::consts::PI * area).sqrt() <= planner.material.pitch
+    // Preserve the continuous circular lap and the established rail for
+    // a standalone channel narrower than one bank advance.
+    perimeter - 2.0 * (std::f64::consts::PI * area).sqrt() > planner.material.pitch
+        && 2.0 * area > planner.step * perimeter
 }
 
-pub(super) fn has_certified_arrival(planner: &Planner<'_>, component: &Component, candidate: &Candidate) -> bool {
-    candidate.endings.is_some() && owns(planner, component)
+pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial, enclosed: bool) {
+    passes::certify_travel(planner, trial);
+    if !enclosed {
+        return;
+    }
+
+    // Check possible stock as well as sampled stock. In a pinched pocket
+    // the planning chart and the independent replay can sample opposite
+    // sides of a narrow remnant between previously swept chords.
+    let radius = planner.radius + super::super::LINK_MARGIN;
+    let start = trial.chain[0];
+    if matches!(trial.join, Join::ClearRapid | Join::Down)
+        && planner.current().is_some_and(|from| {
+            std::iter::once(from)
+                .chain(trial.return_link.iter().copied())
+                .zip(trial.return_link.iter().copied().chain([start]))
+                .any(|(a, b)| !planner.field.clear_link(a, b, radius))
+        })
+    {
+        trial.join = Join::Lift(Some(start));
+        trial.return_link.clear();
+    }
+    let mut field = planner.field.clone();
+    for (chord, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
+        *clear &= field.clear_link(chord[0], chord[1], radius);
+        if !*clear {
+            field.stamp(chord[0], chord[1], planner.radius);
+        }
+    }
 }
 
 pub(super) fn next(
@@ -40,21 +79,39 @@ pub(super) fn next(
     if !owns(planner, component) {
         return None;
     }
-    let mut failure = Block { at: component.seed, reason: "no certified pocket front from the live bank" };
+    let mut failure = Block {
+        at: component.seed,
+        reason: "no certified pocket front from the live bank",
+    };
     for advance in [0.45, 0.25, 0.10] {
+        // Interior level sets of (R - distance_to_live_stock) / stepover.
+        // Cleared centres are the zero boundary. Extrapolate the signed
+        // values to reconstruct subcell contours, then clip at the unit
+        // boundary on the exact wall. Interpolating across a wall would
+        // bend the front back into a lap when the bank touches that wall.
         let iso = planner.radius - advance * planner.step;
         let mut contours: Vec<_> = super::super::contour::trace(&planner.field, iso)
-            .iter().flat_map(|c| passes::clip(planner, c))
-            .filter(|contour| super::contour_edges(contour).any(|(a, b)| {
-                component.points.iter().any(|&p| segment_distance(p, a, b) <= 2.0 * planner.field.pitch)
-            }))
+            .iter()
+            .flat_map(|c| passes::clip(planner, c))
+            .filter(|contour| {
+                super::contour_edges(contour).any(|(a, b)| {
+                    component
+                        .points
+                        .iter()
+                        .any(|&p| segment_distance(p, a, b) <= 2.0 * planner.field.pitch)
+                })
+            })
             .collect();
         let current = planner.current();
         contours.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
         let mut best = None;
         for contour in contours {
-            let family = if contour.closed { PassFamily::OffsetRing } else { PassFamily::OneWayOffset };
-            match prepare(planner, &contour, false, frame, component, remaining) {
+            let family = if contour.closed {
+                PassFamily::OffsetRing
+            } else {
+                PassFamily::OneWayOffset
+            };
+            match prepare(planner, &contour, frame, component, remaining) {
                 Ok(candidate) => {
                     let after = candidate.trial.material.residue_cells().count();
                     if best.as_ref().is_none_or(|(prior, _, _)| after < *prior) {
@@ -69,9 +126,12 @@ pub(super) fn next(
         }
     }
     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
-        eprintln!("pocket normal advance at {:?}: {}", failure.at, failure.reason);
+        eprintln!(
+            "pocket normal advance at {:?}: {}",
+            failure.at, failure.reason
+        );
     }
-    None
+    Some(Err(failure))
 }
 
 pub(super) fn entry_resolved(
@@ -81,35 +141,47 @@ pub(super) fn entry_resolved(
     wall: f64,
     resolved: f64,
 ) -> bool {
-    let needs_wall_contact = planner.field.enclosed_at(centre)
-        && planner.level.section.centre_domain_polylines.iter().flatten()
+    let needs_wall_contact = has_pocket_wall(planner)
+        && planner.field.enclosed_at(centre)
+        && planner
+            .level
+            .section
+            .centre_domain_polylines
+            .iter()
+            .flatten()
             .any(|&p| distance(p, centre) - wall > planner.step);
     if needs_wall_contact {
         wall - radius <= planner.material.pitch
     } else {
         wall - radius <= planner.step
-            || planner.material.clear_capsule(centre, centre, planner.radius + resolved)
+            || planner
+                .material
+                .clear_capsule(centre, centre, planner.radius + resolved)
     }
 }
 
-pub(super) fn prepare(
+fn prepare(
     planner: &mut Planner<'_>,
     contour: &Contour,
-    finishing: bool,
     frame: Frame,
     component: &Component,
     remaining: usize,
 ) -> Result<Candidate, Block> {
-    if !owns(planner, component) {
-        return passes::prepare(planner, contour, finishing, false, frame);
-    }
-
     let failure = if contour.closed {
-        match passes::prepare(planner, contour, finishing, false, frame) {
-            Ok(candidate) if remaining_after_pass(remaining, &candidate.trial.material).is_some() => {
+        match passes::prepare(planner, contour, false, false, frame) {
+            Ok(candidate)
+                if remaining_after_pass(remaining, &candidate.trial.material).is_some() && {
+                    let prior = prior_bodies(planner, PassFamily::OffsetRing);
+                    candidate
+                        .trial
+                        .chain
+                        .windows(2)
+                        .all(|w| !prior.crosses(w[0], w[1], planner.step))
+                } =>
+            {
                 return Ok(candidate);
             }
-            Ok(_) => "closed lap removes less than the minimum live stock area",
+            Ok(_) => "closed lap crosses a prior ring or removes too little stock",
             Err(block) => block.reason,
         }
     } else {
@@ -117,21 +189,44 @@ pub(super) fn prepare(
     };
 
     let Some(mut body) = contour.resample(planner.spacing, MAX_VERTICES) else {
-        return Err(Block { at: component.seed, reason: failure });
+        return Err(Block {
+            at: component.seed,
+            reason: failure,
+        });
     };
     body.smooth(3);
-    prepare_spans(planner, &body, finishing, false, remaining)
-        .map_err(|block| if block.reason == NO_SPAN { Block { at: component.seed, reason: failure } } else { block })
+    prepare_spans(planner, &body, false, false, remaining).map_err(|block| {
+        if block.reason == NO_SPAN {
+            Block {
+                at: component.seed,
+                reason: failure,
+            }
+        } else {
+            block
+        }
+    })
 }
 
 const NO_SPAN: &str = "pocket front has no certified loaded span with a cleared arrival";
 
 pub(super) fn prior_bodies(planner: &Planner<'_>, family: PassFamily) -> CutChords {
     let mut chords = CutChords::default();
-    for pass in planner.pass_tags.iter().filter(|pass| pass.family == family) {
+    for pass in planner
+        .pass_tags
+        .iter()
+        .filter(|pass| pass.family == family)
+    {
         for index in pass.first_chord..=pass.last_chord {
-            if !planner.lead_tags.iter().any(|tag| (tag.first_chord..=tag.last_chord).contains(&index)) {
-                chords.insert(planner.path[index - 1].xy(), planner.path[index].xy(), planner.step);
+            if !planner
+                .lead_tags
+                .iter()
+                .any(|tag| (tag.first_chord..=tag.last_chord).contains(&index))
+            {
+                chords.insert(
+                    planner.path[index - 1].xy(),
+                    planner.path[index].xy(),
+                    planner.step,
+                );
             }
         }
     }
@@ -164,12 +259,16 @@ fn prepare_spans(
     }
 
     let mut best = None;
-    let mut failure = Block { at: body.points.first().copied().unwrap_or(planner.field.origin), reason: NO_SPAN };
+    let mut failure = Block {
+        at: body.points.first().copied().unwrap_or(planner.field.origin),
+        reason: NO_SPAN,
+    };
     for i in stations {
         let at = body.points[i];
         let tangent = unit(sub(body.points[(i + 1) % n], at));
         let count = if body.closed { n } else { n - i - 1 };
-        let approaches: Vec<_> = leads(planner, &planner.material, at, scale(tangent, -1.0), -1.0).collect();
+        let approaches: Vec<_> =
+            leads(planner, &planner.material, at, scale(tangent, -1.0), -1.0).collect();
         for (mut route, start) in approaches {
             route.reverse();
             let lead_chords = route.len() - 1;
@@ -186,10 +285,7 @@ fn prepare_spans(
                 route.push(p);
                 previous = p;
             }
-            let history = std::mem::take(&mut planner.cut_chords);
-            let checked = planner.try_chain(route, Join::Lift(None), finishing, Shape::Front);
-            planner.cut_chords = history;
-            let mut trial = match checked {
+            let mut trial = match certify_span(planner, route, finishing) {
                 Ok(trial) => trial,
                 Err(block) => {
                     failure = block;
@@ -209,12 +305,19 @@ fn prepare_spans(
                 continue;
             }
             let full = trial.chain.last() == Some(&body.points[(i + count) % n]);
-            let (trial, end) = if wall { (trial, Ending::Lift) } else { depart(planner, trial, finishing, &prior) };
+            let (trial, end) = if wall {
+                (trial, Ending::Lift)
+            } else {
+                depart(planner, trial, finishing, &prior)
+            };
             let mut trial = trial;
             trial.front = true;
             trial.wall_front_lead = (lead_chords > 0).then_some(lead_chords);
             trial.wall_contour_start = wall.then_some(lead_chords);
-            let candidate = Candidate { trial, endings: Some([start, end]) };
+            let candidate = Candidate {
+                trial,
+                endings: Some([start, end]),
+            };
             if full && end != Ending::Lift && (!body.closed && i == 0) {
                 return Ok(candidate);
             }
@@ -226,13 +329,37 @@ fn prepare_spans(
     best.map(|(_, candidate)| candidate).ok_or(failure)
 }
 
-fn depart(planner: &Planner<'_>, trial: Trial, finishing: bool, prior: &CutChords) -> (Trial, Ending) {
+pub(super) fn certify_span(
+    planner: &mut Planner<'_>,
+    chain: Vec<Point>,
+    finishing: bool,
+) -> Result<Trial, Block> {
+    // The caller rejects intersections between distinct cutting passes in
+    // this family. Approaches can join the bank across other families, with
+    // the complete chain still subject to the live-stock chord certificate.
+    let history = std::mem::take(&mut planner.cut_chords);
+    let checked = planner.try_chain(chain, Join::Lift(None), finishing, Shape::Front);
+    planner.cut_chords = history;
+    checked
+}
+
+fn depart(
+    planner: &Planner<'_>,
+    trial: Trial,
+    finishing: bool,
+    prior: &CutChords,
+) -> (Trial, Ending) {
     let end = trial.chain[trial.chain.len() - 1];
     let incoming = unit(sub(end, trial.chain[trial.chain.len() - 2]));
     for (route, kind) in leads(planner, &trial.material, end, incoming, 1.0) {
         let mut outgoing = trial.clone();
-        if route.windows(2).all(|chord| !prior.crosses(chord[0], chord[1], planner.step))
-            && route.iter().skip(1).all(|&p| planner.advance(&mut outgoing, p, None, finishing).is_ok())
+        if route
+            .windows(2)
+            .all(|chord| !prior.crosses(chord[0], chord[1], planner.step))
+            && route
+                .iter()
+                .skip(1)
+                .all(|&p| planner.advance(&mut outgoing, p, None, finishing).is_ok())
             && (!finishing || planner.finish_budget(&outgoing))
         {
             return (outgoing, kind);
@@ -277,7 +404,13 @@ pub(super) fn leads<'a>(
                 add(start, scale(tangent, s))
             } else {
                 let (sin, cos) = (s / radius).sin_cos();
-                add(start, add(scale(tangent, radius * sin), scale(normal, radius * (1.0 - cos))))
+                add(
+                    start,
+                    add(
+                        scale(tangent, radius * sin),
+                        scale(normal, radius * (1.0 - cos)),
+                    ),
+                )
             };
             if !planner.legal(previous, next) {
                 return None;
@@ -295,7 +428,7 @@ pub(super) fn leads<'a>(
 /// A live wall strip can fall between the final field stations. Test exact
 /// wall chords after the sampled bank stops, including each side of a corner.
 pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
-    if round_wall(planner) {
+    if planner.reused_entry_chords == 0 || !has_pocket_wall(planner) {
         return;
     }
     let mut spans = Vec::new();
@@ -306,34 +439,47 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
             let offset = scale(left(unit(sub(b, a))), planner.material.pitch);
             let [left, right] = [add(p, offset), sub(p, offset)];
             let [left_legal, right_legal] = [left, right].map(|q| planner.field.legal(q, q));
-            (left_legal != right_legal).then_some((left_legal, if left_legal { left } else { right }))
+            (left_legal != right_legal)
+                .then_some((left_legal, if left_legal { left } else { right }))
         });
-        let Some((forward, inside)) = side else { continue };
+        let Some((forward, inside)) = side else {
+            continue;
+        };
         if !planner.field.enclosed_at(inside) {
             continue;
         }
         if !forward {
             wall.points.reverse();
         }
-        let Some(mut wall) = super::wall::certified_offset(planner, wall) else { continue };
+        let Some(mut wall) = super::wall::certified_offset(planner, wall) else {
+            continue;
+        };
         super::wall::subdivide(&mut wall, 0.5 * planner.spacing);
 
         let n = wall.points.len();
-        let mut corners: Vec<_> = (0..n).filter(|&i| {
-            if !wall.closed && (i == 0 || i + 1 == n) {
-                return true;
-            }
-            let incoming = unit(sub(wall.points[i], wall.points[(i + n - 1) % n]));
-            let outgoing = unit(sub(wall.points[(i + 1) % n], wall.points[i]));
-            dot(incoming, outgoing) < std::f64::consts::FRAC_1_SQRT_2
-        }).collect();
+        let mut corners: Vec<_> = (0..n)
+            .filter(|&i| {
+                if !wall.closed && (i == 0 || i + 1 == n) {
+                    return true;
+                }
+                let incoming = unit(sub(wall.points[i], wall.points[(i + n - 1) % n]));
+                let outgoing = unit(sub(wall.points[(i + 1) % n], wall.points[i]));
+                dot(incoming, outgoing) < std::f64::consts::FRAC_1_SQRT_2
+            })
+            .collect();
         for &i in &corners {
-            if !wall.closed && (i == 0 || i + 1 == n) { continue; }
+            if !wall.closed && (i == 0 || i + 1 == n) {
+                continue;
+            }
             let at = wall.points[i];
             let incoming = unit(sub(at, wall.points[(i + n - 1) % n]));
             let outgoing = unit(sub(wall.points[(i + 1) % n], at));
             if dot(left(incoming), outgoing) > 0.0 {
-                tips.push(super::closed_corner::Corner { at, incoming, outgoing });
+                tips.push(super::closed_corner::Corner {
+                    at,
+                    incoming,
+                    outgoing,
+                });
             }
         }
         if wall.closed {
@@ -343,14 +489,24 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
                 corners.extend([0, n]);
             }
         }
-        spans.extend(corners.windows(2).map(|pair| Contour {
-            points: wall.points.iter().copied().cycle().skip(pair[0]).take(pair[1] - pair[0] + 1).collect(),
-            closed: false,
+        spans.extend(corners.windows(2).map(|pair| {
+            Contour {
+                points: wall
+                    .points
+                    .iter()
+                    .copied()
+                    .cycle()
+                    .skip(pair[0])
+                    .take(pair[1] - pair[0] + 1)
+                    .collect(),
+                closed: false,
+            }
         }));
     }
 
     let mut remaining = planner.material.residue_cells().count();
-    for _ in 0..super::COMPONENT_ITERATION_LIMIT {
+    let mut budget = super::COMPONENT_ITERATION_LIMIT;
+    while budget > 0 {
         let current = planner.current();
         spans.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
         let mut next = None;
@@ -372,7 +528,13 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
                         break;
                     }
                     Err(block) if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() => {
-                        eprintln!("pocket terminal wall at {:?}: {} (span {:?} to {:?})", block.at, block.reason, strip.points.first(), strip.points.last());
+                        eprintln!(
+                            "pocket terminal wall at {:?}: {} (span {:?} to {:?})",
+                            block.at,
+                            block.reason,
+                            strip.points.first(),
+                            strip.points.last()
+                        );
                     }
                     Err(_) => {}
                 }
@@ -381,10 +543,15 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
                 break;
             }
         }
-        let Some(Candidate { mut trial, endings }) = next else { break };
-        passes::certify_travel(planner, &mut trial);
-        let Some(after) = remaining_after_pass(remaining, &trial.material) else { break };
+        let Some(Candidate { mut trial, endings }) = next else {
+            break;
+        };
+        certify_travel(planner, &mut trial, true);
+        let Some(after) = remaining_after_pass(remaining, &trial.material) else {
+            break;
+        };
         planner.commit_as(trial, PassFamily::WallOffset);
+        budget -= 1;
         remaining = after;
         if endings.is_some_and(|[_, end]| end == Ending::Lift)
             && let Some(at) = planner.current()
@@ -392,5 +559,5 @@ pub(super) fn finish_walls(planner: &mut Planner<'_>, frame: Frame) {
             planner.emit(at, planner.safe_z, crate::section::MoveKind::Retract);
         }
     }
-    super::closed_corner::finish(planner, &tips);
+    super::closed_corner::finish(planner, &tips, &mut budget);
 }
