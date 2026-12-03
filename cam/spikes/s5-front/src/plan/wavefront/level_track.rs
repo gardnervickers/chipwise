@@ -61,6 +61,7 @@ impl Counts {
 #[derive(Serialize)]
 struct PassLog {
     level: f64,
+    bracket_floor: f64,
     sampled_peak_degrees: f64,
     lookahead: Lookahead,
     local_drops: Vec<LevelDrop>,
@@ -303,11 +304,13 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
         planner: &Planner<'_>,
         search: &Search,
         edges: &[ProbeEdge],
-        peak: f64,
+        bounds: [f64; 2],
         counts: &mut Counts,
     ) -> Option<CandidateLevel> {
-        let (mut low, mut high) = (0.0, peak);
-        let mut best: Option<CandidateLevel> = None;
+        let [mut low, mut high] = bounds;
+        let mut best = (low > EPS)
+            .then(|| self.probe_level(planner, search, edges, low, counts))
+            .flatten();
         for _ in 0..LEVEL_BISECTIONS {
             let level = (low + high) * 0.5;
             let Some(candidate) = self.probe_level(planner, search, edges, level, counts) else {
@@ -328,7 +331,7 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
             }
         }
         let candidate = best?;
-        Some(self.lookahead(planner, search, edges, peak, candidate, counts))
+        Some(self.lookahead(planner, search, edges, bounds, candidate, counts))
     }
 
     fn lookahead(
@@ -336,7 +339,7 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
         planner: &Planner<'_>,
         search: &Search,
         edges: &[ProbeEdge],
-        peak: f64,
+        [floor, peak]: [f64; 2],
         candidate: CandidateLevel,
         counts: &mut Counts,
     ) -> CandidateLevel {
@@ -382,6 +385,7 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
             .unwrap_or_else(|| sub(point, scale(normal, Search::aim_advance(planner))));
         if let Some((level, _)) = (self.sample)(lerp(bank, terminal, 0.5))
             && level > EPS
+            && level >= floor
             && let Some(mut half) =
                 self.probe_level(planner, search, edges, level.min(peak), counts)
             && half.peak <= 1.10 * planner.aim
@@ -888,7 +892,7 @@ impl Tracker {
             pitch: grid.pitch(),
             tolerance: super::retessellate::toolpath_tolerance(planner) * 0.25,
         };
-        let (_, peak) = grid.levels(component, Search::aim_advance(planner));
+        let (initial, peak) = grid.levels(component, Search::aim_advance(planner));
         let faces = grid.cleared_faces(component);
         let continuation = self
             .seam
@@ -899,13 +903,23 @@ impl Tracker {
             return Err(Refusal::Field);
         }
         let edges = grid.probe_edges(component, &values, planner.radius / 2.0);
-        let Some(choice) = field.bracket_level(planner, search, &edges, peak, counts) else {
+        // The admitted floor has a new exterior approach. Seed its first
+        // lane with the normal advance from the newly cleared bank, so a
+        // load probe on the bank cannot select the approach itself.
+        let floor = if planner.front_mode.open_floor_retry && counts.passes == 0 {
+            initial.clamp(0.0, peak)
+        } else {
+            0.0
+        };
+        let Some(choice) = field.bracket_level(planner, search, &edges, [floor, peak], counts)
+        else {
             counts.bite_handoffs += 1;
             return Err(Refusal::Field);
         };
         let target = choice.level;
         let mut log = PassLog {
             level: target,
+            bracket_floor: floor,
             sampled_peak_degrees: choice.peak,
             lookahead: choice.lookahead,
             local_drops: Vec::new(),

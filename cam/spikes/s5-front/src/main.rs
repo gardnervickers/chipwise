@@ -286,6 +286,7 @@ fn plan_directory(
                 &dump.level,
                 plan::FrontMode {
                     schedule_arrivals: false,
+                    open_floor_retry: blocked_tracker,
                     ..mode
                 },
                 Some(&prior_stock),

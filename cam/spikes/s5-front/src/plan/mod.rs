@@ -192,6 +192,7 @@ pub(crate) struct FrontMode {
     pub(crate) solved: Option<Equation>,
     pub(crate) inspect_incomplete: bool,
     pub(crate) schedule_arrivals: bool,
+    pub(crate) open_floor_retry: bool,
     pub(crate) wavefront: bool,
 }
 
@@ -204,6 +205,7 @@ impl FrontMode {
             solved: None,
             inspect_incomplete: false,
             schedule_arrivals: false,
+            open_floor_retry: false,
             wavefront: false,
         }
     }
