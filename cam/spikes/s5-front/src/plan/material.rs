@@ -114,8 +114,15 @@ impl Material {
         center: Point,
         distance: f64,
     ) -> impl Iterator<Item = Point> + '_ {
-        let (first, end) = self.range(0, center[0] - distance, center[0] + distance, true);
-        let (bottom, top) = self.range(1, center[1] - distance, center[1] + distance, true);
+        self.residue_in_box(
+            center.map(|coord| coord - distance),
+            center.map(|coord| coord + distance),
+        )
+    }
+
+    pub(super) fn residue_in_box(&self, lo: Point, hi: Point) -> impl Iterator<Item = Point> + '_ {
+        let (first, end) = self.range(0, lo[0], hi[0], true);
+        let (bottom, top) = self.range(1, lo[1], hi[1], true);
         (bottom..top)
             .flat_map(move |y| {
                 row_masks(first, end).flat_map(move |(word, mask)| {

@@ -17,7 +17,10 @@ mod variable_front;
 mod wall;
 pub(super) mod wedge;
 
-use std::{collections::HashSet, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use serde::Serialize;
 
@@ -130,6 +133,7 @@ impl Planner<'_> {
         let mut wall_only_iterations = 0;
         let mut wall_refused_at = None;
         let mut deferred_tips = HashSet::new();
+        let mut attempted = HashMap::new();
         let mut region_entries = closed_entry::Search::default();
         let variable = variable_front::enabled();
         let mut finishing_tips = false;
@@ -196,7 +200,7 @@ impl Planner<'_> {
             let visits = grid.visit(&component);
             stats.iterations += 1;
             stats.max_component_iterations = stats.max_component_iterations.max(visits);
-            let mut levels = TrialLevels::default();
+            let mut scalar_trial = None;
             if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                 eprintln!(
                     "wavefront component at {:?}: {} cells, iteration {visits}",
@@ -247,14 +251,18 @@ impl Planner<'_> {
                     };
                     proposal
                         .unwrap_or_else(|| {
-                            self.next_wavefront(
+                            let stock = grid.stock_fingerprint(&component, &self.material);
+                            let mut levels = attempted.remove(&(key, stock)).unwrap_or_default();
+                            let result = self.next_wavefront(
                                 &grid,
                                 &component,
                                 &interior,
                                 &mut levels,
                                 &mut stats,
                                 remaining,
-                            )
+                            );
+                            scalar_trial = Some((stock, levels));
+                            result
                         })
                         .and_then(|(candidate, family)| {
                             if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
@@ -333,6 +341,9 @@ impl Planner<'_> {
                             location: sweep.last().copied().unwrap_or(component.seed),
                             reason: "neither a certified tangent run-out nor a roll-off reached cleared space",
                         });
+                    }
+                    if let Some((stock, levels)) = scalar_trial {
+                        attempted.insert((key, stock), levels);
                     }
                     self.commit_as(trial, family);
                     remaining = after;

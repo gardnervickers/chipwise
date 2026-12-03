@@ -8,6 +8,7 @@ use super::super::{
     Planner,
     contour::{Contour, marching_squares},
     geometry::{add, distance, dot, left, lerp, scale, sub, unit},
+    material::Material,
 };
 use super::frame::Frame;
 
@@ -253,6 +254,46 @@ impl Grid {
             self.visits[i] += 1;
         }
         self.visits[component.indices[0]]
+    }
+
+    pub(super) fn stock_fingerprint(&self, component: &Component, material: &Material) -> usize {
+        let origin = self.points[0];
+        let axes = [
+            unit(sub(self.points[1], origin)),
+            unit(sub(self.points[self.width], origin)),
+        ];
+        let mut members = vec![false; self.cells.len()];
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for (&i, &p) in component.indices.iter().zip(&component.points) {
+            members[i] = true;
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        let padding = [material.radius; 2];
+        let reach = material.radius / self.pitch;
+        // For this fixed cutter footprint, live fine cells can only disappear.
+        // Their count identifies every distinct stock state without hash collisions.
+        material
+            .residue_in_box(sub(lo, padding), add(hi, padding))
+            .filter(|&p| {
+                let offset = sub(p, origin);
+                let [x, y] = axes.map(|axis| dot(offset, axis) / self.pitch);
+                let bottom = (y - reach).ceil().max(0.0) as usize;
+                let top = ((y + reach).floor() as usize).min(self.height - 1);
+                (bottom..=top).any(|row| {
+                    let dy = row as f64 - y;
+                    let dx = (reach * reach - dy * dy).max(0.0).sqrt();
+                    let left = (x - dx).ceil().max(0.0) as usize;
+                    let right = ((x + dx).floor() as usize).min(self.width - 1);
+                    left <= right
+                        && members[row * self.width + left..=row * self.width + right]
+                            .contains(&true)
+                })
+            })
+            .count()
     }
 
     pub(super) fn retire(&mut self, component: &Component) {
