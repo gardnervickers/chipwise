@@ -11,6 +11,34 @@ export function forSetup(item, setupId) {
   return s == null || s === setupId || (Array.isArray(s) && s.includes(setupId));
 }
 
+// Setup frames are {originModel, rotation}, rotation row-wise model→work:
+// work = R (model − o), so model = Rᵀ work + o. Boxes stay axis-aligned under
+// the quarter-turn rotations setups use, so two corners carry a box across.
+const toWork = (frame, p) => {
+  const r = frame?.rotation ?? [[1,0,0],[0,1,0],[0,0,1]], o = frame?.originModel ?? [0,0,0];
+  const d = p.map((v, i) => v - o[i]);
+  return r.map((row) => row[0]*d[0] + row[1]*d[1] + row[2]*d[2]);
+};
+const toModel = (frame, p) => {
+  const r = frame?.rotation ?? [[1,0,0],[0,1,0],[0,0,1]], o = frame?.originModel ?? [0,0,0];
+  return [0,1,2].map((i) => r[0][i]*p[0] + r[1][i]*p[1] + r[2][i]*p[2] + o[i]);
+};
+function carry(convert, frame, box) {
+  const a = convert(frame, box.min), b = convert(frame, box.max);
+  return {min:a.map((v, i) => Math.min(v, b[i])), max:a.map((v, i) => Math.max(v, b[i]))};
+}
+const boxOf = (item) => ({min:[item.center[0] - item.size[0]/2, item.center[1] - item.size[1]/2, item.zMin],
+  max:[item.center[0] + item.size[0]/2, item.center[1] + item.size[1]/2, item.zMax]});
+const placed = (box) => ({center:[(box.min[0] + box.max[0])/2, (box.min[1] + box.max[1])/2],
+  size:[box.max[0] - box.min[0], box.max[1] - box.min[1]], zMin:box.min[2], zMax:box.max[2]});
+
+// An item as this setup sees it, in its work coordinates. Items placed on the
+// part (frame "model") move with the part when the origin changes.
+export function inWork(item, setup) {
+  if (item.frame !== 'model' || !item.center || !item.size) return item;
+  return {...item, ...placed(carry(toWork, setup.frame, boxOf(item)))};
+}
+
 const parts = (item) => ({x:item.center?.[0], y:item.center?.[1], w:item.size?.[0], d:item.size?.[1], z0:item.zMin, z1:item.zMax});
 
 export function itemsHtml(setup, jobItems, editable) {
@@ -18,7 +46,7 @@ export function itemsHtml(setup, jobItems, editable) {
   const ids = new Set(mine.map((item) => item.id));
   const auto = (setup.fixtures?.items ?? []).filter((item) => !ids.has(item.id));
   const rows = mine.map((item) => {
-    const p = parts(item);
+    const p = parts(inWork(item, setup));
     return `<div class="item" data-item="${h(item.id)}">
       <div class="itemhead"><input type="text" data-item-part="name" value="${h(item.name ?? '')}" aria-label="Name" ${editable ? '' : 'disabled'}>
         ${editable ? `<button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>
@@ -38,9 +66,10 @@ export function itemsAfter(jobItems, setup, change) {
   if (change.op === 'add') {
     const b = setup.stockBounds ?? {min:[0, 0, -20], max:[100, 100, 0]};
     const n = items.filter((item) => forSetup(item, setup.id)).length + 1;
+    // Placed on the part, so it stays beside the part when the origin moves.
+    const work = {min:[b.min[0] - 25, (b.min[1] + b.max[1])/2 - 15, b.min[2]], max:[b.min[0] - 5, (b.min[1] + b.max[1])/2 + 15, b.max[2] + 10]};
     items.push({id:`keepout-${setup.id}-${Date.now().toString(36)}`, name:`Clamp ${n}`, kind:'box',
-      center:[b.min[0] - 15, (b.min[1] + b.max[1])/2], size:[20, 30], zMin:b.min[2], zMax:b.max[2] + 10,
-      appliesTo:'all', setup:setup.id});
+      ...placed(carry(toModel, setup.frame, work)), frame:'model', appliesTo:'all', setup:setup.id});
     return {items};
   }
   const index = items.findIndex((item) => item.id === change.id);
@@ -50,9 +79,10 @@ export function itemsAfter(jobItems, setup, change) {
   if (change.part === 'name') { item.name = change.value.trim() || item.name; return {items}; }
   const n = Number(String(change.value).replace(',', '.'));
   if (!Number.isFinite(n)) return {error:'Enter a number in mm.'};
-  const p = {...parts(item), [change.part]:n};
+  const p = {...parts(inWork(item, setup)), [change.part]:n};
   if (!(p.w > 0 && p.d > 0)) return {error:'Width and depth must be more than 0 mm.'};
   if (!(p.z0 < p.z1)) return {error:'Z from must be below Z to.'};
-  Object.assign(item, {center:[p.x, p.y], size:[p.w, p.d], zMin:p.z0, zMax:p.z1});
+  const work = {center:[p.x, p.y], size:[p.w, p.d], zMin:p.z0, zMax:p.z1};
+  Object.assign(item, item.frame === 'model' ? placed(carry(toModel, setup.frame, boxOf(work))) : work);
   return {items};
 }
