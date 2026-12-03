@@ -1,6 +1,8 @@
 //! March a single predicted level through a frozen Poisson field. The field
 //! proposes geometry. Each accepted chord advances the live stock certificate.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 
 use crate::{
@@ -72,12 +74,69 @@ struct LevelDrop {
     from: f64,
     to: f64,
     refusal: Refusal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace: Option<CauseTrace>,
 }
 
 #[derive(Clone, Copy, Serialize)]
 struct Leftover {
     from: Point,
     to: Point,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace: Option<CauseTrace>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Cause {
+    LevelTooDeep,
+    LevelTooShallow,
+    PassEnd,
+    Start,
+    ConvergingGap,
+}
+
+impl Cause {
+    fn at_chord(removed: bool, refusal: Option<Refusal>) -> Self {
+        if !removed {
+            return Self::Start;
+        }
+        match refusal {
+            Some(Refusal::Load | Refusal::ScheduledLoad) => Self::LevelTooDeep,
+            Some(Refusal::Direction | Refusal::ScheduledDirection | Refusal::Geometry) => {
+                Self::ConvergingGap
+            }
+            _ => Self::LevelTooShallow,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct CauseTrace {
+    cause: Cause,
+    area_radius2: f64,
+}
+
+struct SkippedStretch {
+    from: Point,
+    trace: Option<(Cause, HashSet<[u64; 2]>)>,
+}
+
+impl SkippedStretch {
+    fn finish(self, to: Point, pitch: f64, radius: f64, ended: bool) -> Option<Leftover> {
+        (distance(self.from, to) > pitch).then(|| Leftover {
+            from: self.from,
+            to,
+            trace: self.trace.map(|(cause, cells)| CauseTrace {
+                cause: if ended && matches!(cause, Cause::LevelTooShallow) {
+                    Cause::PassEnd
+                } else {
+                    cause
+                },
+                area_radius2: cells.len() as f64 * (pitch / radius).powi(2),
+            }),
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -314,6 +373,31 @@ fn open_stock_edges(planner: &Planner<'_>) -> Vec<(Point, Point)> {
 
 fn lerp_level(a: f64, b: f64, fraction: f64) -> f64 {
     a + (b - a) * fraction
+}
+
+// Count stock in the nominal swept footprint that the accepted chord misses.
+// This is an attribution at the time of the decision, before later cuts.
+fn missed_cells<F: Fn(Point) -> Sample>(
+    planner: &Planner<'_>,
+    field: &Level<'_, F>,
+    at: Point,
+    next: Point,
+    target: f64,
+) -> impl Iterator<Item = [u64; 2]> {
+    let nominal = field
+        .project(at, target)
+        .zip(field.project(next, target))
+        .filter(|&(a, b)| Search::legal(planner, a, b));
+    let r = planner.radius;
+    nominal.into_iter().flat_map(move |(a, b)| {
+        let low = std::array::from_fn(|i| a[i].min(b[i]) - r);
+        let high = std::array::from_fn(|i| a[i].max(b[i]) + r);
+        planner
+            .material
+            .residue_in_box(low, high)
+            .filter(move |&p| segment_distance(p, a, b) <= r && segment_distance(p, at, next) > r)
+            .map(|p| p.map(f64::to_bits))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -748,12 +832,14 @@ impl Tracker {
             on_level = true;
         }
         let mut leftover = None;
+        let trace_causes = std::env::var_os("S5_TRACE_LEVEL_CAUSES").is_some_and(|v| v == "1");
         let stock = Polygon::new(&planner.level.section.stock_polylines);
         let open_edges = open_stock_edges(planner);
         let mut reason = Refusal::Geometry;
         let mut at_open_edge = false;
         for _ in 0..limit {
             let mut accepted = None;
+            let mut drop_cause = None;
             for division in 0..=CHORD_DIVISIONS {
                 let length = chord / f64::from(1_u32 << division);
                 let predicted = add(at, scale(tangent, length));
@@ -776,6 +862,25 @@ impl Tracker {
                         counts,
                     ) {
                         Ok(chord) => {
+                            if trace_causes && chord.level < nominal - EPS {
+                                let cause = Cause::at_chord(removed, Some(Refusal::Geometry));
+                                drop_cause = Some(cause);
+                                log.local_drops.push(LevelDrop {
+                                    chord: chain.len(),
+                                    from: nominal,
+                                    to: chord.level,
+                                    refusal: Refusal::Geometry,
+                                    trace: Some(CauseTrace {
+                                        cause,
+                                        area_radius2: missed_cells(
+                                            planner, &field, at, chord.end, nominal,
+                                        )
+                                        .count()
+                                            as f64
+                                            * (planner.material.pitch / planner.radius).powi(2),
+                                    }),
+                                });
+                            }
                             accepted = Some(chord);
                             break;
                         }
@@ -851,11 +956,22 @@ impl Tracker {
                 }
                 if let Some(chord) = accepted {
                     if chord.level < nominal - EPS {
+                        let trace = trace_causes.then(|| {
+                            let cause = Cause::at_chord(removed, Some(refusal));
+                            drop_cause = Some(cause);
+                            CauseTrace {
+                                cause,
+                                area_radius2: missed_cells(planner, &field, at, chord.end, nominal)
+                                    .count() as f64
+                                    * (planner.material.pitch / planner.radius).powi(2),
+                            }
+                        });
                         log.local_drops.push(LevelDrop {
                             chord: chain.len(),
                             from: nominal,
                             to: chord.level,
                             refusal,
+                            trace,
                         });
                     }
                     break;
@@ -873,6 +989,27 @@ impl Tracker {
                 clear,
                 finishing,
             } = chord_step;
+            if on_level && (level < target - EPS || (!removing && removed)) {
+                let skipped = leftover.get_or_insert_with(|| SkippedStretch {
+                    from: at,
+                    trace: trace_causes.then(|| {
+                        (
+                            drop_cause.unwrap_or_else(|| Cause::at_chord(removed, None)),
+                            HashSet::new(),
+                        )
+                    }),
+                });
+                if let Some((_, cells)) = &mut skipped.trace {
+                    cells.extend(missed_cells(planner, &field, at, next, target));
+                }
+            } else if let Some(skipped) = leftover.take() {
+                log.leftovers.extend(skipped.finish(
+                    at,
+                    planner.material.pitch,
+                    planner.radius,
+                    false,
+                ));
+            }
             if let Some(route) = access.take() {
                 search.emit_access(planner, route, start.point);
                 first_chord = planner.path.len();
@@ -884,13 +1021,6 @@ impl Tracker {
                 counts.emitted_chords += 1;
             }
             chain.push(next);
-            if on_level && (level < target - EPS || (!removing && removed)) {
-                leftover.get_or_insert(at);
-            } else if let Some(from) = leftover.take() {
-                if distance(from, at) > planner.material.pitch {
-                    log.leftovers.push(Leftover { from, to: at });
-                }
-            }
             travel += distance(at, next);
             removed |= removing;
             let heading = unit(sub(next, at));
@@ -935,10 +1065,9 @@ impl Tracker {
                 break;
             }
         }
-        if let Some(from) = leftover
-            && distance(from, at) > planner.material.pitch
-        {
-            log.leftovers.push(Leftover { from, to: at });
+        if let Some(skipped) = leftover {
+            log.leftovers
+                .extend(skipped.finish(at, planner.material.pitch, planner.radius, true));
         }
         counts.leftover_stretches += log.leftovers.len();
         self.leftovers.extend_from_slice(&log.leftovers);

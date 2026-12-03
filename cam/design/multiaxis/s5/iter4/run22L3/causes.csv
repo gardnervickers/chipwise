@@ -1,0 +1,41 @@
+case,event,cause,count,estimated_area_mm2
+l,leftovers,level_too_deep,4,1.634766
+l,leftovers,level_too_shallow,11,35.613281
+l,leftovers,pass_end,5,1.995117
+l,leftovers,start,0,0.000000
+l,leftovers,converging_gap,14,1.705078
+l,local_drops,level_too_deep,23,25.804688
+l,local_drops,level_too_shallow,0,0.000000
+l,local_drops,pass_end,0,0.000000
+l,local_drops,start,0,0.000000
+l,local_drops,converging_gap,699,0.043945
+n,leftovers,level_too_deep,0,0.000000
+n,leftovers,level_too_shallow,3,0.000000
+n,leftovers,pass_end,3,0.000000
+n,leftovers,start,1,6.512695
+n,leftovers,converging_gap,8,0.219727
+n,local_drops,level_too_deep,24,0.000000
+n,local_drops,level_too_shallow,0,0.000000
+n,local_drops,pass_end,0,0.000000
+n,local_drops,start,0,0.000000
+n,local_drops,converging_gap,1172,0.202148
+Bracket L0,leftovers,level_too_deep,5,5.545898
+Bracket L0,leftovers,level_too_shallow,51,104.396484
+Bracket L0,leftovers,pass_end,19,15.750000
+Bracket L0,leftovers,start,3,2.311523
+Bracket L0,leftovers,converging_gap,11,0.000000
+Bracket L0,local_drops,level_too_deep,57,50.238281
+Bracket L0,local_drops,level_too_shallow,0,0.000000
+Bracket L0,local_drops,pass_end,0,0.000000
+Bracket L0,local_drops,start,10,0.000000
+Bracket L0,local_drops,converging_gap,7814,2.874023
+Mold L11,leftovers,level_too_deep,13,114.670898
+Mold L11,leftovers,level_too_shallow,113,46.450195
+Mold L11,leftovers,pass_end,41,0.791016
+Mold L11,leftovers,start,4,0.448242
+Mold L11,leftovers,converging_gap,26,6.758789
+Mold L11,local_drops,level_too_deep,243,52.558594
+Mold L11,local_drops,level_too_shallow,0,0.000000
+Mold L11,local_drops,pass_end,0,0.000000
+Mold L11,local_drops,start,163,7.769531
+Mold L11,local_drops,converging_gap,2587,1.792969
