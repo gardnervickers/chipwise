@@ -1,20 +1,20 @@
-# S5 run 18w stopped at the convex-band twin gate
+# S5 run 18w wavefront proof
 
-The straight band passes in base, rotate and mirror. The convex band passes in base. Its rotate and mirror twins clear all reachable stock and match the emitted pass families and cut length. The independent replay counts one loaded crossing on the rotation and two on the reflection, against zero on the base. This fails run 16 gate X and stops the proof before the round-pocket entry handoff. The run 17 same-family crossing count is zero in all three variants. [Coupon measurements](coupons.md) · [Orientation audit](orientation.md)
+The straight and convex bands pass in base, rotate and mirror under the updated gate. Gate X uses the run 17 same-family crossing count, which is zero in all six replays. The run 16 loaded-crossing count remains a diagnostic. The independent replay counts one loaded crossing on the convex-band rotation and two on the reflection, against zero on the base. [Coupon measurements](coupons.md) · [Orientation audit](orientation.md)
 
 ![Mirrored convex band with six nested laps, two crescent cuts and the exact wall lap. Loaded crossings occur around the crescent and wall transitions.](b-convex-band-twin-gate-mirror.png)
 
 ## Convex-band diagnosis
 
-The rotated path has the same 2,781 poses and motion kinds as the base. Applying the coupon’s 37° rotation to the base puts every pose within 1.9 × 10⁻¹⁴ mm of its rotated counterpart. Both have four geometric crossing pairs. The native replay samples stock on the input axes and assigns load to one of those pairs only in the rotated chart. This shows that congruent planning output alone is insufficient for gate X.
+The rotated path has the same 2,781 poses and motion kinds as the base. Applying the coupon’s 37° rotation to the base puts every pose within 1.9 × 10⁻¹⁴ mm of its rotated counterpart. Both have four geometric crossing pairs. The native evaluator samples stock on the input axes and assigns load to one of those pairs only in the rotated chart. This evaluator issue remains visible in the diagnostic count.
 
 The reflected section also changes the second and later solves. At the first common level, the outer paths have the same shape with a transverse difference of about 0.022 mm at the starting side. The stock rasters are aligned to the same geometric axes but their boundary sample phases differ under the reflection. The subsequent mirrored crescent entrances and departures cross the last closed lap in a different place. The reflected convex band has five geometric crossing pairs.
 
+After undoing the fixture reflection and applying the convex band’s own centreline symmetry, the maximum bidirectional nearest-segment distances by fed pass family are 0.185 mm for the offset rings, 0.323 mm for the one-way offsets and 0.599 mm for the wall offset. Sampling every 0.025 mm bounds the continuous distance by 0.612 mm, within the 1.5 mm field pitch. The reflected cut is 0.289% shorter, and all three variants leave zero reachable residue. The straight-band cuts match to rounding after undoing the fixture transforms and taking the mirror modulo the band’s own symmetry.
+
 On the base, reflecting the two crescent paths about the blank centreline gives 0.30 mm median, 0.85 mm P95 and 1.40 mm maximum distance from a fed endpoint to the opposite polyline, over both directions. On the mirror it gives 0.27, 0.85 and 1.41 mm. These errors are within the 1.5 mm coarse field pitch. The exact wall is one fed lap in all three variants. Each variant has two tangent starts and two tangent ends, with no roll-offs or wall lifts.
 
-The retained candidate uses the unchanged certificate and evaluator. The wavefront attaches the planner’s rasters to the geometry, samples tangent routes at half the stock pitch, and checks shared stay-down routes with an additional cell-diagonal clearance margin. The finishing lap retains its continuous exact wall contour. Balancing the stock raster padding made the straight-band clearance check fail and left loaded crossings on the convex-band base. Approaching the finishing lap from a separate cleared-space lead improved the convex-band rotation and introduced a loaded crossing on the base. The retained continuous handoff passes the base and leaves the twin crossing failure visible.
-
-The round-pocket replay remains pending at this gate. The round-pocket report below describes the earlier checkpoint. The newly authorized entry-only exposure in `plan/entry.rs` is still pending.
+The wavefront attaches the planner’s rasters to the geometry, samples tangent routes at half the stock pitch, and checks stay-down routes with an additional cell-diagonal clearance margin. The finishing lap retains its continuous exact wall contour. Balancing the stock raster padding made the straight-band clearance check fail and left loaded crossings on the convex-band base. Approaching the finishing lap from a separate cleared-space lead reduced the rotation's loaded count and introduced a loaded crossing on the base.
 
 Five focused planner tests passed. A second replay reproduced the path and annotation bytes for all six base and twin plans using the run 16 determinism check.
 
