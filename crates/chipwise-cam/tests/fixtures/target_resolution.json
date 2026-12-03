@@ -1,5 +1,5 @@
 {
-  "caseCount": 3465,
+  "caseCount": 3463,
   "cases": [
     {"case":"aliases/adaptive/defaults","input":{"overrides":{}},"result":{"geometrySha256":"670c7e5878112a6ae90ac3e9b120c4e7ff00c0d903b1a11e877cc8737aa29fd4"}},
     {"case":"aliases/adaptive/explicit-strategy","input":{"overrides":{"strategy":"offset"}},"result":{"geometrySha256":"5f2d5fcc08bc0e9c800cb86fe472918f0c88627686c95c075cdc277a08b21f83"}},
@@ -805,8 +805,6 @@
     {"case":"bracket/bottom/facing/retarget/bottom-facing-94b94e787248beee","input":{"faces":[3]},"result":{"geometrySha256":"d0de3ced27963b1536ba03987878ff7755fe4d884fdf551c27a5658643631606"}},
     {"case":"bracket/bottom/default/bottom-outside_profile-56cabc99dddb2139","input":{"template":"bottom-outside_profile-56cabc99dddb2139"},"result":{"geometrySha256":"5124840023e3c5e71da7e028cdf4efd31624a217b3efde63121f93580e28a22c"}},
     {"case":"bracket/bottom/outside_profile/retarget/bottom-outside_profile-56cabc99dddb2139","input":{"edges":["1","10","14","15","16","17","18","19"]},"result":{"geometrySha256":"e6e4ca6ff736a682e96efbf351e6e6adc01ad58f57e7b6a7c9becb7eabf8bc11"}},
-    {"case":"bracket/bottom/default/bottom-edge_chamfer-55556167bdb9f9bf","input":{"template":"bottom-edge_chamfer-55556167bdb9f9bf"},"result":{"geometrySha256":"6bd3b7842154e1e9bdc11011d874076a8ac4f6b84102a700e6b60b47add95e2a"}},
-    {"case":"bracket/bottom/edge_chamfer/retarget/bottom-edge_chamfer-55556167bdb9f9bf","input":{"features":["chamfers:9","chamfers:23"]},"result":{"geometrySha256":"41e157d8e0bebc8f5ca897bad47b4a91770dc9235079a0407c2d40a604589139"}},
     {"case":"bracket/bottom/edge-loop/closed-loop","input":{"edges":["edge-1","edge-10","edge-14","edge-15","edge-16","edge-17","edge-18","edge-19"]},"result":{"geometrySha256":"a9741e69d90f78f366265a27a0224ea01c8f67c73beeac1b92ac0016a7a45f25"}},
     {"case":"bracket/bottom/edge-loop/open-loop","input":{"edges":["edge-1","edge-10","edge-14","edge-15","edge-16","edge-17","edge-18"]},"result":{"error":"Select the edges of one closed loop without branches or gaps."}},
     {"case":"bracket/bottom/bore/empty","input":{"targets":{},"overrides":{}},"result":{"geometrySha256":"3b9323b9468ff44bae0a2a7fbd6206692751c7d8f9cfec2a3202e659bcf22d62"}},
@@ -887,7 +885,7 @@
     {"case":"bracket/bottom/drilling/feature/step_levels","input":{"targets":{"features":["step_levels:22"]},"overrides":{}},"result":{"error":"one or more selected face, edge, or feature IDs have no reachable geometry for this operation"}},
     {"case":"bracket/bottom/drilling/feature/risers","input":{"targets":{"features":["risers:26"]},"overrides":{}},"result":{"error":"one or more selected face, edge, or feature IDs have no reachable geometry for this operation"}},
     {"case":"bracket/bottom/drilling/feature/hole_patterns","input":{"targets":{"features":["hole_patterns.linear:40.41.42"]},"overrides":{}},"result":{"error":"one or more selected face, edge, or feature IDs have no reachable geometry for this operation"}},
-    {"case":"bracket/bottom/edge_chamfer/empty","input":{"targets":{},"overrides":{}},"result":{"geometrySha256":"0fd58b988ad4f0985247cacebc6ce361a3596b7b5595bdc905d9b5588b5bc637"}},
+    {"case":"bracket/bottom/edge_chamfer/empty","input":{"targets":{},"overrides":{}},"result":{"geometrySha256":"cf06047cf7002d2b3f3d9b4ec19fab129203d20233add2d9f9351f67911dcbf6"}},
     {"case":"bracket/bottom/edge_chamfer/one-top-face","input":{"targets":{"faces":[3]},"overrides":{}},"result":{"geometrySha256":"646e5d9b80d9b1f29c3bdfa38841f506e913163a02cd72016971c388bb804a65"}},
     {"case":"bracket/bottom/edge_chamfer/planar-up-faces","input":{"targets":{"faces":[3]},"overrides":{}},"result":{"geometrySha256":"646e5d9b80d9b1f29c3bdfa38841f506e913163a02cd72016971c388bb804a65"}},
     {"case":"bracket/bottom/edge_chamfer/wall-faces","input":{"targets":{"faces":[0,4,8,10]},"overrides":{}},"result":{"error":"one or more selected face, edge, or feature IDs have no reachable geometry for this operation"}},
@@ -899,7 +897,7 @@
     {"case":"bracket/bottom/edge_chamfer/closed-loop","input":{"targets":{"edges":["edge-1","edge-10","edge-14","edge-15","edge-16","edge-17","edge-18","edge-19"]},"overrides":{}},"result":{"geometrySha256":"49322f0083e37722482ebe83e78eaed14e40a848657b36d8575f18d49d0ad0bf"}},
     {"case":"bracket/bottom/edge_chamfer/open-loop","input":{"targets":{"edges":["edge-1","edge-10","edge-14","edge-15","edge-16","edge-17","edge-18"]},"overrides":{}},"result":{"geometrySha256":"227eefbcb5386aacd7c0ad387e3f3dc1b46ebb87303f295037f483baff489b86"}},
     {"case":"bracket/bottom/edge_chamfer/feature/fillets","input":{"targets":{"features":["fillets:14"]},"overrides":{}},"result":{"error":"one or more selected face, edge, or feature IDs have no reachable geometry for this operation"}},
-    {"case":"bracket/bottom/edge_chamfer/feature/chamfers","input":{"targets":{"features":["chamfers:9"]},"overrides":{}},"result":{"geometrySha256":"fad8378b7e3a6617414c464985e27f559720dbaa6d62aa3ff59a0196ebc86788"}},
+    {"case":"bracket/bottom/edge_chamfer/feature/chamfers","input":{"targets":{"features":["chamfers:9"]},"overrides":{}},"result":{"error":"one or more selected face, edge, or feature IDs have no reachable geometry for this operation"}},
     {"case":"bracket/bottom/edge_chamfer/feature/hole-through-cbore-tap_drill_diameter","input":{"targets":{"features":["holes:16.35"]},"overrides":{}},"result":{"error":"one or more selected face, edge, or feature IDs have no reachable geometry for this operation"}},
     {"case":"bracket/bottom/edge_chamfer/face/hole-through-cbore-tap_drill_diameter","input":{"targets":{"faces":[16]},"overrides":{}},"result":{"geometrySha256":"de5905d20490db367fea55f371a3fc839ead26edb0bb0b0969c78d0a98e32b77"}},
     {"case":"bracket/bottom/edge_chamfer/feature/hole-through-nominal_major_diameter","input":{"targets":{"features":["holes:18"]},"overrides":{}},"result":{"error":"one or more selected face, edge, or feature IDs have no reachable geometry for this operation"}},

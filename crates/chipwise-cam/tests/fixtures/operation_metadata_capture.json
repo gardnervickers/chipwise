@@ -1,5 +1,5 @@
 {
-  "caseCount": 338,
+  "caseCount": 337,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
@@ -295,7 +295,6 @@
     {"case":"default/bracket/top-edge_chamfer-64fab203ea8e4572","input":{"setup":"top","kind":"edge_chamfer"},"result":"Mill modeled chamfers Z-1"},
     {"case":"default/bracket/bottom-facing-94b94e787248beee","input":{"setup":"bottom","kind":"facing"},"result":"Face stock"},
     {"case":"default/bracket/bottom-outside_profile-56cabc99dddb2139","input":{"setup":"bottom","kind":"outside_profile"},"result":"Mill outside profile"},
-    {"case":"default/bracket/bottom-edge_chamfer-55556167bdb9f9bf","input":{"setup":"bottom","kind":"edge_chamfer"},"result":"Mill modeled chamfers Z1"},
     {"case":"default/manifold/top-facing-94b94e787248beee","input":{"setup":"top","kind":"facing"},"result":"Face stock"},
     {"case":"default/manifold/top-roughing-94b94e787248beee","input":{"setup":"top","kind":"roughing"},"result":"Rough stock"},
     {"case":"default/manifold/top-flat_finish-1c463b762cb9d40d","input":{"setup":"top","kind":"flat_finish"},"result":"Finish top face Z-1"},

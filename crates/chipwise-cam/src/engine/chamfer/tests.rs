@@ -639,6 +639,22 @@ fn default_bracket_job_chamfers_after_the_outside_profile() {
 }
 
 #[test]
+fn default_bracket_switches_no_chamfer_off() {
+    // Top-face corner cones open away from the flipped setup's spindle.
+    let part = analyse_step(BRACKET).unwrap();
+    let planned = AppPlanner::default()
+        .plan_with_final_stock(&part, Job::default())
+        .unwrap();
+    let disabled: Vec<_> = planned
+        .operation_outcomes
+        .iter()
+        .filter(|outcome| outcome["status"] == "disabled")
+        .map(|outcome| outcome["id"].clone())
+        .collect();
+    assert!(disabled.is_empty(), "{disabled:?}");
+}
+
+#[test]
 fn chamfer_parameter_errors() {
     super::super::trace::params_tests::assert_param_errors(
         &Planner,

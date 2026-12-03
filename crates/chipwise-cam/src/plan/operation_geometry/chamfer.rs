@@ -264,6 +264,15 @@ fn near_footprint(edge: &Edge, triangles: &[Tri]) -> bool {
     })
 }
 
+/// Whether the outward area-weighted normal of these triangles points up.
+fn faces_up(triangles: &[Tri]) -> bool {
+    let z: f64 = triangles
+        .iter()
+        .map(|[a, b, c]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+        .sum();
+    z > 0.0
+}
+
 fn modeled(
     section: &Section<'_>,
     edges: &[Edge],
@@ -301,7 +310,9 @@ fn modeled(
             .map(|model| rotate(&section.frame.rows, model));
         let (center, planar_outward) = match (face["kind"].as_str(), normal) {
             (Some("plane"), Some(n)) if n[2] > 0.01 && n[2] < 0.9999 => (None, Some([n[0], n[1]])),
-            (Some("cone"), Some(n)) if n[2].abs() > 0.999 => {
+            // A cone's direction is its axis, so check that the bevel itself
+            // faces the spindle. Upside down it belongs to the other setup.
+            (Some("cone"), Some(n)) if n[2].abs() > 0.999 && faces_up(triangles) => {
                 let Ok(origin) = v3(&face["origin"]) else {
                     continue;
                 };
