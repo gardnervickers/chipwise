@@ -473,7 +473,7 @@ impl Simulation {
                     point,
                     Some((part, &crossings[x + y * nx])),
                     tolerance,
-                    |gouge, distance| samples.observe(gouge, distance),
+                    samples,
                 );
                 writer.push((x + 1) as u16, cell);
             }
@@ -482,9 +482,9 @@ impl Simulation {
         let started = std::time::Instant::now();
         self.regions = runs.regions(self, part, canceled)?;
         profile_phase("region grouping", started);
-        self.summarize_regions();
         self.classes = Classes::Runs(runs);
         self.final_deviation = samples;
+        self.summarize_regions();
         Ok(())
     }
 

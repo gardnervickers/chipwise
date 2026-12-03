@@ -48,6 +48,17 @@ impl Frame {
         })
     }
 
+    pub(crate) fn model_to_work(
+        self,
+    ) -> Result<chipwise_geom::Rigid<chipwise_geom::Part, chipwise_geom::Work>, String> {
+        use chipwise_geom::glam::{DMat3, DQuat, DVec3};
+
+        let [x, y, z] = self.rows.map(DVec3::from_array);
+        let rotation = DQuat::from_mat3(&DMat3::from_cols(x, y, z).transpose());
+        chipwise_geom::Rigid::from_rotation_translation(rotation, self.work([0.0; 3]).into())
+            .map_err(|error| error.to_string())
+    }
+
     /// Map a point in this setup's stock frame to another setup's stock frame.
     pub(crate) fn transform_into(self, other: Self) -> chipwise_kinematics::Transform {
         let shift = other.work(self.origin);
@@ -815,33 +826,59 @@ pub(crate) fn reframe_problems(
     Ok(())
 }
 
-/// Build the signed-distance mesh in the same setup coordinates as /mesh.
-pub(crate) fn simulation_mesh(
+pub struct WorkFrameMesh {
+    pub vertices: Vec<[f64; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// Return the STEP mesh in the same setup coordinates as /mesh and simulation.
+pub fn work_frame_mesh(
     part: &Part,
     planned: &Planned,
     setup: &str,
-) -> Result<chipwise_sim::part::PartMesh, String> {
+) -> Result<WorkFrameMesh, String> {
     let frame = display_frame(planned, Some(setup))?;
     let vertices = part_positions(part)?
         .into_iter()
         .map(|point| frame.work(point))
         .collect();
     let indices = part_indices(part)?;
-    if !indices.len().is_multiple_of(3) {
+    let (triangles, remainder) = indices.as_chunks::<3>();
+    if !remainder.is_empty() {
         return Err("invalid STEP mesh indices".into());
     }
-    let triangles: Vec<_> = indices
-        .chunks_exact(3)
-        .map(|chunk| [chunk[0], chunk[1], chunk[2]])
-        .collect();
-    let mut face_ids = vec![usize::MAX; triangles.len()];
+    Ok(WorkFrameMesh {
+        vertices,
+        triangles: triangles.to_vec(),
+    })
+}
+
+/// Build the signed-distance mesh in the same setup coordinates as /mesh.
+pub(crate) fn simulation_mesh(
+    part: &Part,
+    planned: &Planned,
+    setup: &str,
+) -> Result<chipwise_sim::part::PartMesh, String> {
+    let WorkFrameMesh {
+        vertices,
+        triangles,
+    } = work_frame_mesh(part, planned, setup)?;
+    let face_ids = simulation_face_ids(part, triangles.len())?;
+    chipwise_sim::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
+}
+
+pub(crate) fn simulation_face_ids(
+    part: &Part,
+    triangle_count: usize,
+) -> Result<Vec<usize>, String> {
+    let mut face_ids = vec![usize::MAX; triangle_count];
     for (id, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
         face_ids
             .get_mut(start..start + count)
             .ok_or("face range outside STEP mesh")?
             .fill(id);
     }
-    chipwise_sim::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
+    Ok(face_ids)
 }
 
 pub(crate) fn deviation(

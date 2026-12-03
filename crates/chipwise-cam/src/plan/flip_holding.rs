@@ -28,6 +28,8 @@ pub(crate) struct FlipHolding {
     pub jaw_contact_bounds: Bounds,
     pub seat_face: u64,
     pub seat_bounds: [Bounds; 2],
+    #[serde(default)]
+    pub part_center: Option<V3>,
     pub stop_face: u64,
     pub stop_bounds: Bounds,
     pub profile_floor_z: Option<f64>,
@@ -374,6 +376,7 @@ pub(super) fn resolve(
                 jaw_contact_bounds,
                 seat_face,
                 seat_bounds,
+                part_center: Some(part_center),
                 stop_face,
                 stop_bounds,
                 profile_floor_z,

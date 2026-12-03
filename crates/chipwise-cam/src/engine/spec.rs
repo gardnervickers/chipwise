@@ -11,7 +11,7 @@ use crate::chain::{PlanInput, plan_roughing};
 
 mod capabilities;
 pub mod settings;
-pub(crate) mod targets;
+pub mod targets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
@@ -324,7 +324,7 @@ macro_rules! fields {
 mod client;
 
 macro_rules! ui_kinds {
-    ($label:literal, $group:ident, $($kind:literal),+ $(,)?) => {
+    ($label:literal, $group:ident, $($kind:expr),+ $(,)?) => {
         &[$(UiKind { kind: $kind, label: $label, group: Group::$group }),+]
     };
 }
@@ -347,7 +347,7 @@ static SPECS: &[StrategySpec] = &[
         overrides: client::FACING,
         coolant: CoolantLookup::OverridesFirst,
         ..StrategySpec::new(
-            ui_kinds!("Face stock", Facing, "facing"),
+            ui_kinds!("Face stock", Facing, targets::FACING),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -381,7 +381,7 @@ static SPECS: &[StrategySpec] = &[
         chain: Chain::Custom(plan_roughing),
         coolant: CoolantLookup::ParamsFirst,
         ..StrategySpec::new(
-            ui_kinds!("3D roughing", Roughing, "roughing"),
+            ui_kinds!("3D roughing", Roughing, targets::ROUGHING),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -487,7 +487,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::FLAT_FINISH_FIELDS,
         overrides: client::FLAT_FINISH,
         ..StrategySpec::new(
-            ui_kinds!("Finish flat faces", Finishing, "flat_finish"),
+            ui_kinds!("Finish flat faces", Finishing, targets::FLAT_FINISH),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -516,7 +516,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::PROFILE_FIELDS,
         overrides: client::OUTSIDE_PROFILE,
         ..StrategySpec::new(
-            ui_kinds!("Outside profile", Profile, "outside_profile"),
+            ui_kinds!("Outside profile", Profile, targets::OUTSIDE_PROFILE),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -622,7 +622,7 @@ static SPECS: &[StrategySpec] = &[
             (STEPOVER.native, "bore"),
         ],
         ..StrategySpec::hole(
-            ui_kinds!("Drill or bore holes", Holes, "holes"),
+            ui_kinds!("Drill or bore holes", Holes, targets::HOLES),
             fields!(COMMON_CUT, DRILL_CYCLE, BORE_CUT, CLEARANCE_LAST),
         )
     },
@@ -649,7 +649,7 @@ static SPECS: &[StrategySpec] = &[
         seeds_rolling_stock: true,
         coolant: CoolantLookup::Calculated,
         ..StrategySpec::new(
-            ui_kinds!("Mill slot", Roughing, "slot"),
+            ui_kinds!("Mill slot", Roughing, targets::SLOT),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -672,7 +672,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::THREAD_FIELDS,
         overrides: client::THREAD_MILL,
         ..StrategySpec::hole(
-            ui_kinds!("Thread mill", Holes, "thread", "thread_mill"),
+            ui_kinds!("Thread mill", Holes, targets::THREAD, "thread_mill"),
             fields!(COMMON_CUT, TOOL_PLUNGE, THREAD_PASSES, CLEARANCE_LAST),
         )
     },
@@ -681,7 +681,7 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::WALL_FINISH_FIELDS,
         overrides: client::WALL_FINISH,
         ..StrategySpec::new(
-            ui_kinds!("Finish walls", Finishing, "wall_finish"),
+            ui_kinds!("Finish walls", Finishing, targets::WALL_FINISH),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,

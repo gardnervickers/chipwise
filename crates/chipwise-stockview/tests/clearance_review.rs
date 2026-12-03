@@ -1,10 +1,10 @@
 mod support;
 
 use chipwise_contact::{
-    ClearanceScene, DistanceSource, LinearMove, ObstacleKind, ToolPose, clearance_batch,
+    ClearanceScene, DistanceSource, LinearMove, ObstacleKind, PoseCurve, ToolPose, clearance_batch,
 };
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Point3, Unit3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{
     AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, StockAbove, StockBlank,
     StockView, swept_stock_above, swept_stock_clear,
@@ -14,6 +14,94 @@ use std::f64::consts::TAU;
 use support::*;
 
 struct Draw(u64);
+
+struct AboveArc(Curve3);
+
+impl PoseCurve for AboveArc {
+    fn pose(&self, fraction: f64) -> ToolPose {
+        ToolPose {
+            tip: self.0.point_at(fraction * self.0.length()),
+            axis: Unit3::Z,
+        }
+    }
+
+    fn displacement_bound(&self, a: f64, b: f64) -> f64 {
+        // The tested arc's endpoint correction is under one millimeter.
+        (b - a).abs() * (self.0.length() + 1.0) + 1e-9
+    }
+
+    fn fixed_curve(&self) -> Option<(Curve3, Unit3)> {
+        Some((self.0, Unit3::Z))
+    }
+
+    fn fixed_axis_bounds(&self) -> Option<(Aabb3, Unit3)> {
+        Some((self.0.bounds().expanded(1e-9), Unit3::Z))
+    }
+}
+
+#[test]
+fn planar_arc_stock_certificate_covers_endpoint_correction() {
+    let arc = Curve3::arc_from_center(
+        p(20.0, 0.0, 0.0),
+        p(0.0, 20.05, 0.0),
+        Point3::ZERO,
+        Unit3::Z,
+        0.1,
+    )
+    .unwrap();
+    let stock = |lo, hi| AnalyticStock::new(StockBlank::Box(bounds(lo, hi)), 0.005).unwrap();
+    let inside_arc = stock(p(10.0, 10.0, -1.0), p(11.0, 11.0, 0.4));
+    // This stock intersects the corrected endpoint sweep and lies outside
+    // the nominal radius's sweep.
+    let at_endpoint = stock(p(-0.01, 20.048, 0.3), p(0.01, 20.052, 0.4));
+    for curve in [arc, arc.reversed()] {
+        let path = AboveArc(curve);
+        assert!(matches!(
+            swept_stock_above(&inside_arc, &path, 0.2, 0.03),
+            StockAbove::Clear { .. }
+        ));
+        let result = swept_stock_above(&at_endpoint, &path, 0.2, 0.03);
+        let StockAbove::Occupied { tip, point } = result else {
+            panic!("expected stock at the corrected endpoint, got {result:?}");
+        };
+        assert!(at_endpoint.occupied(point).unwrap().inside);
+        assert!((point - tip.tip).truncate().length() <= 0.03);
+    }
+}
+
+#[test]
+fn finishing_sweep_certifies_a_cut_above_the_native_cell_center() {
+    let blank = DexelStock::new(
+        StockBlank::Box(bounds(Point3::ZERO, p(8.0, 8.0, 4.0))),
+        settings(0.25),
+    )
+    .unwrap();
+    let tool = flat(2.0, 3.0);
+    let tools = table(&[("flat", tool.clone())]);
+    let cut = path(
+        "rough skin",
+        "flat",
+        vec![lines(Unit3::Z, &[p(2.0, 4.0, 2.19), p(6.0, 4.0, 2.19)])],
+    );
+    let stock = commit(&blank, &cut, &tools);
+    let point = p(4.0, 4.0, 2.215);
+    assert!(stock.occupied(point).unwrap().inside);
+    let probe = |y| {
+        let pose = |x| ToolPose {
+            tip: p(x, y, 2.11),
+            axis: Unit3::Z,
+        };
+        LinearMove::new(pose(3.0), pose(5.0), &tool).unwrap()
+    };
+    assert!(matches!(
+        swept_stock_above(&stock, &probe(4.0), 0.10, 0.25),
+        StockAbove::Clear { .. }
+    ));
+    assert!(matches!(
+        swept_stock_above(&stock, &probe(7.0), 0.10, 0.25),
+        StockAbove::Occupied { .. }
+    ));
+}
 
 #[test]
 fn tilted_cylinder_entry_height_uses_the_shape_and_native_grid_allowance() {

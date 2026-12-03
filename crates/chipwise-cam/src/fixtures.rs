@@ -712,6 +712,7 @@ pub(crate) fn verify_flip_seating(
     setup: &Value,
     stock: &DexelStock,
     tolerance: f64,
+    center: Option<[f64; 3]>,
 ) -> Result<(), FlipSeatingRefusal> {
     let setup_error = |detail| FlipSeatingRefusal {
         fixture: "Flip vise".into(),
@@ -732,10 +733,7 @@ pub(crate) fn verify_flip_seating(
     let pitch = stock.spacing().into_iter().fold(0., f64::max);
     let margin = 2. * tolerance.max(pitch);
     let spacing = margin.max(0.5);
-    let part_to_work = plan::setup_transform(setup).map_err(setup_error)?;
-    let center = stock
-        .center_of_volume()
-        .map(part_to_work)
+    let center = center
         .ok_or_else(|| setup_error("Carried stock has no measurable center of volume.".into()))?;
     if !holding.supports(center, margin) {
         return Err(FlipSeatingRefusal {

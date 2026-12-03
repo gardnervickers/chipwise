@@ -102,6 +102,14 @@ impl JobStock {
         }
     }
 
+    pub(super) fn finishing_key(&self) -> Option<Key> {
+        let cutting = self
+            .committed
+            .as_ref()
+            .map(|stock| stock.dexels.cutting_fingerprint());
+        digest((self.material_key()?, cutting))
+    }
+
     pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>) {
         debug_assert!(self.pending.is_none());
         self.pending = Some((path, sweep));

@@ -162,6 +162,8 @@ pub struct Summary {
     pub remaining_mm3: f64,
     pub leftover_max_mm: f64,
     pub gouge_max_mm: f64,
+    /// Part penetration at samples suppressed by operation authorization.
+    pub authorized_gouge_max_mm: f64,
     pub collisions: usize,
 }
 
@@ -360,10 +362,33 @@ impl<'a> StockTransfer<'a> {
 
     fn bounds(&self) -> (Point, Point) {
         let old = self.previous.grid;
+        self.remount_bounds(old.min, old.max)
+    }
+
+    /// Bounds of the surviving material expressed in the new setup's frame.
+    /// The envelope comes from the live intervals of the three dexel grids.
+    pub fn material_bounds(&self) -> Option<(Point, Point)> {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for (axis, rays) in self.previous.rays.iter().enumerate() {
+            for interval in rays.iter().flat_map(|ray| ray.intervals.iter()) {
+                if interval.source == UNCUT {
+                    min[axis] = min[axis].min(interval.range.low);
+                    max[axis] = max[axis].max(interval.range.high);
+                }
+            }
+            if min[axis] > max[axis] {
+                return None;
+            }
+        }
+        Some(self.remount_bounds(min, max))
+    }
+
+    fn remount_bounds(&self, min: Point, max: Point) -> (Point, Point) {
         let map = |new: usize| {
             let (axis, sign) = self.axes[new];
-            let a = (old.min[axis] - self.shift[axis]) * sign;
-            let b = (old.max[axis] - self.shift[axis]) * sign;
+            let a = (min[axis] - self.shift[axis]) * sign;
+            let b = (max[axis] - self.shift[axis]) * sign;
             [a.min(b), a.max(b)]
         };
         (
@@ -2005,7 +2030,7 @@ impl Simulation {
                         point,
                         part.map(|part| (part, crossings[index].as_slice())),
                         tolerance,
-                        |gouge, distance| samples.observe(gouge, distance),
+                        &mut samples,
                     );
                 }
                 Ok::<_, String>(samples)
@@ -2034,7 +2059,7 @@ impl Simulation {
         point: Point,
         target: Option<(&PartMesh, &[f64])>,
         tolerance: f64,
-        observe: impl FnOnce(bool, f64),
+        samples: &mut Samples,
     ) -> Cell {
         let (inside, ordinary, beyond, sweep) = match self.material(point, indices) {
             Material::Air => return Cell::default(),
@@ -2054,15 +2079,18 @@ impl Simulation {
             let allowed = sweep.map_or(f64::INFINITY, |sweep| {
                 self.authorized_distance(sweep, point)
             });
-            if allowed > tolerance {
-                let distance = part.distance(point).min(allowed);
+            let distance = part.distance(point);
+            if allowed <= tolerance {
                 if distance > tolerance {
-                    observe(inside, distance);
-                    return Cell {
-                        class: beyond,
-                        distance: distance as f32,
-                    };
+                    samples.observe_authorized_gouge(distance);
                 }
+            } else if distance.min(allowed) > tolerance {
+                let distance = distance.min(allowed);
+                samples.observe(inside, distance);
+                return Cell {
+                    class: beyond,
+                    distance: distance as f32,
+                };
             }
         }
         Cell {
@@ -2072,6 +2100,7 @@ impl Simulation {
     }
 
     fn summarize_regions(&mut self) {
+        self.summary.authorized_gouge_max_mm = self.final_deviation.authorized_gouge_max_mm;
         for region in &self.regions {
             let maximum = match region.kind {
                 RegionKind::Leftover => &mut self.summary.leftover_max_mm,
@@ -2247,8 +2276,14 @@ impl Simulation {
             |index| {
                 if matches!(self.classes, Classes::Unclassified) {
                     let indices = self.grid.xyz(index);
-                    self.classify_cell(indices, self.grid.point(indices), None, 0.0, |_, _| {})
-                        .class
+                    self.classify_cell(
+                        indices,
+                        self.grid.point(indices),
+                        None,
+                        0.0,
+                        &mut Samples::default(),
+                    )
+                    .class
                 } else {
                     match self.classes.at(index) {
                         COLLISION_GOUGE => COLLISION,
@@ -2375,7 +2410,9 @@ mod metrics;
 pub mod planning;
 mod pose;
 mod query;
-pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};
+pub use metrics::{
+    DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope, FlipCleanupScope,
+};
 pub use query::{CylinderGrid, PlaneGrid, SamplingGrid};
 
 #[cfg(test)]

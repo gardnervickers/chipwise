@@ -94,6 +94,7 @@ pub struct SlotReport {
 pub struct Slotting {
     slot: Slot,
     options: SlotOptions,
+    mesh_reserve_mm: f64,
     report: OnceLock<SlotReport>,
 }
 
@@ -103,8 +104,15 @@ impl Slotting {
         Self {
             slot,
             options,
+            mesh_reserve_mm: 0.0,
             report: OnceLock::new(),
         }
+    }
+
+    /// Reserve the tessellation error of curved walls when generating cuts.
+    pub const fn with_mesh_reserve(mut self, reserve_mm: f64) -> Self {
+        self.mesh_reserve_mm = reserve_mm;
+        self
     }
 
     /// Get the report from the first successful pattern generation.
@@ -175,7 +183,8 @@ impl Pattern for Slotting {
         let slot = self.slot;
         let radius = ctx.cutter.profile().max_radius();
         let tolerance = ctx.tolerance.total();
-        let finish = slot.width / 2.0 - radius - options.radial_allowance_mm;
+        let radial_allowance = options.radial_allowance_mm + self.mesh_reserve_mm;
+        let finish = slot.width / 2.0 - radius - radial_allowance;
         let floor = slot.floor + options.bottom_allowance_mm;
         if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. }) {
             return Err(invalid("Select a flat end mill for slotting."));
@@ -188,6 +197,7 @@ impl Pattern for Slotting {
                 options.radial_allowance_mm,
                 options.bottom_allowance_mm,
                 options.extra_clearance_mm,
+                self.mesh_reserve_mm,
             ]
             .into_iter()
             .all(|n| n.is_finite() && n >= 0.0)
@@ -217,14 +227,8 @@ impl Pattern for Slotting {
         }
         let full_width = 2.0 * finish <= tolerance;
         let finish = if full_width { 0.0 } else { finish };
-        let profile = Profile::new(
-            slot,
-            radius,
-            options.radial_allowance_mm,
-            &stock_corners,
-            tolerance,
-        )
-        .ok_or_else(|| invalid("The slot has no tool-centre travel between its ends."))?;
+        let profile = Profile::new(slot, radius, radial_allowance, &stock_corners, tolerance)
+            .ok_or_else(|| invalid("The slot has no tool-centre travel between its ends."))?;
         let has_end_walls = slot
             .ends
             .iter()

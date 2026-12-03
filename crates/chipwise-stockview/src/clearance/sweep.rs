@@ -8,12 +8,13 @@ use std::{
 
 use chipwise_contact::{PoseCurve, ToolPose};
 use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
-use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
+use chipwise_geom::{Aabb3, Curve3, Point2, Point3, Seg2, Unit3, Vec3};
 
 use crate::StockView;
 
 const MAX_BOXES: usize = 8_192;
 const MIN_CELL: f64 = 0.0125;
+const MIN_FINISH_CELL: f64 = MIN_CELL / 4.0;
 const MOTION_CELL: f64 = 0.05;
 const MAX_CACHED_BOXES: usize = 16_384;
 
@@ -252,10 +253,98 @@ fn swept_above(
         r_max: radius,
         role: SegmentRole::Cutting,
     };
+    sweep.planar = PlanarSweep::new(path);
+    sweep.check_cutting_history = true;
     match sweep.interval(0.0, 1.0, std::iter::once((band, None)), &|_| Some(radius)) {
         Cell::Clear => StockAbove::Clear { top_bound_mm: top },
         Cell::Occupied { tip, point } => StockAbove::Occupied { tip, point },
         Cell::Unresolved => StockAbove::Unresolved,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PlanarSweep {
+    Line {
+        from: Point3,
+        to: Point3,
+    },
+    Arc {
+        center: Point3,
+        axes: [usize; 2],
+        nominal: Seg2,
+        correction: f64,
+    },
+}
+
+impl PlanarSweep {
+    fn new(path: &dyn PoseCurve) -> Option<Self> {
+        let (curve, axis) = path.fixed_curve()?;
+        let axis = axis.get().abs();
+        if ![Vec3::X, Vec3::Y, Vec3::Z].contains(&axis) {
+            return None;
+        }
+        let axial = axis.max_position();
+        let axes = [(axial + 1) % 3, (axial + 2) % 3];
+        // Refine the entire swept volume directly when there is a tight
+        // radial bound. This avoids overlapping pose subdivisions near
+        // material that is tangent to an entire finishing contour.
+        match curve {
+            Curve3::Line { from, to } if from != to && from[axial] == to[axial] => {
+                (axes.iter().any(|&index| from[index] == to[index]))
+                    .then_some(Self::Line { from, to })
+            }
+            Curve3::Arc {
+                from,
+                to,
+                center,
+                normal,
+            } if from[axial] == to[axial] && normal.get().abs() == axis => {
+                let start = Self::project(from - center, axes);
+                let end = Self::project(to - center, axes);
+                let r0 = start.length();
+                let r1 = end.length();
+                let sweep = curve.sweep()?;
+                if [r0, r1, sweep]
+                    .into_iter()
+                    .any(|value| !value.is_finite() || value <= 0.0)
+                {
+                    return None;
+                }
+                let radius = r0.min(r1);
+                let full = sweep == std::f64::consts::TAU;
+                let from_2d = start * (radius / r0);
+                let nominal = Seg2::Arc {
+                    center: Point2::ZERO,
+                    from: from_2d,
+                    to: if full { from_2d } else { end * (radius / r1) },
+                    ccw: normal.get()[axial] > 0.0,
+                };
+                let angle_error = (nominal.sweep().abs() - sweep).abs();
+                if angle_error > 128.0 * f64::EPSILON {
+                    return None;
+                }
+                // Curve3 translates the nominal arc by endpoint corrections.
+                // The planar translation is an interpolation of the radius
+                // adjustments at the two ends. A roundoff-closed circle can
+                // additionally carry the stored end-to-start displacement.
+                let roundoff = 128.0 * f64::EPSILON * (1.0 + radius + center.abs().max_element());
+                let correction = (r0 - r1).abs()
+                    + radius * angle_error
+                    + roundoff
+                    + if full { (start - end).length() } else { 0.0 };
+                Some(Self::Arc {
+                    center,
+                    axes,
+                    nominal,
+                    correction,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn project(p: Point3, [u, v]: [usize; 2]) -> Point2 {
+        Point2::new(p[u], p[v])
     }
 }
 
@@ -265,6 +354,8 @@ struct Sweep<'a, F> {
     excludes: F,
     path: &'a dyn PoseCurve,
     tip_bounds: Option<Aabb3>,
+    planar: Option<PlanarSweep>,
+    check_cutting_history: bool,
     margin: f64,
     remaining: usize,
 }
@@ -291,6 +382,8 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
             excludes,
             path,
             tip_bounds: path.fixed_axis_bounds().map(|(bounds, _)| bounds),
+            planar: None,
+            check_cutting_history: false,
             margin,
             remaining: MAX_BOXES,
         })
@@ -349,7 +442,8 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
                 min_shift,
                 max_shift,
             };
-            match self.cell(cell, &probe, radius_at, travel <= MOTION_CELL) {
+            let refine = self.planar.is_some() || travel <= MOTION_CELL;
+            match self.cell(cell, &probe, radius_at, refine) {
                 Cell::Clear => {}
                 hit @ Cell::Occupied { .. } => return hit,
                 Cell::Unresolved => clear = false,
@@ -357,7 +451,12 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
         }
         if clear {
             Cell::Clear
-        } else if self.remaining > 0 && travel > MIN_CELL && start < mid && mid < end {
+        } else if self.planar.is_none()
+            && self.remaining > 0
+            && travel > MIN_CELL
+            && start < mid
+            && mid < end
+        {
             match self.interval(start, mid, bands.clone(), radius_at) {
                 Cell::Clear => self.interval(mid, end, bands, radius_at),
                 result => result,
@@ -383,27 +482,75 @@ impl<'a, F: Fn(Aabb3) -> bool> Sweep<'a, F> {
         self.remaining -= 1;
 
         let pad = 64.0 * f64::EPSILON * (1.0 + cell.min.abs().max(cell.max.abs()).max_element());
-        if probe.disjoint(cell) || (self.excludes)(cell.expanded(pad)) {
+        let closed = cell.expanded(pad);
+        if probe.disjoint(cell)
+            || (self.excludes)(closed)
+            || self.check_cutting_history && self.stock.cutting_history_covers_box(closed)
+        {
             return Cell::Clear;
         }
         let center = cell.center();
-        let local = center - probe.pose.tip;
+        let witness = match self.planar {
+            Some(PlanarSweep::Line { from, to }) => {
+                let segment = to - from;
+                let t = ((center - from).dot(segment) / segment.length_squared()).clamp(0.0, 1.0);
+                ToolPose {
+                    tip: from.lerp(to, t),
+                    axis: probe.pose.axis,
+                }
+            }
+            Some(PlanarSweep::Arc {
+                center: origin,
+                axes,
+                nominal,
+                correction,
+            }) => {
+                let point = PlanarSweep::project(center - origin, axes);
+                let closest = nominal.closest_point(point);
+                let half = PlanarSweep::project(cell.extent(), axes).length() * 0.5;
+                // Radial distance to the trace is 1-Lipschitz in the plane.
+                if point.distance(closest) > probe.band.r_max + half + correction + probe.margin {
+                    return Cell::Clear;
+                }
+                let start = nominal.from();
+                let sweep = nominal.sweep();
+                let angle = (sweep.signum() * start.perp_dot(closest))
+                    .atan2(start.dot(closest))
+                    .rem_euclid(std::f64::consts::TAU);
+                self.path.pose((angle / sweep.abs()).clamp(0.0, 1.0))
+            }
+            None => probe.pose,
+        };
+        let local = center - witness.tip;
         let z = local.dot(probe.pose.axis.get());
         let radial = (local - probe.pose.axis.get() * z).length();
         if z >= probe.band.z_low
             && z <= probe.band.z_high
             && radius_at(z).is_some_and(|r| radial <= r)
             && self.stock.occupied(center).is_ok_and(|point| point.inside)
+            && (!self.check_cutting_history
+                || !self.stock.cutting_history_covers_box(Aabb3 {
+                    min: center,
+                    max: center,
+                }))
         {
             return Cell::Occupied {
-                tip: probe.pose,
+                tip: witness,
                 point: center,
             };
         }
 
         let extent = cell.extent();
         let axis = extent.max_position();
-        if !refine || extent[axis] <= MIN_CELL {
+        // Finishing can run between nearly coincident cutter sweeps. A
+        // smaller box can certify coverage across their overlap without
+        // changing the sweep budget or the programmed stock limits.
+        let min_cell = if self.check_cutting_history {
+            MIN_FINISH_CELL
+        } else {
+            MIN_CELL
+        };
+        if !refine || extent[axis] <= min_cell {
             return Cell::Unresolved;
         }
         let mut lower = cell;

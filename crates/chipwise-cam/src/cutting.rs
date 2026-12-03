@@ -327,6 +327,9 @@ impl CutData {
             let peak = cut_at_feed(request, base, doc, base.woc_mm, rpm, feed);
             values["peakPowerKw"] = json!(peak.power_kw);
             values["peakPowerPct"] = json!(100. * peak.power_kw / machine.spindle_power_kw);
+            values["cuttingLoad"]["peakResultantN"] =
+                json!(result.peak_cutting_force_n.max(peak.peak_cutting_force_n));
+            values["cuttingLoad"]["torqueNm"] = json!(result.torque_nm.max(peak.torque_nm));
             exceeds |= exceeds_load(&peak, check_deflection);
         }
         let rubbing = result
@@ -470,6 +473,7 @@ fn tap_readouts(tap: &TappingResult, machine: &MachineProfile) -> Value {
         "powerKw": power,
         "powerPct": 100. * power / machine.spindle_power_kw,
         "torqueNm": tap.torque_nm,
+        "cuttingLoad":{"torqueNm":tap.torque_nm},
         "availableTorqueNm": tap.available_torque_nm,
         "tappingLimits": tap.violations.keys().collect::<Vec<_>>(),
     })
@@ -482,6 +486,12 @@ fn readouts(result: &CutResult, machine: &MachineProfile) -> Value {
         "mrr": result.mrr_cm3_min,
         "powerKw": result.power_kw,
         "powerPct": result.power_kw / machine.spindle_power_kw * 100.0,
+        "cuttingLoad":{
+            "torqueNm":result.torque_nm, "peakResultantN":result.peak_cutting_force_n,
+            "thrustN":result.thrust_force_n, "axialEngagementMm":result.doc_mm,
+            "radialEngagementMm":result.woc_mm,
+            "effectiveDiameterMm":result.effective_diameter_mm,
+        },
     })
 }
 
@@ -763,7 +773,11 @@ fn calculate_cut(
             None,
         ),
         "contour" => (
-            depth.unwrap_or(reach).min(reach),
+            depth.unwrap_or(reach).min(reach).min(
+                operation["axial_step_limit_mm"]
+                    .as_f64()
+                    .unwrap_or(f64::INFINITY),
+            ),
             full_depth_finish.then_some(depth.unwrap_or(reach).min(reach)),
             None,
             Some(fixed_width.unwrap_or(0.3).min(diameter)),
@@ -812,6 +826,14 @@ fn calculate_cut(
         None
     };
     let long = long_roughing(&snapshot.tool, kind);
+    // Rest clearing around small corners can require a slender cutter at
+    // full setup reach. Keep the deflection constraint and give the solver
+    // a shallower axial envelope for that cut.
+    let max_doc = if long && operation["adaptive_rest"] == true {
+        max_doc.min(diameter * 0.10)
+    } else {
+        max_doc
+    };
     let authored_doc = operation["authored_stepdown_mm"].as_f64();
     let fixed_doc = authored_doc
         .map(|doc| doc.min(depth.unwrap_or(reach)))
@@ -1207,6 +1229,11 @@ fn thread_milling(
                 "mrr":result.equivalent_woc_mm * snapshot.tool.flute_length_mm.unwrap_or(0.) * result.contour_feed_mm_min / 1000.,
                 "powerKw":result.power_kw,
                 "powerPct":100. * result.power_kw / snapshot.machine.spindle_power_kw,
+                "cuttingLoad":{
+                    "peakResultantN":result.peak_cutting_force_n,
+                    "axialEngagementMm":snapshot.tool.flute_length_mm,
+                    "effectiveDiameterMm":snapshot.tool.diameter_mm,
+                },
             },
             "notes": result.warnings,
         }),

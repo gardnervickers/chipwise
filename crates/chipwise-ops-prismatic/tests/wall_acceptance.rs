@@ -10,7 +10,7 @@ use chipwise_camcheck::{
 use chipwise_camcore::{
     axis::{Fixed, MachineAdmissible},
     chart::PlaneChart,
-    link::StandardLinker,
+    link::{LinkOptions, StandardLinker, StockLinking},
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, Projection},
     select::{Selection, Target},
 };
@@ -412,7 +412,11 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport
         ..Selection::default()
     };
     let selected = job.with_selection(&selection);
-    let linker = StandardLinker::new(pattern.link_options(), Some(&stock));
+    let links = LinkOptions {
+        stock_linking: StockLinking::Rolling,
+        ..pattern.link_options()
+    };
+    let linker = StandardLinker::new(links, Some(&stock));
     let options = PlanOptions {
         local_stock_bounds: true,
         ..PlanOptions::for_setup()

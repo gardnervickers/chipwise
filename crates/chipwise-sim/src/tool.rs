@@ -456,32 +456,20 @@ impl Tool {
                 add(&mut layers, radius, top, radius, radius);
             }
             ToolKind::Bullnose => {
-                // Approximate the corner's quarter circle by inscribed frusta.
-                // The chord deviation is less than 0.002 mm for a 4 mm corner.
                 let corner = self.corner_radius.clamp(0.0, radius);
-                let mut last = (0.0, radius - corner);
-                for index in 1..=32 {
-                    let angle = f64::from(index) * std::f64::consts::FRAC_PI_2 / 32.0;
-                    let next = (
-                        corner * (1.0 - angle.cos()),
-                        radius - corner + corner * angle.sin(),
+                if corner > 0.0 {
+                    layers.push(
+                        ProfileSlab {
+                            z: [0.0, corner.min(top)],
+                            radius: SlabRadius::Circular {
+                                center_z: corner,
+                                radius: corner,
+                                radius_at_low: radius - corner,
+                            },
+                            component: Component::Cutter,
+                        }
+                        .layer()?,
                     );
-                    let fraction = if next.0 > top {
-                        (top - last.0) / (next.0 - last.0)
-                    } else {
-                        1.0
-                    };
-                    add(
-                        &mut layers,
-                        last.0,
-                        next.0.min(top),
-                        last.1,
-                        last.1 + fraction * (next.1 - last.1),
-                    );
-                    last = next;
-                    if next.0 >= top {
-                        break;
-                    }
                 }
                 add(&mut layers, corner, top, radius, radius);
             }

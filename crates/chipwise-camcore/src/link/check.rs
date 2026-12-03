@@ -344,15 +344,27 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     fn fixed_scene_blocked_at(&self, path: &dyn PoseCurve) -> Result<Option<Point3>, PlanError> {
-        if self
-            .fixed
-            .sweep_bounds_clear(path, self.env.tolerance.total())
+        self.fixed_scene_blocked_with_margin(path, 0.0)
+    }
+
+    fn fixed_scene_blocked_with_margin(
+        &self,
+        path: &dyn PoseCurve,
+        margin: f64,
+    ) -> Result<Option<Point3>, PlanError> {
+        if margin == 0.0
+            && self
+                .fixed
+                .sweep_bounds_clear(path, self.env.tolerance.total())
         {
             stats::record(|work| work.bounded_path_checks += 1);
             return Ok(None);
         }
         let map = |err| self.contact(path.pose(0.0).tip, err);
-        let clearance = self.sweep();
+        let clearance = SweepOptions {
+            required_margin: margin,
+            ..self.sweep()
+        };
         self.count.fetch_add(1, Ordering::Relaxed);
         let report = self.fixed.swept_clearance(path, clearance).map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
@@ -365,6 +377,13 @@ impl<'a> Checks<'a, '_, '_> {
         self.count.fetch_add(1, Ordering::Relaxed);
         let gouge = SweepOptions {
             tolerance: self.env.tolerance.total(),
+            // Gouge verification credits the allowed cut penetration. A
+            // non-cutting rapid must keep its full gap after that debit.
+            required_margin: if margin > 0.0 {
+                margin + self.env.tolerance.total()
+            } else {
+                0.0
+            },
             ..clearance
         };
         let report = self.fixed.swept_gouge(path, gouge).map_err(map)?;
@@ -443,7 +462,7 @@ impl<'a> Checks<'a, '_, '_> {
                     .local_stock
                     .as_ref()
                     .is_some_and(LocalStock::allows_boundary_fallback)
-                    && self.fixed_bands_disjoint(motion)
+                    && self.fixed_bands_disjoint(motion, 0.0)
                     || self.exterior_scene(motion))
         {
             match &self.avoid {
@@ -499,6 +518,13 @@ impl<'a> Checks<'a, '_, '_> {
         self.options.stock_margin + self.motion_execution_margin()
     }
 
+    /// Local air transfers must clear the stock support with the rapid
+    /// margin. Until a low-motion proof can reserve that margin inside a
+    /// previously cleared lane, leave those connections at feed.
+    pub(super) fn lateral_air_rapid(&self, motion: Motion) -> Result<bool, PlanError> {
+        Ok(self.above_stock(motion, self.rapid_margin(), false) && self.air_rapid(motion)?)
+    }
+
     /// Keep the original stock-bound policy even after proving stock clearance.
     pub(super) fn air_rapid(&self, motion: Motion) -> Result<bool, PlanError> {
         if !self.options.allow_rapids_inside_stock_bound
@@ -509,15 +535,34 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(false);
         }
         // An uncertifiable candidate keeps its fed motion.
-        match self
-            .stock_clear(motion, false, self.rapid_margin())
-            .and_then(|clear| {
-                if clear {
-                    self.line_clear(motion)
-                } else {
-                    Ok(false)
-                }
-            }) {
+        let margin = self.rapid_margin();
+        match self.stock_clear(motion, false, margin).and_then(|clear| {
+            if !clear {
+                return Ok(false);
+            }
+            let path = motion.path();
+            self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+            if let Some(avoid) = &self.avoid
+                && avoid
+                    .scenes
+                    .sweep_hit(
+                        self.env.assembly,
+                        &path,
+                        SweepOptions {
+                            required_margin: margin,
+                            ..self.sweep()
+                        },
+                    )
+                    .map_err(|error| self.contact(motion.start().tip, error))?
+                    .is_some()
+            {
+                return Ok(false);
+            }
+            Ok(self.fixed_bands_disjoint(motion, margin)
+                || self
+                    .fixed_scene_blocked_with_margin(&path, margin)?
+                    .is_none())
+        }) {
             Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => Ok(false),
             result => result,
         }
@@ -672,14 +717,14 @@ impl<'a> Checks<'a, '_, '_> {
                 })
     }
 
-    fn fixed_bands_disjoint(&self, motion: Motion) -> bool {
+    fn fixed_bands_disjoint(&self, motion: Motion, margin: f64) -> bool {
         let tip = motion.curve.bounds();
         let a = motion.axis.get();
         let cross = Vec3::new(a.y.hypot(a.z), a.x.hypot(a.z), a.x.hypot(a.y));
         self.env.scene.obstacles().all(|obstacle| {
             obstacle.source.bounds().is_none_or(|bounds| {
-                let bounds =
-                    bounds.expanded(obstacle.required_clearance + obstacle.allowance.max(0.0));
+                let bounds = bounds
+                    .expanded(obstacle.required_clearance + obstacle.allowance.max(0.0) + margin);
                 !bounds.is_empty()
                     && self.bands.iter().all(|band| {
                         let lo = a * band.z_low;
@@ -1283,7 +1328,7 @@ impl<'a> Checks<'a, '_, '_> {
             && ordinary
             && is_withdrawal
             && self.withdrawal_above_flutes_is_clear(from, stock_top, margin)
-            && self.stock_enclosure_clear(motion, true, margin)
+            && self.stock_clear(motion, true, margin)?
         {
             if !self.line_clear(motion)? {
                 return Ok(None);
@@ -1438,25 +1483,27 @@ impl<'a> Checks<'a, '_, '_> {
         if stock_top + margin < flute {
             return true;
         }
-        let Some(stock) = self
-            .local_stock
-            .as_ref()
-            .filter(|stock| stock.allows_boundary_fallback())
-        else {
+        let Some(stock) = self.local_stock.as_ref() else {
             return false;
         };
-        // Stock outside the bore can keep the blank's global enclosure high
-        // after facing. Look for material above the flute end only over the
+        // Stock elsewhere can keep the blank's global enclosure high after
+        // facing. Look for material above the flute end only over the
         // terminal cutter's footprint. The full cutter radius also covers
         // a relieved neck that might be narrower than the flutes.
         let axis = from.axis.get();
         let bottom = from.tip + axis * (flute - margin);
         let top = from.tip + axis * (stock_top + margin);
+        let radius = cutter.profile().max_radius() + margin;
+        if self.scoped_stock().is_some()
+            && stock.excludes_axial_cylinder(bottom.min(top), bottom.max(top), radius)
+        {
+            return true;
+        }
         let radial = Vec3::new(
             axis.y.hypot(axis.z),
             axis.x.hypot(axis.z),
             axis.x.hypot(axis.y),
-        ) * (cutter.profile().max_radius() + margin);
+        ) * radius;
         stock.excludes(Aabb3 {
             min: bottom.min(top) - radial,
             max: bottom.max(top) + radial,
@@ -1665,7 +1712,27 @@ impl<'a> Checks<'a, '_, '_> {
         let poses: Vec<_> = pass.samples.iter().map(at).collect();
         let path = PolylineMove::new(&poses, self.env.assembly)
             .map_err(|e| self.contact(poses[0].tip, e))?;
-        self.stock_sweep(&path, true, 0.0)
+        if self.stock_sweep(&path, true, 0.0)? {
+            return Ok(true);
+        }
+        // A long fixed-axis pass can exhaust a single swept stock query.
+        // Certify the same sweep as individual chords if the stock provides
+        // bounded local queries.
+        let axis = poses[0].axis;
+        if self.scoped_stock().is_none() || poses.iter().any(|pose| pose.axis != axis) {
+            return Ok(false);
+        }
+        let mut checked = false;
+        for motion in poses
+            .windows(2)
+            .filter_map(|pair| Motion::line(pair[0].tip, pair[1].tip, axis, MoveKind::Cut))
+        {
+            if !self.stock_clear(motion, true, 0.0)? {
+                return Ok(false);
+            }
+            checked = true;
+        }
+        Ok(checked)
     }
 
     fn linear_cut_enclosed(&self, pass: &ResolvedPass, bounds: Aabb3) -> bool {

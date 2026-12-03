@@ -1,7 +1,56 @@
 //! Unprojected point queries into the commanded, time-ordered sweep history.
-use super::{PlanningStock, PoseMove};
-use crate::{sweep::Sweep, tool::Layer};
+use super::{Grid, MotionBlock, PlanningStock, PoseMove};
+use crate::{
+    sweep::Sweep,
+    tool::{Component, Layer, Radius},
+};
 use chipwise_kinematics::{Point, Pose, add, cross, dot, norm, normalize, rotate, scale, sub};
+use sha2::{Digest, Sha256};
+
+fn lateral_cut(motion: &PoseMove) -> bool {
+    if motion.rapid || motion.from.axis != motion.to.axis {
+        return false;
+    }
+    let roundoff = 64.0
+        * f64::EPSILON
+        * motion
+            .from
+            .tip
+            .into_iter()
+            .chain(motion.to.tip)
+            .map(f64::abs)
+            .fold(1.0, f64::max);
+    // Axial hole cuts are still represented by the stock grid. This index
+    // supplies continuous clearance evidence for prior lateral cuts.
+    norm(cross(sub(motion.to.tip, motion.from.tip), motion.from.axis)) > roundoff
+}
+
+impl MotionBlock {
+    fn cutting_envelopes(&self, grid: Grid) -> impl Iterator<Item = Envelope> + '_ {
+        self.cutting_inset_mm.into_iter().flat_map(move |inset| {
+            self.moves
+                .iter()
+                .filter(|motion| lateral_cut(motion))
+                .flat_map(move |motion| {
+                    let turn = Turn::new(motion);
+                    motion
+                        .tool
+                        .and_then(|id| self.layers.get(&id))
+                        .into_iter()
+                        .flatten()
+                        .filter(move |layer| {
+                            layer.component == Component::Cutter
+                                && matches!(layer.radius, Radius::Linear { slope: 0.0, .. })
+                        })
+                        .filter_map(move |&layer| {
+                            let mut sweep = Envelope::new(turn, layer);
+                            sweep.inset += inset;
+                            sweep.intersects_grid(grid).then_some(sweep)
+                        })
+                })
+        })
+    }
+}
 
 /// The unprojected removal envelopes, indexed for repeated chronological probes.
 pub struct EngagementReplay {
@@ -11,28 +60,42 @@ pub struct EngagementReplay {
 
 impl EngagementReplay {
     pub(super) fn new(stock: &PlanningStock) -> Self {
+        Self::from_history(stock, false)
+    }
+
+    fn from_history(stock: &PlanningStock, cutting_only: bool) -> Self {
+        const MAX_CUT_SWEEPS: usize = 500_000;
         let grid = stock.stock.grid;
         let mut envelopes = Vec::new();
         let mut block = stock.geometry.as_deref();
         while let Some(entry) = block {
+            block = entry.previous.as_deref();
+            if cutting_only {
+                envelopes.extend(
+                    entry
+                        .cutting_envelopes(grid)
+                        .take(MAX_CUT_SWEEPS - envelopes.len()),
+                );
+                if envelopes.len() == MAX_CUT_SWEEPS {
+                    break;
+                }
+                continue;
+            }
             for motion in &entry.moves {
                 if let Some(layers) = motion.tool.and_then(|id| entry.layers.get(&id)) {
                     let turn = Turn::new(motion);
                     for &layer in layers {
                         let sweep = Envelope::new(turn, layer);
-                        if (0..3).all(|i| {
-                            sweep.bounds.min[i] <= grid.max[i] && sweep.bounds.max[i] >= grid.min[i]
-                        }) {
+                        if sweep.intersects_grid(grid) {
                             envelopes.push(sweep);
                         }
                     }
                 }
             }
-            block = entry.previous.as_deref();
         }
         let mut nodes = Vec::new();
         if !envelopes.is_empty() {
-            Self::build(&mut envelopes, &mut nodes, 0);
+            Self::build(&mut envelopes, &mut nodes, 0, !cutting_only);
         }
         Self {
             sweeps: envelopes,
@@ -143,7 +206,7 @@ impl EngagementReplay {
             }
     }
 
-    fn build(sweeps: &mut [Envelope], nodes: &mut Vec<Node>, offset: usize) {
+    fn build(sweeps: &mut [Envelope], nodes: &mut Vec<Node>, offset: usize, timed: bool) {
         let mut bounds = sweeps[0].bounds;
         let mut start = sweeps[0].turn.start;
         for sweep in &sweeps[1..] {
@@ -166,15 +229,101 @@ impl EngagementReplay {
         let mid = sweeps.len() / 2;
         sweeps.select_nth_unstable_by(mid, |a, b| {
             let at = |s: &Envelope| s.bounds.min[axis].midpoint(s.bounds.max[axis]);
-            at(a)
-                .total_cmp(&at(b))
-                .then(a.turn.start.total_cmp(&b.turn.start))
+            let by_location = at(a).total_cmp(&at(b));
+            if timed {
+                by_location.then(a.turn.start.total_cmp(&b.turn.start))
+            } else {
+                by_location
+            }
         });
         let (lo, hi) = sweeps.split_at_mut(mid);
-        Self::build(lo, nodes, offset);
+        Self::build(lo, nodes, offset, timed);
         let right = nodes.len();
-        Self::build(hi, nodes, offset + mid);
+        Self::build(hi, nodes, offset + mid, timed);
         nodes[index].children = Children::Branch(right);
+    }
+}
+
+impl PlanningStock {
+    /// Identity of the ordered lateral cutting evidence. Pair this with the
+    /// material fingerprint when a query can use both sources of evidence.
+    pub fn cutting_fingerprint(&self) -> [u8; 32] {
+        let grid = self.stock.grid;
+        let mut pending = Vec::new();
+        let mut fingerprint = [0; 32];
+        let mut block = self.geometry.as_deref();
+        while let Some(entry) = block {
+            if let Some(known) = entry.cutting_fingerprint.get() {
+                fingerprint = *known;
+                break;
+            }
+            pending.push(entry);
+            block = entry.previous.as_deref();
+        }
+        for entry in pending.into_iter().rev() {
+            fingerprint = *entry.cutting_fingerprint.get_or_init(|| {
+                let mut cuts = entry.cutting_envelopes(grid).peekable();
+                if cuts.peek().is_none() {
+                    return fingerprint;
+                }
+                let mut hash = Sha256::new();
+                hash.update(fingerprint);
+                for cut in cuts {
+                    cut.hash_cutting_geometry(&mut hash);
+                }
+                hash.finalize().into()
+            });
+        }
+        fingerprint
+    }
+}
+
+/// A bounded index of interior cutting sweeps from a committed stock prefix.
+pub struct CuttingReplay(EngagementReplay);
+
+impl CuttingReplay {
+    pub(super) fn new(stock: &PlanningStock) -> Self {
+        Self(EngagementReplay::from_history(stock, true))
+    }
+
+    /// Prove the whole closed box belongs to one prior cutting sweep.
+    /// Each indexed sweep is a convex cylinder translated along a segment.
+    /// The entire box is inside it if every corner passes the inset test.
+    pub fn covers_box(&self, min: Point, max: Point) -> bool {
+        if self.0.nodes.is_empty()
+            || !(0..3).all(|i| min[i].is_finite() && max[i].is_finite() && min[i] <= max[i])
+        {
+            return false;
+        }
+        self.query_box(0, Box3 { min, max }, &mut 1_024)
+    }
+
+    fn query_box(&self, index: usize, bounds: Box3, remaining: &mut usize) -> bool {
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        let node = &self.0.nodes[index];
+        node.bounds.contains_box(bounds)
+            && match node.children {
+                Children::Leaf(first, last) => self.0.sweeps[first..last].iter().any(|sweep| {
+                    sweep.bounds.contains_box(bounds)
+                        && (0..8).all(|corner| {
+                            let point = std::array::from_fn(|axis| {
+                                if corner & (1 << axis) == 0 {
+                                    bounds.min[axis]
+                                } else {
+                                    bounds.max[axis]
+                                }
+                            });
+                            sweep.frozen.covers_point(point, 1.0, -sweep.inset)
+                        })
+                }),
+                Children::Branch(right) => {
+                    self.query_box(index + 1, bounds, remaining)
+                        || self.query_box(right, bounds, remaining)
+                }
+            }
     }
 }
 
@@ -193,6 +342,10 @@ impl Box3 {
     }
     fn contains(self, point: Point) -> bool {
         (0..3).all(|i| point[i] >= self.min[i] && point[i] <= self.max[i])
+    }
+
+    fn contains_box(self, bounds: Self) -> bool {
+        self.contains(bounds.min) && self.contains(bounds.max)
     }
 }
 
@@ -307,6 +460,33 @@ impl Envelope {
             bounds,
             reach,
             inset,
+        }
+    }
+
+    fn intersects_grid(&self, grid: Grid) -> bool {
+        (0..3).all(|i| self.bounds.min[i] <= grid.max[i] && self.bounds.max[i] >= grid.min[i])
+    }
+
+    fn hash_cutting_geometry(&self, hash: &mut Sha256) {
+        let Radius::Linear { at_low, .. } = self.layer.radius else {
+            unreachable!("cutting evidence contains cylindrical layers only");
+        };
+        for value in self
+            .turn
+            .from
+            .tip
+            .into_iter()
+            .chain(self.turn.to.tip)
+            .chain(self.turn.from.axis)
+            .chain([
+                self.layer.low,
+                self.layer.high,
+                at_low,
+                self.layer.max_radius,
+                self.inset,
+            ])
+        {
+            hash.update(value.to_le_bytes());
         }
     }
 

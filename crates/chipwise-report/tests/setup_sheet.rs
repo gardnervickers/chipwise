@@ -118,6 +118,47 @@ fn setup_sheet_lists_enabled_workbench_tabs_as_plate_retention() {
     assert_text_contract("plate retention", &text);
 }
 
+#[test]
+fn setup_sheet_prints_each_workholding_assessment_and_preserves_numeric_evidence() {
+    let top = json!({
+        "classification": "OK",
+        "summary": "12.0% support, 20.0 mm CoG margin, 0.0 mm overhang. Face stock, factor 4.20.",
+        "supportPercent": 12.0,
+        "safetyFactor": 4.2,
+        "heaviestOperation": {"id": "face-top"},
+    });
+    let bottom = json!({
+        "classification": "WARN",
+        "summary": "1.64% support, 2.9 mm CoG margin, 55.5 mm overhang. Face the flip, factor 1.75.",
+        "supportPercent": 1.64,
+        "safetyFactor": 1.75,
+        "heaviestOperation": {"id": "face-bottom"},
+    });
+    let input: ReportInput = serde_json::from_value(json!({
+        "job": {"setups": [
+            {"id": "top", "workholdingAdequacy": top},
+            {"id": "bottom", "workholdingAdequacy": bottom},
+        ]}
+    }))
+    .unwrap();
+    let sheet = build_model(&input);
+    let rendered: Value = serde_json::from_str(&render_json(&sheet)).unwrap();
+    assert_eq!(rendered["setups"][0]["workholding_adequacy"], top);
+    assert_eq!(rendered["setups"][1]["workholding_adequacy"], bottom);
+
+    let text = render_text(&sheet);
+    assert!(text.contains("WORKHOLDING  OK"));
+    assert!(text.contains("WORKHOLDING  WARN"));
+    assert!(text.contains("55.5 mm overhang"));
+    assert!(text.contains("factor 1.75"));
+    assert_text_contract("workholding assessment", &text);
+
+    let html = render_html(&sheet);
+    assert!(html.contains("<dt>WORKHOLDING</dt><dd><strong>OK</strong>"));
+    assert!(html.contains("<dt>WORKHOLDING</dt><dd><strong>WARN</strong>"));
+    assert!(html.contains("Face the flip, factor 1.75"));
+}
+
 fn program_files(path: &Path) -> impl Iterator<Item = PathBuf> {
     path.read_dir()
         .unwrap()

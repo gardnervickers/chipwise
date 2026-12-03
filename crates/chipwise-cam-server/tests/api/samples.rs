@@ -123,7 +123,6 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
             assert_eq!(op["status"], "disabled", "{name}: {op}");
         }
         let off: Vec<_> = ops(&snapshot).filter(|op| op["enabled"] == false).collect();
-        assert!(!off.is_empty(), "{name}");
         for op in &off {
             let reason = op["switchedOff"].as_str().unwrap_or_default();
             assert!(!reason.is_empty(), "{name}: {op}");
@@ -135,12 +134,14 @@ async fn default_sample_jobs_generate_every_enabled_operation() {
             .iter()
             .filter(|note| note["kind"] == "switchedOff")
             .collect();
-        assert_eq!(notes.len(), 1, "{name}");
-        assert_eq!(notes[0]["severity"], "warning");
-        assert_eq!(notes[0]["targets"].as_array().unwrap().len(), off.len());
-        let text = notes[0]["text"].as_str().unwrap();
-        for op in &off {
-            assert!(text.contains(op["name"].as_str().unwrap()), "{text}");
+        assert_eq!(notes.len(), usize::from(!off.is_empty()), "{name}");
+        if let Some(note) = notes.first() {
+            assert_eq!(note["severity"], "warning");
+            assert_eq!(note["targets"].as_array().unwrap().len(), off.len());
+            let text = note["text"].as_str().unwrap();
+            for op in &off {
+                assert!(text.contains(op["name"].as_str().unwrap()), "{text}");
+            }
         }
         let spots: Vec<_> = enabled.iter().filter(|op| op["kind"] == "spot").collect();
         assert_eq!(!spots.is_empty(), expected_thread.is_some(), "{name}");
@@ -394,7 +395,13 @@ async fn manifold_verifies_with_top_roughing_enabled() {
 
 #[tokio::test]
 async fn manifold_bottom_pocket_targets() {
-    let job = Job::sample("manifold").await;
+    // This test replaces the bottom operation sequence several times. Give it
+    // its own STEP digest so those variants don't evict the default job's paths
+    // before the shared spot edit test measures their reuse.
+    let _sample_permit = ACTIVE_SAMPLES.acquire().await.unwrap();
+    let mut step = MANIFOLD.to_vec();
+    step.extend_from_slice(b"\n\n");
+    let job = Job::upload_step("manifold.step", &step).await;
     let initial = job.plan(1).await;
     assert_eq!(initial["setups"].as_array().unwrap().len(), 2);
     assert_eq!(initial["setups"][0]["wcs"], "G54");

@@ -2,6 +2,7 @@
 //! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
 //! minimum corner of the rotated original blank and Z0 is on its top.
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
+use crate::spec::targets as strategy_targets;
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -2421,6 +2422,10 @@ fn plan_impl(
                             let mut finish = roughing.clone();
                             finish["kind"] = json!("parallel_finish");
                             finish["floor_z"] = json!(r((z - error).max(floor)));
+                            // These suggestions project against the tessellated
+                            // surface. Reserve its measured approximation error
+                            // so the posted cutter stays outside the design.
+                            finish["stock_to_leave_mm"] = finish["surface_error_mm"].clone();
                             finish
                                 .as_object_mut()
                                 .expect("finish target")
@@ -2506,7 +2511,27 @@ fn plan_impl(
                     .collect(),
             );
         }
-        ops.extend(hole_ops);
+        let adjacent_bores = operation_geometry::bores_next_to_finishes(&ops, holes);
+        if let Some(first_finish) = ops.iter().position(|op| {
+            op["kind"]
+                .as_str()
+                .is_some_and(strategy_targets::is_wall_finish)
+                || operation_geometry::is_recessed_floor(op)
+        }) && !adjacent_bores.is_empty()
+        {
+            let (adjacent, remaining): (Vec<_>, Vec<_>) = hole_ops.into_iter().partition(|op| {
+                op["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|feature| adjacent_bores.contains(feature))
+            });
+            ops.splice(first_finish..first_finish, adjacent);
+            ops.extend(remaining);
+        } else {
+            ops.extend(hole_ops);
+        }
         let has_profile = outside_profile.is_some();
         if let (Some(m), Some(all), true) = (
             mesh,
@@ -2551,8 +2576,6 @@ fn plan_impl(
         } else {
             ops.extend(setup_slots);
         }
-        // Chamfers follow the outside profile, which prepares the outer
-        // wall below the edges they break.
         let mut exterior_contour = None;
         if opposite_profile && let (Some(mesh), Some(profile)) = (mesh, outside_profile.as_mut()) {
             let (_, [_, _, part_top]) =
@@ -2560,7 +2583,22 @@ fn plan_impl(
             let edge_ids =
                 operation_geometry::exterior_contour_edges(mesh, frame, &faces, profile, part_top);
             profile["contour_edge_ids"] = json!(edge_ids);
-            exterior_contour = Some(json!({"edges":edge_ids,"faces":profile["target_faces"]}));
+            exterior_contour = Some(json!({ "edges": edge_ids, "faces": profile["target_faces"] }));
+        }
+        // Chamfers follow the outside profile, which prepares the outer
+        // wall below the edges they break.
+        if let Some(wall) = outside_profile.as_ref().filter(|op| {
+            op["kind"]
+                .as_str()
+                .is_some_and(strategy_targets::is_wall_finish)
+                && op["needs_roughing"] == true
+        }) {
+            let mut preparation = wall.clone();
+            preparation["kind"] = json!(strategy_targets::OUTSIDE_PROFILE);
+            preparation["target_key"] = json!("prepare-outside-wall");
+            preparation["boundaries"] = json!("outer");
+            preparation["wall_stock_preparation"] = json!(true);
+            ops.push(preparation);
         }
         ops.extend(outside_profile);
         if let (Some(mesh), Some(triangles)) = (mesh, triangles.as_deref()) {

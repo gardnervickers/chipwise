@@ -6,11 +6,13 @@ use chipwise_camcore::{
 };
 use chipwise_contact::DistanceSource;
 use chipwise_geom::{
-    BooleanOp, ChartPoint, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh, Unit3,
+    BooleanOp, ChartPoint, FaceId, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh, Unit3,
     plane2d::{ClassifiedEdge2, Plane2dError, classify_open_edges},
     tolerance::ToleranceStage,
 };
 use chipwise_stockview::{PlaneFrame, StockError};
+use rayon::prelude::*;
+use serde::Deserialize;
 
 use super::RoughingParams;
 
@@ -58,6 +60,16 @@ pub trait LevelFamily: Sync {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError>;
+
+    /// Additional cuts that clear a level only over the floor that terminates there.
+    fn floor_sections(
+        &self,
+        _ctx: &PatternCtx<'_>,
+        _params: &RoughingParams,
+        _schedule: &[RoughingLevel],
+    ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
+        Ok(Vec::new())
+    }
 
     /// Whether the family can insert extra depths for narrowing enclosed pockets.
     fn refines_sloping_pockets(&self) -> bool {
@@ -115,22 +127,47 @@ pub struct PlanarBore {
     pub bottom: f64,
 }
 
-struct WithBoreReservations<'a> {
+/// Upward-facing horizontal shelf in the setup.
+#[derive(Debug, Deserialize)]
+pub struct PlanarFloor {
+    /// Nominal floor elevation before stock allowance.
+    pub z: f64,
+    /// Retained mesh faces at this elevation.
+    pub faces: Vec<FaceId>,
+}
+
+struct WithFeatures<'a> {
     planar: &'a PlanarLevels<'a>,
     bores: &'a [PlanarBore],
+    floors: &'a [PlanarFloor],
+    picked_floor: Option<&'a Region2>,
 }
 
 impl PlanarLevels<'_> {
     /// Keep stock within dedicated cylindrical bore regions.
     pub fn reserving_bores<'a>(&'a self, bores: &'a [PlanarBore]) -> impl LevelFamily + 'a {
-        WithBoreReservations {
+        self.with_features(bores, &[], None)
+    }
+
+    /// Reserve dedicated bore stock and land at the bottom allowance above
+    /// each intermediate flat floor, given in the operation chart. A picked
+    /// floor bounds cutter fit when the operation region also includes air access.
+    pub fn with_features<'a>(
+        &'a self,
+        bores: &'a [PlanarBore],
+        floors: &'a [PlanarFloor],
+        picked_floor: Option<&'a Region2>,
+    ) -> impl LevelFamily + 'a {
+        WithFeatures {
             planar: self,
             bores,
+            floors,
+            picked_floor,
         }
     }
 }
 
-impl LevelFamily for WithBoreReservations<'_> {
+impl LevelFamily for WithFeatures<'_> {
     fn deep_cavity_depth(
         &self,
         ctx: &PatternCtx<'_>,
@@ -156,14 +193,145 @@ impl LevelFamily for WithBoreReservations<'_> {
         self.planar.levels(ctx, params)
     }
 
+    fn floor_sections(
+        &self,
+        ctx: &PatternCtx<'_>,
+        params: &RoughingParams,
+        schedule: &[RoughingLevel],
+    ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
+        let tolerance = ctx.tolerance.total();
+        let axial_epsilon = (tolerance / 5.0).min(params.bottom_allowance / 4.0);
+        let work: Vec<_> = self
+            .floors
+            .iter()
+            .filter_map(|floor| {
+                let depth = floor.z + params.bottom_allowance;
+                let index = schedule.partition_point(|level| level.depth >= depth - 1e-8);
+                let preceding = schedule.get(index)?;
+                (depth < preceding.top - axial_epsilon).then_some((
+                    RoughingLevel {
+                        depth,
+                        top: preceding.top,
+                    },
+                    floor,
+                ))
+            })
+            .collect();
+        if (schedule.len() + work.len()) as f64 > MAX_LEVELS {
+            return Err(geometry_error(
+                ctx,
+                params.floor,
+                "Intermediate shelf cuts exceed the axial level budget.",
+            ));
+        }
+        work.par_iter()
+            .map(|&(level, floor)| {
+                let options = OffsetOptions {
+                    tolerance_mm: (tolerance / 20.0).min(0.005),
+                };
+                let geometry = |err| geometry_error(ctx, level.depth, err);
+                let frame = plane_frame(ctx, level.depth)?.inverse();
+                let mesh = self.planar.part;
+                let triangles = floor
+                    .faces
+                    .iter()
+                    .flat_map(|&face| {
+                        mesh.face_triangle_ranges(face)
+                            .iter()
+                            .cloned()
+                            .flatten()
+                            .map(|i| {
+                                mesh.triangles()[i as usize].map(|index| {
+                                    frame
+                                        .apply_point(PointIn::new(mesh.vertices()[index as usize]))
+                                        .into_inner()
+                                        .truncate()
+                                })
+                            })
+                    })
+                    .collect::<Vec<_>>();
+                let shelf = Region2::union_triangles(&triangles, options).map_err(|err| {
+                    geometry(format!("Building the floor roughing extent: {err}"))
+                })?;
+                let mut section = self.planar.section_with_features(
+                    ctx,
+                    level,
+                    params,
+                    self.bores,
+                    self.floors,
+                    None,
+                )?;
+                let radius = ctx.cutter.profile().max_radius();
+                let extent = shelf
+                    .offset(radius + tolerance, options)
+                    .map_err(|err| geometry(format!("Offsetting the floor extent: {err}")))?
+                    .region;
+                let stock_bounds = section.stock.bounds();
+                let mut contours = Vec::new();
+                for component in section.centre_domain.components() {
+                    let bounds = component.outer.bounds();
+                    if !bounds.intersects(&shelf.bounds()) {
+                        continue;
+                    }
+                    let paths = || {
+                        std::iter::once(component.outer.clone())
+                            .chain(component.holes.iter().cloned())
+                    };
+                    let region = Region2::from_contours(paths().collect(), options.tolerance_mm)
+                        .map_err(|err| geometry(format!("Building a floor approach: {err}")))?;
+                    let overlap = region
+                        .boolean(&shelf, BooleanOp::Intersection, options)
+                        .map_err(|err| geometry(format!("Finding the floor approaches: {err}")))?;
+                    if overlap.region.components().is_empty() {
+                        continue;
+                    }
+                    if floor.faces.len() > 1
+                        || !stock_bounds.contains_point(bounds.min)
+                        || !stock_bounds.contains_point(bounds.max)
+                    {
+                        // Retain air-side access and access around separate
+                        // coplanar faces sharing this clearing component.
+                        contours.extend(paths());
+                    } else {
+                        let clipped = region
+                            .boolean(&extent, BooleanOp::Intersection, options)
+                            .map_err(|err| {
+                                geometry(format!("Limiting the floor approaches: {err}"))
+                            })?;
+                        contours.extend(clipped.region.components().iter().flat_map(|component| {
+                            std::iter::once(component.outer.clone())
+                                .chain(component.holes.iter().cloned())
+                        }));
+                    }
+                }
+                section.centre_domain = Region2::from_contours(contours, options.tolerance_mm)
+                    .map_err(|err| geometry(format!("Combining floor approaches: {err}")))?;
+                section.removable = section
+                    .removable
+                    .boolean(&shelf, BooleanOp::Intersection, options)
+                    .map_err(|err| {
+                        geometry(format!("Limiting the floor roughing material: {err}"))
+                    })?
+                    .region;
+                Ok((level, section))
+            })
+            .collect()
+    }
+
     fn section(
         &self,
         ctx: &PatternCtx<'_>,
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        self.planar
-            .section_with_bores(ctx, level, params, self.bores)
+        self.planar.section_with_features(
+            ctx,
+            level,
+            params,
+            self.bores,
+            self.floors,
+            self.picked_floor,
+        )
     }
 }
 
@@ -192,6 +360,9 @@ impl LevelFamily for PlanarLevels<'_> {
             let shadow = projected_shadow(
                 self.part,
                 plane_frame(ctx, z)?,
+                &[],
+                z,
+                0.0,
                 OffsetOptions { tolerance_mm },
             )
             .map_err(|error| geometry_error(ctx, z, error.to_string()))?;
@@ -252,25 +423,42 @@ impl LevelFamily for PlanarLevels<'_> {
                 "Roughing needs a finite floor, nonnegative bottom allowance and positive stepdown.",
             ));
         }
-        let source = stock.distance_source().map_err(|err| {
-            geometry_error(ctx, floor, format!("Reading the roughing stock: {err}"))
-        })?;
-        let Some(bounds) = source.bounds() else {
-            return Err(empty_stock(ctx, floor));
-        };
         let mut top = f64::NEG_INFINITY;
         let mut bottom = f64::INFINITY;
-        // Use actual boundary triangles. The authored stock AABB can still
-        // cover empty space after facing and is loose for a tilted chart.
-        source
-            .boundary_candidates(&bounds, &mut |triangle| {
-                for point in triangle.vertices {
-                    let z = frame.apply_point(PointIn::new(point)).into_inner().z;
-                    top = top.max(z);
-                    bottom = bottom.min(z);
+        let mut include = |point| {
+            let z = frame.apply_point(PointIn::new(point)).into_inner().z;
+            top = top.max(z);
+            bottom = bottom.min(z);
+        };
+        let stock_error =
+            |err| geometry_error(ctx, floor, format!("Reading the roughing stock: {err}"));
+        if ctx.region.is_some() {
+            // Local sections determine material at each cut. A conservative
+            // depth interval covers them without meshing the entire blank.
+            let bounds = stock
+                .clearance_bounds()
+                .map_err(stock_error)?
+                .ok_or_else(|| empty_stock(ctx, floor))?;
+            for x in [bounds.min.x, bounds.max.x] {
+                for y in [bounds.min.y, bounds.max.y] {
+                    for z in [bounds.min.z, bounds.max.z] {
+                        include(Point3::new(x, y, z));
+                    }
                 }
-            })
-            .map_err(|err| geometry_error(ctx, floor, err.to_string()))?;
+            }
+        } else {
+            // The enclosure can include empty space after facing. Use the
+            // current boundary for the whole-blank schedule.
+            let source = stock.distance_source().map_err(stock_error)?;
+            let bounds = source.bounds().ok_or_else(|| empty_stock(ctx, floor))?;
+            source
+                .boundary_candidates(&bounds, &mut |triangle| {
+                    for point in triangle.vertices {
+                        include(point);
+                    }
+                })
+                .map_err(|err| geometry_error(ctx, floor, err.to_string()))?;
+        }
         if !top.is_finite() || !bottom.is_finite() {
             return Err(geometry_error(
                 ctx,
@@ -335,17 +523,19 @@ impl LevelFamily for PlanarLevels<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        self.section_with_bores(ctx, level, params, &[])
+        self.section_with_features(ctx, level, params, &[], &[], None)
     }
 }
 
 impl PlanarLevels<'_> {
-    fn section_with_bores(
+    fn section_with_features(
         &self,
         ctx: &PatternCtx<'_>,
         level: RoughingLevel,
         params: &RoughingParams,
         bores: &[PlanarBore],
+        floors: &[PlanarFloor],
+        picked_floor: Option<&Region2>,
     ) -> Result<AdaptiveSection, PlanError> {
         let started = std::time::Instant::now();
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
@@ -404,8 +594,15 @@ impl PlanarLevels<'_> {
             tolerance_mm: (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005),
         };
         let tol = options.tolerance_mm;
-        let shadow = projected_shadow(self.part, frame, options)
-            .map_err(|err| geometry(format!("Building the retained part shadow: {err}")))?;
+        let shadow = projected_shadow(
+            self.part,
+            frame,
+            floors,
+            level.depth,
+            params.bottom_allowance,
+            options,
+        )
+        .map_err(|err| geometry(format!("Building the retained part shadow: {err}")))?;
         let shadow_time = started.elapsed() - stock_time;
         // Keep construction of the protected boundary conservative relative
         // to the projected facets and to the operation's tessellation share.
@@ -420,8 +617,26 @@ impl PlanarLevels<'_> {
         };
         let combine = |left: &Region2, right: &Region2, op| {
             left.boolean(right, op, options)
+                .or_else(|err| {
+                    if ctx.region.is_some()
+                        && matches!(err, Plane2dError::Topology(_) | Plane2dError::Resolution(_))
+                    {
+                        // A picked boundary can nearly coincide with the
+                        // stock or part. Try a finer result before refusing
+                        // the section on a quantized short edge.
+                        left.boolean(
+                            right,
+                            op,
+                            OffsetOptions {
+                                tolerance_mm: tol / 8.0,
+                            },
+                        )
+                    } else {
+                        Err(err)
+                    }
+                })
                 .map(|result| result.region)
-                .map_err(|err| geometry(format!("Combining roughing sections: {err}")))
+                .map_err(|err| geometry(format!("Combining roughing sections ({op:?}): {err}")))
         };
         let reserve_bores = |region, radius| {
             reserve_bores(
@@ -440,7 +655,7 @@ impl PlanarLevels<'_> {
             expand(&shadow, radius + params.radial_allowance + reserve)?,
             radius,
         )?;
-        if let Some(extent) = ctx.region
+        if let Some(extent) = picked_floor.or(ctx.region)
             && level.depth == params.floor + params.bottom_allowance
             && combine(extent, &cutter_keep_out, BooleanOp::Difference)?
                 .components()
@@ -643,6 +858,9 @@ fn plane_frame(ctx: &PatternCtx<'_>, depth: f64) -> Result<PlaneFrame, PlanError
 fn projected_shadow(
     mesh: &TriMesh,
     frame: PlaneFrame,
+    floors: &[PlanarFloor],
+    depth: f64,
+    bottom_allowance: f64,
     options: OffsetOptions,
 ) -> Result<Region2, Plane2dError> {
     let inverse = frame.inverse();
@@ -661,8 +879,19 @@ fn projected_shadow(
             .max_element()
             .max(mesh.bounds().extent().length())
             .max(1.0);
-    for triangle in mesh.triangles() {
+    let protected_floors: Vec<_> = floors
+        .iter()
+        .filter(|floor| {
+            floor.z <= depth + axial_roundoff && depth < floor.z + bottom_allowance - 1e-8
+        })
+        .flat_map(|floor| floor.faces.iter().copied())
+        .collect();
+    for (triangle, face) in mesh.triangles().iter().zip(mesh.face_of()) {
         let points = triangle.map(|index| local[index as usize]);
+        if protected_floors.contains(face) {
+            triangles.push(points.map(|p| p.truncate()));
+            continue;
+        }
         // Intersect only the sloping facets with the plane. A horizontal
         // face at tool-tip level has no positive-height protected material.
         clip.clear();

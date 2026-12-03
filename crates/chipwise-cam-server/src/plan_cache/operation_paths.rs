@@ -116,8 +116,9 @@ mod tests {
 
     #[test]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // Both top faces still finish. The enclosed bottom floor has no safe one-way entry.
-        const EXPECTED_PATHS: usize = 14;
+        // Both setups include the floor and wall finishes and their stock
+        // preparation, in addition to the facing, roughing and hole paths.
+        const EXPECTED_PATHS: usize = 28;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let store = || {
@@ -143,8 +144,8 @@ mod tests {
                     outcome["setup"] == "bottom" && outcome["name"] == "Finish floor Z-9"
                 })
                 .expect("bottom floor finish");
-            assert_eq!(floor["status"], "disabled");
-            assert_eq!(floor["diagnostic"]["code"], "entry_blocked");
+            assert_eq!(floor["status"], "planned", "{floor:?}");
+            assert!(floor["diagnostic"].is_null(), "{floor:?}");
             assert!(plan.job.operations.iter().any(|operation| {
                 operation.setup == "top"
                     && operation.kind == "flat_finish"
@@ -190,7 +191,11 @@ mod tests {
                 .programs
                 .iter()
                 .flat_map(|setup| &setup.authorized_removal)
-                .filter(|(_, volumes)| volumes.cylinders().next().is_some())
+                .filter(|(id, _)| {
+                    plan.job.operations.iter().any(|op| {
+                        op.id == id.as_str() && chipwise_cam::spec::targets::is_thread(&op.kind)
+                    })
+                })
                 .collect();
             assert_eq!(threaded.len(), 1);
             assert_eq!(threaded[0].1.cylinders().count(), 4);

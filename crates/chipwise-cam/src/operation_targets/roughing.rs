@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2};
+use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, Seg2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::OperationTargets;
+use crate::{OperationTargets, spec::targets};
 
 use super::{SurfaceTargets, selected_triangles};
 
@@ -27,6 +27,98 @@ pub(crate) fn min_bore_diameter(geometry: &Value) -> Option<f64> {
         .iter()
         .filter_map(|bore| bore["radius"].as_f64().map(|radius| 2.0 * radius))
         .reduce(f64::min)
+}
+
+/// Scope a smaller rougher to a finishing floor, with room to approach
+/// through the stock margin wherever that floor reaches a part edge.
+pub(crate) fn floor_rest(
+    floor: &Value,
+    setup: &Value,
+    max_diameter: f64,
+    bore_mouths: &[(Point2, f64)],
+    open_shoulder: bool,
+) -> Option<Value> {
+    let level = floor["flat_levels"].get(0)?;
+    let z = level["z"].as_f64()?;
+    let triangles: Vec<[[f64; 3]; 3]> = serde_json::from_value(level["triangles"].clone()).ok()?;
+    let footprint: Vec<_> = triangles
+        .iter()
+        .map(|triangle| triangle.map(|[x, y, _]| Point2::new(x, y)))
+        .collect();
+    let options = OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let mut region = Region2::union_triangles(&footprint, options).ok()?;
+    let mut opened_mouths = Vec::new();
+    if !bore_mouths.is_empty() {
+        // A bore opened by the preceding hole operation can support a move
+        // across its mouth. Include only the matching circular opening.
+        // The rest tip stays on or above the floor shared with the bore.
+        let mouth_tolerance = 0.05;
+        let mouth = |contour: &chipwise_geom::plane2d::Contour2| {
+            bore_mouths.iter().copied().find(|&(centre, radius)| {
+                contour.bounds().center().distance(centre) <= mouth_tolerance
+                    && contour.segments().iter().all(|segment| {
+                        [0.0, 0.5, 1.0].into_iter().all(|fraction| {
+                            (segment.point_at(fraction).distance(centre) - radius).abs()
+                                <= mouth_tolerance
+                        })
+                    })
+            })
+        };
+        let mut contours = Vec::new();
+        for component in region.components() {
+            contours.push(component.outer.clone());
+            for hole in &component.holes {
+                if let Some(bore) = mouth(hole) {
+                    opened_mouths.push(bore);
+                } else {
+                    contours.push(hole.clone());
+                }
+            }
+        }
+        if !opened_mouths.is_empty() {
+            region = Region2::from_contours(contours, options.tolerance_mm).ok()?;
+        }
+    }
+    let mut region = extend_open_mouth(region, setup)
+        .ok()?
+        .offset(options.tolerance_mm * 4.0, options)
+        .ok()?
+        .region;
+    if open_shoulder && opened_mouths.len() > 1 {
+        // Bore-side remnants can be separated by a long cleared shoulder.
+        // Keep launch room at each bore, with independent entries across
+        // the cleared gaps. Overlapping windows share one approach region.
+        let mut windows = Region2::default();
+        for &(centre, radius) in &opened_mouths {
+            let reach = Point2::splat(radius + max_diameter + options.tolerance_mm * 4.0);
+            let window = Region2::rectangle(centre - reach, centre + reach).ok()?;
+            windows = windows
+                .boolean(&window, BooleanOp::Union, options)
+                .ok()?
+                .region;
+        }
+        region = region
+            .boolean(&windows, BooleanOp::Intersection, options)
+            .ok()?
+            .region;
+    }
+    if region.components().is_empty() {
+        return None;
+    }
+    Some(json!({
+        "kind":targets::ROUGHING,
+        "floor_z":z,
+        "selected_floor_z":z,
+        "top_z":setup["stock"]["max"][2],
+        "target_faces":floor["target_faces"],
+        "target_key":floor["target_key"],
+        "max_tool_diameter":max_diameter,
+        "roughing_region":region,
+        "generated_rest":true,
+        "bore_mouths_included":!opened_mouths.is_empty(),
+    }))
 }
 
 pub(super) fn geometry(
@@ -197,6 +289,57 @@ fn floor_region(
         return Err("The selected roughing floors have no planar area.".into());
     }
     Ok((floor, region))
+}
+
+pub(crate) fn extend_open_mouth(
+    mut region: Region2,
+    setup: &Value,
+) -> Result<Region2, chipwise_geom::Plane2dError> {
+    let options = OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let pad = options.tolerance_mm * 4.;
+    let mut approaches = Vec::new();
+    for (axis, cross) in [(0, 1), (1, 0)] {
+        for (side, sign) in [("min", -1.), ("max", 1.)] {
+            let (Some(part_edge), Some(stock_edge)) = (
+                setup["part_bounds"][side][axis].as_f64(),
+                setup["stock"][side][axis].as_f64(),
+            ) else {
+                continue;
+            };
+            for component in region.components() {
+                for &segment in component.outer.segments() {
+                    let Seg2::Line { from, to } = segment else {
+                        continue;
+                    };
+                    let width = (from[cross] - to[cross]).abs();
+                    if (from[axis] - part_edge).abs() > pad
+                        || (to[axis] - part_edge).abs() > pad
+                        || width <= pad
+                    {
+                        continue;
+                    }
+                    // Keep the side walls as boundaries and connect the
+                    // selected mouth to air for a cutter that fits it.
+                    let mut lo = from.min(to);
+                    let mut hi = from.max(to);
+                    if sign < 0. {
+                        lo[axis] = stock_edge - width;
+                        hi[axis] += pad;
+                    } else {
+                        lo[axis] -= pad;
+                        hi[axis] = stock_edge + width;
+                    }
+                    approaches.push(Region2::rectangle(lo, hi)?);
+                }
+            }
+        }
+    }
+    for approach in approaches {
+        region = region.boolean(&approach, BooleanOp::Union, options)?.region;
+    }
+    Ok(region)
 }
 
 #[cfg(test)]

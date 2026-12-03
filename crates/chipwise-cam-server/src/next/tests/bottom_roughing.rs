@@ -18,6 +18,144 @@ use serde_json::{Value, json};
 use crate::{geometry, output, presentation::DiagnosticLabels, program::LoweredSetup};
 
 #[test]
+#[ignore = "saved smoke job settings and whole-stock posted replay"]
+fn smoke_roughing_clearance_posted_replay() {
+    let cases = [
+        (
+            "bracket.step",
+            include_bytes!("../../../../../cam/samples/bracket.step").as_slice(),
+            json!({"params":{"clearance":15}}),
+            15.0,
+        ),
+        (
+            "challenge-16653068502039449290.step",
+            include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step")
+                .as_slice(),
+            json!({
+                "params":{"clearance":22,"rpm":8000,"feed":750,"plunge":150,
+                          "stepdown":2,"stepover":0.9,"leaveFloors":0,"leaveWalls":0.1},
+                "toolId":"em6",
+            }),
+            22.0,
+        ),
+    ];
+    for (filename, step, saved_edit, floor) in cases {
+        let part = analyse_step(step).unwrap();
+        let mut draft = crate::draft::Draft::new(filename, &part.sha256);
+        let roughing_id = "top-roughing-94b94e787248beee";
+        draft.engine.operations = serde_json::from_value(json!([{
+            "id":roughing_id, "setup":"top", "kind":chipwise_cam::spec::targets::ROUGHING,
+            "name":"Rough stock", "enabled":true, "order":1,
+        }]))
+        .unwrap();
+        draft.ops.insert(
+            roughing_id.into(),
+            serde_json::from_value(saved_edit).unwrap(),
+        );
+        let job = crate::read_job_file(&part, &serde_json::to_vec(&draft).unwrap()).unwrap();
+        let planned = crate::plan_for_part(&part, filename, job).unwrap();
+        let mut top = planned
+            .programs
+            .iter()
+            .find(|program| program.setup == "top")
+            .unwrap()
+            .clone();
+        let roughing = top
+            .toolpaths
+            .iter()
+            .position(|path| path.op.0 == roughing_id)
+            .unwrap();
+        assert_eq!(roughing, 1, "{filename} needs facing and then roughing");
+        top.toolpaths.truncate(roughing + 1);
+        let (case, posted) = posted_evidence(&part, &planned, &top);
+        let heights = &posted.program.operation_heights[roughing];
+        // Challenge setup 1 lines 55–57 and 45325–45327 used Z10.1
+        // before this override reached the linker.
+        assert_eq!(
+            heights.safe_z_after_tool_change_mm,
+            Some(floor),
+            "{filename}"
+        );
+        assert!(
+            heights.retract_z_mm.is_some_and(|z| z >= floor),
+            "{filename}"
+        );
+
+        let decoded = chipwise_gcode::linuxcnc::interpret(
+            &posted.program.text,
+            &posted.program.machine_config,
+        );
+        let motions = decoded
+            .segments
+            .iter()
+            .filter(|segment| !segment.is_dwell());
+        assert_eq!(motions.clone().count(), posted.program.decoded_moves.len());
+        let roughing_moves = posted.program.decoded_moves.iter().zip(motions).filter_map(
+            |(attribution, segment)| {
+                assert_eq!(attribution.line, segment.line);
+                (posted.program.move_lines[attribution.move_index].operation == roughing)
+                    .then_some(segment)
+            },
+        );
+        for segment in roughing_moves
+            .clone()
+            .filter(|s| s.is_rapid() && s.start_work[..2] != s.end_work[..2])
+        {
+            assert!(
+                segment.start_work[2].min(segment.end_work[2]) + 1e-8 >= floor,
+                "{filename}: below-clearance roughing rapid on line {}",
+                segment.line,
+            );
+        }
+        if filename == "bracket.step" {
+            // Bracket setup 1 line 16422 lifted about 20 mm between these
+            // endpoints. The checked retrace now stays at cutting depth.
+            let depth = -19.8;
+            let at_depth = |z: f64| (z - depth).abs() < 1e-4;
+            let at_endpoint = |[x, y, z]: [f64; 3], [end_x, end_y]: [f64; 2]| {
+                at_depth(z) && (x - end_x).abs() < 1e-4 && (y - end_y).abs() < 1e-4
+            };
+            let mut retrace =
+                roughing_moves.skip_while(|s| !at_endpoint(s.start_work, [-4.365, 9.7804]));
+            assert!(
+                retrace.any(|segment| {
+                    assert!(
+                        segment.is_feed()
+                            && at_depth(segment.start_work[2])
+                            && at_depth(segment.end_work[2]),
+                        "bracket retrace left its cutting plane on line {}",
+                        segment.line,
+                    );
+                    at_endpoint(segment.end_work, [-4.3688, 9.9998])
+                }),
+                "bracket retrace endpoints were not found"
+            );
+        }
+        let replay = posted.replay(&case, 0.35).unwrap();
+        assert!(
+            replay.fidelity_gates.iter().all(|gate| gate.pass),
+            "{filename}: {:?}",
+            replay.fidelity_gates
+        );
+        assert!(
+            replay.sweep.fixture_collisions.is_empty(),
+            "{filename}: {:?}",
+            replay.sweep.fixture_collisions
+        );
+        assert!(
+            replay.sweep.part_collisions.is_empty(),
+            "{filename}: {:?}",
+            replay.sweep.part_collisions
+        );
+        assert!(
+            replay.sweep.simulation.collisions.is_empty(),
+            "{filename}: {:?}",
+            replay.sweep.simulation.collisions
+        );
+    }
+}
+
+#[test]
 #[ignore = "whole-stock posted replay of both manifold setups"]
 fn manifold_bottom_roughing_posted_replay() {
     const SPACING: f64 = 0.25;
@@ -131,6 +269,21 @@ pub(super) fn posted_replay(
     program: &SetupProgram,
     spacing_mm: f64,
 ) -> (Case, PostedReplay) {
+    let (case, evidence) = posted_evidence(part, planned, program);
+    let replay = evidence.replay(&case, spacing_mm).unwrap();
+    assert!(
+        replay.fidelity_gates.iter().all(|gate| gate.pass),
+        "{:?}",
+        replay.fidelity_gates
+    );
+    (case, replay)
+}
+
+pub(super) fn posted_evidence(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+) -> (Case, PostedCase) {
     let setup = geometry::display_setup(planned, Some(&program.setup)).unwrap();
     let ids: Vec<_> = program
         .toolpaths
@@ -188,13 +341,16 @@ pub(super) fn posted_replay(
     }
     let dialect = output::lookup(&planned.job.postprocessor).unwrap();
     let options = output::tcp_options(planned, None).unwrap();
+    let index = output::setup_index(planned, program);
+    let number =
+        output::program_number(planned.effective_post_options.program_number, index).unwrap();
     let checked = output::post_setup(
         part,
         planned,
         program,
         dialect.as_ref(),
         &options,
-        1001,
+        number,
         &DiagnosticLabels::new(None, Some(planned)),
         &[],
     )
@@ -207,11 +363,5 @@ pub(super) fn posted_replay(
         levers,
     )
     .unwrap();
-    let replay = evidence.replay(&case, spacing_mm).unwrap();
-    assert!(
-        replay.fidelity_gates.iter().all(|gate| gate.pass),
-        "{:?}",
-        replay.fidelity_gates
-    );
-    (case, replay)
+    (case, evidence)
 }

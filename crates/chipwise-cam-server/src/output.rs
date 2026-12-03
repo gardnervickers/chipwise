@@ -287,6 +287,17 @@ pub(crate) fn tcp_options(
     Ok(options)
 }
 
+pub(crate) fn post_work_offset(
+    planned: &Planned,
+    program: &SetupProgram,
+) -> Result<WorkOffset, String> {
+    planned
+        .effective_post_options
+        .work_offset
+        .or_else(|| serde_json::from_value::<WorkOffset>(json!(program.work_offset)).ok())
+        .ok_or_else(|| format!("Unknown work offset {}", program.work_offset))
+}
+
 pub(crate) fn post_setup(
     part: &Part,
     planned: &Planned,
@@ -297,16 +308,45 @@ pub(crate) fn post_setup(
     labels: &DiagnosticLabels,
     override_comments: &[String],
 ) -> Result<tcp::Posted, String> {
+    post_setup_with_lowering(
+        part,
+        planned,
+        program,
+        dialect,
+        options,
+        PostHeader {
+            number,
+            labels,
+            override_comments,
+        },
+    )
+    .map(|(posted, _)| posted)
+}
+
+pub(crate) struct PostHeader<'a> {
+    pub(crate) number: u32,
+    pub(crate) labels: &'a DiagnosticLabels,
+    pub(crate) override_comments: &'a [String],
+}
+
+pub(crate) fn post_setup_with_lowering(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+    dialect: &dyn tcp::Dialect,
+    options: &tcp::Options,
+    PostHeader {
+        number,
+        labels,
+        override_comments,
+    }: PostHeader<'_>,
+) -> Result<(tcp::Posted, LoweredSetup), String> {
     let mut options = options.clone();
     if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
         options.path_mode = Some(chipwise_post::PathMode::Off);
     }
     let lowered = LoweredSetup::build_for_post(part, planned, program, &mut options)?;
-    let work_offset = planned
-        .effective_post_options
-        .work_offset
-        .or_else(|| serde_json::from_value::<WorkOffset>(json!(program.work_offset)).ok())
-        .ok_or_else(|| format!("Unknown work offset {}", program.work_offset))?;
+    let work_offset = post_work_offset(planned, program)?;
     let names = program
         .toolpaths
         .iter()
@@ -331,7 +371,7 @@ pub(crate) fn post_setup(
         }
     }
     comments.extend(override_comments.iter().cloned());
-    chain::post(
+    let posted = chain::post(
         &lowered.lowering,
         chain::PostInput {
             dialect,
@@ -341,7 +381,8 @@ pub(crate) fn post_setup(
             work_offset,
             header_comments: &comments,
         },
-    )
+    )?;
+    Ok((posted, lowered))
 }
 
 fn parse_program_number(value: &Value) -> Result<u32, String> {

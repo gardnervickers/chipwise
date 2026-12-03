@@ -8,6 +8,8 @@ from threading import Thread
 
 import pytest
 
+import pytest
+
 import new_round
 import score_trial
 
@@ -418,3 +420,128 @@ def test_program_header_gives_the_stock_box_in_work_coordinates(tmp_path):
     custom = tmp_path / "custom.ngc"
     custom.write_text("(PROGRAM Work zero at STEP model X0 Y0 Z0 mm)\n(PROGRAM Stock = 1.00 x 1.00 x 1.00 mm)\n")
     assert score_trial.header_stock(custom) is None
+
+
+def test_match_setup_uses_offset_and_stock_dimensions(tmp_path):
+    program = tmp_path / "final.ngc"
+    program.write_text(
+        "(PROGRAM Work offset = G59.2)\n"
+        "(PROGRAM Stock = 124.00 x 84.00 x 26.00 mm)\nG21\n"
+    )
+    match = {"id": "bottom", "workOffset": "G59.2", "stockSize": [123.99, 84.01, 26.004]}
+    wrong_offset = {**match, "id": "top", "workOffset": "G59"}
+    wrong_size = {**match, "stockSize": [124, 84, 26.0101]}
+    assert score_trial.match_setup(program, [wrong_offset, wrong_size, match]) == match
+    with pytest.raises(ValueError, match="No setup matches"):
+        score_trial.match_setup(program, [wrong_offset, wrong_size])
+    with pytest.raises(ValueError, match="Multiple setups match"):
+        score_trial.match_setup(program, [match, {**match, "id": "other"}])
+
+
+@pytest.mark.parametrize("outcome", [
+    "aligned", "skipped", "mismatch", "missing", "duplicate", "partial", "export-error", "cleanup-fail",
+])
+def test_score_aligns_and_replays_saved_job(tmp_path, monkeypatch, outcome):
+    trial = tmp_path / "bracket-trial"
+    trial.mkdir()
+    job = trial / "bracket.chipwise.json"
+    job.write_text("{}")
+    step = tmp_path / "parts/round-bracket.step"
+    new_round.write_json(tmp_path / "manifest.json", {"trials": [{
+        "id": trial.name, "part": "bracket", "part_file": "parts/round-bracket.step",
+        "challenge": "no-coolant", "part_spec": None,
+    }]})
+    top, bottom = [trial / name for name in ("top.ngc", "bottom.ngc")]
+    top.write_text("(PROGRAM Work offset = G54)\n(PROGRAM Stock = 124.00 x 84.00 x 27.00 mm)\nG21\n")
+    bottom_offset = "G54" if outcome == "duplicate" else "G55"
+    bottom.write_text(f"(PROGRAM Work offset = {bottom_offset})\n"
+                      "(PROGRAM Stock = 124.00 x 84.00 x 27.00 mm)\nG21\n")
+    # Supply the programs out of order. The chain must use setup order.
+    programs = [bottom] if outcome in ("skipped", "missing") else [bottom, top]
+    alignment = trial / "checks/aligned"
+    manifest = alignment / "alignment.json"
+    setup_base = {"stockSize": [124, 84, 27], "stockMin": [-62, -42, -26], "stockMax": [62, 42, 1]}
+    top_setup = {**setup_base, "id": "top", "index": 0, "workOffset": "G54", "stl": "top.stl"}
+    bottom_setup = {**setup_base, "id": "bottom", "index": 1, "workOffset": "G55", "stl": "bottom.stl"}
+    skip = {"id": "top", "index": 0, "skipped": True, "reason": "No toolpaths to post"}
+    metrics = {"gougeMaxMm": 0.0, "authorizedGougeMaxMm": 0.125, "finalLeftoverMaxMm": 0.25,
+               "finalLeftoverInScopeMaxMm": 0.125 if outcome == "cleanup-fail" else 0.0}
+    fit = {"status": "outsideExpectedBounds", "carried": {"min": [-63, -42, -26]}}
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[0] == sys.executable:
+            report = {"verdict": "PASS", "results": [{} for _ in programs]}
+            return subprocess.CompletedProcess(command, 0, json.dumps(report))
+        if command[0] == "/custom/chipwise-cam":
+            assert command[1:] == ["aligned-part", str(step), "--job", str(job), "--out", str(alignment)]
+            if outcome == "export-error":
+                return subprocess.CompletedProcess(command, 1, "", "Job SHA-256 does not match the supplied STEP")
+            alignment.mkdir()
+            (alignment / "bottom.stl").touch()
+            if outcome != "skipped":
+                (alignment / "top.stl").touch()
+            new_round.write_json(manifest, {"setups": [
+                skip if outcome == "skipped" else top_setup,
+                {**bottom_setup, "workOffset": "G56"} if outcome == "mismatch" else bottom_setup,
+            ]})
+            return subprocess.CompletedProcess(command, 0, "", "")
+        ordered = [bottom] if outcome == "skipped" else [top, bottom]
+        assert outcome in ("aligned", "skipped", "partial", "cleanup-fail")
+        assert command == ["/stub/chipwise-gcode", "sim-chain", *map(str, ordered),
+                           "--machine", "generic-mill", "--alignment", str(manifest), "--json"]
+        rows = [{
+            "setupId": program.stem, "program": str(program),
+            "status": "FAIL" if program == bottom and outcome == "cleanup-fail" else "PASS",
+            "stockFit": fit if program == bottom and outcome != "skipped" else None,
+            "summary": {"gougeMaxMm": 0.0, "authorizedGougeMaxMm": 0.125 if program == top else 0.0,
+                        "perSetupLeftoverMaxMm": 16.0 if program == top else 0.25},
+        } for program in ordered]
+        if outcome == "cleanup-fail":
+            rows[-1]["flipCleanup"] = {"status": "FAIL"}
+        json.dump({"summary": metrics, "perSetup": rows[:1] if outcome == "partial" else rows}, kwargs["stdout"])
+        return subprocess.CompletedProcess(command, int(outcome == "cleanup-fail"), stderr="")
+
+    monkeypatch.setattr(score_trial.subprocess, "run", run)
+    monkeypatch.setattr(score_trial.shutil, "which", lambda name: {
+        "chipwise-gcode": "/stub/chipwise-gcode", "/custom/chipwise-cam": "/custom/chipwise-cam",
+    }.get(name))
+    exit_code = score_trial.main([str(trial), *(program.name for program in programs),
+                                 "--machine", "generic-mill", "--cam", "/custom/chipwise-cam"])
+    report = load(trial / "checks/score.json")
+    entry = report["simulator"][bottom.name]
+    if outcome in ("aligned", "skipped", "cleanup-fail"):
+        expected = (1, "FAIL") if outcome == "cleanup-fail" else (0, "PASS")
+        assert (exit_code, report["status"]) == expected
+        assert report["chain"]["skippedSetups"] == ([skip] if outcome == "skipped" else [])
+        assert entry["setup_id"] == "bottom"
+        assert entry["scope"] == "chained stock and part"
+        assert {key: report[key] for key in metrics} == metrics
+        assert entry["perSetupLeftoverMaxMm"] == 0.25
+        if outcome == "cleanup-fail":
+            assert entry["flipCleanupStatus"] == "FAIL"
+        if outcome != "skipped":
+            assert entry["stockFit"] == fit
+            assert report["simulator"][top.name]["perSetupLeftoverMaxMm"] == 16.0
+        assert len(calls) == 3
+    else:
+        assert (exit_code, report["status"], entry["status"]) == (
+            2, "ERROR", "ERROR" if outcome == "partial" else "UNALIGNED",
+        )
+        assert {
+            "mismatch": "No setup matches", "export-error": "Job SHA-256",
+            "missing": "Missing programs for setups top", "duplicate": "Multiple programs match setup top",
+            "partial": "Invalid simulator chain report",
+        }[outcome] in entry["message"]
+        assert not metrics.keys() & report.keys()
+        assert len(calls) == (3 if outcome == "partial" else 2)
+
+
+def test_job_selection_requires_explicit_path_for_multiple_saved_jobs(tmp_path):
+    job = tmp_path / "part.chipwise.json"
+    job.touch()
+    (tmp_path / "other.chipwise.json").touch()
+    with pytest.raises(ValueError, match="--job"):
+        score_trial.job_in(tmp_path, None)
+    assert score_trial.job_in(tmp_path, job) == job

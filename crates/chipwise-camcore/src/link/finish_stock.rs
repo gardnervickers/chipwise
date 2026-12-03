@@ -12,6 +12,9 @@ use crate::pipeline::{
 
 use super::{FinishStockLimits, stock::stock_height};
 
+const MAX_AXIAL_SWEEP_SPLITS: u8 = 4;
+const MIN_SPLIT_LENGTH_MM: f64 = 1.0;
+
 pub(super) struct Check<'a, 'job, 'env> {
     job: &'a OpInput<'job>,
     env: &'a PlanEnv<'env>,
@@ -90,6 +93,59 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         }
     }
 
+    fn axial_stock(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        depth: f64,
+        radius: f64,
+        splits: u8,
+    ) -> Result<StockAbove, PlanError> {
+        self.env.cancellation.check(&self.job.op, Stage::Linking)?;
+        let path = FixedAxisCurve::new(curve, axis);
+        let result = self.scoped.map_or_else(
+            || swept_stock_above(self.stock, &path, depth, radius),
+            |stock| stock.swept_above(&path, depth, radius),
+        );
+        // Each exact subsegment retains its own stock sweep budget. Short
+        // sections can certify a long near-tangent row without rebuilding
+        // the cut history or substituting a sampled path for the line.
+        if result == StockAbove::Unresolved
+            && splits > 0
+            && let Curve3::Line { from, to } = curve
+            && from.distance(to) > MIN_SPLIT_LENGTH_MM
+            && (to - from).dot(axis.get()) == 0.0
+        {
+            let mid = from.lerp(to, 0.5);
+            let first = self.axial_stock(
+                Curve3::Line { from, to: mid },
+                axis,
+                depth,
+                radius,
+                splits - 1,
+            )?;
+            if let StockAbove::Clear { top_bound_mm } = first {
+                let second = self.axial_stock(
+                    Curve3::Line { from: mid, to },
+                    axis,
+                    depth,
+                    radius,
+                    splits - 1,
+                )?;
+                return Ok(match second {
+                    StockAbove::Clear {
+                        top_bound_mm: other,
+                    } => StockAbove::Clear {
+                        top_bound_mm: top_bound_mm.max(other),
+                    },
+                    failure => failure,
+                });
+            }
+            return Ok(first);
+        }
+        Ok(result)
+    }
+
     fn curve(&self, curve: Curve3, axis: Unit3) -> Result<(), PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         let tool = self.env.assembly.cutter();
@@ -111,7 +167,6 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             width.min(floor_radius / 2.0)
         };
         let sweep_radius = floor_radius - wall_band;
-        let path = FixedAxisCurve::new(curve, axis);
         let skin = self.limits.skin_mm + tolerance;
         let mut depth = self.limits.max_depth_mm + tolerance;
         if let Curve3::Line { from, to } = curve
@@ -120,10 +175,8 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         {
             depth = skin;
         }
-        let axial_stock = self.scoped.map_or_else(
-            || swept_stock_above(self.stock, &path, depth, sweep_radius),
-            |stock| stock.swept_above(&path, depth, sweep_radius),
-        );
+        let axial_stock =
+            self.axial_stock(curve, axis, depth, sweep_radius, MAX_AXIAL_SWEEP_SPLITS)?;
         let top_bound = match axial_stock {
             StockAbove::Clear { top_bound_mm } => top_bound_mm,
             StockAbove::Occupied { tip, point } => {

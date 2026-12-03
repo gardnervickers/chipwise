@@ -43,7 +43,13 @@ pub struct Region2 {
     components: Vec<Component2>,
     pub(super) approximation: Approximation,
     #[serde(skip)]
-    index: Arc<OnceLock<ClearanceIndex>>,
+    cache: Arc<RegionCache>,
+}
+
+#[derive(Default)]
+struct RegionCache {
+    bounds: OnceLock<Aabb2>,
+    clearance: OnceLock<ClearanceIndex>,
 }
 
 impl std::fmt::Debug for Region2 {
@@ -273,7 +279,7 @@ impl Region2 {
         Ok(Self {
             components,
             approximation,
-            index: Arc::default(),
+            cache: Arc::default(),
         })
     }
 
@@ -344,9 +350,11 @@ impl Region2 {
 
     /// Bounds of the filled region.
     pub fn bounds(&self) -> Aabb2 {
-        self.components
-            .iter()
-            .fold(Aabb2::empty(), |b, c| b.union(&c.outer.bounds()))
+        *self.cache.bounds.get_or_init(|| {
+            self.components
+                .iter()
+                .fold(Aabb2::empty(), |b, c| b.union(&c.outer.bounds()))
+        })
     }
 
     /// Accumulated approximation of the boundary.
@@ -422,7 +430,8 @@ impl Region2 {
             let (distance, component) = self.brute_clearance(p);
             return (distance.clamp(-limit, limit), component);
         }
-        self.index
+        self.cache
+            .clearance
             .get_or_init(|| ClearanceIndex::new(self))
             .clearance_and_component(p, limit)
     }

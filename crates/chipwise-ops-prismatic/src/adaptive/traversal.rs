@@ -66,13 +66,21 @@ pub(super) fn clear_level(
     let entry_height = top + station_gap;
     let selected = ctx.region.is_some();
     let approach_stock = section.approach_stock.as_ref().unwrap_or(&section.stock);
-    let air = air_candidates(
+    let mut air = air_candidates(
         &section.edges,
         &section.stock,
         &section.centre_domain,
         radius,
         air_gap,
     );
+    if local {
+        air.sort_by(|a, b| {
+            section
+                .removable
+                .signed_clearance(*b)
+                .total_cmp(&section.removable.signed_clearance(*a))
+        });
+    }
     let mut level_moves = 0;
     let first = passes.len();
     let wall_tolerance = ctx.tolerance.share(ToleranceStage::Tessellation) / 4.0;
@@ -116,6 +124,9 @@ pub(super) fn clear_level(
             wall_tolerance,
         )
         .map_err(|err| geometry(err.to_string()))?;
+        if local && !stock.has_reachable_residue(&section.removable, &component, tolerance) {
+            continue;
+        }
         if let Some(extent) = ctx.region {
             // An air-side component can overlap the cut by its cutter edge
             // without admitting the cutter centre anywhere in the pocket.
@@ -157,7 +168,7 @@ pub(super) fn clear_level(
         let mut helical_chart = None;
         let first_air = starts.next();
         let mut open = first_air.is_some()
-            || !selected
+            || !(selected || local)
                 && section.edges.iter().any(|edge| {
                     edge.kind == EdgeKind::Open
                         && component.signed_clearance(
@@ -167,6 +178,7 @@ pub(super) fn clear_level(
                 });
         stock.set_open_component(open);
         let mut full_open_wall = false;
+        let target = local.then_some(&section.removable);
         if open {
             let Some(first_air) = first_air else {
                 return Err(error(
@@ -184,6 +196,7 @@ pub(super) fn clear_level(
                 &component,
                 radius,
                 station_gap,
+                target,
             );
             full_open_wall = contour == Some(true);
             if contour.is_none() {
@@ -207,7 +220,7 @@ pub(super) fn clear_level(
                 if let Some((start, next)) = launch {
                     branch.start(start, MoveKind::Cut);
                     branch.cut(&mut stock, next);
-                } else if selected {
+                } else if selected || local {
                     open = false;
                 } else {
                     continue;
@@ -232,6 +245,10 @@ pub(super) fn clear_level(
                 descent,
                 wall_tolerance.max(1e-7),
                 clockwise,
+                // An extended picked pocket can have its widest spot
+                // outside the stock. Use a helix that opens the material
+                // in this level so the following levels have an entry.
+                |at| !selected || section.stock.signed_clearance(at) >= -radius,
             ) else {
                 if local {
                     continue;
@@ -272,6 +289,7 @@ pub(super) fn clear_level(
                     wall_tolerance,
                     radius,
                     MAX_MOVES_PER_LEVEL - level_moves,
+                    None,
                 )?;
             } else {
                 if !helix.within_motion_budget() {
@@ -307,8 +325,9 @@ pub(super) fn clear_level(
         let helix_moves = helical_chart.as_ref().map_or(0, |path| path.segments.len());
         let remaining = MAX_MOVES_PER_LEVEL.saturating_sub(level_moves + helix_moves);
         let needs_clearing = stock.has_reachable_residue(&section.removable, &component, tolerance);
+        let focus = (local && open).then_some(&component);
         if needs_clearing {
-            branch.steer(ctx, &mut stock, &section.removable, false, remaining)?;
+            branch.steer(ctx, &mut stock, &section.removable, false, remaining, focus)?;
         }
         if needs_clearing || !full_open_wall {
             branch.finish_walls(
@@ -319,11 +338,12 @@ pub(super) fn clear_level(
                 wall_tolerance,
                 radius,
                 remaining,
+                target.filter(|_| open),
             )?;
             if needs_clearing
                 && stock.has_reachable_residue(&section.removable, &component, tolerance)
             {
-                branch.steer(ctx, &mut stock, &section.removable, true, remaining)?;
+                branch.steer(ctx, &mut stock, &section.removable, true, remaining, focus)?;
                 branch.finish_walls(
                     ctx,
                     &mut stock,
@@ -332,6 +352,7 @@ pub(super) fn clear_level(
                     wall_tolerance,
                     radius,
                     remaining,
+                    target.filter(|_| open),
                 )?;
             }
         }
@@ -630,10 +651,11 @@ impl ComponentPass {
         removable: &Region2,
         recovery: bool,
         max: usize,
+        focus: Option<&Region2>,
     ) -> Result<(), PlanError> {
         let stride = if recovery { 2 } else { 5 };
         let narrow = stock.narrow_stepover();
-        self.steer_with(ctx, stock, stride, max, |stock, from, previous| {
+        let advance = |stock: &Raster<'_>, from, previous: Option<Point2>| {
             if !narrow {
                 return stock.step(from, previous, recovery);
             }
@@ -644,6 +666,11 @@ impl ComponentPass {
                 || stock.productive_restart(from, next)
                 || stock.may_cut_remnant(from, removable, ctx.tolerance.total()))
             .then_some(next)
+        };
+        self.steer_with(ctx, stock, stride, max, advance, |stock| {
+            focus.is_some_and(|component| {
+                !stock.has_reachable_residue(removable, component, ctx.tolerance.total())
+            })
         })
     }
 
@@ -654,6 +681,7 @@ impl ComponentPass {
         stride: usize,
         max: usize,
         advance: impl Fn(&Raster<'_>, Point2, Option<Point2>) -> Option<Point2>,
+        finished: impl Fn(&Raster<'_>) -> bool,
     ) -> Result<(), PlanError> {
         // Nearby stations can require a long tree retrace without planar
         // shortcut certificates. Keep the original order in that case.
@@ -667,8 +695,15 @@ impl ComponentPass {
             frontier.push(index, self.trail.nodes[index].at);
         }
         let mut stalled = 0;
+        let mut next_check = self.cut_count + 64;
         loop {
             self.budget(ctx, max)?;
+            if self.cut_count >= next_check {
+                next_check = self.cut_count + 64;
+                if finished(stock) {
+                    return Ok(());
+                }
+            }
             let previous = if self.points.len() >= 2
                 && self
                     .points
@@ -741,6 +776,7 @@ impl ComponentPass {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_contour(
         &mut self,
         stock: &mut Raster<'_>,
@@ -749,6 +785,7 @@ impl ComponentPass {
         component: &Region2,
         radius: f64,
         air_gap: f64,
+        target: Option<&Region2>,
     ) -> Option<bool> {
         for vertices in walls {
             let count = vertices.len();
@@ -763,21 +800,30 @@ impl ComponentPass {
                         .flatten()
                 })
                 .collect();
+            let target_reach = target.map(|region| {
+                (0..count)
+                    .map(|i| touches_target(region, vertices[i], vertices[(i + 1) % count], radius))
+                    .collect::<Vec<_>>()
+            });
+            let contributes = |i: usize| {
+                loads[i].is_some_and(|load| load > 0.0)
+                    && target_reach.as_ref().is_none_or(|reach| reach[i])
+            };
             let mut seams: Vec<_> = (0..count)
                 .step_by((count / 32).max(1))
                 .filter(|&seam| loads[seam].is_some_and(|load| load > 0.0))
-                .map(|seam| {
+                .filter_map(|seam| {
                     let run = (0..count)
                         .take_while(|&n| loads[(seam + n) % count].is_some())
                         .count();
-                    let last_cut = (0..run)
-                        .rfind(|&n| loads[(seam + n) % count].is_some_and(|load| load > 0.0))
-                        .unwrap();
-                    (last_cut + 1, seam)
+                    let relevant = |n| contributes((seam + n) % count);
+                    let first = (0..run).find(|&n| relevant(n))?;
+                    let last = (first..run).rfind(|&n| relevant(n)).unwrap();
+                    Some((first, last + 1, seam))
                 })
                 .collect();
-            seams.sort_by_key(|&(run, seam)| (std::cmp::Reverse(run), seam));
-            for (run, seam) in seams {
+            seams.sort_by_key(|&(first, run, seam)| (first, std::cmp::Reverse(run), seam));
+            for (_, run, seam) in seams {
                 let to = vertices[seam];
                 let after = vertices[(seam + 1) % count];
                 let tangent = (after - to).normalize();
@@ -813,6 +859,7 @@ impl ComponentPass {
         tolerance: f64,
         radius: f64,
         max: usize,
+        target: Option<&Region2>,
     ) -> Result<(), PlanError> {
         for vertices in walls {
             self.budget(ctx, max)?;
@@ -826,6 +873,7 @@ impl ComponentPass {
                 .map(|i| {
                     let [a, b] = [vertices[i], vertices[(i + 1) % count]];
                     component.signed_clearance(a) > 0.0
+                        && target.is_none_or(|region| touches_target(region, a, b, radius))
                         && admissible_load(stock, a, b).is_some_and(|load| load > 0.0)
                 })
                 .collect();
@@ -1053,6 +1101,12 @@ fn wall_paths(
 
 fn admissible(stock: &Raster<'_>, from: Point2, to: Point2) -> bool {
     admissible_load(stock, from, to).is_some()
+}
+
+fn touches_target(region: &Region2, from: Point2, to: Point2, radius: f64) -> bool {
+    // The distance at the chord midpoint bounds the full chord by its
+    // half-length. Include a wall run whenever its sweep can reach the shelf.
+    region.signed_clearance(from.midpoint(to)) >= -(radius + from.distance(to) / 2.0)
 }
 
 fn admissible_load(stock: &Raster<'_>, from: Point2, to: Point2) -> Option<f64> {

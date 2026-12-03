@@ -296,6 +296,7 @@ dependencies = [
  "chipwise-camcheck",
  "chipwise-camcore",
  "chipwise-gcode",
+ "chipwise-gcode-cli",
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-post",
@@ -438,6 +439,7 @@ version = "0.1.0"
 dependencies = [
  "chipwise-cam",
  "chipwise-gcode",
+ "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-sim",
  "chipwise-tools",

@@ -246,6 +246,9 @@ impl Seg2 {
     pub(super) fn winding(self, p: Point2) -> i32 {
         match self {
             Self::Line { from, to } => {
+                if p.x > from.x.max(to.x) {
+                    return 0;
+                }
                 let turn = super::constructed::orient(from, to, p);
                 if from.y <= p.y && p.y < to.y && turn > 0.0 {
                     1
@@ -255,67 +258,94 @@ impl Seg2 {
                     0
                 }
             }
-            Self::Arc {
-                from,
-                to,
-                center,
-                ccw,
-            } => {
-                let radial = from - center;
-                let radius = norm(radial);
-                let sweep = self.sweep().abs();
-                // The half-open ray crossing rule is applied on monotone y
-                // intervals. Splitting at extrema makes tangencies cancel.
-                let mut cuts = [(0.0, from.y), (sweep, to.y), (sweep, to.y), (sweep, to.y)];
-                for (i, axis) in [Vec2::Y, Vec2::NEG_Y].into_iter().enumerate() {
-                    let a = directed_angle(radial, axis, ccw);
-                    if a > 0.0 && a < sweep {
-                        cuts[i + 2] = (a, self.point_at(a / sweep).y);
-                    }
-                }
-                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let dy = (p.y - center.y).abs();
-                let x = (radius - dy).max(0.0).sqrt() * (radius + dy).sqrt();
-                cuts.windows(2)
-                    .map(|w| {
-                        let [(a, y0), (b, y1)] = [w[0], w[1]];
-                        let sign = if y0 <= p.y && p.y < y1 {
-                            1
-                        } else if y1 <= p.y && p.y < y0 {
-                            -1
-                        } else {
-                            return 0;
-                        };
-                        if sweep <= 4e-8 {
-                            // Radius minus ray height can lose a shallow
-                            // arc's whole sagitta. Solve on this monotone span.
-                            let mut lo = a / sweep;
-                            let mut hi = b / sweep;
-                            for _ in 0..52 {
-                                let mid = (lo + hi) * 0.5;
-                                if (self.point_at(mid).y < p.y) == (sign > 0) {
-                                    lo = mid;
-                                } else {
-                                    hi = mid;
-                                }
-                            }
-                            return if p.x < self.point_at((lo + hi) * 0.5).x {
-                                sign
-                            } else {
-                                0
-                            };
-                        }
-                        let middle =
-                            rotate(radial, if ccw { 0.5 * (a + b) } else { -0.5 * (a + b) });
-                        if p.x - center.x < x.copysign(middle.x) {
-                            sign
-                        } else {
-                            0
-                        }
-                    })
-                    .sum()
+            Self::Arc { center, ccw, .. } => ArcWinding::new(self, center, ccw).at(self, p),
+        }
+    }
+}
+
+/// Query-independent portions of a circular segment's ray crossings.
+#[derive(Debug)]
+pub(super) struct ArcWinding {
+    center: Point2,
+    radius: f64,
+    sweep: f64,
+    cuts: [(f64, f64); 4],
+    crossing_sides: [f64; 3],
+}
+
+impl ArcWinding {
+    pub(super) fn new(arc: Seg2, center: Point2, ccw: bool) -> Self {
+        let from = arc.from();
+        let to = arc.to();
+        let radial = from - center;
+        let sweep = arc.sweep().abs();
+        // The half-open ray crossing rule is applied on monotone y
+        // intervals. Splitting at extrema makes tangencies cancel.
+        let mut cuts = [(0.0, from.y), (sweep, to.y), (sweep, to.y), (sweep, to.y)];
+        for (i, axis) in [Vec2::Y, Vec2::NEG_Y].into_iter().enumerate() {
+            let angle = directed_angle(radial, axis, ccw);
+            if angle > 0.0 && angle < sweep {
+                cuts[i + 2] = (angle, arc.point_at(angle / sweep).y);
             }
         }
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let crossing_sides = std::array::from_fn(|i| {
+            let [(a, y0), (b, y1)] = [cuts[i], cuts[i + 1]];
+            if sweep <= 4e-8 || y0 == y1 {
+                return 0.0;
+            }
+            let middle = if ccw { 0.5 * (a + b) } else { -0.5 * (a + b) };
+            rotate(radial, middle).x
+        });
+        Self {
+            center,
+            radius: norm(radial),
+            sweep,
+            cuts,
+            crossing_sides,
+        }
+    }
+
+    pub(super) fn at(&self, arc: Seg2, p: Point2) -> i32 {
+        let dy = (p.y - self.center.y).abs();
+        let x = (self.radius - dy).max(0.0).sqrt() * (self.radius + dy).sqrt();
+        self.cuts
+            .windows(2)
+            .zip(self.crossing_sides)
+            .map(|(w, side)| {
+                let [(a, y0), (b, y1)] = [w[0], w[1]];
+                let sign = if y0 <= p.y && p.y < y1 {
+                    1
+                } else if y1 <= p.y && p.y < y0 {
+                    -1
+                } else {
+                    return 0;
+                };
+                if self.sweep <= 4e-8 {
+                    // Radius minus ray height can lose a shallow arc's
+                    // whole sagitta. Solve on this monotone span.
+                    let mut lo = a / self.sweep;
+                    let mut hi = b / self.sweep;
+                    for _ in 0..52 {
+                        let mid = (lo + hi) * 0.5;
+                        if (arc.point_at(mid).y < p.y) == (sign > 0) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    if p.x < arc.point_at((lo + hi) * 0.5).x {
+                        sign
+                    } else {
+                        0
+                    }
+                } else if p.x - self.center.x < x.copysign(side) {
+                    sign
+                } else {
+                    0
+                }
+            })
+            .sum()
     }
 }
 
