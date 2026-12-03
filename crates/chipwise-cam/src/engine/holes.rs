@@ -899,9 +899,9 @@ impl Dimensions {
             offset,
         }) = heights.and_then(|h| h.get(Slot::Bottom))
         {
-            let angle = point_angle
-                .filter(|_| matches!(kind, HoleKind::SpotDrill | HoleKind::Drilling))
-                .ok_or("A chamfer depth needs a pointed spot drill or drill.")?;
+            if point_angle.is_none() || !matches!(kind, HoleKind::SpotDrill | HoleKind::Drilling) {
+                return Err("A chamfer depth needs a pointed spot drill or drill.".into());
+            }
             let wanted = if by_diameter {
                 value
             } else {
@@ -917,7 +917,8 @@ impl Dimensions {
                     "The chamfer diameter must be larger than the {diameter:.3} mm hole."
                 ));
             }
-            let tip = wanted / 2.0 / (angle / 2.0).tan() - offset;
+            // The point's length scales with diameter: reuse the full tool's tip length.
+            let tip = wanted * tip_length / tool_diameter - offset;
             if tip <= 0.0 {
                 return Err("The chamfer depth offset lifts the tip above the hole top.".into());
             }
