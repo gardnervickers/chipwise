@@ -600,7 +600,9 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         .into_iter()
         .chain(replay.fidelity_gates)
         .collect::<Vec<_>>();
-    if !fit_trial {
+    // Like every plan budget, the wall-clock gate applies only in budget runs
+    // (scripts/timing.sh), so paired timing can rerun the test with it off.
+    if !fit_trial && chipwise_camcheck::benchmark::enforce_plan_budget() {
         gates.push(Gate::at_most(
             "planning-time",
             "plan_seconds",
