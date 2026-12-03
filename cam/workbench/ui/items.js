@@ -1,0 +1,58 @@
+// Things a setup's toolpaths keep clear of: blocks such as clamps or a
+// fixture, in the setup's work coordinates. Items the workholding adds itself
+// (vise parallels) are listed but not editable; the operator's own items are.
+import { h, num } from '../format.js';
+
+const PARTS = [['x','Centre X'],['y','Centre Y'],['w','Width X'],['d','Depth Y'],['z0','Z from'],['z1','Z to']];
+
+// Items that apply to this setup: no `setup` means every setup.
+export function forSetup(item, setupId) {
+  const s = item.setup;
+  return s == null || s === setupId || (Array.isArray(s) && s.includes(setupId));
+}
+
+const parts = (item) => ({x:item.center?.[0], y:item.center?.[1], w:item.size?.[0], d:item.size?.[1], z0:item.zMin, z1:item.zMax});
+
+export function itemsHtml(setup, jobItems, editable) {
+  const mine = (jobItems ?? []).filter((item) => forSetup(item, setup.id));
+  const ids = new Set(mine.map((item) => item.id));
+  const auto = (setup.fixtures?.items ?? []).filter((item) => !ids.has(item.id));
+  const rows = mine.map((item) => {
+    const p = parts(item);
+    return `<div class="item" data-item="${h(item.id)}">
+      <div class="itemhead"><input type="text" data-item-part="name" value="${h(item.name ?? '')}" aria-label="Name" ${editable ? '' : 'disabled'}>
+        ${editable ? `<button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>
+      <div class="fields three">${PARTS.map(([k, l]) => `<div class="fld"><label>${h(l)}</label><div class="box unit"><input type="text" inputmode="decimal"
+        data-item-part="${k}" value="${h(p[k] == null ? '' : num(p[k], 3))}" ${editable ? '' : 'disabled'}><span class="u">mm</span></div></div>`).join('')}</div>
+      ${Array.isArray(item.setup) || item.setup ? '' : '<p class="note">Applies to every setup.</p>'}</div>`;
+  }).join('');
+  const fixed = auto.map((item) => `<div class="item fixed"><b>${h(item.name ?? 'Workholding')}</b>
+    <span class="note">${h(num(item.size?.[0] ?? 0, 1))} × ${h(num(item.size?.[1] ?? 0, 1))} mm · from the workholding</span></div>`).join('');
+  return `<div class="items">${fixed}${rows}${!fixed && !rows ? '<p class="note">Nothing besides the part and the workholding.</p>' : ''}
+    ${editable ? '<button class="btn" data-item-op="add">Add a clamp or keep-out block</button>' : ''}</div>`;
+}
+
+// The job's item list after one change in this setup's control, or an error.
+export function itemsAfter(jobItems, setup, change) {
+  const items = structuredClone(jobItems ?? []);
+  if (change.op === 'add') {
+    const b = setup.stockBounds ?? {min:[0, 0, -20], max:[100, 100, 0]};
+    const n = items.filter((item) => forSetup(item, setup.id)).length + 1;
+    items.push({id:`keepout-${setup.id}-${Date.now().toString(36)}`, name:`Clamp ${n}`, kind:'box',
+      center:[b.min[0] - 15, (b.min[1] + b.max[1])/2], size:[20, 30], zMin:b.min[2], zMax:b.max[2] + 10,
+      appliesTo:'all', setup:setup.id});
+    return {items};
+  }
+  const index = items.findIndex((item) => item.id === change.id);
+  if (index < 0) return {items};
+  if (change.op === 'remove') { items.splice(index, 1); return {items}; }
+  const item = items[index];
+  if (change.part === 'name') { item.name = change.value.trim() || item.name; return {items}; }
+  const n = Number(String(change.value).replace(',', '.'));
+  if (!Number.isFinite(n)) return {error:'Enter a number in mm.'};
+  const p = {...parts(item), [change.part]:n};
+  if (!(p.w > 0 && p.d > 0)) return {error:'Width and depth must be more than 0 mm.'};
+  if (!(p.z0 < p.z1)) return {error:'Z from must be below Z to.'};
+  Object.assign(item, {center:[p.x, p.y], size:[p.w, p.d], zMin:p.z0, zMax:p.z1});
+  return {items};
+}

@@ -346,3 +346,4 @@ details>.fields,details>.stack{margin-top:10px}
 .cmp .zone .x{width:22px;height:22px;border-radius:50%;color:var(--ink-2);margin-bottom:6px}
 .cmp .zone .x:hover{background:var(--glass-2);color:var(--ink)}
 #kindfilter{font-family:var(--f-body);font-size:13.5px;margin-bottom:8px}
+.fld .ro{margin:2px 0 0;font-size:13px;line-height:1.4;color:var(--ink)}
