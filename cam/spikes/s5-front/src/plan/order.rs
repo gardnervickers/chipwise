@@ -1,15 +1,27 @@
-//! Order each region once. The edge cost estimates the inter-region motion;
-//! the path does not pay for a return to the initial station.
+//! Order the regions or contours offered together by the front planner.
+//! Keep rung and pass direction fixed, and leave the tour open at its exit.
+
+use std::{cell::RefCell, collections::BTreeMap, sync::OnceLock};
 
 use crate::{
-    eval::path_seconds,
+    clearance::PostedModel,
+    eval::{path_seconds, posted_block_seconds, posted_model, posted_rapid_seconds},
     section::{MoveKind, PathPoint, Point},
 };
 
 use super::{Planner, Stage, Work, geometry::distance, link::legacy_links};
 
+pub(super) mod family;
+
 const EXACT_REGIONS: usize = 12;
 const ORDER_CHECKS: usize = 200_000;
+const HISTORY_CHORDS: usize = 32;
+const HISTORY_STRIDE: usize = 4;
+
+fn run14b_order() -> bool {
+    static COMPARE: OnceLock<bool> = OnceLock::new();
+    *COMPARE.get_or_init(|| std::env::var_os("S5_RUN14B_ORDER").is_some_and(|v| v == "1"))
+}
 
 pub(super) struct RegionPose {
     pub(super) entry: PathPoint,
@@ -25,36 +37,117 @@ impl Planner<'_> {
         }
         let start = self.path.last().copied();
         let exact = n <= EXACT_REGIONS;
+        let model = posted_model().filter(|_| !run14b_order());
+        let history: Vec<_> = self
+            .path
+            .iter()
+            .rev()
+            .take(HISTORY_CHORDS)
+            .take_while(|p| on_depth(**p, self.level.depth))
+            .step_by(HISTORY_STRIDE)
+            .copied()
+            .filter(|p| model.is_some() && self.pocket_link_clear(p.xy(), p.xy()))
+            .collect();
+        let cache = RefCell::new(BTreeMap::new());
         let motion_cost = |from: Option<usize>, to: usize| {
+            if let Some(&seconds) = cache.borrow().get(&(from, to)) {
+                return seconds;
+            }
             self.profile.count(Work::OrderEdges);
-            let to = regions[to].entry;
-            let from = from
+            let key = (from, to);
+            let entry = regions[to].entry;
+            let exit = from
                 .map(|i| path_point(regions[i].exit, self.level.depth, MoveKind::Cut))
                 .or(start)
-                .unwrap_or_else(|| path_point(to.xy(), self.safe_z, MoveKind::Rapid));
-            let via_safe = path_seconds(&[
-                from,
-                path_point(from.xy(), self.safe_z, MoveKind::Retract),
-                path_point(to.xy(), self.safe_z, MoveKind::Rapid),
-                to,
-            ]);
-            if exact
-                && (from.z_chart_depth - self.level.depth).abs() <= super::EPS
-                && (to.z_chart_depth - self.level.depth).abs() <= super::EPS
-                && self.pocket_link_clear(from.xy(), to.xy())
-            {
-                via_safe.min(path_seconds(&[
-                    from,
-                    path_point(to.xy(), self.level.depth, MoveKind::Rapid),
-                ]))
+                .unwrap_or_else(|| path_point(entry.xy(), self.safe_z, MoveKind::Rapid));
+            let seconds = if let Some(model) = model {
+                self.posted_order_edge(exit, entry, model, &history)
             } else {
-                via_safe
-            }
+                self.run14b_order_edge(exit, entry, exact)
+            };
+            cache.borrow_mut().insert(key, seconds);
+            seconds
         };
-        if exact {
+        let input: Vec<_> = (0..n).collect();
+        let before = tour_seconds(&input, motion_cost);
+        let ordered = if exact {
             exact_order(n, motion_cost)
         } else {
             greedy_two_opt(n, motion_cost)
+        };
+        let after = tour_seconds(&ordered, motion_cost);
+        if model.is_some() && after >= before {
+            self.profile.record_order(exact, false, before, before);
+            input
+        } else {
+            self.profile
+                .record_order(exact, input != ordered, before, after);
+            ordered
+        }
+    }
+
+    fn posted_order_edge(
+        &self,
+        from: PathPoint,
+        to: PathPoint,
+        model: PostedModel,
+        history: &[PathPoint],
+    ) -> f64 {
+        // These are prices for an ordering decision. At this point the
+        // predecessor region has not cut yet. Only the live prefix can
+        // supply a stay-down proposal. The final link pass recertifies
+        // each actual arrival against the operation's complete stock history.
+        let transit = (model.blank_max[2] + 0.001)
+            .max(from.z_chart_depth)
+            .max(to.z_chart_depth);
+        let above_from = path_point(from.xy(), transit, MoveKind::Retract);
+        let above_to = path_point(to.xy(), transit, MoveKind::Rapid);
+        let lifted = posted_rapid_seconds(from, above_from)
+            + posted_rapid_seconds(above_from, above_to)
+            + posted_rapid_seconds(above_to, to);
+        if !on_depth(from, self.level.depth) || !on_depth(to, self.level.depth) {
+            return lifted;
+        }
+        if from.xy() == to.xy() {
+            return 0.0;
+        }
+        let to = path_point(to.xy(), self.level.depth, MoveKind::Link);
+        if self.pocket_link_clear(from.xy(), to.xy()) {
+            return lifted.min(posted_block_seconds(from, to, model));
+        }
+        let mut best = lifted;
+        for p in history {
+            let via = path_point(p.xy(), self.level.depth, MoveKind::Link);
+            let seconds =
+                posted_block_seconds(from, via, model) + posted_block_seconds(via, to, model);
+            if seconds < best
+                && self.pocket_link_clear(from.xy(), via.xy())
+                && self.pocket_link_clear(via.xy(), to.xy())
+            {
+                best = seconds;
+            }
+        }
+        best
+    }
+
+    fn run14b_order_edge(&self, from: PathPoint, to: PathPoint, exact: bool) -> f64 {
+        let via_safe = path_seconds(&[
+            from,
+            path_point(from.xy(), self.safe_z, MoveKind::Retract),
+            path_point(to.xy(), self.safe_z, MoveKind::Rapid),
+            to,
+        ]);
+        if exact
+            && on_depth(from, self.level.depth)
+            && on_depth(to, self.level.depth)
+            && self.pocket_link_clear(from.xy(), to.xy())
+        {
+            via_safe.min(path_seconds(&[
+                from,
+                path_point(to.xy(), self.level.depth, MoveKind::Rapid),
+            ]))
+        } else {
+            via_safe
         }
     }
 
@@ -103,6 +196,19 @@ impl Planner<'_> {
             .map(|i| ids[i])
             .collect()
     }
+}
+
+fn on_depth(point: PathPoint, depth: f64) -> bool {
+    (point.z_chart_depth - depth).abs() <= super::EPS
+}
+
+fn tour_seconds(order: &[usize], cost: impl Fn(Option<usize>, usize) -> f64) -> f64 {
+    let mut previous = None;
+    order.iter().fold(0.0, |seconds, &next| {
+        let edge = cost(previous, next);
+        previous = Some(next);
+        seconds + edge
+    })
 }
 
 fn path_point([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {

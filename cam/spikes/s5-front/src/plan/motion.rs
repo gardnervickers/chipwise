@@ -10,6 +10,7 @@ use super::{
     Block, Candidate, EPS, Finish, Join, LINK_MARGIN, Planner, Shape, Stage, Trial, Work,
     contour::signed_curvature,
     geometry::{ChordBounds, add, distance, dot, left, lerp, proper_crossing, scale, sub, unit},
+    link::stock_route::{Router, Search, blocked_at},
     ring::LAP_LOADED_LENGTH,
 };
 
@@ -620,6 +621,40 @@ impl CutReplay {
         };
         self.sweep(at, b.xy(), false, false);
     }
+
+    fn committed_climb(
+        &self,
+        stock: &crate::clearance::ClearedColumns,
+        from: Point,
+        to: Point,
+        depth: f64,
+        finishing: bool,
+    ) -> Option<bool> {
+        let length = distance(from, to);
+        let heading = unit(sub(to, from));
+        let radius = self.material.radius;
+        let pitch = self.material.pitch;
+        let limit = self.aim * if finishing { 1.25 } else { 1.10 };
+        let n = (length / pitch).ceil() as usize;
+        let mut engaged = false;
+        for i in 1..=n {
+            let a = lerp(from, to, (i - 1) as f64 / n as f64);
+            let b = lerp(from, to, i as f64 / n as f64);
+            let sides = crate::eval::forward_engagement(
+                |q| distance(q, a) >= radius - 0.0001 && !stock.point_clear(q, depth + 0.0001),
+                b,
+                heading,
+                &self.angles,
+                radius,
+                pitch,
+            );
+            if sides[1] != 0 || engagement_degrees(sides) > limit {
+                return None;
+            }
+            engaged |= sides[0] > 0;
+        }
+        Some(engaged)
+    }
 }
 
 fn recover_open_lead(
@@ -629,7 +664,8 @@ fn recover_open_lead(
     stock: &mut crate::clearance::ClearedColumns,
     domain: &crate::eval::TravelDomain,
     replay: &mut CutReplay,
-    safe: f64,
+    connections: &mut Connections<'_>,
+    source_chord: usize,
 ) -> bool {
     let heading = unit(sub(next.xy(), end.xy()));
     let radius = replay.material.radius;
@@ -675,8 +711,17 @@ fn recover_open_lead(
             })
         })
     });
+    let mut projected =
+        std::iter::once_with(|| stock.nearby_floor_arrivals(end.xy(), heading, depth)).flatten();
+    let mut tried = Vec::new();
     let starts = rails.into_iter().chain(candidates).chain(edge_starts);
-    for start in starts {
+    // Evaluate likely departures first. The indexed sweep search can be
+    // expensive and should run only after those departures fail.
+    let mut choice = |start: Point, stock: &crate::clearance::ClearedColumns| {
+        if tried.contains(&start) {
+            return None;
+        }
+        tried.push(start);
         let advance = sub(end.xy(), start);
         let length = distance(start, end.xy());
         if length < EPS
@@ -684,47 +729,127 @@ fn recover_open_lead(
             || !domain.legal(start, end.xy())
             || !stock.clear_arrival(start, depth)
         {
-            continue;
+            return None;
         }
-        let heading = unit(advance);
-        let count = (length / replay.material.pitch).ceil() as usize;
-        let z = depth + 0.0001;
-        let mut engaged = false;
-        let is_climb_cut = (1..=count).all(|i| {
-            let previous = lerp(start, end.xy(), (i - 1) as f64 / count as f64);
-            let centre = lerp(start, end.xy(), i as f64 / count as f64);
-            let sides = crate::eval::forward_engagement(
-                |q| distance(q, previous) >= radius - 0.0001 && !stock.point_clear(q, z),
-                centre,
-                heading,
-                &replay.angles,
-                radius,
-                replay.material.pitch,
-            );
-            engaged |= sides[0] > 0;
-            sides[1] == 0 && engagement_degrees(sides) <= 1.10 * replay.aim
-        });
-        if !is_climb_cut {
-            continue;
-        }
-        let start = at(start, depth, MoveKind::Rapid);
-        if !engaged {
-            if stock.clear_link(start.xy(), end.xy(), depth) {
-                assert!(lift_to(output, start, stock, safe));
-                output.push(at(end.xy(), depth, MoveKind::Rapid));
-                return true;
-            }
-            continue;
-        }
+        let engaged = replay.committed_climb(stock, start, end.xy(), depth, false)?;
+        (engaged || stock.clear_link(start, end.xy(), depth)).then_some((start, engaged))
+    };
+    let selected = starts
+        .into_iter()
+        .find_map(|start| choice(start, stock))
+        .or_else(|| projected.find_map(|start| choice(start, stock)));
+    let Some((start, engaged)) = selected else {
+        return false;
+    };
+    let start = at(start, depth, MoveKind::Rapid);
+    assert!(connections.connect(output, start, stock, source_chord));
+    if engaged {
         replay.sweep(start.xy(), end.xy(), false, false);
-        let arrival = lift_to(output, start, stock, safe);
-        assert!(arrival);
         let cut = at(end.xy(), depth, MoveKind::Cut);
         stock.stamp(start, cut);
         output.push(cut);
-        return true;
+    } else {
+        assert!(connections.connect(output, end, stock, source_chord));
     }
-    false
+    true
+}
+
+fn recover_staged_lead(
+    output: &mut Vec<PathPoint>,
+    end: PathPoint,
+    next: PathPoint,
+    stock: &mut crate::clearance::ClearedColumns,
+    replay: &mut CutReplay,
+    connections: &mut Connections<'_>,
+    source_chord: usize,
+) -> bool {
+    let check = super::entry::staged_arrival::LeadCheck {
+        stock,
+        domain: connections.domain,
+        angles: &replay.angles,
+        radius: connections.radius,
+        pitch: replay.material.pitch,
+        limit_deg: 1.10 * replay.aim,
+        depth: end.z_chart_depth,
+    };
+    let Some(route) = check.staged(end.xy(), unit(sub(next.xy(), end.xy()))) else {
+        return false;
+    };
+    for [start, finish] in [[route.start, route.prepass_end], [route.station, end.xy()]] {
+        let start = at(start, end.z_chart_depth, MoveKind::Rapid);
+        let finish = at(finish, end.z_chart_depth, MoveKind::Cut);
+        assert!(connections.connect(output, start, stock, source_chord));
+        replay.sweep(start.xy(), finish.xy(), false, false);
+        stock.stamp(start, finish);
+        output.push(finish);
+    }
+    true
+}
+
+fn tangent_arrival(
+    output: &mut Vec<PathPoint>,
+    end: PathPoint,
+    next: Option<PathPoint>,
+    stock: &mut crate::clearance::ClearedColumns,
+    replay: &mut CutReplay,
+    connections: &mut Connections<'_>,
+    source_chord: usize,
+) -> Option<bool> {
+    let next = next.filter(|point| point.kind.is_cut_pass())?;
+    let &[.., previous, from] = output.as_slice() else {
+        return None;
+    };
+    if !from.kind.is_cut_pass()
+        || [previous, from, end, next]
+            .iter()
+            .any(|point| (point.z_chart_depth - connections.depth).abs() > EPS)
+    {
+        return None;
+    }
+    let gap = distance(from.xy(), end.xy());
+    let heading = unit(sub(end.xy(), from.xy()));
+    if gap <= EPS
+        || gap > 0.7 * connections.radius
+        || dot(unit(sub(from.xy(), previous.xy())), heading) < 0.985
+        || dot(heading, unit(sub(next.xy(), end.xy()))) < 0.985
+        || !connections.domain.legal(from.xy(), end.xy())
+    {
+        return None;
+    }
+    let chord = output.len();
+    let loaded = if stock.clear_link(from.xy(), end.xy(), connections.depth) {
+        let lead = at(end.xy(), connections.depth, MoveKind::Lead);
+        if connections.replace_clear_run(
+            output,
+            lead,
+            stock,
+            source_chord,
+            crate::eval::posted_block_seconds(from, lead, stock.model),
+        ) {
+            return Some(false);
+        }
+        output.push(lead);
+        false
+    } else {
+        if !replay.committed_climb(stock, from.xy(), end.xy(), connections.depth, false)? {
+            return None;
+        }
+        // A loaded lead is a recovery for a blocked arrival. When the
+        // original start is already accessible, keep the original cuts.
+        if stock.clear_arrival(end.xy(), connections.depth) {
+            return None;
+        }
+        let cut = at(end.xy(), connections.depth, MoveKind::Cut);
+        replay.sweep(from.xy(), cut.xy(), false, false);
+        stock.stamp(from, cut);
+        output.push(cut);
+        true
+    };
+    connections.tangents.push(LeadTag {
+        first_chord: chord,
+        last_chord: chord,
+    });
+    Some(loaded)
 }
 
 /// Final route certificate, based on the emitted sweep history rather than
@@ -735,17 +860,35 @@ pub(crate) struct LinkChecks {
     checked_routes: usize,
     shortened_descents: usize,
     direct_returns: usize,
-    lifted_blocked_routes: usize,
+    collapsed_transfer_chords: usize,
     pub(crate) uncertified_chords: Vec<usize>,
     blocked_arrivals: Vec<BlockedArrival>,
     pub(crate) omitted_cut_mm: f64,
     pub(crate) omitted_cut_chords: usize,
+    input_cut_chords: usize,
+    omitted_chords: Vec<OmittedChord>,
+    deferred_cut_chords: Vec<usize>,
     pub(crate) omitted_entry_chords: usize,
     reentered_cut_runs: usize,
     open_edge_leads: usize,
+    staged_edge_leads: usize,
     rejected_cut_chords: usize,
+    restored_on_committed_stock: usize,
     cut_replay_ms: f64,
     entry_ms: f64,
+    routing_ms: f64,
+    family_order_ms: f64,
+    family_order: super::order::family::FamilyOrder,
+    recovery_ms: f64,
+    staged_arrival_ms: f64,
+    regular_returns: usize,
+    certified_stay_down_fed: usize,
+    certified_stay_down_rapid: usize,
+    chosen_connection_s: f64,
+    lifts: Vec<Lift>,
+    pub(crate) boundary_fed_chords: Vec<usize>,
+    tangent_connections: usize,
+    lower_shelf_lifts: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -753,6 +896,26 @@ struct BlockedArrival {
     source_chord: usize,
     destination: Point,
     depth: f64,
+}
+
+#[derive(serde::Serialize)]
+struct OmittedChord {
+    source_chord: usize,
+    from: PathPoint,
+    to: PathPoint,
+    reason: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct Lift {
+    source_chord: usize,
+    from: PathPoint,
+    to: PathPoint,
+    transit_z: f64,
+    reason: &'static str,
+    failing_point: Option<Point>,
+    stay_down_s: Option<f64>,
+    lift_s: f64,
 }
 
 fn at(xy: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
@@ -768,36 +931,429 @@ fn same_pose(a: PathPoint, b: PathPoint) -> bool {
     a.xy() == b.xy() && (a.z_chart_depth - b.z_chart_depth).abs() <= EPS
 }
 
-fn lift_to(
-    output: &mut Vec<PathPoint>,
+fn lifted_path(
+    from: PathPoint,
     target: PathPoint,
     stock: &crate::clearance::ClearedColumns,
-    safe: f64,
-) -> bool {
-    let from = *output.last().unwrap();
-    if same_pose(from, target) {
-        return true;
+    transit: f64,
+    across: impl IntoIterator<Item = Point>,
+) -> Vec<PathPoint> {
+    let stock_top = stock.model.blank_max[2] + LINK_MARGIN;
+    // The axial arrival proof can touch the edge of an earlier cutter
+    // column. Promote only the suffix above the inflated stock certificate.
+    // The original stock-bound policy also applies to the tip trajectory.
+    let rapid_axial_z = |p| {
+        if stock.outside_blank(p, p) {
+            stock.clear_height(p, p, LINK_MARGIN) + LINK_MARGIN
+        } else {
+            stock_top
+        }
+    };
+    let mut path = Vec::with_capacity(5);
+    let release = rapid_axial_z(from.xy());
+    if from.z_chart_depth < release {
+        path.push(at(from.xy(), transit.min(release), MoveKind::Link));
     }
-    if !stock.clear_arrival(target.xy(), target.z_chart_depth) {
-        return false;
+    path.push(at(from.xy(), transit, MoveKind::Retract));
+    let mut a = from.xy();
+    for b in across {
+        let lateral_kind = if transit >= stock_top || stock.outside_blank(a, b) {
+            MoveKind::Rapid
+        } else {
+            MoveKind::Link
+        };
+        path.push(at(b, transit, lateral_kind));
+        a = b;
     }
-    let transit = (stock.clear_height(from.xy(), target.xy(), LINK_MARGIN) + 0.0001)
-        .max(from.z_chart_depth)
-        .max(target.z_chart_depth)
-        .min(safe);
-    for point in [
-        at(from.xy(), transit, MoveKind::Retract),
-        at(target.xy(), transit, MoveKind::Rapid),
-        at(target.xy(), target.z_chart_depth, MoveKind::Rapid),
-    ] {
+    let approach = rapid_axial_z(target.xy());
+    if target.z_chart_depth < approach {
+        path.push(at(target.xy(), transit.min(approach), MoveKind::Rapid));
+        path.push(at(target.xy(), target.z_chart_depth, MoveKind::Link));
+    } else {
+        path.push(at(target.xy(), target.z_chart_depth, MoveKind::Rapid));
+    }
+    path
+}
+
+fn transfer_height(
+    from: PathPoint,
+    to: PathPoint,
+    stock: &crate::clearance::ClearedColumns,
+) -> f64 {
+    let end_height = from.z_chart_depth.max(to.z_chart_depth);
+    let clearance = stock.clear_height(from.xy(), to.xy(), LINK_MARGIN) + LINK_MARGIN;
+    if clearance > end_height {
+        clearance.max(end_height + 1.0)
+    } else {
+        end_height
+    }
+}
+
+fn append(output: &mut Vec<PathPoint>, points: impl IntoIterator<Item = PathPoint>) {
+    for point in points {
         if !same_pose(*output.last().unwrap(), point) {
             output.push(point);
         }
     }
-    true
+}
+
+struct Connections<'a> {
+    domain: &'a crate::eval::TravelDomain,
+    radius: f64,
+    depth: f64,
+    router: Router,
+    lifts: Vec<Lift>,
+    fed: usize,
+    rapid: usize,
+    seconds: f64,
+    boundary_fed_chords: Vec<usize>,
+    tangents: Vec<LeadTag>,
+    lower_shelves: usize,
+    routing_ms: f64,
+    return_lanes: Vec<bool>,
+    regular_returns: usize,
+}
+
+/// Find a source transfer followed by cutting. A synthetic descent is the
+/// third block of the planner's retract/rapid/plunge triple. Native entry
+/// blocks and all cut chords remain outside the transfer.
+fn transfer_end(path: &[PathPoint], first: usize, depth: f64) -> Option<usize> {
+    let mut i = first;
+    let mut has_retract = false;
+    while let Some(p) = path.get(i) {
+        match p.kind {
+            MoveKind::Retract => has_retract = true,
+            MoveKind::Rapid | MoveKind::Link | MoveKind::Lead => {}
+            MoveKind::Plunge
+                if i >= first + 2
+                    && path[i - 1].kind == MoveKind::Rapid
+                    && path[i - 2].kind == MoveKind::Retract
+                    && path[i - 1].xy() == p.xy()
+                    && path[i - 2].z_chart_depth == path[i - 1].z_chart_depth => {}
+            _ => break,
+        }
+        i += 1;
+    }
+    (has_retract
+        && i > first
+        && path.get(i).is_some_and(|p| p.kind.is_cut_pass())
+        && (path[i - 1].z_chart_depth - depth).abs() <= EPS)
+        .then_some(i)
+}
+
+impl Connections<'_> {
+    fn replace_clear_run(
+        &mut self,
+        output: &mut Vec<PathPoint>,
+        target: PathPoint,
+        stock: &crate::clearance::ClearedColumns,
+        source_chord: usize,
+        source_seconds: f64,
+    ) -> bool {
+        let start = output.len();
+        let seconds = self.seconds;
+        let (fed, rapid, lower_shelves, regular_returns) = (
+            self.fed,
+            self.rapid,
+            self.lower_shelves,
+            self.regular_returns,
+        );
+        let lifts = self.lifts.len();
+        let boundary = self.boundary_fed_chords.len();
+        if self.connect(output, target, stock, source_chord)
+            && self.seconds - seconds < source_seconds
+        {
+            return true;
+        }
+        output.truncate(start);
+        self.seconds = seconds;
+        self.fed = fed;
+        self.rapid = rapid;
+        self.lower_shelves = lower_shelves;
+        self.regular_returns = regular_returns;
+        self.lifts.truncate(lifts);
+        self.boundary_fed_chords.truncate(boundary);
+        false
+    }
+
+    fn connect(
+        &mut self,
+        output: &mut Vec<PathPoint>,
+        target: PathPoint,
+        stock: &crate::clearance::ClearedColumns,
+        source_chord: usize,
+    ) -> bool {
+        let started = std::time::Instant::now();
+        let connected = self.choose_connection(output, target, stock, source_chord);
+        self.routing_ms += started.elapsed().as_secs_f64() * 1000.0;
+        connected
+    }
+
+    fn choose_connection(
+        &mut self,
+        output: &mut Vec<PathPoint>,
+        target: PathPoint,
+        stock: &crate::clearance::ClearedColumns,
+        source_chord: usize,
+    ) -> bool {
+        let from = *output.last().unwrap();
+        if same_pose(from, target) {
+            return true;
+        }
+        let regular = self
+            .return_lanes
+            .get(source_chord)
+            .copied()
+            .unwrap_or(false)
+            && from.kind.is_cut_pass();
+        let in_lane = |route: &[Point]| {
+            !regular
+                || route.iter().all(|&p| {
+                    super::geometry::segment_distance(p, from.xy(), target.xy()) <= self.radius
+                })
+        };
+        let seconds = |points: &[PathPoint]| {
+            std::iter::once(from)
+                .chain(points.iter().copied())
+                .zip(points.iter().copied())
+                .map(|(a, b)| crate::eval::posted_block_seconds(a, b, stock.model))
+                .sum::<f64>()
+        };
+        let mut lowered = false;
+        let lift = stock
+            .clear_arrival(target.xy(), target.z_chart_depth)
+            .then(|| {
+                let end_height = from.z_chart_depth.max(target.z_chart_depth);
+                let clear = stock.clear_height(from.xy(), target.xy(), LINK_MARGIN) + LINK_MARGIN;
+                // Match the adaptive linker's minimum lift when clearance
+                // requires a rise above a pair of in-level stations.
+                let transit = if clear > end_height {
+                    clear.max(end_height + 1.0)
+                } else {
+                    end_height
+                };
+                let direct = lifted_path(from, target, stock, transit, [target.xy()]);
+                let shelf = stock
+                    .clear_height(from.xy(), from.xy(), LINK_MARGIN)
+                    .max(stock.clear_height(target.xy(), target.xy(), LINK_MARGIN))
+                    + LINK_MARGIN;
+                let shelf = shelf.max(end_height + 1.0);
+                if shelf + 0.2 < transit
+                    && let Search::Found(route) = self.router.search(
+                        stock,
+                        self.domain,
+                        from.xy(),
+                        target.xy(),
+                        shelf - LINK_MARGIN,
+                        self.radius,
+                    )
+                    && in_lane(&route)
+                {
+                    let lower = lifted_path(from, target, stock, shelf, route);
+                    if seconds(&lower) < seconds(&direct) {
+                        lowered = true;
+                        return lower;
+                    }
+                }
+                direct
+            });
+        let lift_s = lift.as_ref().map(|path| seconds(path));
+        let mut stay_down_s = None;
+        let (reason, failing_point) = if (from.z_chart_depth - self.depth).abs() <= EPS
+            && (target.z_chart_depth - self.depth).abs() <= EPS
+        {
+            let clear_fed = |a, b| {
+                stock.retraces_cut(a, b, self.depth)
+                    || stock.clear_fed_strip(a, b, self.depth)
+                    || stock.exterior_leg(a, b, self.depth)
+            };
+            let kind = |a, b| {
+                if stock.outside_blank(a, b) && stock.clear_link(a, b, self.depth) {
+                    MoveKind::Rapid
+                } else {
+                    MoveKind::Link
+                }
+            };
+            let rate_route = |route: &[Point]| {
+                std::iter::once(from.xy())
+                    .chain(route.iter().copied())
+                    .zip(route.iter().copied())
+                    .map(|(a, b)| {
+                        crate::eval::posted_block_seconds(
+                            at(a, self.depth, MoveKind::Link),
+                            at(b, self.depth, kind(a, b)),
+                            stock.model,
+                        )
+                    })
+                    .sum::<f64>()
+            };
+            let mut search = if self.domain.legal(from.xy(), target.xy())
+                && (stock.clear_link(from.xy(), target.xy(), self.depth)
+                    || clear_fed(from.xy(), target.xy()))
+            {
+                Search::Found(vec![target.xy()])
+            } else {
+                self.router.with_retrace(
+                    stock,
+                    self.domain,
+                    from.xy(),
+                    target.xy(),
+                    self.depth,
+                    self.radius,
+                )
+            };
+            if distance(from.xy(), target.xy()) > self.radius
+                && !stock.outside_blank(from.xy(), target.xy())
+            {
+                for candidate in self.router.around_blank(
+                    stock,
+                    self.domain,
+                    from.xy(),
+                    target.xy(),
+                    self.depth,
+                    self.radius,
+                ) {
+                    if in_lane(&candidate)
+                        && !matches!(&search, Search::Found(route) if in_lane(route) && rate_route(route) <= rate_route(&candidate))
+                    {
+                        search = Search::Found(candidate);
+                    }
+                }
+            }
+            match search {
+                Search::Found(route) if in_lane(&route) => {
+                    let clear = |a, b| {
+                        self.domain.legal(a, b)
+                            && (stock.clear_link(a, b, self.depth) || clear_fed(a, b))
+                    };
+                    if let Some((a, b)) = std::iter::once(from.xy())
+                        .chain(route.iter().copied())
+                        .zip(route.iter().copied())
+                        .find(|&(a, b)| !clear(a, b))
+                    {
+                        ("certificate_failed", Some(blocked_at(a, b, clear)))
+                    } else {
+                        let mut a = from.xy();
+                        let route = route
+                            .into_iter()
+                            .map(|b| {
+                                let kind = kind(a, b);
+                                a = b;
+                                at(b, self.depth, kind)
+                            })
+                            .collect::<Vec<_>>();
+                        let time = seconds(&route);
+                        if lift_s.is_none_or(|lift| time <= lift) {
+                            if route.iter().any(|p| p.kind == MoveKind::Link) {
+                                self.fed += 1;
+                            } else {
+                                self.rapid += 1;
+                            }
+                            self.seconds += time;
+                            self.regular_returns += usize::from(regular);
+                            for point in route {
+                                let last = *output.last().unwrap();
+                                if !same_pose(last, point) {
+                                    if point.kind == MoveKind::Link
+                                        && !stock.clear_link(last.xy(), point.xy(), self.depth)
+                                    {
+                                        self.boundary_fed_chords.push(output.len());
+                                    }
+                                    output.push(point);
+                                }
+                            }
+                            return true;
+                        }
+                        stay_down_s = Some(time);
+                        ("route_slower_than_lift", None)
+                    }
+                }
+                Search::Found(_) => ("outside_family_return_lane", None),
+                Search::Blocked(at) => ("certificate_failed", Some(at)),
+                Search::Disconnected => ("no_cleared_route", None),
+                Search::Budget => ("route_search_budget", None),
+            }
+        } else {
+            ("axial_access_required", None)
+        };
+        let Some(path) = lift else {
+            return false;
+        };
+        let lift_s = lift_s.unwrap();
+        self.seconds += lift_s;
+        self.regular_returns += usize::from(regular);
+        self.lower_shelves += usize::from(lowered);
+        let transit_z = path
+            .iter()
+            .map(|p| p.z_chart_depth)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if transit_z > from.z_chart_depth + EPS {
+            self.lifts.push(Lift {
+                source_chord,
+                from,
+                to: target,
+                transit_z,
+                reason,
+                failing_point,
+                stay_down_s,
+                lift_s,
+            });
+        }
+        append(output, path);
+        true
+    }
 }
 
 impl super::Planned {
+    /// Connect independently planned level fragments using the committed
+    /// stock snapshot from before the destination level ran. The assembler
+    /// skips only air moves at either end of the two fragments.
+    pub(crate) fn incoming_transfer(
+        &self,
+        stock: &crate::clearance::ClearedColumns,
+        (departure_chord, from): (usize, PathPoint),
+    ) -> Option<IncomingTransfer> {
+        let &first = self.after_path.first()?;
+        let (landing_chord, target) = self
+            .after_path
+            .get(1)
+            .copied()
+            .filter(|p| {
+                matches!(p.kind, MoveKind::Rapid | MoveKind::Link)
+                    && p.xy() == first.xy()
+                    && p.z_chart_depth < first.z_chart_depth
+                    && stock.clear_arrival(p.xy(), p.z_chart_depth)
+            })
+            .map_or((0, first), |p| (1, p));
+        if !stock.clear_arrival(target.xy(), target.z_chart_depth) {
+            return None;
+        }
+        let transit = transfer_height(from, target, stock);
+        let mut path = vec![from];
+        append(
+            &mut path,
+            lifted_path(from, target, stock, transit, [target.xy()]),
+        );
+        Some(IncomingTransfer {
+            departure_chord,
+            landing_chord,
+            transit_z: transit,
+            path,
+        })
+    }
+
+    pub(crate) fn departure_station(&self) -> Option<(usize, PathPoint)> {
+        let last = self.after_path.len().checked_sub(1)?;
+        if let Some(before) = last.checked_sub(1)
+            && self.after_path[last].kind == MoveKind::Retract
+            && self.after_path[last].xy() == self.after_path[before].xy()
+        {
+            Some((before, self.after_path[before]))
+        } else {
+            Some((last, self.after_path[last]))
+        }
+    }
+
     pub(crate) fn plan_wall_ms(&self) -> f64 {
         self.plan_wall_ms
     }
@@ -813,18 +1369,50 @@ impl super::Planned {
     ) -> Result<LinkChecks, String> {
         let started = std::time::Instant::now();
         let mut stats = LinkChecks::default();
-        let original = std::mem::take(&mut self.after_path);
-        let Some(&anchor) = original.first() else {
+        let source_path = std::mem::take(&mut self.after_path);
+        let Some(&anchor) = source_path.first() else {
             return Ok(stats);
         };
+        let order_started = std::time::Instant::now();
+        let schedule = super::order::family::arrange(
+            &source_path,
+            &self.pass_tags,
+            &level.before_path,
+            stock,
+            level.tool_radius,
+        );
+        let (original, source_order) = if let Some(schedule) = schedule {
+            stats.family_order = schedule.stats;
+            (schedule.path, Some(schedule.source))
+        } else {
+            (source_path, None)
+        };
+        stats.family_order_ms = order_started.elapsed().as_secs_f64() * 1000.0;
+        let to_source = |i: usize| source_order.as_ref().map_or(Some(i), |order| order[i]);
+        stats.input_cut_chords = original[1..]
+            .iter()
+            .filter(|p| p.kind.is_cut_pass())
+            .count();
         let mut replay = CutReplay::new(level)?;
         let mut output = vec![anchor];
         let mut remap = vec![0; original.len()];
         let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
-        let safe = original
-            .iter()
-            .map(|p| p.z_chart_depth)
-            .fold(stock.model.blank_max[2] + 0.001, f64::max);
+        let mut connections = Connections {
+            domain: &domain,
+            radius: level.tool_radius,
+            depth: level.depth,
+            router: Router::default(),
+            lifts: Vec::new(),
+            fed: 0,
+            rapid: 0,
+            seconds: 0.0,
+            boundary_fed_chords: Vec::new(),
+            tangents: Vec::new(),
+            lower_shelves: 0,
+            routing_ms: 0.0,
+            return_lanes: super::order::family::return_lanes(&original, level.tool_radius),
+            regular_returns: 0,
+        };
         let on_floor = |p: PathPoint| (p.z_chart_depth - level.depth).abs() <= EPS;
         let planar_link = |a: PathPoint, b: PathPoint| {
             on_floor(a)
@@ -834,7 +1422,7 @@ impl super::Planned {
         };
         let mut kept = vec![false; original.len()];
         let mut changed_cut_history = false;
-        let mut pending_cut_start = 0;
+        let mut attempted_staged = false;
         let finishes = self
             .finish_stretches
             .iter()
@@ -849,6 +1437,33 @@ impl super::Planned {
             let b = original[i];
             let current = *output.last().unwrap();
             let adjacent = same_pose(current, a);
+            if !a.kind.is_cut_pass() || adjacent {
+                attempted_staged = false;
+            }
+            if b.kind == MoveKind::Retract
+                && let Some(end) = transfer_end(&original, i, level.depth)
+                && end - i > 3
+                && domain.legal(original[end - 1].xy(), original[end - 1].xy())
+                && {
+                    let arrival = tangent_arrival(
+                        &mut output,
+                        original[end - 1],
+                        original.get(end).copied(),
+                        stock,
+                        &mut replay,
+                        &mut connections,
+                        end - 1,
+                    );
+                    changed_cut_history |= arrival == Some(true);
+                    arrival.is_some()
+                        || connections.connect(&mut output, original[end - 1], stock, end - 1)
+                }
+            {
+                stats.collapsed_transfer_chords += end - i;
+                remap[i..end].fill(output.len() - 1);
+                i = end;
+                continue;
+            }
             if b.kind == MoveKind::Retract
                 && let Some([across, down]) = original.get(i + 1..i + 3)
                 && across.kind == MoveKind::Rapid
@@ -857,14 +1472,18 @@ impl super::Planned {
                 && across.xy() == down.xy()
             {
                 let started = std::time::Instant::now();
-                if on_floor(current)
-                    && on_floor(*down)
-                    && domain.legal(current.xy(), down.xy())
-                    && stock.clear_link(current.xy(), down.xy(), level.depth)
-                {
-                    output.push(at(down.xy(), level.depth, MoveKind::Rapid));
-                    stats.direct_returns += 1;
-                } else if lift_to(&mut output, *down, stock, safe) {
+                let tangent = tangent_arrival(
+                    &mut output,
+                    *down,
+                    original.get(i + 3).copied(),
+                    stock,
+                    &mut replay,
+                    &mut connections,
+                    i + 2,
+                );
+                if let Some(loaded) = tangent {
+                    changed_cut_history |= loaded;
+                } else if connections.connect(&mut output, *down, stock, i + 2) {
                     stats.shortened_descents += 1;
                 } else if let Some(&next) = original.get(i + 3)
                     && down.z_chart_depth == level.depth
@@ -876,7 +1495,8 @@ impl super::Planned {
                         stock,
                         &domain,
                         &mut replay,
-                        safe,
+                        &mut connections,
+                        i + 2,
                     )
                 {
                     stats.open_edge_leads += 1;
@@ -894,9 +1514,57 @@ impl super::Planned {
                 continue;
             }
             if b.kind == MoveKind::Retract {
+                if i + 1 == original.len() {
+                    // Later cuts can open an exact station refused earlier.
+                    // Retry only the original chords, in source order. A
+                    // failed retry leaves both cutter stock models untouched.
+                    stats.omitted_chords.retain(|omission| {
+                        let (from, to) = (omission.from, omission.to);
+                        let finishing = recheck(from, to);
+                        if !domain.legal(from.xy(), to.xy())
+                            || !stock.clear_arrival(from.xy(), level.depth)
+                            || replay
+                                .committed_climb(stock, from.xy(), to.xy(), level.depth, finishing)
+                                .is_none()
+                            || !connections.connect(&mut output, from, stock, omission.source_chord)
+                        {
+                            return true;
+                        }
+                        replay.sweep(from.xy(), to.xy(), false, finishing);
+                        stock.stamp(from, to);
+                        let index = omission.source_chord;
+                        kept[index] = true;
+                        remap[index] = output.len();
+                        output.push(to);
+                        stats.deferred_cut_chords.push(index);
+                        false
+                    });
+                    stats.omitted_cut_chords = stats.omitted_chords.len();
+                    stats.omitted_cut_mm = stats
+                        .omitted_chords
+                        .iter()
+                        .map(|chord| distance(chord.from.xy(), chord.to.xy()))
+                        .sum();
+                }
+                let current = *output.last().unwrap();
                 let z = b.z_chart_depth.max(current.z_chart_depth);
                 let point = at(current.xy(), z, b.kind);
                 if !same_pose(current, point) {
+                    let reason = if original[i + 1..].iter().any(|p| p.kind.is_entry()) {
+                        "native_entry_clearance"
+                    } else {
+                        "terminal_safe_clearance"
+                    };
+                    connections.lifts.push(Lift {
+                        source_chord: i,
+                        from: current,
+                        to: point,
+                        transit_z: z,
+                        reason,
+                        failing_point: None,
+                        stay_down_s: None,
+                        lift_s: crate::eval::posted_block_seconds(current, point, stock.model),
+                    });
                     output.push(point);
                 }
             } else if planar_link(a, b) {
@@ -913,30 +1581,57 @@ impl super::Planned {
                             .clear_capsule(from, to, level.tool_radius + LINK_MARGIN)
                 };
                 stats.checked_routes += 1;
-                if adjacent && route.windows(2).all(|p| clear(p[0].xy(), p[1].xy())) {
+                let keep_source = adjacent
+                    && !connections.return_lanes[i - 1]
+                    && route.windows(2).all(|p| clear(p[0].xy(), p[1].xy()));
+                if keep_source {
+                    // Price the original clear run too. It may use
+                    // fewer G61 stops than the raster proposal.
+                    let source_time: f64 = route
+                        .windows(2)
+                        .map(|p| {
+                            let mut b = p[1];
+                            if b.kind == MoveKind::Rapid && !stock.outside_blank(p[0].xy(), b.xy())
+                            {
+                                b.kind = MoveKind::Link;
+                            }
+                            crate::eval::posted_block_seconds(p[0], b, stock.model)
+                        })
+                        .sum();
+                    if connections.replace_clear_run(&mut output, end, stock, i - 1, source_time) {
+                        remap[start..i].fill(output.len() - 1);
+                        stats.direct_returns += 1;
+                        continue;
+                    }
                     for j in start..i {
-                        if original[j].kind != MoveKind::Rapid {
-                            stock.stamp(original[j - 1], original[j]);
-                        }
                         remap[j] = output.len();
-                        output.push(original[j]);
+                        let mut point = original[j];
+                        if point.kind == MoveKind::Rapid
+                            && !stock.outside_blank(original[j - 1].xy(), point.xy())
+                        {
+                            point.kind = MoveKind::Link;
+                        }
+                        output.push(point);
                         kept[j] = true;
                     }
                     continue;
                 }
-                if on_floor(current)
-                    && clear(current.xy(), end.xy())
-                    && domain.legal(current.xy(), end.xy())
-                {
-                    output.push(at(end.xy(), level.depth, MoveKind::Rapid));
-                    stats.direct_returns += 1;
-                } else if original.get(i).is_some_and(|p| p.kind == MoveKind::Retract) {
+                if original.get(i).is_some_and(|p| p.kind == MoveKind::Retract) {
                     // Vacate from the actual station.
-                } else if lift_to(&mut output, end, stock, safe) {
-                    stats.lifted_blocked_routes += 1;
+                } else if connections.connect(&mut output, end, stock, i - 1) {
+                    stats.direct_returns += 1;
                 } else if let Some(&next) = original.get(i)
                     && next.kind.is_cut_pass()
-                    && recover_open_lead(&mut output, end, next, stock, &domain, &mut replay, safe)
+                    && recover_open_lead(
+                        &mut output,
+                        end,
+                        next,
+                        stock,
+                        &domain,
+                        &mut replay,
+                        &mut connections,
+                        i - 1,
+                    )
                 {
                     stats.open_edge_leads += 1;
                     changed_cut_history = true;
@@ -959,17 +1654,21 @@ impl super::Planned {
                     if !same_pose(current, b) {
                         output.push(at(b.xy(), b.z_chart_depth, MoveKind::Rapid));
                     }
-                } else if current.z_chart_depth == b.z_chart_depth
-                    && stock.clear_link(current.xy(), b.xy(), b.z_chart_depth)
-                    && (!on_floor(b) || domain.legal(current.xy(), b.xy()))
-                {
-                    output.push(at(b.xy(), b.z_chart_depth, MoveKind::Rapid));
-                } else if lift_to(&mut output, b, stock, safe) {
+                } else if connections.connect(&mut output, b, stock, i) {
                     stats.shortened_descents += usize::from(b.kind == MoveKind::Plunge);
                 } else if let Some(&next) = original.get(i + 1)
                     && on_floor(b)
                     && next.kind.is_cut_pass()
-                    && recover_open_lead(&mut output, b, next, stock, &domain, &mut replay, safe)
+                    && recover_open_lead(
+                        &mut output,
+                        b,
+                        next,
+                        stock,
+                        &domain,
+                        &mut replay,
+                        &mut connections,
+                        i,
+                    )
                 {
                     stats.open_edge_leads += 1;
                     changed_cut_history = true;
@@ -982,27 +1681,62 @@ impl super::Planned {
                 }
                 stats.entry_ms += started.elapsed().as_secs_f64() * 1000.0;
             } else if b.kind.is_cut_pass() {
-                if !a.kind.is_cut_pass() {
-                    pending_cut_start = i;
-                }
-                let try_reconnect = !adjacent && (i - pending_cut_start).is_multiple_of(8);
-                let reconnect = try_reconnect
+                let recovery = std::time::Instant::now();
+                let reconnect = !adjacent
                     && domain.legal(a.xy(), a.xy())
                     && stock.clear_arrival(a.xy(), a.z_chart_depth);
-                let recovered = try_reconnect
+                let mut recovered = !adjacent
                     && !reconnect
-                    && recover_open_lead(&mut output, a, b, stock, &domain, &mut replay, safe);
+                    && recover_open_lead(
+                        &mut output,
+                        a,
+                        b,
+                        stock,
+                        &domain,
+                        &mut replay,
+                        &mut connections,
+                        i,
+                    );
                 if recovered {
                     stats.open_edge_leads += 1;
                     changed_cut_history = true;
+                } else if !adjacent && !reconnect && !attempted_staged {
+                    attempted_staged = true;
+                    let staged_at = std::time::Instant::now();
+                    recovered = recover_staged_lead(
+                        &mut output,
+                        a,
+                        b,
+                        stock,
+                        &mut replay,
+                        &mut connections,
+                        i,
+                    );
+                    stats.staged_arrival_ms += staged_at.elapsed().as_secs_f64() * 1000.0;
+                    if recovered {
+                        stats.staged_edge_leads += 1;
+                        changed_cut_history = true;
+                    }
+                }
+                if !adjacent {
+                    stats.recovery_ms += recovery.elapsed().as_secs_f64() * 1000.0;
                 }
                 if adjacent || reconnect || recovered {
                     let started = std::time::Instant::now();
-                    let accept = replay.sweep(a.xy(), b.xy(), changed_cut_history, recheck(a, b));
+                    let finishing = recheck(a, b);
+                    let mut accept = replay.sweep(a.xy(), b.xy(), changed_cut_history, finishing);
+                    if !accept
+                        && replay
+                            .committed_climb(stock, a.xy(), b.xy(), level.depth, finishing)
+                            .is_some()
+                    {
+                        accept = replay.sweep(a.xy(), b.xy(), false, finishing);
+                        stats.restored_on_committed_stock += 1;
+                    }
                     stats.cut_replay_ms += started.elapsed().as_secs_f64() * 1000.0;
                     if accept {
                         if reconnect {
-                            assert!(lift_to(&mut output, a, stock, safe));
+                            assert!(connections.connect(&mut output, a, stock, i));
                             stats.reentered_cut_runs += 1;
                         }
                         stock.stamp(a, b);
@@ -1015,9 +1749,21 @@ impl super::Planned {
                 if !kept[i] {
                     stats.omitted_cut_mm += distance(a.xy(), b.xy());
                     stats.omitted_cut_chords += 1;
+                    stats.omitted_chords.push(OmittedChord {
+                        source_chord: i,
+                        from: a,
+                        to: b,
+                        reason: if adjacent || reconnect || recovered {
+                            "climb_or_engagement_recheck"
+                        } else {
+                            "no_certified_arrival"
+                        },
+                    });
                     changed_cut_history = true;
                 }
-            } else if b.kind.is_entry() && (adjacent || lift_to(&mut output, a, stock, safe)) {
+            } else if b.kind.is_entry()
+                && (adjacent || connections.connect(&mut output, a, stock, i))
+            {
                 replay.stamp_entry(a, b, level.depth);
                 stock.stamp(a, b);
                 output.push(b);
@@ -1032,14 +1778,31 @@ impl super::Planned {
             remap[i] = output.len() - 1;
             i += 1;
         }
+        let mut destinations = vec![
+            None;
+            source_order.as_ref().map_or(original.len(), |order| {
+                order.iter().flatten().copied().max().unwrap() + 1
+            })
+        ];
+        for (index, &retained) in kept.iter().enumerate() {
+            if retained && let Some(source) = to_source(index) {
+                destinations[source] = Some(remap[index]);
+            }
+        }
+        for omission in &mut stats.omitted_chords {
+            omission.source_chord = to_source(omission.source_chord).unwrap();
+        }
+        for chord in &mut stats.deferred_cut_chords {
+            *chord = to_source(*chord).unwrap();
+        }
         let runs = |first: usize, last: usize| {
             let mut spans = Vec::new();
             let mut run = None;
             for i in first..=last {
-                if kept[i] {
-                    let first = run.get_or_insert(remap[i]);
-                    if i == last || !kept[i + 1] {
-                        spans.push((*first, remap[i]));
+                if let Some(dest) = destinations[i] {
+                    let first = run.get_or_insert(dest);
+                    if i == last || destinations[i + 1] != Some(dest + 1) {
+                        spans.push((*first, dest));
                         run = None;
                     }
                 }
@@ -1059,6 +1822,7 @@ impl super::Planned {
                 )
             })
             .collect();
+        self.pass_tags.sort_by_key(|tag| tag.first_chord);
         self.lead_tags = self
             .lead_tags
             .iter()
@@ -1074,6 +1838,10 @@ impl super::Planned {
                     })
             })
             .collect();
+        self.path_exceptions.sort_by_key(|tag| tag.first_chord);
+        stats.tangent_connections = connections.tangents.len();
+        self.lead_tags.extend(connections.tangents);
+        self.lead_tags.sort_by_key(|tag| tag.first_chord);
         self.path_exceptions = self
             .path_exceptions
             .iter()
@@ -1088,19 +1856,47 @@ impl super::Planned {
                 )
             })
             .collect();
-        self.finish_stretches.retain(|stretch| {
-            original.windows(2).enumerate().any(|(i, pair)| {
-                kept[i + 1] && pair[0].xy() == stretch.from && pair[1].xy() == stretch.to
-            })
-        });
+        if !self.finish_stretches.is_empty() {
+            let retained = original
+                .windows(2)
+                .enumerate()
+                .filter_map(|(i, pair)| {
+                    (kept[i + 1] && recheck(pair[0], pair[1])).then(|| {
+                        (
+                            pair[0].xy().map(f64::to_bits),
+                            pair[1].xy().map(f64::to_bits),
+                        )
+                    })
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            self.finish_stretches.retain(|stretch| {
+                retained.contains(&(stretch.from.map(f64::to_bits), stretch.to.map(f64::to_bits)))
+            });
+        }
         self.finish_stretch_mm = self
             .finish_stretches
             .iter()
             .map(|stretch| stretch.length_mm)
             .sum();
         self.after_path = output;
+        stats.certified_stay_down_fed = connections.fed;
+        stats.certified_stay_down_rapid = connections.rapid;
+        stats.chosen_connection_s = connections.seconds;
+        stats.lifts = connections.lifts;
+        stats.boundary_fed_chords = connections.boundary_fed_chords;
+        stats.lower_shelf_lifts = connections.lower_shelves;
+        stats.routing_ms = connections.routing_ms;
+        stats.regular_returns = connections.regular_returns;
         stats.wall_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.plan_wall_ms += stats.wall_ms;
         Ok(stats)
     }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct IncomingTransfer {
+    departure_chord: usize,
+    landing_chord: usize,
+    transit_z: f64,
+    path: Vec<PathPoint>,
 }

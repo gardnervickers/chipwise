@@ -20,7 +20,9 @@ use crate::section::{
 pub(crate) use grid::capsule_x_span;
 use grid::{Lattice, Mask};
 use motion::{EPS, Motion, cutting, lerp, rapid, timed};
-pub(crate) use motion::{posted_model, with_posted_model};
+pub(crate) use motion::{
+    posted_block_seconds, posted_model, posted_rapid_seconds, with_posted_model,
+};
 pub(crate) use verify::{FinishStretch, RapidChecks, TravelDomain, Verification};
 
 const ANGLE_STEP: f64 = 0.5;
@@ -710,7 +712,11 @@ fn replay(
             clear_transits.push(motion);
         }
         let is_lift = motion.lifts(level.depth)
-            && !(spike && motion.kind == MoveKind::Rapid && motion.is_planar_at(level.depth));
+            && !(spike && motion.kind == MoveKind::Rapid && motion.is_planar_at(level.depth))
+            || (spike
+                && in_lift
+                && motion.kind == MoveKind::Link
+                && interval.is_none_or(|(start, end)| start > EPS || end < 1.0 - EPS));
         if is_lift && !is_cut && !in_lift {
             lift_groups += 1;
         }

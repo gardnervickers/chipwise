@@ -150,6 +150,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
         .map(|file| read_json::<ReplayModel>(Path::new(&file)).map(|m| m.planner_model))
         .transpose()?;
     let mut stock = None;
+    let mut preceding_departure = None;
     let mut deepest_prior = f64::INFINITY;
     for (index, file) in &files {
         let mut dump = read_level(*index, file)?;
@@ -162,6 +163,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             );
         }
         let preparation = std::time::Instant::now();
+        let transfer_stock = preceding_departure.and(stock.as_ref()).cloned();
         let unswept_entry_cavities =
             if stock.is_some() && dump.section_source.as_deref() == Some("floor") {
                 clearance::admit_unswept_entry_cavities(&mut dump.level, deepest_prior)
@@ -219,6 +221,19 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             }
         }
         planned.add_preparation_time(preparation_ms + discarded_plan_ms);
+        let transfer_started = std::time::Instant::now();
+        let incoming = transfer_stock
+            .as_ref()
+            .zip(preceding_departure)
+            .and_then(|(stock, departure)| planned.incoming_transfer(stock, departure))
+            .map(serde_json::to_value)
+            .transpose()?;
+        if let Some(departure) = planned.departure_station() {
+            preceding_departure = Some(departure);
+        }
+        let transfer_ms = transfer_started.elapsed().as_secs_f64() * 1000.0;
+        planned.add_preparation_time(transfer_ms);
+        let preparation_ms = preparation_ms + transfer_ms;
         for point in &planned.after_path {
             if point.kind.is_entry() || point.kind.is_cut_pass() {
                 deepest_prior = deepest_prior.min(point.z_chart_depth);
@@ -227,12 +242,16 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
         let uncertified = link_checks
             .as_ref()
             .map_or(&[][..], |checks| &checks.uncertified_chords);
+        let boundary_fed = link_checks
+            .as_ref()
+            .map_or(&[][..], |checks| &checks.boundary_fed_chords);
         let link_tags = classify_links(
             &planned.after_path,
             &planned.lead_tags,
             dump.level.depth,
             link_checks.is_some(),
             uncertified,
+            boundary_fed,
         );
         let link_checks = link_checks.map(serde_json::to_value).transpose()?;
         write_json(
@@ -243,6 +262,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
                 link_checks,
                 replay_source_entries: model.is_some(),
                 swept_link_certificate_required: model.is_some(),
+                incoming,
                 unswept_entry_cavities,
                 open_floor_stock_admitted,
                 preparation_ms,
@@ -265,6 +285,8 @@ struct PlanArtifact {
     replay_source_entries: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     swept_link_certificate_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incoming: Option<serde_json::Value>,
     unswept_entry_cavities: usize,
     open_floor_stock_admitted: bool,
     preparation_ms: f64,
@@ -289,7 +311,7 @@ struct LinkTag {
     certificate: Option<LinkCertificate>,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 struct LinkCertificate {
     checker: &'static str,
     stock_margin_mm: f64,
@@ -301,6 +323,7 @@ fn classify_links(
     depth: f64,
     physical: bool,
     uncertified: &[usize],
+    boundary_fed: &[usize],
 ) -> Vec<LinkTag> {
     let mut lead_chords = vec![false; path.len()];
     for lead in leads {
@@ -315,15 +338,25 @@ fn classify_links(
             MoveKind::Rapid | MoveKind::Retract => LinkKind::Lift,
             _ if lead_chords[chord] => LinkKind::TangentLead,
             MoveKind::Link | MoveKind::Lead if at_floor => LinkKind::StayDownFed,
+            MoveKind::Link => LinkKind::Lift,
             _ => continue,
         };
         let certified = (kind == LinkKind::StayDownRapid
             || (physical && matches!(pair[1].kind, MoveKind::Link | MoveKind::Lead)))
             && uncertified.binary_search(&chord).is_err();
+        let boundary = boundary_fed.binary_search(&chord).is_ok();
+        let certificate = certified.then_some(LinkCertificate {
+            checker: if boundary {
+                "committed_swept_strip_exact_retrace_or_exterior_face"
+            } else if physical {
+                "centre_chord_and_committed_cutter_sweeps"
+            } else {
+                "centre_chord_and_planar_live_stock_capsule"
+            },
+            stock_margin_mm: if boundary { 0.0 } else { plan::LINK_MARGIN },
+        });
         if let Some(tag) = tags.last_mut().filter(|tag| {
-            tag.kind == kind
-                && tag.last_chord + 1 == chord
-                && tag.certificate.is_some() == certified
+            tag.kind == kind && tag.last_chord + 1 == chord && tag.certificate == certificate
         }) {
             tag.last_chord = chord;
         } else {
@@ -331,14 +364,7 @@ fn classify_links(
                 first_chord: chord,
                 last_chord: chord,
                 kind,
-                certificate: certified.then_some(LinkCertificate {
-                    checker: if physical {
-                        "centre_chord_and_committed_cutter_sweeps"
-                    } else {
-                        "centre_chord_and_planar_live_stock_capsule"
-                    },
-                    stock_margin_mm: plan::LINK_MARGIN,
-                }),
+                certificate,
             });
         }
     }

@@ -31,6 +31,7 @@ use super::{
 
 mod audit;
 mod contact;
+mod coverage;
 
 const CHORD_ERROR_MM: f64 = 0.01;
 const DEPTH_MATCH_MM: f64 = 1e-3;
@@ -1197,6 +1198,27 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
         result["baseline_level_stock"] = baseline["level_stock"].clone();
         result["baseline_entry_violations"] = baseline["entry_violations"].clone();
         result["sample"] = json!(sample);
+        let candidate_rapid_s = result["cycle_split"]["rapid_s"].as_f64().unwrap();
+        let kernel_rapid_s = baseline["cycle_split"]["rapid_s"].as_f64().unwrap();
+        let rapid_gate = candidate_rapid_s <= kernel_rapid_s + 1e-6;
+        result["kernel_rapid_comparison"] = json!({
+            "candidate_rapid_s": candidate_rapid_s,
+            "kernel_rapid_s": kernel_rapid_s,
+            "passed": rapid_gate,
+        });
+        // CycleSplit already allocates retracts to fed links or rapids
+        // according to the posted command.
+        let non_cutting_seconds = |cycle: &Value| {
+            cycle["fed_links_s"].as_f64().unwrap() + cycle["rapid_s"].as_f64().unwrap()
+        };
+        let candidate_non_cutting_s = non_cutting_seconds(&result["cycle_split"]);
+        let kernel_non_cutting_s = non_cutting_seconds(&baseline["cycle_split"]);
+        let non_cutting_gate = candidate_non_cutting_s <= kernel_non_cutting_s + 1e-6;
+        result["kernel_non_cutting_comparison"] = json!({
+            "candidate_non_cutting_s": candidate_non_cutting_s,
+            "kernel_non_cutting_s": kernel_non_cutting_s,
+            "passed": non_cutting_gate,
+        });
         write_json(&output, &result);
         eprintln!("S5 {sample} camcheck wrote {}", output.display());
         if result["swept_link_certificate_required"] == true {
@@ -1210,6 +1232,11 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
             }
             if result["entry_violations"] != 0 {
                 failures.push("posted entry violations".to_string());
+            }
+            if !non_cutting_gate {
+                failures.push(format!(
+                    "posted non-cutting time {candidate_non_cutting_s:.3} s exceeded kernel {kernel_non_cutting_s:.3} s"
+                ));
             }
             for (level, (before, after)) in result["baseline_levels"]
                 .as_array()
@@ -1277,6 +1304,23 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
                     failures.push(format!(
                         "L{level} omitted {} planned cut chords",
                         result["omitted_cut_chords"][level]
+                    ));
+                }
+                let missing_posted_cuts = result["cut_chord_coverage"][level]
+                    ["reconstructed_cut_moves_without_posted_motion"]
+                    .as_array()
+                    .unwrap();
+                if !missing_posted_cuts.is_empty() {
+                    let chords: u64 = missing_posted_cuts
+                        .iter()
+                        .map(|range| {
+                            range["last_chord"].as_u64().unwrap()
+                                - range["first_chord"].as_u64().unwrap()
+                                + 1
+                        })
+                        .sum();
+                    failures.push(format!(
+                        "L{level} omitted {chords} exported cut chords from posted motion"
                     ));
                 }
                 if result["omitted_entry_chords"][level].as_u64().unwrap_or(0) > 0 {
@@ -1585,6 +1629,8 @@ fn camcheck_json(
 struct AfterFile {
     after_path: Vec<PathPoint<String>>,
     #[serde(default)]
+    incoming: Option<AfterTransfer>,
+    #[serde(default)]
     swept_link_certificate_required: bool,
     #[serde(default)]
     replay_source_entries: bool,
@@ -1595,10 +1641,19 @@ struct AfterFile {
 }
 
 #[derive(Deserialize)]
+struct AfterTransfer {
+    departure_chord: usize,
+    landing_chord: usize,
+    path: Vec<PathPoint<String>>,
+}
+
+#[derive(Deserialize)]
 struct AfterLinkChecks {
     omitted_cut_chords: usize,
     #[serde(default)]
     omitted_entry_chords: usize,
+    #[serde(default)]
+    omitted_chords: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1637,9 +1692,8 @@ fn replay_after(
             .exists(),
         "After path has more levels than the sample"
     );
-    // Consecutive level files represent independent jobs, with no inter-level
-    // paths. Use the highest recorded source clearance for their measurement
-    // transitions, leaving the original in-level trajectories untouched.
+    // Archived level fragments lack a certified inter-level transfer.
+    // Their legacy comparison uses the highest recorded source clearance.
     let safe_z = sections
         .iter()
         .flat_map(|(record, path)| {
@@ -1668,8 +1722,11 @@ fn replay_after(
     let mut entry_origins = BTreeMap::new();
     let mut native_entries = 0;
     let mut merged_chords = 0;
+    let mut cut_coverage = coverage::CutCoverage::new(sections.len(), frame);
     let mut stitch_chords = 0;
     let mut stitch_mm = 0.0;
+    let mut certified_stitch_chords = 0;
+    let mut certified_stitch_mm = 0.0;
     let movement = |from: Point3, to: Point3, kind| {
         let point = |p| frame.apply_point(PointIn::new(p)).into_inner();
         Move {
@@ -1687,7 +1744,37 @@ fn replay_after(
         let Some(anchor) = file.after_path.first().map(PathPoint::point) else {
             continue;
         };
-        if let Some(last) = previous {
+        let mut index = 0;
+        if let Some(incoming) = &file.incoming {
+            assert!(file.swept_link_certificate_required);
+            assert!(incoming.landing_chord <= 1);
+            index = incoming.landing_chord;
+            if index == 1 {
+                let landing = &file.after_path[index];
+                let dest = landing.point();
+                assert!(matches!(landing.kind.as_str(), "Rapid" | "Link"));
+                assert!(anchor.truncate() == dest.truncate() && anchor.z > dest.z);
+            }
+            assert_eq!(previous, incoming.path.first().map(PathPoint::point));
+            assert_eq!(
+                incoming.path.last().map(PathPoint::point),
+                Some(file.after_path[index].point()),
+            );
+            for pair in incoming.path.windows(2) {
+                let (from, to) = (pair[0].point(), pair[1].point());
+                let kind = match pair[1].kind.as_str() {
+                    "Rapid" => MoveKind::Rapid,
+                    "Retract" => MoveKind::Retract,
+                    "Link" => MoveKind::Link,
+                    _ => panic!("certified transfer contains a cut or entry"),
+                };
+                sources.insert((0, moves.len()), level);
+                chords.insert((0, moves.len()), (level, incoming.landing_chord));
+                moves.push(movement(from, to, kind));
+                certified_stitch_chords += 1;
+                certified_stitch_mm += from.distance(to);
+            }
+        } else if let Some(last) = previous {
             let transit_z = safe_z.max(last.z).max(anchor.z);
             let lifted_z = |z: f64| {
                 if transit_z - z <= continuity {
@@ -1712,13 +1799,28 @@ fn replay_after(
                 stitch_mm += pair[0].distance(pair[1]);
             }
         }
+        let last = file.after_path.len() - 1;
+        let end = paths[level + 1..]
+            .iter()
+            .find(|next| !next.after_path.is_empty())
+            .and_then(|next| next.incoming.as_ref())
+            .map_or(last, |link| link.departure_chord);
+        if end != last {
+            assert_eq!(end + 1, last);
+            let before = file.after_path[end].point();
+            let park = &file.after_path[last];
+            assert_eq!(park.kind, "Retract");
+            assert!(park.point().truncate() == before.truncate() && park.point().z > before.z);
+        }
         let mut tags = file.link_tags.iter().peekable();
-        let mut index = 0;
-        while index + 1 < file.after_path.len() {
+        while index < end {
             let pair = &file.after_path[index..=index + 1];
             index += 1;
             let (from, mut to) = (pair[0].point(), pair[1].point());
             if from == to {
+                if matches!(pair[1].kind.as_str(), "Cut" | "WallContour") {
+                    cut_coverage.record_zero_length(level);
+                }
                 continue;
             }
             let kind = match pair[1].kind.as_str() {
@@ -1818,13 +1920,16 @@ fn replay_after(
                 index += source.points.len() - 2;
             } else {
                 let m = movement(from, to, kind);
+                if kind == MoveKind::Cut {
+                    cut_coverage.record_move(level, item, first_chord..=index, [from, to], &m);
+                }
                 if matches!(kind, MoveKind::Ramp | MoveKind::Plunge) {
                     entry_origins.insert((0, item), EntryOrigin::new(&m, None));
                 }
                 moves.push(m);
             }
         }
-        previous = file.after_path.last().map(PathPoint::point);
+        previous = Some(file.after_path[end].point());
     }
     let after = Toolpath {
         spans: vec![Span::ConstantAxis {
@@ -1891,6 +1996,16 @@ fn replay_after(
                 .map(|checks| checks.omitted_entry_chords))
             .collect::<Vec<_>>()
     );
+    result["omitted_cut_witnesses"] = json!(
+        paths
+            .iter()
+            .map(|path| path
+                .link_checks
+                .as_ref()
+                .map(|checks| &checks.omitted_chords))
+            .collect::<Vec<_>>()
+    );
+    result["cut_chord_coverage"] = json!(cut_coverage.finish(&replay));
     let require_certificate = paths
         .iter()
         .any(|file| file.swept_link_certificate_required);
@@ -1984,6 +2099,10 @@ fn replay_after(
         "chords": stitch_chords,
         "distance_mm": stitch_mm,
         "source_clearance_chart_z": safe_z,
+    });
+    result["inter_level_certified"] = json!({
+        "chords": certified_stitch_chords,
+        "distance_mm": certified_stitch_mm,
     });
     result
 }
