@@ -44,3 +44,20 @@ green subset. Report each culprit branch with its log to the branch's owner.
 
 Batch every 20 to 30 minutes, or sooner once two branches are ready. Hold at
 most one full check at a time.
+
+## Check tiers
+
+`scripts/check.sh` is the gate. It runs its steps in lanes side by side (Rust
+tests, Python, Node, CAM acceptance) and runs Rust tests through
+`scripts/rust_tests.py`, which uses cargo-nextest from the dev shell: every
+test is its own process and tests from all binaries share one pool of
+`CHIPWISE_TEST_JOBS` slots (default `RUST_TEST_THREADS`, 8), each with
+`RAYON_NUM_THREADS=2` unless set. Doctests follow with `cargo test --doc`.
+
+The end-to-end sample tests listed in `scripts/slow-tests.txt` form the slow
+tier. The gate skips them; `scripts/check.sh --slow` runs only them (4 at a
+time, 4 rayon threads each). Run the slow tier on `main` after each batch
+lands and report a red result to the owners of that batch, the same way as a
+red gate. A slow test moves back into the gate, by deleting its line, once it
+takes under about 30 seconds. Add a test to the list only when it is slow for
+a reason the test cannot avoid, and say so in the commit.

@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """Run Rust tests for the given Cargo package selection.
 
-usage: scripts/rust_tests.py (--workspace | -p NAME ...)
+usage: scripts/rust_tests.py [--tier gate|slow|all] (--workspace | -p NAME ...)
 
 With cargo-nextest (in the dev shell) every test runs in its own process and
 tests from all binaries run side by side, so one slow binary no longer holds up
 the rest. Doctests, which nextest does not run, follow with `cargo test --doc`.
-Without nextest it falls back to `cargo test`.
+Without nextest the gate tier falls back to `cargo test`.
+
+Tiers: the tests listed in scripts/slow-tests.txt form the slow tier, which
+runs after a batch lands on main (docs/integration.md). `gate` (the default)
+runs everything else, `slow` runs only the slow tier and `all` runs both.
 
 Parallelism: CHIPWISE_TEST_JOBS tests at once (default RUST_TEST_THREADS, else
-8), each with a rayon pool of RAYON_NUM_THREADS threads (default 2). Tests that
+8; 4 for the slow tier), each with a rayon pool of RAYON_NUM_THREADS threads
+(default 2; 4 for the slow tier). Tests that
 build their own pools, and the wall-clock budget gates in scripts/timing.sh,
 are unaffected.
 """
+import argparse
 import json
 import os
 import shutil
@@ -22,6 +28,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ("--profile", "ci")
+SLOW_TESTS = ROOT / "scripts" / "slow-tests.txt"
+
+
+def slow_tests(path=SLOW_TESTS):
+    """Return (package, test function) pairs from the slow-tier list."""
+    tests = []
+    for line in path.read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            package, name = line.split()
+            tests.append((package, name))
+    return tests
+
+
+def slow_filter(tests):
+    """A nextest filterset matching exactly the listed test functions."""
+    return " | ".join(f"(package({package}) & test(/(^|::){name}$/))" for package, name in tests)
 
 
 def has_nextest():
@@ -44,23 +67,41 @@ def doc_selection(selection):
     return [arg for name in names if name in libraries for arg in ("-p", name)]
 
 
-def commands(selection, nextest):
+def commands(selection, tier, nextest, tests):
     if not nextest:
-        return [("cargo", "test", "--locked", *PROFILE, *selection)]
+        if tier != "gate":
+            raise SystemExit("the slow tier needs cargo-nextest; run inside `nix develop`")
+        skips = [arg for _, name in tests for arg in ("--skip", name)]
+        return [("cargo", "test", "--locked", *PROFILE, *selection, "--", *skips)]
     jobs = os.environ.get("CHIPWISE_TEST_JOBS") or os.environ.get("RUST_TEST_THREADS") or "8"
-    run = [("cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", "ci",
-            "--test-threads", jobs, *selection)]
-    docs = doc_selection(selection)
-    return run + ([("cargo", "test", "--locked", *PROFILE, "--doc", *docs)] if docs else [])
+    run = ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", "ci",
+           "--test-threads", jobs, *selection]
+    if tier == "gate":
+        run += ["-E", f"not ({slow_filter(tests)})"]
+    elif tier == "slow":
+        # Selected packages without a slow test would make nextest report "no tests to run".
+        run += ["-E", slow_filter(tests), "--no-tests=pass"]
+    result = [tuple(run)]
+    if tier != "slow":
+        docs = doc_selection(selection)
+        if docs:
+            result.append(("cargo", "test", "--locked", *PROFILE, "--doc", *docs))
+    return result
 
 
 def main(argv):
-    if not argv:
+    parser = argparse.ArgumentParser(usage=__doc__.splitlines()[2].removeprefix("usage: "))
+    parser.add_argument("--tier", choices=("gate", "slow", "all"), default="gate")
+    args, selection = parser.parse_known_args(argv)
+    if not selection:
         print(__doc__, file=sys.stderr)
         return 2
     env = os.environ.copy()
-    env.setdefault("RAYON_NUM_THREADS", "2")
-    for command in commands(argv, has_nextest()):
+    # The slow tier runs fewer, heavier tests, so each gets a bigger pool.
+    env.setdefault("RAYON_NUM_THREADS", "4" if args.tier == "slow" else "2")
+    if args.tier == "slow":
+        env.setdefault("CHIPWISE_TEST_JOBS", "4")
+    for command in commands(selection, args.tier, has_nextest(), slow_tests()):
         print("+ " + " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT, env=env)
         if result.returncode:

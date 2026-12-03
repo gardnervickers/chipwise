@@ -117,6 +117,10 @@ def full_plan():
     ]
 
 
+def slow_plan():
+    return [Step("Rust slow tier", (*RUST_TEST, "--tier", "slow", "--workspace"))]
+
+
 def capture(*command):
     return subprocess.check_output(command, cwd=ROOT)
 
@@ -373,6 +377,8 @@ def execute_plan(plan):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fast", action="store_true", help="check only affected inputs")
+    parser.add_argument("--slow", action="store_true",
+                        help="run only the slow test tier (scripts/slow-tests.txt), after a batch lands")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--all", action="store_true", help="select every fast-tier check")
     selection.add_argument("--since", metavar="REF", help="compare against REF instead of the origin/main merge base")
@@ -380,6 +386,8 @@ def main():
     args = parser.parse_args()
     if not args.fast and (args.all or args.since):
         parser.error("--all and --since require --fast")
+    if args.fast and args.slow:
+        parser.error("--fast and --slow are separate tiers")
 
     # Several lanes share each host. Cap build and test parallelism at eight
     # unless the caller chose otherwise.
@@ -402,6 +410,8 @@ def main():
             if any(rust_input(path) for path in paths if not docs_file(path)):
                 metadata = json.loads(capture("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
             plan = fast_plan(paths, metadata, args.all)
+        elif args.slow:
+            plan = slow_plan()
         else:
             plan = full_plan()
 
