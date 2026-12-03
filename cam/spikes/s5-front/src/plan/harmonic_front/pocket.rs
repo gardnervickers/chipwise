@@ -16,7 +16,6 @@ struct CutResult {
     trimmed_mm: f64,
     blocked: Option<Block>,
     lap: Option<Vec<Point>>,
-    handoff: bool,
 }
 
 impl Planner<'_> {
@@ -55,10 +54,9 @@ impl Planner<'_> {
         let mut phase = 0.0_f64;
         let mut blocked = None;
         let mut wall_attempted = false;
-        let structural = self.structural_leftovers();
         let trace = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();
 
-        'bulk: for _ in 0..MAX_LEVELS {
+        for _ in 0..MAX_LEVELS {
             let remaining = field.wall_limit - phase;
             let mut advance = self
                 .pocket_phase_step(field, &previous, lap.is_some())
@@ -74,9 +72,6 @@ impl Planner<'_> {
                     break;
                 }
                 let wall = next == field.wall_limit;
-                if wall && structural {
-                    break 'bulk;
-                }
                 progress.rung_trials += 1;
                 progress.contour_values += 1;
                 let contours = if wall {
@@ -87,7 +82,10 @@ impl Planner<'_> {
                     field
                         .contours(next, false, Some(entry.seed))
                         .into_iter()
-                        .filter_map(|c| prepare(c, 0.75 * self.spacing, false))
+                        .filter_map(|mut c| {
+                            c.station_from(at);
+                            prepare(c, 0.75 * self.spacing, false)
+                        })
                         .map(|mut c| {
                             if lap.is_some() {
                                 self.fit_pocket_entry(&mut c, entry, lap.as_deref());
@@ -108,13 +106,6 @@ impl Planner<'_> {
                         attempt + 1 == LEVEL_ATTEMPTS,
                         &mut history,
                     );
-                }
-                if structural && cut.handoff {
-                    if phase == 0.0 && attempt + 1 < LEVEL_ATTEMPTS {
-                        advance = (1.45 * advance).min(remaining);
-                        continue;
-                    }
-                    break 'bulk;
                 }
                 if trace {
                     eprintln!(
@@ -160,8 +151,7 @@ impl Planner<'_> {
                     && attempt == 0
                     && !committed_prefix
                     && blocked.is_some_and(|b| {
-                        b.reason.contains("no clear tangent start")
-                            || (!structural && b.reason.contains("crosses"))
+                        b.reason.contains("no clear tangent start") || b.reason.contains("crosses")
                     }) {
                     (advance * 1.35).min(remaining)
                 } else if blocked.is_some() {
@@ -175,11 +165,7 @@ impl Planner<'_> {
             }
         }
 
-        if structural {
-            (blocked, progress.wall_branches) =
-                self.finish_leftovers(index, field.channel, &walls, &mut history);
-            progress.complete = blocked.is_none();
-        } else if !wall_attempted && !walls.is_empty() {
+        if !wall_attempted && !walls.is_empty() {
             // Scalar contours end at the raster's first wall samples. The
             // vector wall still needs its own checked pass, even when no
             // earlier scalar value can be accepted.
@@ -198,7 +184,7 @@ impl Planner<'_> {
         progress.complement = Some(field.complement(phase));
         progress.passes = self.pass_tags.len() - first_pass;
         progress.advanced = progress.passes > 0;
-        progress.field_owned = structural || progress.advanced && !walls.is_empty();
+        progress.field_owned = progress.advanced && !walls.is_empty();
         progress.exact_front_trials = history.trials;
         progress.harmonic_chord_checks = history.checks;
         progress.accepted_front_chains = history.accepted;
@@ -333,7 +319,6 @@ impl Planner<'_> {
                 }
             }
             if self.structural_leftovers() && !is_lap(&intervals) {
-                result.handoff = true;
                 return result;
             }
             if !wall

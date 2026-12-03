@@ -5,6 +5,7 @@ use crate::section::{PassFamily, Point, bounds};
 use super::{
     Block, EPS, Join, MAX_VERTICES, Notice, Planner, Shape, Stage, Trial, Work,
     contour::{Contour, marching_squares},
+    field::Polygon,
     geometry::{distance, lerp, scale, sub, unit},
     pocket::{ArcLength, align_at_seam, contains},
 };
@@ -666,17 +667,22 @@ fn hole_point(ring: &[Point]) -> Option<Point> {
 }
 
 pub(super) fn boss_offsets<'a>(rings: &'a [Vec<Point>], outer: usize) -> Vec<(&'a [Point], Point)> {
+    let Some(envelope) = rings.get(outer) else {
+        return Vec::new();
+    };
+    let envelope = Polygon::new(std::slice::from_ref(envelope));
+    let nested: Vec<_> = rings
+        .iter()
+        .enumerate()
+        .filter(|&(i, ring)| i != outer && area(ring) > 0.0 && envelope.contains_ring(ring))
+        .map(|(_, ring)| Polygon::new(std::slice::from_ref(ring)))
+        .collect();
     rings
         .iter()
         .filter(|ring| {
             area(ring) < 0.0
-                && contains(&rings[outer], ring[0])
-                && !rings.iter().enumerate().any(|(i, other)| {
-                    i != outer
-                        && area(other) > 0.0
-                        && contains(&rings[outer], other[0])
-                        && contains(other, ring[0])
-                })
+                && envelope.contains_ring(ring)
+                && !nested.iter().any(|other| other.contains_ring(ring))
         })
         .filter_map(|ring| Some((ring.as_slice(), hole_point(ring)?)))
         .collect()

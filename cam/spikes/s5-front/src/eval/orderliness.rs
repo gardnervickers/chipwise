@@ -17,7 +17,7 @@ const SPACING_CV_LIMIT: f64 = 0.15;
 const PARALLELISM_LIMIT_DEG: f64 = 10.0;
 const MONOTONICITY_MIN: f64 = 0.9;
 const LEAD_JUMP_DEG: f64 = 15.0;
-const HEADING_BREAK_DEG: f64 = 30.0;
+pub(super) const HEADING_BREAK_DEG: f64 = 30.0;
 const FED_AIR_LIMIT: f64 = 0.05;
 
 #[derive(Default, Serialize)]

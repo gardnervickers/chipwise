@@ -181,17 +181,36 @@ impl Planner<'_> {
             [wall] => ConvexWall::new(&wall.points, entry.seed),
             _ => None,
         };
-        let Some(wall) = wall else {
-            return self.follow_harmonic_pocket(index, entry, at, solve_ms, field);
-        };
+        let bulk = (PI * (self.radius / self.field.pitch).powi(2)).ceil() as usize;
         let saved = RungCheckpoint::save(self);
+        let Some(wall) = wall else {
+            let start_length = self.cut_mm;
+            let mut progress = self.follow_harmonic_pocket(index, entry, at, solve_ms, field);
+            progress.pocket_recovery = Some(super::super::PocketRecovery::Ineligible);
+            let entry_lap = TAU * (entry.radius + self.step);
+            if !progress.complete
+                && self.cut_mm - start_length <= entry_lap
+                && self.pocket_residue_samples(index, bulk) == bulk
+            {
+                saved.restore(self);
+                progress.advanced = false;
+                progress.field_owned = false;
+                progress.passes = 0;
+                self.field_notice(
+                    "harmonic_entry_only",
+                    at,
+                    "the first lap left bulk stock; retry from the original entry with the distance ladder",
+                );
+            }
+            return progress;
+        };
         let saved_leftovers = self.leftover_regions.len();
-        let ordinary = self.follow_harmonic_pocket(index, entry, at, solve_ms, field);
+        let mut ordinary = self.follow_harmonic_pocket(index, entry, at, solve_ms, field);
         // Retreat to the entry only for a bulk coverage failure. Keep
         // successful ordinary fronts and let their existing finish record
         // isolated wall stock in the usual way.
-        let bulk = (PI * (self.radius / self.field.pitch).powi(2)).ceil() as usize;
         if ordinary.complete || self.pocket_residue_samples(index, bulk) < bulk {
+            ordinary.pocket_recovery = Some(super::super::PocketRecovery::Unneeded);
             return ordinary;
         }
         saved.restore(self);
@@ -205,9 +224,12 @@ impl Planner<'_> {
             ..Progress::default()
         };
         if self.cut_simple_pocket(&wall, entry, &mut progress) {
+            progress.pocket_recovery = Some(super::super::PocketRecovery::Committed);
             progress
         } else {
-            self.follow_harmonic_pocket(index, entry, at, solve_ms, field)
+            let mut progress = self.follow_harmonic_pocket(index, entry, at, solve_ms, field);
+            progress.pocket_recovery = Some(super::super::PocketRecovery::Refused);
+            progress
         }
     }
 

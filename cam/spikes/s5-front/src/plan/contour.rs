@@ -4,7 +4,7 @@ use crate::section::Point;
 
 use super::{
     field::Field,
-    geometry::{add, scale},
+    geometry::{add, dot, scale, sub},
 };
 
 const NONE: usize = usize::MAX;
@@ -235,6 +235,42 @@ pub(super) fn marching_squares(
 }
 
 impl Contour {
+    /// Put station zero at the projection of a fixed geometric reference.
+    /// The projection does not depend on the contour's direction or trace seam.
+    pub(super) fn station_from(&mut self, reference: Point) {
+        if !self.closed || self.points.len() < 3 {
+            return;
+        }
+        let n = self.points.len();
+        let Some((i, station)) = (0..n)
+            .filter_map(|i| {
+                let a = self.points[i];
+                let b = self.points[(i + 1) % n];
+                let chord = sub(b, a);
+                let squared = dot(chord, chord);
+                (squared > EPS * EPS).then(|| {
+                    let t = (dot(sub(reference, a), chord) / squared).clamp(0.0, 1.0);
+                    (i, lerp(a, b, t))
+                })
+            })
+            .min_by(|(_, a), (_, b)| {
+                (distance(*a, reference) / EPS)
+                    .round()
+                    .total_cmp(&(distance(*b, reference) / EPS).round())
+            })
+        else {
+            return;
+        };
+        if distance(station, self.points[i]) <= EPS {
+            self.points.rotate_left(i);
+        } else {
+            self.points.rotate_left((i + 1) % n);
+            if distance(station, self.points[0]) > EPS {
+                self.points.insert(0, station);
+            }
+        }
+    }
+
     pub(super) fn resample(&self, spacing: f64, max_vertices: usize) -> Option<Self> {
         if !spacing.is_finite() || spacing <= 0.0 {
             return None;
@@ -344,6 +380,26 @@ mod tests {
 
     fn grid(width: usize, height: usize, values: &[f64]) -> Vec<Contour> {
         marching_squares(width, height, values, 0.0, |x, y| [x as f64, y as f64])
+    }
+
+    #[test]
+    fn station_projection_survives_a_new_trace_seam_and_reversed_traversal() {
+        let mut base = Contour {
+            points: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]],
+            closed: true,
+        };
+        let mut reversed = base.clone();
+        reversed.points.rotate_left(1);
+        reversed.points.reverse();
+        base.station_from([1.0, -1.0]);
+        reversed.station_from([1.0, -1.0]);
+        assert_eq!(base.points[0], [1.0, 0.0]);
+        assert_eq!(base.points[0], reversed.points[0]);
+        assert!(
+            base.points[1..]
+                .iter()
+                .eq(reversed.points[1..].iter().rev())
+        );
     }
 
     #[test]

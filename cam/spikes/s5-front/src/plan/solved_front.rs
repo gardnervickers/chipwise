@@ -52,6 +52,16 @@ pub(super) struct Progress {
     harmonic_chord_checks: usize,
     accepted_front_chains: usize,
     trimmed_mm: f64,
+    pocket_recovery: Option<PocketRecovery>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PocketRecovery {
+    Ineligible,
+    Unneeded,
+    Refused,
+    Committed,
 }
 
 #[derive(Clone, Serialize)]
@@ -79,6 +89,8 @@ pub(super) struct SolvedAttempt {
     harmonic_chord_checks: usize,
     accepted_front_chains: usize,
     trimmed_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pocket_recovery: Option<PocketRecovery>,
 }
 
 impl SolvedAttempt {
@@ -542,6 +554,7 @@ impl Planner<'_> {
             harmonic_chord_checks: 0,
             accepted_front_chains: 0,
             trimmed_mm: 0.0,
+            pocket_recovery: None,
         });
         self.field_notice(
             "solved_field_wall",
@@ -633,6 +646,7 @@ impl Planner<'_> {
             harmonic_chord_checks: result.harmonic_chord_checks,
             accepted_front_chains: result.accepted_front_chains,
             trimmed_mm: result.trimmed_mm,
+            pocket_recovery: result.pocket_recovery,
         });
         if let Some(checkpoint) = checkpoint
             && result.advanced

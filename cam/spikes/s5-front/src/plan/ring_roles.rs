@@ -63,7 +63,7 @@ fn wrong_winding(rings: &Polylines) -> Vec<usize> {
             {
                 let polygon = polygons[j]
                     .get_or_insert_with(|| Polygon::new(std::slice::from_ref(&rings[j])));
-                parents += usize::from(rings[i].iter().all(|&p| polygon.contains(p)));
+                parents += usize::from(polygon.contains_ring(&rings[i]));
             }
         }
         if parents % 2 == usize::from(area > 0.0) {
@@ -95,5 +95,21 @@ mod tests {
             .map(|ring| ring.into_iter().map(|[x, y]| [-x, y]).collect())
             .collect();
         assert_eq!(wrong_winding(&reflected), [1, 2]);
+    }
+
+    #[test]
+    fn crossing_a_concave_boundary_does_not_make_a_hole() {
+        let outline = vec![
+            [0.0, 0.0],
+            [5.0, 0.0],
+            [5.0, 5.0],
+            [4.0, 5.0],
+            [4.0, 2.0],
+            [1.0, 2.0],
+            [1.0, 5.0],
+            [0.0, 5.0],
+        ];
+        let crossing = vec![[0.5, 4.0], [2.5, 1.0], [4.5, 4.0]];
+        assert!(wrong_winding(&vec![outline, crossing]).is_empty());
     }
 }

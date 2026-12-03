@@ -729,6 +729,10 @@ fn draw_title(canvas: &mut Canvas, level: &Level, metrics: &Metrics) {
             format!("SHORT PASSES {}", metrics.short_passes),
             format!("REVERSALS {}", metrics.in_cut_reversals),
             format!("STATION RETURNS {}", metrics.station_returns),
+            format!(
+                "TIGHT TURNS {} / ENTRY SPIRALS {}",
+                metrics.tight_turns, metrics.entry_spirals
+            ),
         ],
         &[
             format!("COUNTER-FLOW {:.1}%", 100.0 * metrics.counter_flow_fraction),

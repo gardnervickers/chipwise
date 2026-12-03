@@ -1,5 +1,7 @@
 # S5 run 17b — harmonic planner orientation
 
+Run 17c continues this audit. It closes the convex-band rotation discrepancy and restores cutting on the mirrored one-boss pocket. Strict mirror invariance remains open. The follow-up includes the five-way comparison, the independent geometry checks and the numbered changes to this audit. [Run 17c](run17c.md)
+
 Run 17b remains incomplete. The rotation and similarity changes apply to isolated `harmonic-trial` planning. The posted schedules retain the physical machine chart for blank clearance, inter-level transfers and axis-specific timing.
 
 The geometry-attached chart uses the stock boundary, the entry pose when present, and geometric centres of the polygon sets. A right-handed basis preserves climb when the planned motion returns to the section chart. A cutter-relative computation scale applies to all isolated cases. The chart moves the sampling axes with the geometry. Centring the lattices also removes the excess fractional cell from one end of a reflected raster.

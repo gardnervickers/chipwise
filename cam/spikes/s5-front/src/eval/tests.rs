@@ -124,6 +124,60 @@ fn a_short_planar_link_preserves_reversal_history_and_a_lift_breaks_it() {
 }
 
 #[test]
+fn a_constant_sense_coil_is_a_tight_turn_and_its_entry_part_is_reported_separately() {
+    let level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
+    let arc: Vec<_> = (0..=18)
+        .map(|i| {
+            let angle = (i as f64 * 10.0).to_radians();
+            PathPoint {
+                x: 0.45 * angle.cos(),
+                y: 0.45 * angle.sin(),
+                ..point(0.0, 0.0, MoveKind::Cut)
+            }
+        })
+        .collect();
+    let ordinary = evaluate(&level, &arc).unwrap().metrics;
+    assert_eq!(ordinary.in_cut_reversals, 0);
+    assert_eq!(ordinary.tight_turns, 1);
+    assert_eq!(ordinary.entry_spirals, 0);
+
+    let entry = [
+        point(0.0, 0.0, MoveKind::Ramp),
+        PathPoint {
+            kind: MoveKind::Ramp,
+            ..arc[0]
+        },
+    ];
+    let from_entry = evaluate(
+        &level,
+        &entry
+            .into_iter()
+            .chain(arc.into_iter().skip(1))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
+    .metrics;
+    assert_eq!(from_entry.in_cut_reversals, 0);
+    assert_eq!(from_entry.tight_turns, 0);
+    assert_eq!(from_entry.entry_spirals, 1);
+}
+
+#[test]
+fn a_heading_change_with_both_turning_senses_still_reverses() {
+    let mut reversal = Reversals::new(2.0);
+    for degrees in [0.0_f64, -20.0, 0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        reversal.start_chord([cos, sin]);
+        assert!(!reversal.cut([cos, sin], 0.1));
+    }
+    for degrees in [140.0_f64, 160.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        reversal.start_chord([cos, sin]);
+        assert_eq!(reversal.cut([cos, sin], 0.1), degrees > 148.0);
+    }
+}
+
+#[test]
 fn low_load_distinguishes_wall_contour_and_clear_lead() {
     let level = level(rectangle([-8.0, 8.0], [-2.0, -1.8]));
     let path = [

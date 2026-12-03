@@ -67,6 +67,7 @@ pub(crate) struct Metrics {
     pub under_load_s: f64,
     pub tight_radius_mm: f64,
     pub tight_turns: usize,
+    pub entry_spirals: usize,
     pub lifts: usize,
     pub retract_groups: usize,
     pub gouge_mm: f64,
@@ -261,11 +262,20 @@ impl RecentSweeps {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct ChordTurns {
+    left: usize,
+    right: usize,
+    jump: usize,
+}
+
 struct Reversals {
     diameter: f64,
     cutting_s: f64,
     intervening_link: f64,
-    sample_history: VecDeque<(f64, Point)>,
+    sample_history: VecDeque<(f64, Point, ChordTurns)>,
+    last_heading: Option<Point>,
+    turns: ChordTurns,
 }
 
 impl Reversals {
@@ -275,6 +285,8 @@ impl Reversals {
             cutting_s: 0.0,
             intervening_link: 0.0,
             sample_history: VecDeque::new(),
+            last_heading: None,
+            turns: ChordTurns::default(),
         }
     }
 
@@ -282,6 +294,8 @@ impl Reversals {
         self.sample_history.clear();
         self.cutting_s = 0.0;
         self.intervening_link = 0.0;
+        self.last_heading = None;
+        self.turns = ChordTurns::default();
     }
 
     fn link(&mut self, length: f64) {
@@ -291,27 +305,39 @@ impl Reversals {
         }
     }
 
-    fn cut(&mut self, heading: Point, length: f64) -> bool {
+    fn start_chord(&mut self, heading: Point) {
         self.intervening_link = 0.0;
+        if let Some(previous) = self.last_heading.replace(heading) {
+            let cross = previous[0] * heading[1] - previous[1] * heading[0];
+            let turn = cross.atan2(dot(previous, heading)).to_degrees();
+            self.turns.left += usize::from(cross > EPS);
+            self.turns.right += usize::from(cross < -EPS);
+            self.turns.jump += usize::from(turn.abs() > orderliness::HEADING_BREAK_DEG);
+        }
+    }
+
+    fn cut(&mut self, heading: Point, length: f64) -> bool {
         self.cutting_s += length;
         while self
             .sample_history
             .front()
-            .is_some_and(|(s, _)| self.cutting_s - s > self.diameter + EPS)
+            .is_some_and(|(s, _, _)| self.cutting_s - s > self.diameter + EPS)
         {
             self.sample_history.pop_front();
         }
-        let reversing = self
-            .sample_history
-            .iter()
-            .any(|(_, d)| dot(*d, heading) < REVERSAL_DOT);
+        let reversing = self.sample_history.iter().any(|(_, d, then)| {
+            let changed_sense = self.turns.left > then.left && self.turns.right > then.right;
+            let cusp = self.turns.jump > then.jump;
+            (changed_sense || cusp) && dot(*d, heading) < REVERSAL_DOT
+        });
         if reversing {
             // Rebase on the new heading. Consecutive samples on this
             // heading describe the same turn, while another nearby turn
             // can still qualify relative to this one.
             self.sample_history.clear();
         }
-        self.sample_history.push_back((self.cutting_s, heading));
+        self.sample_history
+            .push_back((self.cutting_s, heading, self.turns));
         reversing
     }
 }
@@ -322,7 +348,13 @@ struct Curvature {
     next_sample: f64,
     last: [Point; 2],
     samples: usize,
-    in_turn: bool,
+    turn: Option<TightTurn>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TightTurn {
+    Cutting,
+    EntrySpiral,
 }
 
 impl Curvature {
@@ -333,7 +365,7 @@ impl Curvature {
             next_sample: 0.0,
             last: [[0.0; 2]; 2],
             samples: 0,
-            in_turn: false,
+            turn: None,
         }
     }
 
@@ -344,10 +376,17 @@ impl Curvature {
         length: f64,
         radius: f64,
         metrics: &mut Metrics,
+        entry_footprint: &mut Option<Mask>,
     ) {
         while self.next_sample <= self.length + length + EPS {
             let t = ((self.next_sample - self.length) / length).clamp(0.0, 1.0);
             let c = lerp(a, b, t);
+            let inside_entry = entry_footprint
+                .as_ref()
+                .is_some_and(|mask| mask.occupied(c));
+            if !inside_entry {
+                *entry_footprint = None;
+            }
             if self.samples >= 2 {
                 let [a, b] = self.last;
                 let ab = [b[0] - a[0], b[1] - a[1]];
@@ -367,11 +406,19 @@ impl Curvature {
                 if local_radius < radius / 2.0 {
                     metrics.tight_radius_mm += self.spacing;
                 }
-                let tight = local_radius < radius && angle >= 8.0;
-                if tight && !self.in_turn {
-                    metrics.tight_turns += 1;
+                let tight = (local_radius < radius && angle >= 8.0).then_some(if inside_entry {
+                    TightTurn::EntrySpiral
+                } else {
+                    TightTurn::Cutting
+                });
+                if tight != self.turn {
+                    match tight {
+                        Some(TightTurn::EntrySpiral) => metrics.entry_spirals += 1,
+                        Some(TightTurn::Cutting) => metrics.tight_turns += 1,
+                        None => {}
+                    }
                 }
-                self.in_turn = tight;
+                self.turn = tight;
             }
             self.last = [self.last[1], c];
             self.samples += 1;
@@ -668,6 +715,8 @@ fn replay(
     };
     let mut reversal = Reversals::new(2.0 * radius);
     let mut curvature = Curvature::new(radius / 4.0);
+    let mut entry_footprint = None;
+    let mut in_ramp = false;
     let mut run = CuttingRun::default();
     let mut pass_length = 0.0;
     let mut seen_cut = false;
@@ -743,12 +792,26 @@ fn replay(
 
         let cutting_length = if is_cut { lateral } else { 0.0 };
         let entry = motion.kind.is_entry();
+        if motion.kind == MoveKind::Ramp {
+            if !in_ramp {
+                entry_footprint = None;
+            }
+            if let Some((start, end)) = interval {
+                entry_footprint
+                    .get_or_insert_with(|| Mask::empty(lattice))
+                    .add_capsule(motion.point(start), motion.point(end), radius);
+            }
+        } else if !is_cut || start > EPS {
+            entry_footprint = None;
+        }
+        in_ramp = motion.kind == MoveKind::Ramp;
         if entry {
             // Entry distance includes the descent. The angle can only be
             // measured where the projected entry cuts the dumped plane.
             result.metrics.entry_mm += motion.length();
             result.metrics.est_entry_s += duration;
             reversal.break_run();
+            curvature.break_run();
         } else {
             result.metrics.lateral_cut_mm += cutting_length;
         }
@@ -805,7 +868,17 @@ fn replay(
             run.time += cutting_time;
             run.removed += material.stamp(a, radius);
             recent.stamp(a);
-            curvature.sample_chord(a, b, lateral, radius, &mut result.metrics);
+            if !entry {
+                reversal.start_chord(heading);
+                curvature.sample_chord(
+                    a,
+                    b,
+                    lateral,
+                    radius,
+                    &mut result.metrics,
+                    &mut entry_footprint,
+                );
+            }
             for i in 1..=samples {
                 let t = start + (end - start) * (i as f64 / samples as f64);
                 let point = motion.point(t);
@@ -1042,6 +1115,7 @@ pub(crate) fn totals(evaluations: &[Evaluation]) -> Metrics {
         metrics.under_load_s += m.under_load_s;
         metrics.tight_radius_mm += m.tight_radius_mm;
         metrics.tight_turns += m.tight_turns;
+        metrics.entry_spirals += m.entry_spirals;
         metrics.lifts += m.lifts;
         metrics.retract_groups += m.retract_groups;
         metrics.gouge_mm += m.gouge_mm;

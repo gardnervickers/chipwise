@@ -138,13 +138,16 @@ impl Planner<'_> {
             consolidate: false,
         };
         self.cut_exterior_rungs(index, open, field, trim, false, &mut progress, &mut history);
-        if self.structural_leftovers() && open {
+        // An open domain with no terminal vector wall has no wall pass
+        // to fall back on. Retain live-stock recovery for that case if
+        // the harmonic rungs left the stock untouched.
+        if open && walls.is_empty() && !progress.advanced && self.structural_leftovers() {
             let (block, wall_branches) =
                 self.finish_leftovers(index, field.channel, &walls, &mut history);
             progress.wall_branches = wall_branches;
-            progress.field_owned = true;
-            progress.advanced |= progress.wall_branches > 0;
-            progress.complete = block.is_none();
+            progress.advanced = history.accepted > 0;
+            progress.complete = progress.advanced && block.is_none();
+            progress.field_owned = progress.advanced;
             progress.passes = self.pass_tags.len() - first_pass;
             progress.exact_front_trials = history.trials;
             progress.harmonic_chord_checks = history.checks;
@@ -194,8 +197,8 @@ impl Planner<'_> {
         // Solving can stop at a critical contour or a failed start. The
         // vector wall has independent geometry and is always attempted.
         // Keep the exact wall last, including the one-pass corridor.
-        if let Some(shoulder) = shoulder {
-            self.cut_shoulder_corridor(field.channel.unwrap(), shoulder, &mut history);
+        if let (Some(neck), Some(shoulder)) = (field.channel, shoulder) {
+            self.cut_shoulder_corridor(neck, shoulder, &mut history);
         }
         self.cut_harmonic_corridor(&corridor, &mut history);
         let wall_block = self.finish_harmonic_wall(&walls, &mut history);
@@ -238,6 +241,7 @@ impl Planner<'_> {
     ) {
         let mut phase = 0.0;
         let mut previous: Vec<Contour> = Vec::new();
+        let station = self.current();
         let mut recent_step: f64 = 0.12;
         let trace = std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some();
         let level_budget = if finishing_shoulder {
@@ -269,7 +273,12 @@ impl Planner<'_> {
                     field
                         .contours(next, open, None)
                         .into_iter()
-                        .filter_map(|c| prepare(c, 0.55 * self.spacing, false))
+                        .filter_map(|mut c| {
+                            if let Some(station) = station {
+                                c.station_from(station);
+                            }
+                            prepare(c, 0.55 * self.spacing, false)
+                        })
                         .collect::<Vec<_>>()
                 };
                 let before = self.pass_tags.len();
@@ -490,7 +499,7 @@ impl Planner<'_> {
                         refusal = self.finish_exact_wall_stretch(&points, history).or(refusal);
                         continue;
                     }
-                    match self.cut_harmonic_interval(&points, true, true, true, history) {
+                    match self.cut_harmonic_interval(&points, true, false, true, history) {
                         Ok(stopped) => refusal = stopped.or(refusal),
                         Err(block) => refusal = Some(block),
                     }

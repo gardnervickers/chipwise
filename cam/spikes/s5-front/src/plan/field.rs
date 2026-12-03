@@ -797,6 +797,14 @@ impl Polygon {
         winding != 0
     }
 
+    pub(super) fn contains_ring(&self, ring: &[Point]) -> bool {
+        ring.len() >= 3
+            && ring
+                .iter()
+                .zip(ring.iter().cycle().skip(1))
+                .all(|(&a, &b)| self.contains_chord(a, b))
+    }
+
     fn contains_chord(&self, a: Point, b: Point) -> bool {
         if a == b {
             return self.contains(a);

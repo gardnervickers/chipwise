@@ -103,10 +103,14 @@ impl Chart {
             x = unit(sub(*p, stock_centre));
             anchor = stock_centre;
         } else if tied {
-            // A genuinely symmetric blank and target have no distinguished
-            // directed edge. Keep the caller's axes as a fallback, while
-            // still normalizing dimensions for the isolated trial.
-            x = [1.0, 0.0];
+            // A symmetric outline can distinguish an undirected axis
+            // without distinguishing its ends. Keep the stock axis in
+            // that case and use the caller's frame only for its sign.
+            x = match stock_axes.as_slice() {
+                &[axis] if axis[0] < 0.0 => scale(axis, -1.0),
+                &[axis] => axis,
+                _ => [1.0, 0.0],
+            };
             anchor = stock_centre;
         }
         let y = left(x);
