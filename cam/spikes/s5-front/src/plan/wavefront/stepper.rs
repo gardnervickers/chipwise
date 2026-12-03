@@ -388,6 +388,43 @@ impl Search {
         self.committed.is_some()
     }
 
+    /// One angular probe with a virtual lead-in one probe pitch back.
+    /// This estimates load at a station without certifying or stamping a move.
+    pub(super) fn estimate_load(&self, planner: &Planner<'_>, point: Point, tangent: Point) -> f64 {
+        let r = self.section.radius;
+        let pitch = self.section.pitch;
+        let prior = sub(point, scale(tangent, pitch));
+        let section_load = engagement_degrees(forward_engagement(
+            |q| distance(q, prior) > r && self.section.occupied(q),
+            point,
+            tangent,
+            &self.angles,
+            r,
+            pitch,
+        ));
+        let Some(stock) = &self.committed else {
+            return section_load;
+        };
+        let units = self.chart.local_length(1.0);
+        let world_point = self.chart.world(point);
+        let world_prior = self.chart.world(prior);
+        let world_tangent = unit(sub(world_point, world_prior));
+        let world_r = r / units;
+        let depth = self.depth(planner);
+        let scheduled_load = engagement_degrees(forward_engagement(
+            |q| {
+                distance(q, world_prior) >= world_r - 0.0001
+                    && !stock.point_clear(q, depth + 0.0001)
+            },
+            world_point,
+            world_tangent,
+            &self.angles,
+            world_r,
+            pitch / units,
+        ));
+        section_load.max(scheduled_load)
+    }
+
     pub(super) fn scheduled_peak(
         &self,
         planner: &Planner<'_>,
