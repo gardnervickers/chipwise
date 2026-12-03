@@ -6,6 +6,8 @@ mod corridor;
 mod leftovers;
 #[path = "harmonic_front/pocket.rs"]
 mod pocket;
+#[path = "harmonic_front/interval.rs"]
+mod interval;
 pub(in crate::plan) use leftovers::LeftoverRegion;
 
 use crate::section::{PassFamily, Point};
@@ -906,7 +908,7 @@ impl Planner<'_> {
         let (front, lead) =
             self.try_harmonic_interval(points, wall, finishing, allow_prefix, history)?;
         let stopped = front.stopped;
-        self.probe_leftover_accept(&front.trial.chain[lead..], history);
+        self.probe_leftover_accept(front.contour_after(lead, points[0])?, history);
         self.commit_harmonic(front, history);
         Ok(stopped)
     }
@@ -919,6 +921,12 @@ impl Planner<'_> {
         allow_prefix: bool,
         history: &mut FrontHistory,
     ) -> Result<(CertifiedFront, usize), Block> {
+        if points.len() < 2 {
+            return Err(Block {
+                at: points.first().copied().or_else(|| self.current()).unwrap_or_default(),
+                reason: "harmonic contour has no chord",
+            });
+        }
         let structural = self.structural_leftovers();
         let profile = std::rc::Rc::clone(&self.profile);
         let _timer = profile.measure(Stage::Checks);
@@ -1118,15 +1126,14 @@ impl Planner<'_> {
             }
             match result {
                 Ok(mut front) => {
-                    if history.finishing_leftovers && front.trial.chain.len() <= lead + 1 {
-                        failure = front.stopped.unwrap_or(Block {
-                            at: points[start],
-                            reason: "the trial stopped before the loaded contour",
-                        });
-                        continue;
-                    }
+                    let arc = match front.contour_after(lead, points[start]) {
+                        Ok(arc) => arc,
+                        Err(block) => {
+                            failure = block;
+                            continue;
+                        }
+                    };
                     if history.finishing_leftovers && !wall {
-                        let arc = &front.trial.chain[lead..];
                         let arc_mm: f64 = arc.windows(2).map(|w| distance(w[0], w[1])).sum();
                         let requested_mm: f64 = points[start..]
                             .windows(2)
