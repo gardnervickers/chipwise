@@ -4,8 +4,9 @@
 //! measures what a planned path actually leaves: it sweeps the ball along the
 //! cutting moves, walks transects across the passes on the part mesh, and
 //! solves for each crest where the envelopes of two neighbouring passes meet.
-//! [`tune`] then nudges a spacing parameter until the measured worst ridge
-//! sits just under the limit.
+//! [`tune`] then widens a conservative spacing parameter until the measured
+//! worst ridge sits just under the nominal target. It never tightens: a plan
+//! that already measures at or over the band is kept and reported.
 //!
 //! The probe is analytic. It resolves micrometre crests that the voxel
 //! simulation cannot, at a cost of a few thousand transects per plan.
@@ -445,9 +446,11 @@ pub struct TuneAttempt {
 pub enum TuneOutcome {
     /// The measured worst ridge is within 90–100% of the limit.
     InBand,
-    /// The attempt budget ran out. The closest plan at or under the limit,
-    /// or else the lowest measured ridge, was kept.
+    /// The attempt budget ran out. The widest plan at or under the limit was
+    /// kept, or the first plan.
     Closest,
+    /// The first plan already measures above the band. It is kept as planned.
+    Over,
     /// Too few crests were bracketed to measure the first plan.
     Unmeasured,
 }
@@ -464,8 +467,12 @@ pub struct Tuned<T> {
     pub outcome: TuneOutcome,
 }
 
-/// Tune a spacing parameter so the measured worst ridge sits within 90–100%
+/// Widen a spacing parameter so the measured worst ridge sits within 90–100%
 /// of `limit_mm`.
+///
+/// Only a first plan measuring under 90% of the limit is replanned, and only
+/// wider. The chosen plan's worst ridge never exceeds the limit or the first
+/// plan's, whichever is larger.
 ///
 /// The ridge is modelled as proportional to `parameter.powf(exponent)`: 1 for
 /// a cusp target, 2 for a stepover. `plan` returns a plan and its measurement.
@@ -498,11 +505,15 @@ pub fn tune<T, E>(
         if in_band(ridge) {
             break TuneOutcome::InBand;
         }
+        if attempts.len() == 1 && ridge.worst_mm > limit_mm {
+            break TuneOutcome::Over;
+        }
         if attempts.len() >= max_plans.max(1) || ridge.worst_mm <= 0.0 {
             break TuneOutcome::Closest;
         }
         let next = next_parameter(&attempts, limit_mm, exponent);
-        if !next.is_finite() || next <= 0.0 || attempts.iter().any(|a| a.parameter == next) {
+        // Every replan is wider than the first plan.
+        if !next.is_finite() || next <= initial || attempts.iter().any(|a| a.parameter == next) {
             break TuneOutcome::Closest;
         }
         match plan(next) {
@@ -562,15 +573,12 @@ fn next_parameter(attempts: &[TuneAttempt], limit: f64, exponent: f64) -> f64 {
 
 fn choose(attempts: &[TuneAttempt], limit: f64) -> usize {
     let worst = |i: usize| attempts[i].ridge.as_ref().map(|r| r.worst_mm);
-    // Prefer the plan closest to the limit without exceeding it.
+    // Never exceed the limit or the first plan's own measurement.
+    let cap = worst(0).map_or(limit, |first| first.max(limit));
+    // Prefer the plan closest to the cap without exceeding it.
     (0..attempts.len())
-        .filter(|&i| worst(i).is_some_and(|w| w <= limit))
+        .filter(|&i| worst(i).is_some_and(|w| w <= cap))
         .max_by(|&a, &b| worst(a).unwrap().total_cmp(&worst(b).unwrap()))
-        .or_else(|| {
-            (0..attempts.len())
-                .filter(|&i| worst(i).is_some())
-                .min_by(|&a, &b| worst(a).unwrap().total_cmp(&worst(b).unwrap()))
-        })
         .unwrap_or(0)
 }
 

@@ -293,8 +293,8 @@ impl NextPlanner for FinishingPlanner {
                 });
                 Ok::<_, NextPlanError>(((planned, pattern.diagnostics()), ridge))
             };
-            // Constant-cusp spacing is conservative. Measure the crests the
-            // plan actually leaves and nudge the target toward the limit.
+            // The cusp is a nominal target. Measure the crests the plan
+            // leaves, and widen a conservative plan toward the target.
             let plans = if ball.is_some() {
                 SCALLOP_TUNE_PLANS
             } else {
@@ -421,20 +421,18 @@ impl NextPlanner for FinishingPlanner {
     }
 }
 
-fn tune_note(limit: f64, target: f64, ridge: &RidgeReport, plans: usize) -> Option<String> {
+fn tune_note(nominal: f64, target: f64, ridge: &RidgeReport, plans: usize) -> Option<String> {
     let measured = format!(
-        "the worst measured ridge is {:.4} mm against the {limit:.4} mm limit ({} crests checked)",
+        "measured 99th-percentile ridge {:.4} mm against the {nominal:.4} mm target ({} crests checked)",
         ridge.worst_mm, ridge.crests
     );
-    if ridge.worst_mm > limit {
-        Some(format!(
-            "Scallop could not bring the ridges under the limit: {measured}. Use a smaller cusp height or a larger ball."
-        ))
-    } else if target == limit {
+    if ridge.worst_mm > 1.5 * nominal {
+        Some(format!("Scallop {measured}."))
+    } else if target == nominal {
         None
     } else {
         Some(format!(
-            "Scallop spacing auto-tuned over {plans} plans: {measured}."
+            "Scallop spacing widened over {plans} plans: {measured}."
         ))
     }
 }

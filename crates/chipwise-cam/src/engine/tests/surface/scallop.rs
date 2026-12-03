@@ -156,9 +156,10 @@ fn production_registry_plans_an_authored_scallop_finish() {
 const MOLD_FACES: [u32; 10] = [2, 6, 7, 8, 17, 18, 19, 20, 21, 22];
 
 /// A ball scallop finish on the mold cavity through the app planner
-/// measures its ridges and tunes the spacing toward the requested cusp.
+/// measures its ridges. The mold measures over the nominal cusp, so the
+/// spacing is not replanned.
 #[test]
-fn app_ball_scallop_tunes_mold_ridges_to_the_cusp_limit() {
+fn app_ball_scallop_measures_mold_ridges_without_replanning() {
     use crate::{Job, OperationTargets, Planner, SetupFixture, engine::NextRegistry};
     use serde_json::json;
 
@@ -218,8 +219,12 @@ fn app_ball_scallop_tunes_mold_ridges_to_the_cusp_limit() {
         path.cutting_length()
     );
     assert!(tune.is_object(), "{operation:?}");
-    assert!(tune["worstRidgeMm"].as_f64().unwrap() <= CUSP_MM, "{tune}");
-    assert!((1..=3).contains(&tune["plans"].as_u64().unwrap()), "{tune}");
+    assert!(
+        tune["worstRidgeMm"].as_f64().unwrap() > 0.9 * CUSP_MM,
+        "{tune}"
+    );
+    assert_eq!(tune["plans"], 1, "{tune}");
+    assert_eq!(tune["targetCuspMm"], CUSP_MM, "{tune}");
 }
 
 // The production finishing planner, chained against a thin remnant over the

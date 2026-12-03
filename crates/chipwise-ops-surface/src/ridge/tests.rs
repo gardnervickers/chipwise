@@ -174,22 +174,24 @@ fn tune_widens_a_conservative_stepover_into_the_band() {
 }
 
 #[test]
-fn tune_tightens_a_plan_over_the_limit() {
+fn tune_does_not_replan_when_at_or_over_the_band() {
     let mesh = plane(0.0);
     let limit = 0.01;
-    let tuned = tune(limit, 1.0, 2.0, 3, |spacing| {
-        let path = raster(0.0, spacing, 0.0);
-        let report = measure(&mesh, &path, 0.0, limit);
-        Ok::<_, ()>((path, Some(report)))
-    })
-    .unwrap();
-    let worst = tuned.attempts[tuned.chosen]
-        .ridge
-        .as_ref()
-        .unwrap()
-        .worst_mm;
-    assert!(worst <= limit, "{:?}", tuned.attempts);
-    assert_eq!(tuned.outcome, TuneOutcome::InBand);
+    // A 1 mm stepover leaves a 0.042 mm crest, well over the limit, and
+    // 0.48 mm leaves 0.0096 mm, inside the band. Neither is replanned.
+    for (spacing, outcome) in [(1.0, TuneOutcome::Over), (0.48, TuneOutcome::InBand)] {
+        let mut plans = 0;
+        let tuned = tune(limit, spacing, 2.0, 3, |spacing| {
+            plans += 1;
+            let path = raster(0.0, spacing, 0.0);
+            let report = measure(&mesh, &path, 0.0, limit);
+            Ok::<_, ()>((path, Some(report)))
+        })
+        .unwrap();
+        assert_eq!(plans, 1, "{:?}", tuned.attempts);
+        assert_eq!(tuned.chosen, 0);
+        assert_eq!(tuned.outcome, outcome, "{:?}", tuned.attempts);
+    }
 }
 
 #[test]
