@@ -221,7 +221,10 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
     }
     // Posted replay supplies a physical blank and per-axis machine costs in
     // its original chart. An isolated section has no such fixed machine axes.
-    let chart = if front_mode.solved.is_some() && crate::eval::posted_model().is_none() {
+    let chart = if matches!(front_mode.solved, Some(Equation::Laplace))
+        && front_mode.inspect_incomplete
+        && crate::eval::posted_model().is_none()
+    {
         Chart::from_stock(level)
     } else {
         None

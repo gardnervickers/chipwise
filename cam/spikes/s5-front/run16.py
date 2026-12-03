@@ -25,7 +25,7 @@ TWINS = ("rotate", "shift", "mirror", "double")
 REPEATS = ((1, 1), (1, 2), (1, 3), (4, 1), (4, 2), (4, 3))
 
 
-def spike(args, workers=1, log=None, model=None):
+def spike(args, workers=1, log=None, model=None, probes=None):
     env = dict(os.environ, RAYON_NUM_THREADS=str(workers), RUST_TEST_THREADS=str(workers),
                RUST_BACKTRACE="1")
     for key in tuple(env):
@@ -33,6 +33,8 @@ def spike(args, workers=1, log=None, model=None):
             del env[key]
     if model is not None:
         env["S5_POST_MODEL"] = str(model)
+    if probes is not None:
+        env["S5_ORIENTATION_PROBES"] = str(probes)
     context = log.open("a") if log else nullcontext()
     with context as output:
         result = subprocess.run(
@@ -58,21 +60,21 @@ def setups(include_real):
     return cases
 
 
-def plan(source, out, workers, model=None):
+def plan(source, out, workers, model=None, probes=None):
     out.mkdir(parents=True, exist_ok=True)
     log = out / "run.log"
     log.write_text("")
-    spike(["plan", source, out, "--fronts", "harmonic-trial"], workers, log, model)
+    spike(["plan", source, out, "--fronts", "harmonic-trial"], workers, log, model, probes)
 
 
-def audit(task):
+def audit(task, probes=None):
     name, level, variant, source = task
     out = OUT / "corpus" / name / variant
     image = f"machinist-level-{level}.png"
     state = {"plan": "pass", "tagged_replay": "pass"}
     log = out / "run.log"
     try:
-        plan(source, out, 1)
+        plan(source, out, 1, probes=probes)
     except RuntimeError:
         state = {"plan": "fail", "tagged_replay": "unavailable",
                  "diagnostics": log.read_text().strip()}
