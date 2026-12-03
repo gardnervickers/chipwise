@@ -10,17 +10,21 @@ use super::super::{
     EPS, LINK_MARGIN,
     geometry::{add, distance, dot, left, scale, sub, unit},
     link::stock_route::{Router, Search},
-    motion::{CutReplay, at, lifted_path},
+    motion::{at, lifted_path},
 };
 
 const TURN_STEP: f64 = std::f64::consts::PI / 12.0;
 const TURN_STEPS: usize = 6;
-const LOAD_BIN_DEG: f64 = 0.5;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(serde::Serialize)]
 pub(in crate::plan) struct Receipt {
     from: Point,
     to: Point,
+    source_chord: usize,
+    landing_chord: usize,
     blocked_end: bool,
     blocked_start: bool,
     roll_off_mm: f64,
@@ -30,9 +34,8 @@ pub(in crate::plan) struct Receipt {
 
 pub(in crate::plan) struct Transfer {
     pub next: usize,
-    pub cut: bool,
     pub seconds: f64,
-    pub retrace_chords: Vec<usize>,
+    pub nominal_chords: Vec<usize>,
     pub receipt: Receipt,
 }
 
@@ -44,7 +47,6 @@ struct Endpoint {
 struct Trial<'a> {
     stock: &'a ClearedColumns,
     section: &'a SectionTravelStock,
-    replay: &'a CutReplay,
     domain: &'a TravelDomain,
     radius: f64,
     depth: f64,
@@ -57,19 +59,11 @@ impl Trial<'_> {
             && self.section.clear(a, b)
     }
 
-    fn cut(
-        &self,
-        stock: &ClearedColumns,
-        replay: &mut CutReplay,
-        a: Point,
-        b: Point,
-    ) -> Option<f64> {
-        if !self.domain.legal(a, b) {
-            return None;
-        }
-        let peak = replay.committed_peak(stock, a, b, self.depth, false).ok()?;
-        replay.sweep(a, b, true, false).ok()?;
-        Some(peak)
+    fn nominal_air(&self, a: Point, b: Point) -> bool {
+        self.domain.legal(a, b)
+            && self.section.fed_travel_clear_at_true_radius(a, b)
+            && (self.stock.clear_link(a, b, self.depth)
+                || self.stock.clear_fed_strip(a, b, self.depth))
     }
 
     fn between(&self, from: Point, to: Point) -> Option<Vec<PathPoint>> {
@@ -109,81 +103,50 @@ impl Trial<'_> {
             .collect()
     }
 
-    fn roll_off(&self, end: &Endpoint, radius: f64) -> Option<Roll> {
-        let mut from = end.pose;
+    fn roll_off(&self, end: &Endpoint, radius: f64) -> Option<Vec<PathPoint>> {
+        let mut previous = end.pose.xy();
         let mut points = Vec::new();
-        let mut stock = self.stock.clone();
-        let mut section = self.section.clone();
-        let mut replay = self.replay.clone();
-        let mut previous_load = f64::INFINITY;
         for b in arc(end.pose.xy(), end.heading, radius, 1.0) {
-            let peak = self.cut(&stock, &mut replay, from.xy(), b)?;
-            if peak > previous_load + LOAD_BIN_DEG {
+            if !self.nominal_air(previous, b) {
                 return None;
             }
-            previous_load = previous_load.min(peak);
-            let to = at(b, self.depth, MoveKind::Cut);
-            stock.stamp(from, to);
-            section.stamp(from, to);
-            points.push(to);
-            from = to;
-            if stock.clear_link(b, b, self.depth) && section.clear(b, b) {
-                return Some(Roll {
-                    points,
-                    stock,
-                    section,
-                    replay,
-                });
+            points.push(at(b, self.depth, MoveKind::Link));
+            if self.clear(b, b) {
+                return Some(points);
             }
+            previous = b;
         }
         None
     }
 
-    fn route_to_start(&self, from: Point, start: &Endpoint) -> Option<(Vec<PathPoint>, f64)> {
+    fn route_to_start(
+        &self,
+        from: Point,
+        start: &Endpoint,
+    ) -> Option<(Vec<PathPoint>, Vec<PathPoint>)> {
         let end = start.pose.xy();
         if self.clear(end, end) {
-            return Some((self.between(from, end)?, 0.0));
+            return Some((self.between(from, end)?, Vec::new()));
         }
         for radius in [self.radius / 2.0, self.radius] {
-            let mut backwards = vec![end];
+            let mut previous = end;
+            let mut reverse = vec![at(end, self.depth, MoveKind::Link)];
             for p in arc(end, scale(start.heading, -1.0), radius, -1.0) {
-                if !self.domain.legal(*backwards.last()?, p) {
+                if !self.nominal_air(previous, p) {
                     break;
                 }
-                backwards.push(p);
-                if !self.clear(p, p) {
-                    continue;
-                }
-
-                let mut replay = self.replay.clone();
-                let mut previous = p;
-                let mut cut = Vec::new();
-                let mut length = 0.0;
-                for b in backwards.iter().rev().copied().skip(1) {
-                    if self.cut(self.stock, &mut replay, previous, b).is_none() {
-                        break;
-                    }
-                    length += distance(previous, b);
-                    cut.push(at(b, self.depth, MoveKind::Cut));
-                    previous = b;
-                }
-                if previous == end
-                    && let Some(mut route) = self.between(from, p)
+                if self.clear(p, p)
+                    && let Some(route) = self.between(from, p)
                 {
-                    route.extend(cut);
-                    return Some((route, length));
+                    reverse.reverse();
+                    return Some((route, reverse));
                 }
+                reverse.push(at(p, self.depth, MoveKind::Link));
+                previous = p;
             }
         }
         None
     }
-}
-
-struct Roll {
-    points: Vec<PathPoint>,
-    stock: ClearedColumns,
-    section: SectionTravelStock,
-    replay: CutReplay,
 }
 
 fn arc(p: Point, direction: Point, radius: f64, side: f64) -> impl Iterator<Item = Point> {
@@ -225,11 +188,12 @@ pub(in crate::plan) fn connect(
     original: &[PathPoint],
     first: usize,
     output: &mut Vec<PathPoint>,
-    stock: &mut ClearedColumns,
+    stock: &ClearedColumns,
     domain: &TravelDomain,
-    replay: &mut CutReplay,
     section: &mut Option<SectionTravelStock>,
     section_cursor: &mut usize,
+    radius: f64,
+    tagged_tail_len: impl FnOnce() -> usize,
 ) -> Option<Transfer> {
     let &[.., previous, from] = output.as_slice() else {
         return None;
@@ -259,11 +223,9 @@ pub(in crate::plan) fn connect(
         section.stamp(pair[0], pair[1]);
     }
     *section_cursor = output.len() - 1;
-    let radius = replay.radius();
     let trial = Trial {
         stock,
         section,
-        replay,
         domain,
         radius,
         depth,
@@ -277,8 +239,6 @@ pub(in crate::plan) fn connect(
         return None;
     }
 
-    // Price the same direct lift as the scheduled linker. A target with
-    // no axial arrival must be reached by a certified cut.
     let time = |path: &[PathPoint]| {
         std::iter::once(from)
             .chain(path.iter().copied())
@@ -286,49 +246,53 @@ pub(in crate::plan) fn connect(
             .map(|(a, b)| posted_block_seconds(a, b, stock.model))
             .sum::<f64>()
     };
-    let lift_seconds = if stock.clear_arrival(to.xy(), depth) {
-        let height =
-            (stock.clear_height(from.xy(), to.xy(), LINK_MARGIN) + LINK_MARGIN).max(depth + 1.0);
-        time(&lifted_path(from, to, stock, height, [to.xy()]))
-    } else {
-        f64::INFINITY
+    // Price a lift only after a removal-free alternative exists.
+    let mut lift_seconds = None;
+    let mut beats_lift = |seconds| {
+        seconds
+            < *lift_seconds.get_or_insert_with(|| {
+                if !stock.clear_arrival(to.xy(), depth) {
+                    return f64::INFINITY;
+                }
+                let height = (stock.clear_height(from.xy(), to.xy(), LINK_MARGIN) + LINK_MARGIN)
+                    .max(depth + 1.0);
+                time(&lifted_path(from, to, stock, height, [to.xy()]))
+            })
     };
     let mut retrace = Vec::new();
     let mut retrace_mm = 0.0;
-    let mut own_cut = output.windows(2).rev();
-    let (path, seconds, roll_off_mm, approach_mm) = loop {
+    let mut own_cut = output.windows(2).rev().take(tagged_tail_len());
+    let (path, seconds, roll_off_mm, approach_mm, offered_ranges) = loop {
         let p = end.pose.xy();
-        if trial.clear(p, p) {
-            if let Some((lead, approach_mm)) = trial.route_to_start(p, &start) {
-                let mut path = retrace.clone();
-                path.extend(lead);
-                let seconds = time(&path);
-                if seconds < lift_seconds {
-                    break (path, seconds, 0.0, approach_mm);
-                }
-            }
+        let clear = trial.clear(p, p);
+        let mut candidate = |roll: Vec<PathPoint>| {
+            let released = roll.last().map_or(p, |point| point.xy());
+            let (route, approach) = trial.route_to_start(released, &start)?;
+            let roll_off_mm = length(p, &roll);
+            let approach_start = route.last().map_or(released, |point| point.xy());
+            let approach_mm = length(approach_start, &approach);
+
+            let source_len = retrace.len() + roll.len();
+            let approach_at = source_len + route.len();
+            let mut path = retrace.clone();
+            path.extend(roll);
+            path.extend(route);
+            path.extend(approach);
+            let seconds = time(&path);
+            let nominal = [0..source_len, approach_at..path.len()];
+            beats_lift(seconds).then_some((path, seconds, roll_off_mm, approach_mm, nominal))
+        };
+        let offered = if clear {
+            candidate(Vec::new())
         } else {
-            let candidate = [radius / 2.0, radius].into_iter().find_map(|turn_radius| {
-                let roll = trial.roll_off(&end, turn_radius)?;
-                let released = roll.points.last()?.xy();
-                let rolled = Trial {
-                    stock: &roll.stock,
-                    section: &roll.section,
-                    replay: &roll.replay,
-                    ..trial
-                };
-                let (route, approach_mm) = rolled.route_to_start(released, &start)?;
-                let roll_off_mm = length(p, &roll.points);
-                let mut path = retrace.clone();
-                path.extend(roll.points);
-                path.extend(route);
-                let seconds = time(&path);
-                (seconds < lift_seconds).then_some((path, seconds, roll_off_mm, approach_mm))
-            });
-            if let Some(candidate) = candidate {
-                break candidate;
-            }
+            [radius / 2.0, radius]
+                .into_iter()
+                .find_map(|turn_radius| candidate(trial.roll_off(&end, turn_radius)?))
+        };
+        if let Some(offered) = offered {
+            break offered;
         }
+
         let pair = own_cut.next()?;
         let [a, b] = [pair[0], pair[1]];
         let length = distance(a.xy(), p);
@@ -339,10 +303,11 @@ pub(in crate::plan) fn connect(
             || retrace_mm + length > radius
             || !domain.legal(p, a.xy())
             || !stock.retraces_cut(p, a.xy(), depth)
-            // An exact reversed straight Cut covers exactly its original
-            // nominal capsule. The cutter must cover the full axial slab.
-            || depth + stock.model.flute_length_mm <= stock.model.blank_max[2] + 0.0001
-            || !section.clear_nominal(p, a.xy())
+            // Identical to the committed full-height cut capsule, including
+            // any sub-cell stock that the section mask cannot resolve.
+            || !stock.station_on_full_sweep(a, b, a.xy(), depth)
+            || !stock.station_on_full_sweep(a, b, b.xy(), depth)
+            || !section.fed_travel_clear_at_true_radius(p, a.xy())
         {
             return None;
         }
@@ -354,26 +319,23 @@ pub(in crate::plan) fn connect(
         };
     };
 
-    let mut a = from;
-    let retrace_chords = (output.len()..output.len() + retrace.len()).collect();
-    for b in path {
-        if b.kind.is_cut_pass() {
-            let _ = replay.sweep(a.xy(), b.xy(), false, false);
-            stock.stamp(a, b);
-        }
-        section.stamp(a, b);
-        output.push(b);
-        a = b;
-    }
+    let source_chord = output.len() - 1;
+    let nominal_chords = offered_ranges
+        .into_iter()
+        .flatten()
+        .map(|i| output.len() + i)
+        .collect();
+    output.extend(path);
     *section_cursor = output.len() - 1;
     Some(Transfer {
         next,
-        cut: roll_off_mm > 0.0 || approach_mm > 0.0,
         seconds,
-        retrace_chords,
+        nominal_chords,
         receipt: Receipt {
             from: from.xy(),
             to: to.xy(),
+            source_chord,
+            landing_chord: output.len() - 1,
             blocked_end,
             blocked_start,
             roll_off_mm,

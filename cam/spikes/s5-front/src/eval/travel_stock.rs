@@ -48,7 +48,10 @@ impl SectionTravelStock {
         self.clear_at(from, to, self.radius * (1.0 + LINK_MARGIN_FRACTION))
     }
 
-    pub(crate) fn clear_nominal(&self, from: Point, to: Point) -> bool {
+    /// Check a fed floor chord against the section mask at the tool radius.
+    /// A caller must also prove continuous scheduled-stock clearance at
+    /// that radius. Cell-centre occupancy alone can miss sub-cell stock.
+    pub(crate) fn fed_travel_clear_at_true_radius(&self, from: Point, to: Point) -> bool {
         self.clear_at(from, to, self.radius)
     }
 

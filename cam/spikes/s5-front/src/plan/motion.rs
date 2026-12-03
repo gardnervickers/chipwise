@@ -589,10 +589,6 @@ impl CutRejection {
 }
 
 impl CutReplay {
-    pub(super) fn radius(&self) -> f64 {
-        self.material.radius
-    }
-
     pub(super) fn new(level: &crate::section::Level) -> Result<Self, String> {
         Ok(Self {
             material: super::Material::new(level, false)?,
@@ -659,25 +655,13 @@ impl CutReplay {
         depth: f64,
         finishing: bool,
     ) -> Result<bool, CutRejection> {
-        self.committed_peak(stock, from, to, depth, finishing)
-            .map(|peak| peak > 0.0)
-    }
-
-    pub(super) fn committed_peak(
-        &self,
-        stock: &crate::clearance::ClearedColumns,
-        from: Point,
-        to: Point,
-        depth: f64,
-        finishing: bool,
-    ) -> Result<f64, CutRejection> {
         let length = distance(from, to);
         let heading = unit(sub(to, from));
         let radius = self.material.radius;
         let pitch = self.material.pitch;
         let limit = self.aim * if finishing { 1.25 } else { 1.10 };
         let n = (length / pitch).ceil() as usize;
-        let mut peak = 0.0_f64;
+        let mut engaged = false;
         for i in 1..=n {
             let a = lerp(from, to, (i - 1) as f64 / n as f64);
             let b = lerp(from, to, i as f64 / n as f64);
@@ -690,9 +674,9 @@ impl CutReplay {
                 pitch,
             );
             CutRejection::check(b, sides, limit)?;
-            peak = peak.max(engagement_degrees(sides));
+            engaged |= sides[0] > 0;
         }
-        Ok(peak)
+        Ok(engaged)
     }
 }
 
@@ -958,6 +942,7 @@ pub(crate) struct LinkChecks {
     pub(crate) boundary_fed_chords: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     departures: Vec<super::wavefront::departure::Receipt>,
+    departure_ms: f64,
     tangent_connections: usize,
     lower_shelf_lifts: usize,
 }
@@ -1581,7 +1566,7 @@ impl super::Planned {
             .count();
         let mut replay = CutReplay::new(level)?;
         let mut output = vec![anchor];
-        let mut remap = vec![0; original.len()];
+        let mut remap = vec![0_usize; original.len()];
         let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
         let mut connections = Connections {
             domain: &domain,
@@ -1650,28 +1635,51 @@ impl super::Planned {
             if !a.kind.is_cut_pass() || adjacent {
                 attempted_staged = false;
             }
-            if self.wavefront.is_some()
-                && let Some(transfer) = super::wavefront::departure::connect(
+            if self.wavefront.is_some() && current.kind.is_cut_pass() && !b.kind.is_cut_pass() {
+                let started = std::time::Instant::now();
+                let transfer = super::wavefront::departure::connect(
                     &original,
                     i,
                     &mut output,
                     stock,
                     &domain,
-                    &mut replay,
                     &mut connections.travel_stock,
                     &mut connections.travel_stock_cursor,
-                )
-            {
-                changed_cut_history |= transfer.cut;
-                remap[i..transfer.next].fill(output.len() - 1);
-                connections.seconds += transfer.seconds;
-                connections.fed += 1;
-                connections
-                    .boundary_fed_chords
-                    .extend(transfer.retrace_chords);
-                stats.departures.push(transfer.receipt);
-                i = transfer.next;
-                continue;
+                    level.tool_radius,
+                    || {
+                        let tag = to_source(i - 1).and_then(|source| {
+                            self.pass_tags
+                                .iter()
+                                .find(|tag| (tag.first_chord..=tag.last_chord).contains(&source))
+                        });
+                        let Some(tag) = tag.filter(|_| adjacent && kept[i - 1]) else {
+                            return 0;
+                        };
+                        (1..i)
+                            .rev()
+                            .take_while(|&j| {
+                                kept[j]
+                                    && original[j].kind.is_cut_pass()
+                                    && remap[j].checked_add(i - 1 - j) == Some(remap[i - 1])
+                                    && to_source(j).is_some_and(|source| {
+                                        (tag.first_chord..=tag.last_chord).contains(&source)
+                                    })
+                            })
+                            .count()
+                    },
+                );
+                stats.departure_ms += started.elapsed().as_secs_f64() * 1000.0;
+                if let Some(transfer) = transfer {
+                    remap[i..transfer.next].fill(output.len() - 1);
+                    connections.seconds += transfer.seconds;
+                    connections.fed += 1;
+                    connections
+                        .boundary_fed_chords
+                        .extend(transfer.nominal_chords);
+                    stats.departures.push(transfer.receipt);
+                    i = transfer.next;
+                    continue;
+                }
             }
             if b.kind.is_entry()
                 && (!a.kind.is_entry() || (a.kind == MoveKind::Plunge && b.kind == MoveKind::Ramp))
