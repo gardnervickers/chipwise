@@ -24,7 +24,7 @@ use passes::{Candidate, Ending};
 use super::{
     Block, Notice, Planner,
     contour::Contour,
-    geometry::{distance, lerp, segment_distance},
+    geometry::{add, distance, left, lerp, scale, segment_distance, sub, unit},
     material::Material,
     order::RegionPose,
 };
@@ -472,46 +472,38 @@ impl Planner<'_> {
         // stencil interval when screening for a final wall strip. The exact
         // chord replay still enforces the engagement ceiling.
         let strip_width = self.step + 0.5 * grid.pitch();
-        if !finishing_tip
-            && (!component
-                .points
-                .iter()
-                .all(|&p| segments(walls).any(|(a, b)| segment_distance(p, a, b) <= strip_width))
-                || candidates.iter().any(|contour| {
+        let reaches_past_wall = |planner: &Planner<'_>, at, normal, width| {
+            [1.0, -1.0].into_iter().any(|side| {
+                let p = add(at, scale(normal, side * width));
+                planner.field.legal(at, p) && !planner.material.clear_capsule(p, p, planner.radius)
+            })
+        };
+        let full_strip =
+            finishing_tip
+                || (component.points.iter().all(|&p| {
+                    segments(walls).any(|(a, b)| segment_distance(p, a, b) <= strip_width)
+                }) && !candidates.iter().any(|contour| {
                     contour.points.windows(2).any(|w| {
-                        let heading = super::geometry::unit(super::geometry::sub(w[1], w[0]));
-                        let normal = super::geometry::left(heading);
+                        let normal = left(unit(sub(w[1], w[0])));
                         let count = (distance(w[0], w[1]) / self.spacing).ceil().max(1.0) as usize;
                         (0..=count).any(|i| {
-                            let wall = lerp(w[0], w[1], i as f64 / count as f64);
-                            if !component.points.iter().any(|&p| {
-                                distance(p, wall) <= self.step + self.radius * FIELD_PITCH_RADIUS
-                            }) {
-                                return false;
-                            }
-                            [1.0, -1.0].into_iter().any(|side| {
-                                let p = super::geometry::add(
-                                    wall,
-                                    super::geometry::scale(normal, side * strip_width),
-                                );
-                                self.field.legal(wall, p)
-                                    && !self.material.clear_capsule(p, p, self.radius)
-                            })
+                            let at = lerp(w[0], w[1], i as f64 / count as f64);
+                            component
+                                .points
+                                .iter()
+                                .any(|&p| distance(p, at) <= adjacent)
+                                && reaches_past_wall(self, at, normal, strip_width)
                         })
                     })
-                }))
-        {
+                }));
+        if !full_strip && grid.enclosed {
             return None;
         }
         let mut failure = Block {
             at: component.seed,
             reason: "thin wall strip had no certified exact offset pass",
         };
-        for contour in candidates {
-            let Some(mut contour) = wall::certified_offset(self, contour) else {
-                failure.reason = "dump wall offset exceeds the protected-stock chord limit";
-                continue;
-            };
+        for mut contour in candidates {
             // Classify the side of remaining stock without depending on input
             // ring winding. The exact replay still checks every cut chord.
             let support = |c: &Contour| {
@@ -539,13 +531,46 @@ impl Planner<'_> {
             }
             wall::subdivide(&mut contour, self.spacing);
             let finishing = finishing_tip || grid.enclosed;
-            let mut spans = wall::loaded_spans(self, contour, supported);
-            spans.sort_by(|a, b| compare_contours(a, b, current, self.radius, grid.frame));
-            for span in spans {
-                if finishing_tip && !wall::covers(self, &span, &component.points) {
+            let local_thin = |a, b| {
+                let normal = left(unit(sub(b, a)));
+                supported(a, b)
+                    && [a, lerp(a, b, 0.5), b]
+                        .into_iter()
+                        .all(|at| !reaches_past_wall(self, at, normal, self.step))
+            };
+            let mut spans = if full_strip {
+                vec![contour.clone()]
+            } else {
+                let mut strips = wall::loaded_spans(self, contour.clone(), local_thin);
+                strips.retain(|strip| {
+                    contour_edges(strip)
+                        .map(|(a, b)| distance(a, b))
+                        .sum::<f64>()
+                        >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius
+                });
+                strips.sort_by(|a, b| compare_contours(b, a, current, self.radius, grid.frame));
+                strips
+            };
+            let mut tried_whole = false;
+            while let Some(span) = spans.pop() {
+                let closed = span.closed;
+                let Some(span) = wall::certified_offset(self, span) else {
+                    failure.reason = "dump wall offset exceeds the protected-stock chord limit";
+                    if full_strip && closed {
+                        spans = wall::loaded_spans(self, contour.clone(), supported);
+                        spans.retain(|part| !part.closed);
+                        spans.sort_by(|a, b| {
+                            compare_contours(b, a, current, self.radius, grid.frame)
+                        });
+                        tried_whole = true;
+                    }
+                    continue;
+                };
+                if tried_whole && finishing_tip && !wall::covers(self, &span, &component.points) {
                     failure.reason = "loaded wall span does not cover the active tip";
                     continue;
                 }
+                tried_whole = true;
                 match passes::prepare(self, &span, finishing, true, grid.frame) {
                     Ok(mut candidate)
                         if !candidate
@@ -561,6 +586,12 @@ impl Planner<'_> {
                         candidate.trial.wall_contour_start.get_or_insert(0);
                         wall::record_finishing_runs(&mut candidate.trial, self.spacing);
                         if self.finish_budget(&candidate.trial) {
+                            if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                                eprintln!(
+                                    "wavefront wall accepted: strip={} length={:.3}",
+                                    !full_strip, candidate.trial.length
+                                );
+                            }
                             return Some(Ok(candidate));
                         }
                         failure.reason = "exact wall finishing run exceeds the length allowance";
@@ -569,6 +600,20 @@ impl Planner<'_> {
                     Err(block) => {
                         if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                             eprintln!("wavefront wall at {:?}: {}", block.at, block.reason);
+                        }
+                        if full_strip
+                            && span.closed
+                            && block.reason == "minimum three-point cutting radius"
+                        {
+                            // A rejected corner can separate otherwise
+                            // finishable wall stretches. Keep the full lap
+                            // when it certifies and consider local runs when
+                            // the continuous geometry cannot be cut.
+                            spans = wall::loaded_spans(self, contour.clone(), supported);
+                            spans.retain(|part| !part.closed);
+                            spans.sort_by(|a, b| {
+                                compare_contours(b, a, current, self.radius, grid.frame)
+                            });
                         }
                         failure = block;
                     }

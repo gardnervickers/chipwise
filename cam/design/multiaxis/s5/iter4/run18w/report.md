@@ -1,5 +1,21 @@
 # S5 run 18w wavefront proof
 
+## Run 19w Bracket stock trimming
+
+The wavefront now tests locally thin strips on the exact wall while thicker adjoining regions still have field work. The test samples one stepover into the legal centre domain. The strip must still admit a certified climb cut with cleared ends. A failed full wall lap can leave other wall stretches legal, so the planner certifies the locally loaded spans individually. Straight tangent searches bound the legal prefix of the ray before sampling for a cleared end. Each committed chord still passes the existing certificate.
+
+The independent replay no longer finds the right-end residue component near (92.7, 41.8) on L0–L2. The remaining 24–25 mm² per level is primarily the opposite notch near (3.8, 41.8), where the chord guard refuses the tool-centre or protected-stock limit. The previous column is the Nix release with the iteration and stock-removal bounds and without the local wall fallback.
+
+| Isolated level | Cut length before → after, mm | Same-family crossings before → after | Tiny moves before → after | Reachable residue before → after, mm² | Plan s after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bracket L0 | 6271.15 → 3389.74 | 55 → 24 | 35 → 33 | 90.483 → 24.662 | 23.09 |
+| Bracket L1 | 6738.97 → 3446.96 | 38 → 32 | 50 → 43 | 87.855 → 24.662 | 23.68 |
+| Bracket L2 | 1417.62 → 1384.75 | 20 → 20 | 13 → 13 | 73.705 → 23.994 | 6.61 |
+
+![Bracket L0, kernel and wavefront replay after local wall trimming.](run19w-bracket-l0-wall-trim.png)
+
+The unchanged posted replay emitted all seven levels and measured 663.088 s of cutting, including 18.300 s classified as air cutting by the production evaluator. The Mac's reference had 1087.729 s of cutting on the L0–L5 prefix and 376.201 s for the full patched planner. On matching levels, posted cutting was 193.116 s on L0 and 196.618 s on L1, down from 335.15 s and 364.90 s in the Mac wavefront prefix. The posted test found two omitted exported cut chords on L6 and failed that assertion. It measured zero fed-link stock contact and zero wrong-direction cutting. The isolated L6 compare still found one uncleared link and a 0.234 mm unrecorded over-ceiling stretch. The exact wall trim reduces repeated cutting and leaves a measured air-cutting remainder.
+
 ## Run 19w termination checkpoint
 
 The release planner emitted each formerly hanging frozen section within the 65-second driver limit. The driver ran with one Rayon worker and used the corresponding run 15d posted model for each isolated plan. Residue comes from independent section replay. These are termination results.

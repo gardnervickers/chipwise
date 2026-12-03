@@ -1,5 +1,24 @@
 # S5 run 18w coupon audit
 
+## Run 19w recheck after termination and wall trimming
+
+### a-straight-band
+
+Every variant runs three one-way offsets and one exact wall pass. Fed geometry agrees by family within 0.242 mm at nominal scale.
+
+| Variant | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Field solves / mean ms | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| base | Pass | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.686 | 3 / 0.044 | [base](a-straight-band-run19w-trim-base.png) |
+| rotate | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.746 | 3 / 0.043 | — |
+| shift | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.810 | 3 / 0.040 | — |
+| mirror | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.638 | 3 / 0.039 | — |
+| double | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.895 | 3 / 0.043 | — |
+| wall-plus | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.625 | 3 / 0.050 | — |
+| wall-minus | Match | P P P P — P P P P P | 46.0/46.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.39 | 1.802 | 3 / 0.041 | — |
+| dump | Match | P P P P — P P P P P | 48.5/48.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/351.343 | 228.55 | 2.449 | 3 / 0.049 | [dump](a-straight-band-run19w-trim-dump.png) |
+| harmonic-trial | Fail | P P F P — P F F — P | 46.0/51.0 | 0.000 / 2 | 4 / 0 | 3/3 | 1.3% | 61.594/351.343 | 496.06 | 2.246 | — | [harmonic-trial](a-straight-band-run19w-trim-harmonic-trial.png) |
+
+
 ## Run 19w eight-variant gate
 
 ### a-straight-band
