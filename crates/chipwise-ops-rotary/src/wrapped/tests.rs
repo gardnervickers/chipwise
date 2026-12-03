@@ -6,7 +6,7 @@ use chipwise_kinematics::{Setup, profiles};
 use super::*;
 
 fn radial(theta: f64) -> Vec3 {
-    Vec3::new(0.0, theta.cos(), theta.sin())
+    Vec3::new(0.0, chipwise_trig::cos(theta), chipwise_trig::sin(theta))
 }
 
 #[test]
@@ -172,8 +172,8 @@ mod pocket {
 
     fn polar(sample: &PoseSample) -> (f64, f64) {
         (
-            sample.tip.y.hypot(sample.tip.z),
-            sample.tip.z.atan2(sample.tip.y),
+            chipwise_trig::hypot(sample.tip.y, sample.tip.z),
+            chipwise_trig::atan2(sample.tip.z, sample.tip.y),
         )
     }
 
@@ -190,7 +190,7 @@ mod pocket {
                 .unwrap();
             let (first, _) = polar(&samples[ramp - 1]);
             assert!((first - (radius + 1.0 + 0.2)).abs() < 0.01, "{first}");
-            let limit = HALF / RADIUS - (CUTTER / radius).atan();
+            let limit = HALF / RADIUS - chipwise_trig::atan(CUTTER / radius);
             for sample in samples {
                 let (r, theta) = polar(sample);
                 assert!(r > radius - 1e-9);
@@ -220,7 +220,10 @@ mod pocket {
             for pair in ramps {
                 let [(r0, t0), (r1, t1)] = [polar(&pair[0]), polar(&pair[1])];
                 let slope = (r0 - r1) / ((t1 - t0).abs() * r1);
-                assert!(slope <= 5.0_f64.to_radians().tan() * 1.02 + 1e-9, "{slope}");
+                assert!(
+                    slope <= chipwise_trig::tan(5.0_f64.to_radians()) * 1.02 + 1e-9,
+                    "{slope}"
+                );
             }
         }
     }
@@ -237,11 +240,12 @@ mod pocket {
                 // axis, raised only by the circumscribing allowance.
                 let height = sample.tip.dot(axis) - radius;
                 assert!((0.0..0.01).contains(&height), "{height}");
-                let ruling = axis.z.atan2(axis.y);
+                let ruling = chipwise_trig::atan2(axis.z, axis.y);
                 if (ruling.abs() - HALF / RADIUS).abs() < 1e-9 {
                     // On a wall along the axis the tool axis is the wall's ruling
                     // and the tool centre is one cutter radius inside it.
-                    let inward = -ruling.signum() * Point3::new(0.0, -ruling.sin(), ruling.cos());
+                    let inward = -ruling.signum()
+                        * Point3::new(0.0, -chipwise_trig::sin(ruling), chipwise_trig::cos(ruling));
                     assert!((sample.tip.dot(inward) - CUTTER).abs() < 0.002);
                     on_axial_wall += 1;
                 } else if ruling.abs() < HALF / RADIUS - 0.2 {

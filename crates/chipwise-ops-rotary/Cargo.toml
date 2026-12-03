@@ -13,6 +13,7 @@ chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-tools = { path = "../chipwise-tools" }
+chipwise-trig = { path = "../chipwise-trig" }
 rayon.workspace = true
 serde.workspace = true
 

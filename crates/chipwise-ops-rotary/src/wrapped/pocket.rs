@@ -88,11 +88,11 @@ pub fn link_options() -> LinkOptions {
 /// flat end face exceeds a circle of that radius once the circumferential
 /// coordinate is scaled to make the two agree on both axes.
 fn footprint_excess(ratio: f64) -> f64 {
-    let full = ratio.atan();
+    let full = chipwise_trig::atan(ratio);
     (1..32)
         .map(|i| {
             let s = f64::from(i) / 32.0;
-            (ratio * s).atan() / full - s
+            chipwise_trig::atan(ratio * s) / full - s
         })
         .fold(0.0, f64::max)
 }
@@ -228,7 +228,7 @@ impl WrappedPocket {
         let angle = ((to.0.y - from.0.y) / reference).abs();
         let pieces = (angle / max_angle).ceil().max(1.0) as usize;
         // Circumscribe the arc so no chord dips below the programmed radius.
-        let raise = radius * (1.0 / (0.5 * angle / pieces as f64).cos() - 1.0);
+        let raise = radius * (1.0 / chipwise_trig::cos(0.5 * angle / pieces as f64) - 1.0);
         for step in usize::from(!samples.is_empty())..=pieces {
             let t = step as f64 / pieces as f64;
             let depth = from.1 + (to.1 - from.1) * t + raise;
@@ -287,7 +287,7 @@ impl WrappedPocket {
         };
         let ratio = cutter / level.radius;
         // Scale arc length so the footprint's two half-widths are both the cutter radius.
-        let scale = cutter / (reference * ratio.atan());
+        let scale = cutter / (reference * chipwise_trig::atan(ratio));
         let flatten = 0.25 * tolerance;
         let region = self.scaled(ctx, scale, flatten)?;
         let margin = cutter * (1.0 + footprint_excess(ratio)) + self.wall_allowance + flatten;
@@ -376,7 +376,9 @@ impl WrappedPocket {
                     let start = above + RAMP_CLEARANCE_MM;
                     let drop = start - level.depth;
                     let length = (to.y - from.y).abs() / scale * (level.radius / reference);
-                    let legs = (drop / (length * self.ramp_angle.tan())).ceil().max(1.0);
+                    let legs = (drop / (length * chipwise_trig::tan(self.ramp_angle)))
+                        .ceil()
+                        .max(1.0);
                     if !legs.is_finite() || legs > MAX_RAMP_LEGS {
                         let location = ctx.chart.lift(chart(from), level.depth).ok();
                         return Err(Self::error(
@@ -536,7 +538,7 @@ impl WrappedPocket {
                 let mut stations: Vec<(Point2, Vec2)> = Vec::with_capacity(n + 2);
                 for i in 0..n {
                     let (before, after) = (inward[(i + n - 1) % n], inward[i]);
-                    if before.angle_to(after).abs() < SHARP_TURN_RAD {
+                    if turn_between(before, after) < SHARP_TURN_RAD {
                         stations.push((points[i], (before + after).normalize()));
                     } else {
                         stations.push((points[i], before));
@@ -549,10 +551,11 @@ impl WrappedPocket {
                     let [(qa, na), (qb, nb)] = [pair[0], pair[1]];
                     let contact = |q: Point2, normal: Vec2| q - normal * offset;
                     let turn = ((contact(qb, nb).y - contact(qa, na).y) / level.radius).abs()
-                        + na.angle_to(nb).abs();
+                        + turn_between(na, nb);
                     let pieces = (turn / max_angle).ceil().max(1.0) as usize;
                     // Circumscribe the floor as the ruling turns, as for the rows.
-                    let raise = level.radius * (1.0 / (0.5 * turn / pieces as f64).cos() - 1.0);
+                    let raise =
+                        level.radius * (1.0 / chipwise_trig::cos(0.5 * turn / pieces as f64) - 1.0);
                     let first = usize::from(!samples.is_empty());
                     for step in first..=pieces {
                         let t = step as f64 / pieces as f64;
@@ -719,6 +722,11 @@ fn connects(region: &Region2, from: Point2, to: Point2) -> bool {
     })
 }
 
+/// Unsigned angle between two plane directions, in radians.
+fn turn_between(a: Vec2, b: Vec2) -> f64 {
+    chipwise_trig::atan2(a.perp_dot(b).abs(), a.dot(b))
+}
+
 fn next_id(ctx: &PatternCtx<'_>, passes: &[Pass]) -> Result<u32, PlanError> {
     u32::try_from(passes.len()).map_err(|_| {
         PlanError::new(
@@ -770,7 +778,7 @@ impl Pattern for WrappedPocket {
         let floor = levels.last().map_or(reference, |level| level.radius);
         let period = std::f64::consts::TAU * reference;
         // The widest footprint, at the floor, must not meet itself around the part.
-        let reach = 2.0 * reference * (cutter / floor).atan();
+        let reach = 2.0 * reference * chipwise_trig::atan(cutter / floor);
         if bounds.max.y - bounds.min.y > period - reach {
             return Err(Self::error(
                 ctx,
