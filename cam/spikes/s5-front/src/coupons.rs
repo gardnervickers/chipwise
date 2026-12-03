@@ -387,6 +387,7 @@ fn coupon_with_wall(
             tool_radius: R,
             stepover: STEP,
             max_engagement_rad: AIM,
+            toolpath_tolerance_mm: None,
             section: crate::section::Section {
                 orientation: Orientation::CcwOuterCwHoles,
                 stock_polylines: stock,

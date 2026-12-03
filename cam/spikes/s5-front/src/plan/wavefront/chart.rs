@@ -161,6 +161,10 @@ impl Chart {
         add(self.origin, scale(offset, self.units))
     }
 
+    pub(super) fn local_length(self, mm: f64) -> f64 {
+        mm / self.units
+    }
+
     pub(super) fn world_pose(self, mut p: crate::section::PathPoint) -> crate::section::PathPoint {
         [p.x, p.y] = self.world(p.xy());
         p.z_chart_depth *= self.units;
@@ -187,6 +191,7 @@ impl Chart {
             tool_radius: level.tool_radius / self.units,
             stepover: level.stepover / self.units,
             max_engagement_rad: level.max_engagement_rad,
+            toolpath_tolerance_mm: level.toolpath_tolerance_mm,
             section: Section {
                 orientation: Orientation::CcwOuterCwHoles,
                 protected_geometry: s.protected_geometry,

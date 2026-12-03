@@ -116,6 +116,7 @@ fn open_island() -> Level {
         tool_radius: 3.0,
         stepover: 0.9,
         max_engagement_rad: (1.0_f64 - 0.9 / 3.0).acos(),
+        toolpath_tolerance_mm: None,
         before_path: Vec::new(),
         section: Section {
             orientation: Orientation::CcwOuterCwHoles,

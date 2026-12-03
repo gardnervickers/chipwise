@@ -310,7 +310,7 @@ pub(super) fn recover_span(
     Err(failure)
 }
 
-fn has_contiguous_body(trial: &Trial, minimum: f64) -> bool {
+pub(super) fn has_contiguous_body(trial: &Trial, minimum: f64) -> bool {
     if minimum == 0.0 {
         return true;
     }

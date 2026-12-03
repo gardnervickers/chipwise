@@ -14,6 +14,7 @@ fn level(removable: Vec<Point>) -> Level {
         tool_radius: 1.0,
         stepover: 0.5,
         max_engagement_rad: 90.0_f64.to_radians(),
+        toolpath_tolerance_mm: None,
         section: Section {
             orientation: Orientation::CcwOuterCwHoles,
             protected_geometry: None,

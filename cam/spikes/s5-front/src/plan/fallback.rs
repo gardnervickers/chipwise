@@ -291,6 +291,7 @@ mod tests {
             tool_radius: 2.0,
             stepover: 0.6,
             max_engagement_rad: 0.8,
+            toolpath_tolerance_mm: None,
             section: Section {
                 orientation: Orientation::CcwOuterCwHoles,
                 protected_geometry: None,

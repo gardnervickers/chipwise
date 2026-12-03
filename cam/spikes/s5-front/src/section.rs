@@ -182,6 +182,10 @@ pub struct Level {
     pub tool_radius: f64,
     pub stepover: f64,
     pub max_engagement_rad: f64,
+    /// Optional roughing operation tolerance for linear toolpath tessellation.
+    /// Kept in physical millimetres in an intrinsic planning chart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolpath_tolerance_mm: Option<f64>,
     pub section: Section,
     pub before_path: Path,
 }
@@ -204,6 +208,12 @@ impl Level {
             && self.max_engagement_rad <= std::f64::consts::PI)
         {
             return Err("invalid cutter radius, stepover, or engagement aim");
+        }
+        if self
+            .toolpath_tolerance_mm
+            .is_some_and(|value| !value.is_finite() || value <= 0.0)
+        {
+            return Err("invalid roughing toolpath tolerance");
         }
         let section = &self.section;
         let regions = [

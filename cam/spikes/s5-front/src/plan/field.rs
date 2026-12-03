@@ -1040,6 +1040,7 @@ mod tests {
                 tool_radius: 1.0,
                 stepover: 0.4,
                 max_engagement_rad: 0.8,
+                toolpath_tolerance_mm: None,
                 section,
                 before_path: Vec::new(),
             },

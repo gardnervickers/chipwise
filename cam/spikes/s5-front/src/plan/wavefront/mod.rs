@@ -11,6 +11,7 @@ mod entry_seed;
 mod frame;
 mod passes;
 mod poisson;
+mod retessellate;
 #[cfg(test)]
 mod tests;
 mod variable_front;
@@ -135,6 +136,7 @@ impl Planner<'_> {
         let mut deferred_tips = HashSet::new();
         let mut attempted = HashMap::new();
         let mut region_entries = closed_entry::Search::default();
+        let mut retessellation_stock = retessellate::Stock::default();
         let variable = variable_front::enabled();
         let mut finishing_tips = false;
         let mut remaining = self.material.residue_cells().count();
@@ -150,9 +152,13 @@ impl Planner<'_> {
                     });
                     break;
                 }
-                let Ok((candidate, after)) =
-                    self.scheduled_wavefront_wall(&walls, grid.frame, remaining, 0.0)
-                else {
+                let Ok((candidate, after)) = self.scheduled_wavefront_wall(
+                    &walls,
+                    grid.frame,
+                    remaining,
+                    0.0,
+                    &mut retessellation_stock,
+                ) else {
                     break;
                 };
                 self.commit_wall(candidate, &mut stats);
@@ -214,6 +220,7 @@ impl Planner<'_> {
                     grid.frame,
                     remaining,
                     SHORT_FRONT_DIAMETERS * 2.0 * self.radius,
+                    &mut retessellation_stock,
                 ) {
                     Ok((candidate, after)) => {
                         let sweep = candidate.cut.trial.chain.clone();
@@ -294,14 +301,13 @@ impl Planner<'_> {
             };
             let result = result.and_then(|(mut candidate, family)| {
                 let enclosed = closed::owns(self, &component);
-                if family == PassFamily::OneWayOffset && !enclosed {
-                    passes::certify_open_travel(self, &mut candidate.trial);
-                } else {
-                    closed::certify_travel(self, &mut candidate.trial, enclosed);
-                }
-                if enclosed {
-                    arrival::check(self, &candidate.trial)?;
-                }
+                retessellate::front(
+                    self,
+                    &mut retessellation_stock,
+                    &mut candidate.trial,
+                    family,
+                    enclosed,
+                )?;
                 let Some(after) = remaining_after_pass(remaining, &candidate.trial.material) else {
                     return Err(Block {
                         at: component.seed,
@@ -702,12 +708,15 @@ impl Planner<'_> {
         frame: frame::Frame,
         remaining: usize,
         minimum_wall_body: f64,
+        retessellation_stock: &mut retessellate::Stock,
     ) -> Result<(wall::Run, usize), Block> {
-        if !arrival::wall_retry(self) {
-            return self.wavefront_wall(walls, frame, remaining, minimum_wall_body);
-        }
         let (candidate, _) = self.wavefront_wall(walls, frame, remaining, minimum_wall_body)?;
-        let checked = wedge::scheduled_wall(self, candidate, remaining, minimum_wall_body)?;
+        let mut checked = if arrival::wall_retry(self) {
+            wedge::scheduled_wall(self, candidate, remaining, minimum_wall_body)?
+        } else {
+            candidate
+        };
+        retessellate::wall(self, retessellation_stock, &mut checked, minimum_wall_body);
         let after = checked.cut.trial.material.residue_cells().count();
         Ok((checked, after))
     }

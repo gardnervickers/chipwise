@@ -44,6 +44,10 @@ impl SectionTravelStock {
         (z - self.depth) / self.frame.mm_per_unit <= DEPTH_TOL
     }
 
+    pub(crate) fn remaining_cells(&self) -> usize {
+        self.material.count()
+    }
+
     pub(crate) fn clear(&self, from: Point, to: Point) -> bool {
         !self.material.intersects_capsule(
             self.frame.local(from),
