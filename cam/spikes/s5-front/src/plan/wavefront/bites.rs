@@ -114,7 +114,13 @@ pub(super) fn plan(planner: &mut Planner<'_>) -> Stats {
     let fallback = scout.clear_wavefront_once();
     let (targets, small_patches) = targets(&scout);
     scout.stops.extend(small_patches.iter().cloned());
-    if targets.is_empty() {
+    if targets.is_empty()
+        || planner
+            .closed_arrivals
+            .as_mut()
+            .and_then(|replay| replay.begin_bite_trial())
+            .is_none()
+    {
         *planner = scout;
         return fallback;
     }
@@ -918,6 +924,9 @@ fn emit(
         travel(planner, point, &mut fed_travel_length);
     }
     planner.field.update();
+    if let Some(replay) = &mut planner.closed_arrivals {
+        replay.sync(&planner.path);
+    }
     planner.cut_mm += cut_length;
     planner.finish_mm += allowance_length;
     planner.bite_receipts.push(Receipt {

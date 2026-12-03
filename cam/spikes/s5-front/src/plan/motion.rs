@@ -1815,7 +1815,7 @@ impl super::Planned {
             .iter()
             .filter(|p| p.kind.is_cut_pass())
             .count();
-        let frame = if self.wavefront.is_some() && super::wavefront::bites_enabled() {
+        let frame = if !self.bite_receipts.is_empty() {
             super::wavefront::certificate_frame(level)
         } else {
             None
@@ -1842,7 +1842,7 @@ impl super::Planned {
             planar_transfer: self
                 .wavefront
                 .as_ref()
-                .map(|_| super::wavefront::PlanarTransfer::new(level))
+                .map(|_| super::wavefront::PlanarTransfer::new(level, frame))
                 .transpose()?,
             radius: level.tool_radius,
             depth: level.depth,
