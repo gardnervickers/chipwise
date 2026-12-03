@@ -1,0 +1,138 @@
+use std::f64::consts::TAU;
+
+use chipwise_camcore::{axis::ChartNormal, chart::CylinderChart, pattern::LineDirection};
+use chipwise_gate::{GateRun, Slice};
+use chipwise_geom::{Point3, Unit3};
+use chipwise_ops_rotary::finish::{self, FinishStyle, RotaryFinish, Stepover};
+use chipwise_toolpath::{MoveKind, PoseSample, Span, Toolpath};
+
+use super::{
+    cut_spans,
+    lobe::{ECCENTRICITY, RADIUS, part},
+    operation, stock_entry,
+};
+
+const ENVELOPE: f64 = RADIUS + ECCENTRICITY;
+
+fn finish_lobe(style: FinishStyle, stepover: Stepover, reach: f64) -> Toolpath {
+    let case = part();
+    let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, ENVELOPE, Unit3::Y).unwrap();
+    let pattern = RotaryFinish {
+        style,
+        axial: [-reach, reach],
+        start_arc: 0.0,
+        // Below the lowest point of the lobe, which is 7 mm from the axis.
+        level: (RADIUS - ECCENTRICITY) - ENVELOPE - 0.5,
+        envelope_radius: ENVELOPE,
+        stepover,
+        direction: LineDirection::Zigzag,
+    };
+    let mut op = operation(&case, "rotary-finish", &chart, &pattern, &ChartNormal);
+    op.depth = pattern.level;
+    let mut link_options = stock_entry();
+    link_options.ordering = finish::link_options().ordering;
+    let report = GateRun::verify(&Slice {
+        preparation: &[],
+        case: &case,
+        operation: &op,
+        machine: "xyza-table",
+        dialect: "iso-tcp",
+        setup: Default::default(),
+        assembly: None,
+        target_faces: &["lobe".into()],
+        spacing_mm: 0.22,
+        link_options,
+    })
+    .unwrap();
+    report.canonical.unwrap()
+}
+
+fn cuts(path: &Toolpath) -> Vec<&PoseSample> {
+    cut_spans(path)
+        .filter_map(|span| match span {
+            Span::Simultaneous { samples, .. } => Some(samples),
+            _ => None,
+        })
+        .flatten()
+        .filter(|sample| sample.kind == MoveKind::Cut)
+        .collect()
+}
+
+/// Signed rotation of the tool axis about X over consecutive samples, in turns.
+fn turns(samples: &[&PoseSample]) -> (f64, f64) {
+    let (mut net, mut total) = (0.0, 0.0);
+    for pair in samples.windows(2) {
+        let [a, b] = [pair[0].axis.get(), pair[1].axis.get()];
+        let step = a.cross(b).x.atan2(a.dot(b));
+        net += step;
+        total += step.abs();
+    }
+    (net / TAU, total / TAU)
+}
+
+fn radial_and_in_range(samples: &[&PoseSample]) {
+    for sample in samples {
+        assert!(sample.axis.get().x.abs() < 1e-9);
+        assert!((-0.8 - 1e-6..=0.8 + 1e-6).contains(&sample.tip.x));
+    }
+}
+
+#[test]
+fn helix_finishes_the_lobe_in_one_continuous_rotation() {
+    let path = finish_lobe(FinishStyle::Helix, Stepover::Cusp(0.03), 0.6);
+    let samples = cuts(&path);
+    radial_and_in_range(&samples);
+    // A ring, two turns of helix for the 0.69 mm cusp pitch, and a ring.
+    let (net, total) = turns(&samples);
+    assert!((net - 4.0).abs() < 1e-6, "{net} turns");
+    assert!((total - net).abs() < 1e-6, "the rotary reversed");
+    // The lobe is not round: the tip follows it between 7 and 11 mm from the axis.
+    let radii = samples
+        .iter()
+        .map(|sample| sample.tip.y.hypot(sample.tip.z));
+    let (low, high) = radii.fold((f64::INFINITY, 0.0_f64), |(low, high), r| {
+        (low.min(r), high.max(r))
+    });
+    assert!(low < 7.2 && high > 10.8, "{low}..{high}");
+}
+
+#[test]
+fn rings_and_axial_lines_finish_the_lobe_without_winding_up() {
+    let rings = finish_lobe(FinishStyle::Rings, Stepover::Cusp(0.03), 0.8);
+    let samples = cuts(&rings);
+    radial_and_in_range(&samples);
+    // Four rings, alternating, leave the rotary where it started.
+    let (net, total) = turns(&samples);
+    assert!((total - 4.0).abs() < 0.05, "{total} turns");
+    assert!(net.abs() < 0.05, "{net} net turns");
+
+    let axial = finish_lobe(FinishStyle::Axial, Stepover::Distance(2.0), 0.8);
+    let samples = cuts(&axial);
+    radial_and_in_range(&samples);
+    // Lines along the axis step once around the part.
+    let (net, _) = turns(&samples);
+    assert!(net.abs() <= 1.0 + 1e-6, "{net} turns");
+}
+
+/// Write the helical finish as a static Lab case for viewing:
+/// `CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data cargo test -p chipwise-gate --test plan export_lobe -- --ignored`
+#[test]
+#[ignore = "writes a Lab export for manual viewing"]
+fn export_lobe_helix_lab_case() {
+    let out = std::env::var("CHIPWISE_LAB_OUT").expect("set CHIPWISE_LAB_OUT");
+    let mut case = part();
+    case.id = "wrapped/lobe-helix/ball4".into();
+    case.tags = vec!["rotary".into(), "finishing".into()];
+    case.operations = vec![chipwise_camcheck::Operation {
+        path: finish_lobe(FinishStyle::Helix, Stepover::Cusp(0.01), 0.8),
+        allowance_mm: 0.0,
+        target_faces: vec!["lobe".into()],
+    }];
+    chipwise_camcheck::lab::export(
+        std::path::Path::new(&out),
+        &[case],
+        chipwise_camcheck::Tier::Fast,
+        &chipwise_camcheck::lab::metrics_root(),
+    )
+    .unwrap();
+}

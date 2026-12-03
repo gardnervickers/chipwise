@@ -6,5 +6,6 @@
 #![warn(missing_docs)]
 
 pub mod auto_index;
+pub mod finish;
 pub mod indexed;
 pub mod wrapped;

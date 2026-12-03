@@ -10,6 +10,8 @@ mod cylinder;
 mod lobe;
 #[path = "plan/plane.rs"]
 mod plane;
+#[path = "plan/rotary_finish.rs"]
+mod rotary_finish;
 #[path = "plan/ruled.rs"]
 mod ruled;
 #[path = "plan/sphere.rs"]
