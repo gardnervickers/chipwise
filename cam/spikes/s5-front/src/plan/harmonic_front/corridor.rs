@@ -114,7 +114,7 @@ impl Planner<'_> {
         width
     }
 
-    fn funnel_arc(
+    pub(super) fn funnel_arc(
         &self,
         origin: Point,
         heading: Point,

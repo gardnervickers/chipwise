@@ -160,7 +160,8 @@ impl Planner<'_> {
                     && attempt == 0
                     && !committed_prefix
                     && blocked.is_some_and(|b| {
-                        b.reason.contains("crosses") || b.reason.contains("no clear tangent start")
+                        b.reason.contains("no clear tangent start")
+                            || (!structural && b.reason.contains("crosses"))
                     }) {
                     (advance * 1.35).min(remaining)
                 } else if blocked.is_some() {
@@ -518,8 +519,12 @@ impl Planner<'_> {
             let cubic = tangent_runup(station, direction, target, tangent, count.max(3));
             for lead in polar.into_iter().chain([cubic]) {
                 if lead.windows(2).all(|w| self.legal(w[0], w[1])) {
-                    let score =
-                        self.coarse_harmonic_arrival(&lead, points[1], limit, &history.loaded);
+                    let score = self.coarse_harmonic_arrival(
+                        &lead,
+                        points[1],
+                        limit,
+                        (!self.structural_leftovers()).then_some(&history.loaded),
+                    );
                     candidates.push((score, length, lead));
                 }
             }

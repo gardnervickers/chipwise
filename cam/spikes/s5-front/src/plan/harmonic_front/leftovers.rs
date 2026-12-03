@@ -1,8 +1,14 @@
 //! Finish stock that remains after the bulk Dirichlet fronts.
 
-use std::collections::VecDeque;
+use std::{
+    collections::{HashSet, VecDeque},
+    fs::OpenOptions,
+    io::Write,
+    path::PathBuf,
+};
 
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use super::{
     Block, Contour, FrontHistory, FrontTrim, GAP_FLOOR_SHARE, Join, Neck, Planner, Point, Stage,
@@ -13,15 +19,17 @@ use crate::{
     plan::{
         field::Field,
         fronts_pde::{Cell, Grid, area},
-        geometry::segment_distance,
+        geometry::{proper_crossing, segment_distance},
         pocket::contains,
     },
-    section::{MoveKind, bounds},
+    section::MoveKind,
 };
 
 const MIN_AREA_MM2: f64 = 2.0;
 const MAX_RUNGS: usize = 64;
-const MAX_TRIALS: usize = 3;
+const LEVEL_REFINEMENTS: usize = 6;
+const MIN_REMOVAL_MM2: f64 = 1.0;
+const FIELD_END: f64 = 0.998;
 
 #[derive(Clone, Serialize)]
 pub(in crate::plan) struct LeftoverRegion {
@@ -74,6 +82,43 @@ struct LeftoverField {
     grid: Grid,
     far: Point,
     advance: f64,
+}
+
+pub(super) struct LeftoverProbe {
+    path: PathBuf,
+    level: usize,
+    region: &'static str,
+}
+
+impl LeftoverProbe {
+    fn write(&self, mut data: Value) {
+        data["level"] = json!(self.level);
+        data["region"] = json!(self.region);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .expect("open leftover probe");
+        writeln!(file, "{data}").expect("write leftover probe");
+    }
+}
+
+enum LeftoverGuide<'a> {
+    Field(&'a LeftoverField),
+    Channel {
+        wall: [Point; 2],
+        start: f64,
+        throat: f64,
+    },
+}
+
+impl LeftoverGuide<'_> {
+    fn first_increment(&self, step: f64) -> f64 {
+        match self {
+            Self::Field(field) => 3.0 * field.advance,
+            Self::Channel { start, throat, .. } => step / (throat - start).abs(),
+        }
+    }
 }
 
 struct CentreRegion<'a> {
@@ -137,25 +182,7 @@ fn components<T: Copy + Eq>(
 
 impl Planner<'_> {
     pub(super) fn structural_leftovers(&self) -> bool {
-        // This experiment applies to the two frozen sections only. Level IDs
-        // alone also occur in other sample dumps and synthetic regressions.
-        let Some((_, [x, y])) = bounds(&self.level.section.stock_polylines) else {
-            return false;
-        };
-        self.front_mode.inspect_incomplete
-            && match self.level.level {
-                11 => {
-                    (self.level.depth + 8.4).abs() < 1e-6
-                        && (x - 114.0).abs() < 1e-3
-                        && (y - 84.0).abs() < 1e-3
-                }
-                5 => {
-                    (self.level.depth + 16.8).abs() < 1e-6
-                        && (x - 104.0).abs() < 1e-3
-                        && (y - 74.0).abs() < 1e-3
-                }
-                _ => false,
-            }
+        self.front_mode.inspect_incomplete && self.level.is_structural_leftover_fixture()
     }
 
     pub(super) fn front_removes_stock(&self, points: &[Point]) -> bool {
@@ -164,16 +191,16 @@ impl Planner<'_> {
             .any(|w| !self.material.clear_capsule(w[0], w[1], self.radius))
     }
 
-    pub(super) fn leftover_arrival_clear(&self, trial: &Trial, history: &mut FrontHistory) -> bool {
+    pub(super) fn sync_leftover_clearance(&self, history: &mut FrontHistory) {
         let Some(model) = crate::eval::posted_model() else {
-            return true;
+            return;
         };
         if history.clearance.is_none() {
             history.clearance =
                 crate::clearance::ClearedColumns::new(self.level, model).map(|stock| (1, stock));
         }
         let Some((first, stock)) = history.clearance.as_mut() else {
-            return false;
+            return;
         };
         for i in *first..self.path.len() {
             let [from, to] = [self.path[i - 1], self.path[i]];
@@ -194,6 +221,16 @@ impl Planner<'_> {
             }
         }
         *first = self.path.len().max(1);
+    }
+
+    pub(super) fn leftover_arrival_clear(&self, trial: &Trial, history: &mut FrontHistory) -> bool {
+        if crate::eval::posted_model().is_none() {
+            return true;
+        }
+        self.sync_leftover_clearance(history);
+        let Some((_, stock)) = &history.clearance else {
+            return false;
+        };
         let depth = self.level.depth;
         if !matches!(trial.join, Join::Continue) && !stock.clear_arrival(trial.chain[0], depth) {
             return false;
@@ -208,6 +245,28 @@ impl Planner<'_> {
             || trial.chain[..=air]
                 .windows(2)
                 .all(|w| stock.clear_link(w[0], w[1], depth))
+    }
+
+    pub(super) fn leftover_return(
+        &self,
+        to: Point,
+        next: Point,
+        history: &FrontHistory,
+    ) -> Option<Vec<Point>> {
+        let from = self.current()?;
+        let Some((_, stock)) = &history.clearance else {
+            return self.pocket_link(to, Some(next));
+        };
+        let clear = |a, b| self.legal(a, b) && stock.clear_link(a, b, self.level.depth);
+        if clear(from, to) {
+            return Some(vec![to]);
+        }
+        self.pocket_link(to, Some(next)).filter(|route| {
+            std::iter::once(from)
+                .chain(route.iter().copied())
+                .zip(route.iter().copied())
+                .all(|(a, b)| clear(a, b))
+        })
     }
 
     pub(super) fn leftover_tangent_starts(&self, target: Point, tangent: Point) -> Vec<Vec<Point>> {
@@ -261,7 +320,83 @@ impl Planner<'_> {
                 }
             }
         }
+        for along in [0.65, 1.10, 1.55] {
+            for reach in [1.0, 2.0, 3.0] {
+                let from = add(
+                    add(target, scale(tangent, -along * self.radius)),
+                    scale(left(tangent), reach * self.step),
+                );
+                if !self.pocket_link_clear(from, from) {
+                    continue;
+                }
+                let n = (distance(from, target) / (0.55 * self.spacing)).ceil() as usize;
+                let chain = tangent_runup(from, tangent, target, tangent, n);
+                if chain.windows(2).all(|w| self.legal(w[0], w[1])) {
+                    starts.push(chain);
+                    break;
+                }
+            }
+        }
         starts
+    }
+
+    fn start_leftover_probe(
+        &self,
+        region: &'static str,
+        patches: &[&StockPatch],
+        history: &mut FrontHistory,
+    ) {
+        history.probe = std::env::var_os("S5_LEFTOVER_PROBE").map(|path| LeftoverProbe {
+            path: path.into(),
+            level: self.level.level,
+            region,
+        });
+        if let Some(probe) = &history.probe {
+            let stock: Vec<_> = patches
+                .iter()
+                .flat_map(|patch| &patch.cells)
+                .filter(|&&i| self.field.remaining[i])
+                .map(|&i| self.field.index_point(i))
+                .collect();
+            probe.write(json!({
+                "event": "start",
+                "pitch": self.field.pitch,
+                "stock": stock,
+                "walls": self.level.section.centre_domain_polylines,
+            }));
+        }
+    }
+
+    pub(super) fn probe_leftover_accept(&self, points: &[Point], history: &FrontHistory) {
+        if let Some(probe) = &history.probe {
+            probe.write(json!({"event": "accept", "points": points}));
+        }
+    }
+
+    pub(super) fn probe_leftover_refuse(
+        &self,
+        points: &[Point],
+        block: Block,
+        history: &FrontHistory,
+    ) {
+        if let Some(probe) = &history.probe {
+            let mut collisions = Vec::new();
+            for w in points.windows(2) {
+                let midpoint = lerp(w[0], w[1], 0.5);
+                for [c, d] in self
+                    .cut_chords
+                    .near(midpoint, distance(w[0], w[1]), self.step)
+                {
+                    if proper_crossing(w[0], w[1], c, d) && !collisions.contains(&[c, d]) {
+                        collisions.push([c, d]);
+                    }
+                }
+            }
+            probe.write(json!({
+                "event": "refuse", "points": points, "at": block.at,
+                "reason": block.reason, "collisions": collisions,
+            }));
+        }
     }
 
     pub(super) fn finish_leftovers(
@@ -283,59 +418,140 @@ impl Planner<'_> {
         let open = WallRegion::new(self, index).open;
         let original = self.leftover_patches(index, split);
         let mut arc_counts = Vec::new();
+        let before_wall: Vec<_> = original.iter().map(|p| self.patch_stock(p)).collect();
+        let mut wall_refusal = None;
+        let mut wall_branches = 0;
+        if open {
+            let wall_zone = if split.is_some() {
+                Zone::Band
+            } else {
+                Zone::Whole
+            };
+            let patches: Vec<_> = original.iter().filter(|p| p.zone == wall_zone).collect();
+            self.start_leftover_probe(region_name(wall_zone, open, index), &patches, history);
+            (wall_refusal, wall_branches) = if split.is_some() {
+                let first = self.pass_tags.len();
+                let refusal = self.finish_harmonic_wall(walls, history);
+                (refusal, self.pass_tags.len() - first)
+            } else {
+                self.finish_leftover_wall_band(index, walls, history)
+            };
+        }
+        let after_open_wall: Vec<_> = original.iter().map(|p| self.patch_stock(p)).collect();
         for zone in [Zone::LowerFunnel, Zone::UpperFunnel, Zone::Whole] {
             if !original.iter().any(|patch| patch.zone == zone) || (open && split.is_none()) {
                 continue;
             }
-            let zone_patches: Vec<_> = original.iter().filter(|patch| patch.zone == zone).collect();
-            let mut count = 0;
+            let patches: Vec<_> = original.iter().filter(|patch| patch.zone == zone).collect();
+            let remaining = |planner: &Self| {
+                patches
+                    .iter()
+                    .map(|p| planner.patch_stock(p))
+                    .sum::<usize>()
+            };
+            self.start_leftover_probe(region_name(zone, open, index), &patches, history);
+            history.cutting_leftover = true;
+            let first = history.accepted;
             let mut far = None;
             let mut refused = None;
+            let channel = shoulder
+                .zip(split)
+                .filter(|(_, split)| split.east - split.west < 6.0 * self.radius)
+                .map(|(wall, split)| {
+                    let heading = unit(sub(wall[1], wall[0]));
+                    let throat = dot(sub(split.neck.midpoint(), wall[0]), heading);
+                    let south = zone == Zone::LowerFunnel;
+                    let starts_at_origin = south == (wall[1][1] > wall[0][1]);
+                    let start = if starts_at_origin {
+                        0.0
+                    } else {
+                        distance(wall[0], wall[1])
+                    };
+                    LeftoverGuide::Channel {
+                        wall,
+                        start,
+                        throat,
+                    }
+                });
             for _ in 0..2 {
-                let remaining = |planner: &Self| {
-                    zone_patches
-                        .iter()
-                        .map(|p| planner.patch_stock(p))
-                        .sum::<usize>()
-                };
-                let before_stock = remaining(self);
-                for field in self.leftover_fields(index, zone, split) {
-                    far.get_or_insert(field.far);
-                    let before = history.accepted;
-                    refused = self
-                        .cut_leftover_arcs(field, zone, split, walls, history)
-                        .or(refused);
-                    count += history.accepted - before;
+                let before = remaining(self);
+                if before as f64 * self.field.pitch.powi(2) < MIN_AREA_MM2 {
+                    break;
                 }
-                let after_stock = remaining(self);
-                if (before_stock - after_stock).min(after_stock) as f64 * self.field.pitch.powi(2)
-                    < MIN_AREA_MM2
-                {
+                let fields = self.leftover_fields(index, zone, split);
+                for field in &fields {
+                    far.get_or_insert(field.far);
+                    if let Some(probe) = &history.probe {
+                        let contours: Vec<_> = (1..16)
+                            .flat_map(|i| field.grid.trace(i as f64 / 16.0))
+                            .map(|contour| contour.points)
+                            .collect();
+                        probe.write(
+                            json!({"event": "field", "far": field.far, "contours": contours}),
+                        );
+                    }
+                }
+                refused = if let Some(guide) = &channel {
+                    self.cut_leftover_guide(guide, zone, split, walls, history)
+                } else {
+                    let mut refusal = None;
+                    for field in &fields {
+                        refusal = self
+                            .cut_leftover_guide(
+                                &LeftoverGuide::Field(field),
+                                zone,
+                                split,
+                                walls,
+                                history,
+                            )
+                            .or(refusal);
+                    }
+                    refusal
+                }
+                .or(refused);
+                let removed = (before - remaining(self)) as f64 * self.field.pitch.powi(2);
+                if removed < MIN_AREA_MM2 {
                     break;
                 }
             }
-            arc_counts.push((zone, count, far, refused));
+            history.cutting_leftover = false;
+            arc_counts.push((
+                zone,
+                history.accepted - first,
+                far,
+                refused,
+                channel.is_some(),
+            ));
         }
         let after_arcs: Vec<_> = original.iter().map(|p| self.patch_stock(p)).collect();
         if let Some(neck) = neck {
+            history.probe = None;
             self.clear_neck(neck, history);
         }
-        let (wall_refusal, wall_branches) = self.finish_leftover_wall_band(index, walls, history);
+        if !open {
+            (wall_refusal, wall_branches) = self.finish_leftover_wall_band(index, walls, history);
+        }
+        history.probe = None;
         let mut unresolved = None;
         let cell_area = self.field.pitch.powi(2);
-        for (patch, after_arcs) in original.iter().zip(after_arcs) {
-            let (arcs, far_patch, arc_refusal) = arc_counts
+        for (i, patch) in original.iter().enumerate() {
+            let (arcs, far_patch, arc_refusal, channel) = arc_counts
                 .iter()
                 .find(|row| row.0 == patch.zone)
-                .map_or((0, None, None), |row| (row.1, row.2, row.3));
+                .map_or((0, None, None, false), |row| (row.1, row.2, row.3, row.4));
             let residue_mm2 = self.patch_stock(patch) as f64 * cell_area;
-            let removed_by_arcs = after_arcs < patch.cells.len();
-            let removed_by_band = residue_mm2 < after_arcs as f64 * cell_area;
-            let finisher = match (removed_by_arcs, removed_by_band) {
-                (true, true) => "leftover arcs and wall-offset band",
-                (true, false) => "leftover arcs",
-                (false, true) => "wall-offset band",
-                (false, false) => "recorded gap",
+            let removed_by_arcs = after_arcs[i] < after_open_wall[i];
+            let removed_by_band = after_open_wall[i] < before_wall[i]
+                || residue_mm2 < after_arcs[i] as f64 * cell_area;
+            let finisher = match (removed_by_arcs, removed_by_band, channel) {
+                (true, true, _) if arcs == 0 => "wall pass and adjacent cleanup",
+                (true, false, _) if arcs == 0 => "adjacent cleanup",
+                (true, true, true) => "channel strokes and wall pass",
+                (true, false, true) => "channel strokes",
+                (true, true, false) => "leftover arcs and wall-offset band",
+                (true, false, false) => "leftover arcs",
+                (false, true, _) => "wall-offset band",
+                (false, false, _) => "recorded gap",
             };
             let reason = (residue_mm2 >= MIN_AREA_MM2).then(|| {
                 arc_refusal.or(wall_refusal).map_or(
@@ -352,14 +568,7 @@ impl Planner<'_> {
                 unresolved = Some(block);
             }
             self.leftover_regions.push(LeftoverRegion {
-                region: match patch.zone {
-                    Zone::LowerFunnel => "south funnel",
-                    Zone::UpperFunnel => "north funnel",
-                    Zone::Band => "boss-top band and perimeter",
-                    Zone::Whole if open => "exterior wall band",
-                    Zone::Whole if index == 2 => "left lobe",
-                    Zone::Whole => "right lobe",
-                },
+                region: region_name(patch.zone, open, index),
                 location: patch.location,
                 area_mm2: patch.cells.len() as f64 * cell_area,
                 finisher,
@@ -473,131 +682,230 @@ impl Planner<'_> {
             .collect()
     }
 
-    fn cut_leftover_arcs(
+    fn cut_leftover_guide(
         &mut self,
-        field: LeftoverField,
+        guide: &LeftoverGuide<'_>,
         zone: Zone,
         split: Option<Split>,
         walls: &[Contour],
         history: &mut FrontHistory,
     ) -> Option<Block> {
         let mut phase: f64 = 0.0;
-        let mut step = field.advance;
+        let mut increment = guide.first_increment(self.step);
+        let minimum = (increment / 256.0).max(1e-14);
         let mut refusal = None;
+        let mut skipped = 0;
+        let mut partial = 0;
         for _ in 0..MAX_RUNGS {
-            let mut next = (phase + step).min(0.998);
-            if next <= phase + 1e-12 {
+            if phase >= FIELD_END - minimum {
                 break;
             }
-            let mut advanced = false;
-            for attempt in 0..MAX_TRIALS {
-                let mut traces = field.grid.trace(next);
-                let mut slowest = f64::INFINITY;
-                let mut attempted = false;
-                let before = history.accepted;
-                for trace in &mut traces {
-                    trace.points.reverse(); // Climb: untouched stock is on the right.
-                    if trace.closed {
-                        continue;
+            let mut low = phase;
+            let mut high = None;
+            let mut next = (phase + increment).min(FIELD_END);
+            let mut best = None;
+            let mut blocked = false;
+            for _ in 0..LEVEL_REFINEMENTS {
+                let mut too_high = false;
+                let mut on_aim = false;
+                for points in self.leftover_level(guide, next, zone, split, walls) {
+                    match self.try_harmonic_interval(&points, false, false, false, history) {
+                        Ok((front, lead)) => {
+                            let removal = self.arc_removal(&front.trial.chain[lead..]);
+                            if removal < MIN_REMOVAL_MM2 {
+                                continue;
+                            }
+                            on_aim = front.trial.peak >= 0.92 * self.aim;
+                            if on_aim || best.as_ref().is_none_or(|&(_, _, _, area)| removal > area)
+                            {
+                                best = Some((next, front, lead, removal));
+                            }
+                            if on_aim {
+                                break;
+                            }
+                        }
+                        Err(block) => {
+                            blocked = true;
+                            too_high = true;
+                            refusal = Some(block);
+                        }
                     }
-                    for mut contour in self.clip_leftover_arc(trace, zone, split) {
-                        let span: f64 = contour
-                            .points
-                            .windows(2)
-                            .map(|w| distance(w[0], w[1]))
-                            .sum();
-                        for w in contour.points.windows(2).step_by(2) {
-                            let p = lerp(w[0], w[1], 0.5);
-                            let right = scale(left(unit(sub(w[1], w[0]))), -1.0);
-                            if !self
-                                .material
-                                .occupied(add(p, scale(right, self.radius + 0.15 * self.step)))
-                            {
-                                continue;
-                            }
-                            let [dx, dy] = field.grid.gradient(p);
-                            let gradient = dx.hypot(dy);
-                            if gradient > 1e-6 {
-                                slowest = slowest.min(gradient * self.step.min(0.45 * span));
-                            }
+                }
+                if on_aim {
+                    break;
+                }
+                if too_high {
+                    high = Some(next);
+                } else {
+                    low = next;
+                }
+                let trial = high.map_or_else(
+                    || (phase + 3.0 * (next - phase)).min(FIELD_END),
+                    |upper| 0.5 * (low + upper),
+                );
+                if (trial - next).abs() < minimum {
+                    break;
+                }
+                next = trial;
+            }
+            if best.is_none() && blocked {
+                // The normal search has reached its minimum useful removal.
+                // Retry from the failed bracket, first taking a certified
+                // normal prefix and then trying the recorded allowance.
+                let target = high.unwrap_or(next);
+                for finishing in [false, true] {
+                    let candidates = self.leftover_level(guide, target, zone, split, walls);
+                    for mut points in candidates {
+                        if !finishing && matches!(guide, LeftoverGuide::Field(_)) {
+                            points = self
+                                .respace_harmonic_shoulder(
+                                    &Contour {
+                                        points,
+                                        closed: false,
+                                    },
+                                    FrontTrim::default(),
+                                )
+                                .points;
                         }
-                        if attempt > 0
-                            && self.harmonic_coarse_width(std::slice::from_ref(&contour.points))
-                                > self.step
-                        {
-                            contour =
-                                self.respace_harmonic_shoulder(&contour, FrontTrim::default());
-                        }
-                        let (mut intervals, _) = self.harmonic_intervals_except(
-                            &contour,
-                            false,
-                            FrontTrim {
-                                consolidate: true,
-                                ..FrontTrim::default()
-                            },
-                            GAP_FLOOR_SHARE * self.step,
-                        );
-                        if intervals.is_empty() && self.front_removes_stock(&contour.points) {
-                            (intervals, _) = self.harmonic_intervals(&contour, true, None, 0.0);
-                        }
-                        for points in &mut intervals {
-                            if !self.front_removes_stock(points) {
-                                continue;
+                        match self.try_harmonic_interval(&points, false, finishing, true, history) {
+                            Ok((front, lead)) => {
+                                let removal = self.arc_removal(&front.trial.chain[lead..]);
+                                if removal >= MIN_REMOVAL_MM2 {
+                                    best = Some((target, front, lead, removal));
+                                    break;
+                                }
                             }
-                            self.merge_pocket_runout(points, walls);
-                            attempted = true;
-                            let finishing = next > 0.76 || span <= self.radius;
-                            let block = match self
-                                .cut_harmonic_interval(points, false, finishing, true, history)
-                            {
-                                Ok(block) => block,
-                                Err(block) => Some(block),
-                            };
-                            if let Some(block) = block {
+                            Err(block) => {
                                 refusal = Some(block);
-                                let end = closest_station(points, block.at) + 1;
-                                if end + 5 < points.len()
-                                    && self.front_removes_stock(&points[end..])
-                                    && let Err(block) = self.cut_harmonic_interval(
-                                        &points[end..],
+                                let first = closest_station(&points, block.at) + 1;
+                                if first + 4 < points.len()
+                                    && self.arc_removal(&points[first..]) >= MIN_REMOVAL_MM2
+                                    && let Ok((mut front, lead)) = self.try_harmonic_interval(
+                                        &points[first..],
                                         false,
                                         finishing,
-                                        false,
+                                        true,
                                         history,
                                     )
                                 {
-                                    refusal = Some(block);
+                                    let removal = self.arc_removal(&front.trial.chain[lead..]);
+                                    if removal >= MIN_REMOVAL_MM2 {
+                                        front.stopped = Some(block);
+                                        best = Some((target, front, lead, removal));
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
+                    if best.is_some() {
+                        break;
+                    }
                 }
-                if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
-                    eprintln!(
-                        "leftover {zone:?} far={:?} phase={phase:.6}->{next:.6} traces={} cuts={} attempted={attempted} refusal={refusal:?}",
-                        field.far,
-                        traces.len(),
-                        history.accepted - before
-                    );
+            }
+            if let Some((level, front, lead, _)) = best {
+                let full = front.stopped.is_none();
+                partial = if full { 0 } else { partial + 1 };
+                self.probe_leftover_accept(&front.trial.chain[lead..], history);
+                self.commit_harmonic(front, history);
+                increment = (level - phase).max(minimum) * 1.6;
+                if full {
+                    phase = level;
                 }
-                if history.accepted > before || !attempted {
-                    let used = next - phase;
-                    phase = next;
-                    step = if slowest.is_finite() {
-                        slowest.clamp(1e-11, (2.0 * used).max(1e-11))
-                    } else {
-                        1.4 * used
-                    };
-                    advanced = true;
+                skipped = 0;
+                if partial >= 3 {
+                    // Rebuild the boundary from the swept raster instead of
+                    // following a stack of prefixes at the same field level.
                     break;
                 }
-                next = phase + 0.56 * (next - phase);
-            }
-            if !advanced {
-                break;
+            } else {
+                // Continue searching on this field beyond a local refusal.
+                // The outer pass will rebuild any remaining loaded field
+                // against the stock left by successful cuts.
+                skipped += 1;
+                let station = (phase + increment).max(next).min(FIELD_END);
+                if skipped >= 6 || station <= phase {
+                    break;
+                }
+                increment = (3.0 * increment).min(FIELD_END - phase);
+                if station == FIELD_END {
+                    break;
+                }
             }
         }
         refusal
+    }
+
+    fn leftover_level(
+        &self,
+        guide: &LeftoverGuide<'_>,
+        phase: f64,
+        zone: Zone,
+        split: Option<Split>,
+        walls: &[Contour],
+    ) -> Vec<Vec<Point>> {
+        let contours = match guide {
+            LeftoverGuide::Field(field) => {
+                let mut traces = field.grid.trace(phase);
+                for contour in &mut traces {
+                    contour.points.reverse(); // Climb with remaining stock on the right.
+                    if contour.closed {
+                        contour.points.push(contour.points[0]);
+                    }
+                }
+                traces
+            }
+            LeftoverGuide::Channel {
+                wall: [a, b],
+                start,
+                throat,
+            } => {
+                let station = start + (throat - start) * phase;
+                let points = self.funnel_arc(
+                    *a,
+                    unit(sub(*b, *a)),
+                    station,
+                    (throat - start).signum(),
+                    *throat,
+                );
+                if points.len() < 3 {
+                    return Vec::new();
+                }
+                vec![Contour {
+                    points,
+                    closed: false,
+                }]
+            }
+        };
+        contours
+            .iter()
+            .flat_map(|trace| self.clip_leftover_arc(trace, zone, split))
+            .filter_map(|contour| {
+                let points = contour.points;
+                let loaded = |w: &[Point]| !self.material.clear_capsule(w[0], w[1], self.radius);
+                let first = points.windows(2).position(loaded)?;
+                let last = points.windows(2).rposition(loaded)? + 1;
+                // Keep a short clean tangent at the arrival. The trailing
+                // endpoint is the last capsule that actually removes stock.
+                let runin = (self.radius / self.spacing).ceil() as usize;
+                let mut span = points[first.saturating_sub(runin)..=last].to_vec();
+                if span.len() < 3 {
+                    return None;
+                }
+                if matches!(guide, LeftoverGuide::Field(_)) {
+                    self.merge_pocket_runout(&mut span, walls);
+                }
+                Some(span)
+            })
+            .collect()
+    }
+
+    fn arc_removal(&self, points: &[Point]) -> f64 {
+        let cells: HashSet<_> = points
+            .windows(2)
+            .flat_map(|w| self.field.swept_cells(w[0], w[1], self.radius))
+            .collect();
+        cells.len() as f64 * self.field.pitch.powi(2)
     }
 
     fn clip_leftover_arc(&self, trace: &Contour, zone: Zone, split: Option<Split>) -> Vec<Contour> {
@@ -711,6 +1019,17 @@ impl Planner<'_> {
             }
         }
         Some(refusal)
+    }
+}
+
+fn region_name(zone: Zone, open: bool, index: usize) -> &'static str {
+    match zone {
+        Zone::LowerFunnel => "south funnel",
+        Zone::UpperFunnel => "north funnel",
+        Zone::Band => "boss-top band and perimeter",
+        Zone::Whole if open => "exterior wall band",
+        Zone::Whole if index == 2 => "left lobe",
+        Zone::Whole => "right lobe",
     }
 }
 
