@@ -14,6 +14,11 @@ use chipwise_geom::{GeomError, Vec2};
 use chipwise_ops_surface::scallop::Scallop;
 
 use super::*;
+use crate::engine::{
+    NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
+    environment::{self, assembly, import_library, tool_definition},
+    next_surface,
+};
 
 fn enforce_plan_budget() -> bool {
     std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1")
@@ -75,6 +80,8 @@ fn scallop_uniform_spacing_fails_spherical_crest_gate() {
     check_cusp(Surface::Sphere, true);
 }
 
+const SCALLOP_FINISH: &str = "scallop_finish";
+
 #[test]
 fn production_registry_plans_an_authored_scallop_finish() {
     use crate::{
@@ -122,7 +129,7 @@ fn production_registry_plans_an_authored_scallop_finish() {
     }
     let id = job
         .add_operation(
-            "scallop_finish",
+            SCALLOP_FINISH,
             "top",
             OperationTargets {
                 faces: vec![u64::from(face.0)],
@@ -134,7 +141,7 @@ fn production_registry_plans_an_authored_scallop_finish() {
         .unwrap();
     let planned = planner.plan_preview(&part, job).unwrap();
     let registry = NextRegistry::production();
-    assert!(registry.supports("scallop_finish"));
+    assert!(registry.supports(SCALLOP_FINISH));
     let path = registry.plan_operation(&planned, &id).unwrap();
     assert!(path.cutting_length() > 25.0);
     path.validate(&ValidateOptions {
@@ -147,6 +154,144 @@ fn production_registry_plans_an_authored_scallop_finish() {
 }
 
 const MOLD_FACES: [u32; 10] = [2, 6, 7, 8, 17, 18, 19, 20, 21, 22];
+
+/// A ball scallop finish on the mold cavity through the app planner
+/// measures its ridges. The mold measures over the nominal cusp, so the
+/// spacing is not replanned.
+#[test]
+fn app_ball_scallop_measures_mold_ridges_without_replanning() {
+    use crate::{Job, OperationTargets, Planner, SetupFixture, engine::NextRegistry};
+    use serde_json::json;
+
+    const CUSP_MM: f64 = 0.02;
+    let part = crate::analyse_step(crate::engine::tests::MOLD).unwrap();
+    let mut job = Planner::default()
+        .plan_preview_with_registry(
+            &part,
+            Job {
+                default_setup_fixture: Some(SetupFixture::None),
+                ..Job::default()
+            },
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    // A long-reach 3 mm ball keeps its shank above the cavity.
+    job.tool_library.tools.push(json!({
+        "id":"mold-ball3-long", "name":"3 mm long-reach ball end mill", "number":64,
+        "type":"ball_mill", "diameter":3.0, "flute_length":15.0, "shank_diameter":3.0,
+        "overall_length":55.0, "stickout":22.0, "flutes":2, "tool_material":"carbide",
+        "holder_length":35.0, "holder_diameter":16.0,
+    }));
+    let id = job
+        .add_operation(
+            SCALLOP_FINISH,
+            "top",
+            OperationTargets {
+                faces: MOLD_FACES.map(u64::from).to_vec(),
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({
+                "tool": "mold-ball3-long", "max_cusp_height_mm": CUSP_MM,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let mut registry = NextRegistry::default();
+    registry.register(SCALLOP_FINISH, MoldFloorRemnant);
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.id == id)
+        .unwrap();
+    let path = registry.plan_operation(&planned, &id).unwrap();
+    let tune = &operation.readouts["scallop"]["autoTune"];
+    eprintln!(
+        "mold ball scallop cutting length {:.1} mm, auto-tune {tune}",
+        path.cutting_length()
+    );
+    assert!(tune.is_object(), "{operation:?}");
+    assert!(
+        tune["worstRidgeMm"].as_f64().unwrap() > 0.9 * CUSP_MM,
+        "{tune}"
+    );
+    assert_eq!(tune["plans"], 1, "{tune}");
+    assert_eq!(tune["targetCuspMm"], CUSP_MM, "{tune}");
+}
+
+// The production finishing planner, chained against a thin remnant over the
+// recessed mold floor instead of the full stock block. The complete mold is
+// retained for contact and clearance.
+struct MoldFloorRemnant;
+
+impl NextPlanner for MoldFloorRemnant {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        _: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let operation = input.operation;
+        let mesh = environment::part_mesh(input.part).unwrap();
+        let library = import_library(&crate::effective_tool_library(input.job).unwrap()).unwrap();
+        let floor = Aabb3::from_points(
+            mesh.face_triangle_ranges(FaceId(8))
+                .iter()
+                .flat_map(|range| range.clone())
+                .flat_map(|i| mesh.triangle(i).unwrap()),
+        );
+        let tolerance = ToleranceBudget::finishing()
+            .scaled_to(input.job.finish_tolerance_mm)
+            .unwrap();
+        let stock = AnalyticStock::new(
+            StockBlank::Box(Aabb3 {
+                min: floor.min - 0.10 * Vec3::Z,
+                max: floor.max + 0.15 * Vec3::Z,
+            }),
+            tolerance.total(),
+        )
+        .unwrap();
+        let machine = profiles::named("xyz").unwrap();
+        let started = Instant::now();
+        let planned = next_surface::FinishingPlanner.plan(input, &|op, link_options| {
+            let tool = tool_definition(&library, operation, &op.tool.0).unwrap();
+            let assembly = assembly(&library, &tool).unwrap();
+            let planned = plan_and_link(
+                op,
+                PlanInput {
+                    part: &mesh,
+                    fixtures: &[],
+                    assembly: &assembly,
+                    machine: &machine,
+                    setup: &Setup::default(),
+                    tolerance,
+                    stock: &stock,
+                    link_options,
+                    cancellation: Default::default(),
+                },
+            )
+            .map_err(|error| NextPlanError::Strategy {
+                operation: operation.id.clone(),
+                stage: "chain".into(),
+                location: None,
+                message: error.to_string(),
+            })?;
+            Ok(PlannedOperation::with_path(planned.path, op.allowance))
+        });
+        eprintln!(
+            "mold ball scallop finishing plan {:.3} s",
+            started.elapsed().as_secs_f64()
+        );
+        planned
+    }
+}
 
 #[test]
 fn scallop_mold_preview_plan_budget() {
