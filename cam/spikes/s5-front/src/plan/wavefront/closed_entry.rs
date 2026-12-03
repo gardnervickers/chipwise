@@ -275,7 +275,7 @@ fn rank_thin_floor(
     {
         Join::Continue
     } else {
-        if planner.closed_arrivals.is_none() && !planner.pocket_link_clear(start, start) {
+        if !arrival::has_schedule(planner) && !planner.pocket_link_clear(start, start) {
             return;
         }
         Join::Lift(None)

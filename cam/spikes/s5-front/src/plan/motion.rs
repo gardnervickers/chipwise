@@ -857,6 +857,10 @@ fn tangent_arrival(
     }
     let chord = output.len();
     let loaded = if stock.clear_link(from.xy(), end.xy(), connections.depth) {
+        connections.record_travel_stock(output);
+        if !connections.section_clear(from.xy(), end.xy()) {
+            return None;
+        }
         let lead = at(end.xy(), connections.depth, MoveKind::Lead);
         if connections.replace_clear_run(
             output,
@@ -1123,6 +1127,8 @@ fn append(output: &mut Vec<PathPoint>, points: impl IntoIterator<Item = PathPoin
 
 struct Connections<'a> {
     domain: &'a crate::eval::TravelDomain,
+    travel_stock: Option<crate::eval::SectionTravelStock>,
+    travel_stock_cursor: usize,
     require_clear_capsule: bool,
     planar_transfer: Option<super::wavefront::PlanarTransfer>,
     radius: f64,
@@ -1168,6 +1174,21 @@ fn transfer_end(path: &[PathPoint], first: usize, depth: f64) -> Option<usize> {
 }
 
 impl Connections<'_> {
+    fn record_travel_stock(&mut self, output: &[PathPoint]) {
+        if let Some(section) = &mut self.travel_stock {
+            for chord in output[self.travel_stock_cursor..].windows(2) {
+                section.stamp(chord[0], chord[1]);
+            }
+            self.travel_stock_cursor = output.len().saturating_sub(1);
+        }
+    }
+
+    fn section_clear(&self, from: Point, to: Point) -> bool {
+        self.travel_stock
+            .as_ref()
+            .is_none_or(|stock| stock.clear(from, to))
+    }
+
     fn replace_clear_run(
         &mut self,
         output: &mut Vec<PathPoint>,
@@ -1210,6 +1231,7 @@ impl Connections<'_> {
         source_chord: usize,
     ) -> bool {
         let started = std::time::Instant::now();
+        self.record_travel_stock(output);
         let connected = self.choose_connection(output, target, stock, source_chord);
         self.routing_ms += started.elapsed().as_secs_f64() * 1000.0;
         connected
@@ -1253,7 +1275,12 @@ impl Connections<'_> {
                 let clear = stock.clear_height(from.xy(), target.xy(), LINK_MARGIN) + LINK_MARGIN;
                 // Match the adaptive linker's minimum lift when clearance
                 // requires a rise above a pair of in-level stations.
-                let transit = if clear > end_height {
+                let section_blocks_direct = self.travel_stock.as_ref().is_some_and(|section| {
+                    section.at_plane(end_height)
+                        && from.xy() != target.xy()
+                        && !section.clear(from.xy(), target.xy())
+                });
+                let transit = if clear > end_height || section_blocks_direct {
                     clear.max(end_height + 1.0)
                 } else {
                     end_height
@@ -1291,6 +1318,8 @@ impl Connections<'_> {
             if let Some(planar) = &mut self.planar_transfer {
                 planar.sync(output);
             }
+            let section_stock = self.travel_stock.as_ref();
+            let section_clear = |a, b| section_stock.is_none_or(|stock| stock.clear(a, b));
             let clear_fed = |a, b| {
                 !self.require_clear_capsule
                     && self
@@ -1300,6 +1329,18 @@ impl Connections<'_> {
                     && (stock.retraces_cut(a, b, self.depth)
                         || stock.clear_fed_strip(a, b, self.depth)
                         || stock.exterior_leg(a, b, self.depth))
+            };
+            let clear = |a, b| {
+                self.domain.legal(a, b)
+                    && (stock.clear_link(a, b, self.depth) || clear_fed(a, b))
+                    && section_clear(a, b)
+            };
+            let keep_route = |route: &[Point]| {
+                in_lane(route)
+                    && std::iter::once(from.xy())
+                        .chain(route.iter().copied())
+                        .zip(route.iter().copied())
+                        .all(|(a, b)| section_clear(a, b))
             };
             let kind = |a, b| {
                 if stock.outside_blank(a, b) && stock.clear_link(a, b, self.depth) {
@@ -1321,10 +1362,7 @@ impl Connections<'_> {
                     })
                     .sum::<f64>()
             };
-            let mut search = if self.domain.legal(from.xy(), target.xy())
-                && (stock.clear_link(from.xy(), target.xy(), self.depth)
-                    || clear_fed(from.xy(), target.xy()))
-            {
+            let mut search = if clear(from.xy(), target.xy()) {
                 Search::Found(vec![target.xy()])
             } else {
                 self.router.with_retrace(
@@ -1347,8 +1385,8 @@ impl Connections<'_> {
                     self.depth,
                     self.radius,
                 ) {
-                    if in_lane(&candidate)
-                        && !matches!(&search, Search::Found(route) if in_lane(route) && rate_route(route) <= rate_route(&candidate))
+                    if keep_route(&candidate)
+                        && !matches!(&search, Search::Found(route) if keep_route(route) && rate_route(route) <= rate_route(&candidate))
                     {
                         search = Search::Found(candidate);
                     }
@@ -1356,10 +1394,6 @@ impl Connections<'_> {
             }
             match search {
                 Search::Found(route) if in_lane(&route) => {
-                    let clear = |a, b| {
-                        self.domain.legal(a, b)
-                            && (stock.clear_link(a, b, self.depth) || clear_fed(a, b))
-                    };
                     if let Some((a, b)) = std::iter::once(from.xy())
                         .chain(route.iter().copied())
                         .zip(route.iter().copied())
@@ -1533,6 +1567,12 @@ impl super::Planned {
         let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
         let mut connections = Connections {
             domain: &domain,
+            travel_stock: self
+                .wavefront
+                .as_ref()
+                .map(|_| crate::eval::SectionTravelStock::new(level, &original))
+                .transpose()?,
+            travel_stock_cursor: 0,
             require_clear_capsule: self
                 .wavefront
                 .as_ref()
@@ -1564,6 +1604,15 @@ impl super::Planned {
                 && a.xy() != b.xy()
         };
         let mut kept = vec![false; original.len()];
+        let open_front = |index| {
+            self.wavefront.is_some()
+                && to_source(index).is_some_and(|chord| {
+                    self.pass_tags.iter().any(|tag| {
+                        tag.family == crate::section::PassFamily::OneWayOffset
+                            && (tag.first_chord..=tag.last_chord).contains(&chord)
+                    })
+                })
+        };
         let mut changed_cut_history = false;
         let mut attempted_staged = false;
         let finishes = self
@@ -1803,8 +1852,10 @@ impl super::Planned {
                 }
                 let end = original[i - 1];
                 let route = &original[start - 1..i];
+                connections.record_travel_stock(&output);
                 let clear = |from, to| {
                     stock.clear_link(from, to, level.depth)
+                        && connections.section_clear(from, to)
                         && replay
                             .material
                             .clear_capsule(from, to, level.tool_radius + LINK_MARGIN)
@@ -1910,6 +1961,31 @@ impl super::Planned {
                 }
                 stats.entry_ms += started.elapsed().as_secs_f64() * 1000.0;
             } else if b.kind.is_cut_pass() {
+                if adjacent
+                    && open_front(i)
+                    && on_floor(a)
+                    && on_floor(b)
+                    && domain.legal(a.xy(), b.xy())
+                {
+                    connections.record_travel_stock(&output);
+                    if connections.section_clear(a.xy(), b.xy()) {
+                        let clear_capsule = stock.clear_link(a.xy(), b.xy(), level.depth);
+                        let clear_fed = !connections.require_clear_capsule
+                            && (stock.retraces_cut(a.xy(), b.xy(), level.depth)
+                                || stock.clear_fed_strip(a.xy(), b.xy(), level.depth));
+                        if clear_capsule || clear_fed {
+                            if !clear_capsule {
+                                connections.boundary_fed_chords.push(output.len());
+                            }
+                            output.push(PathPoint {
+                                kind: MoveKind::Link,
+                                ..b
+                            });
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
                 let recovery = std::time::Instant::now();
                 let reconnect = !adjacent
                     && domain.legal(a.xy(), a.xy())

@@ -1,0 +1,971 @@
+case,variant,level,replay,pass_type,cut_mm,below_half_aim_mm,pct_type_below_half_aim,pct_case_cut_below_half_aim_in_type
+Bracket,,0,tagged,spiral continuation,872.226116,632.173688,72.4782,16.7132
+Bracket,,0,tagged,interior ring,446.064204,332.852251,74.6198,8.7998
+Bracket,,0,tagged,open front,1737.534204,120.962463,6.9617,3.1980
+Bracket,,0,tagged,wall run,416.995439,148.379007,35.5829,3.9228
+Bracket,,0,tagged,lead,309.670985,218.262023,70.4819,5.7703
+Bracket,,0,tagged,all cutting,3782.490948,1452.629432,38.4040,38.4040
+Bracket,,1,tagged,spiral continuation,873.755330,642.398675,73.5216,15.6019
+Bracket,,1,tagged,interior ring,446.180207,340.330871,76.2766,8.2656
+Bracket,,1,tagged,open front,2074.668189,362.897525,17.4918,8.8137
+Bracket,,1,tagged,wall run,416.711169,90.961999,21.8285,2.2092
+Bracket,,1,tagged,lead,306.117238,223.624606,73.0519,5.4312
+Bracket,,1,tagged,all cutting,4117.432133,1660.213675,40.3216,40.3216
+Bracket,,2,tagged,spiral continuation,0.000000,0.000000,,0.0000
+Bracket,,2,tagged,interior ring,0.000000,0.000000,,0.0000
+Bracket,,2,tagged,open front,1040.110331,50.753208,4.8796,3.5442
+Bracket,,2,tagged,wall run,127.086597,41.050968,32.3016,2.8666
+Bracket,,2,tagged,lead,264.822960,208.682617,78.8008,14.5726
+Bracket,,2,tagged,all cutting,1432.019888,300.486793,20.9834,20.9834
+Bracket,,3,tagged,spiral continuation,0.000000,0.000000,,0.0000
+Bracket,,3,tagged,interior ring,444.645401,344.986577,77.5869,21.3080
+Bracket,,3,tagged,open front,687.584909,262.607805,38.1928,16.2199
+Bracket,,3,tagged,wall run,415.621153,37.948543,9.1306,2.3439
+Bracket,,3,tagged,lead,71.196040,32.261665,45.3138,1.9926
+Bracket,,3,tagged,all cutting,1619.047503,677.804590,41.8644,41.8644
+Bracket,,4,tagged,spiral continuation,0.000000,0.000000,,0.0000
+Bracket,,4,tagged,interior ring,445.305048,356.265995,80.0049,20.8095
+Bracket,,4,tagged,open front,784.365861,273.505461,34.8696,15.9754
+Bracket,,4,tagged,wall run,411.222417,70.080726,17.0420,4.0934
+Bracket,,4,tagged,lead,71.143847,27.267547,38.3273,1.5927
+Bracket,,4,tagged,all cutting,1712.037173,727.119729,42.4710,42.4710
+Bracket,,5,tagged,spiral continuation,0.000000,0.000000,,0.0000
+Bracket,,5,tagged,interior ring,445.303561,445.303561,100.0000,27.1054
+Bracket,,5,tagged,open front,706.358163,346.519555,49.0572,21.0925
+Bracket,,5,tagged,wall run,410.997997,330.181365,80.3365,20.0980
+Bracket,,5,tagged,lead,80.197822,75.979072,94.7396,4.6248
+Bracket,,5,tagged,all cutting,1642.857543,1197.983553,72.9207,72.9207
+Bracket,,6,tagged,spiral continuation,0.000000,0.000000,,0.0000
+Bracket,,6,tagged,interior ring,440.303687,22.867355,5.1935,2.5927
+Bracket,,6,tagged,open front,0.000000,0.000000,,0.0000
+Bracket,,6,tagged,wall run,424.595765,8.088303,1.9049,0.9170
+Bracket,,6,tagged,lead,17.092208,4.699064,27.4924,0.5328
+Bracket,,6,tagged,all cutting,881.991660,35.654723,4.0425,4.0425
+a-straight-band,base,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+a-straight-band,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+a-straight-band,base,0,tagged,open front,159.907359,10.681796,6.6800,4.7258
+a-straight-band,base,0,tagged,wall run,54.695652,4.804348,8.7838,2.1255
+a-straight-band,base,0,tagged,lead,11.429443,6.601318,57.7571,2.9205
+a-straight-band,base,0,tagged,all cutting,226.032454,22.087462,9.7718,9.7718
+a-straight-band,rotate,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+a-straight-band,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+a-straight-band,rotate,0,tagged,open front,159.907359,10.681796,6.6800,4.7258
+a-straight-band,rotate,0,tagged,wall run,54.695652,4.804348,8.7838,2.1255
+a-straight-band,rotate,0,tagged,lead,11.429443,6.601318,57.7571,2.9205
+a-straight-band,rotate,0,tagged,all cutting,226.032454,22.087462,9.7718,9.7718
+a-straight-band,shift,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+a-straight-band,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+a-straight-band,shift,0,tagged,open front,159.907359,10.681796,6.6800,4.7258
+a-straight-band,shift,0,tagged,wall run,54.695652,4.804348,8.7838,2.1255
+a-straight-band,shift,0,tagged,lead,11.429443,6.601318,57.7571,2.9205
+a-straight-band,shift,0,tagged,all cutting,226.032454,22.087462,9.7718,9.7718
+a-straight-band,mirror,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+a-straight-band,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+a-straight-band,mirror,0,tagged,open front,159.907358,10.774944,6.7382,4.7639
+a-straight-band,mirror,0,tagged,wall run,54.695652,4.804348,8.7838,2.1241
+a-straight-band,mirror,0,tagged,lead,11.578125,6.656250,57.4899,2.9429
+a-straight-band,mirror,0,tagged,all cutting,226.181136,22.235542,9.8309,9.8309
+a-straight-band,double,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+a-straight-band,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+a-straight-band,double,0,tagged,open front,319.814717,21.363591,6.6800,4.7258
+a-straight-band,double,0,tagged,wall run,109.391304,9.608696,8.7838,2.1255
+a-straight-band,double,0,tagged,lead,22.858887,13.202637,57.7571,2.9205
+a-straight-band,double,0,tagged,all cutting,452.064908,44.174923,9.7718,9.7718
+a-straight-band,wall-plus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+a-straight-band,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+a-straight-band,wall-plus,0,tagged,open front,159.906346,10.681719,6.6800,4.7199
+a-straight-band,wall-plus,0,tagged,wall run,54.695652,4.804348,8.7838,2.1229
+a-straight-band,wall-plus,0,tagged,lead,11.709961,6.881836,58.7691,3.0409
+a-straight-band,wall-plus,0,tagged,all cutting,226.311959,22.367902,9.8837,9.8837
+a-straight-band,wall-minus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+a-straight-band,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+a-straight-band,wall-minus,0,tagged,open front,159.917041,10.867978,6.7960,4.8009
+a-straight-band,wall-minus,0,tagged,wall run,54.695652,4.711957,8.6149,2.0815
+a-straight-band,wall-minus,0,tagged,lead,11.762695,6.934570,58.9539,3.0633
+a-straight-band,wall-minus,0,tagged,all cutting,226.375388,22.514505,9.9457,9.9457
+a-straight-band,dump,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+a-straight-band,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+a-straight-band,dump,0,tagged,open front,159.906853,10.681759,6.6800,4.7258
+a-straight-band,dump,0,tagged,wall run,54.695118,4.804301,8.7838,2.1255
+a-straight-band,dump,0,tagged,lead,11.430176,6.602051,57.7598,2.9208
+a-straight-band,dump,0,tagged,all cutting,226.032146,22.088111,9.7721,9.7721
+b-convex-band,base,0,tagged,spiral continuation,904.015895,89.776481,9.9309,6.3407
+b-convex-band,base,0,tagged,interior ring,211.949056,67.652189,31.9191,4.7781
+b-convex-band,base,0,tagged,open front,126.961337,1.670249,1.3156,0.1180
+b-convex-band,base,0,tagged,wall run,143.375691,11.536529,8.0464,0.8148
+b-convex-band,base,0,tagged,lead,29.584583,12.995872,43.9279,0.9179
+b-convex-band,base,0,tagged,all cutting,1415.886563,183.631321,12.9694,12.9694
+b-convex-band,rotate,0,tagged,spiral continuation,904.015895,89.776481,9.9309,6.3407
+b-convex-band,rotate,0,tagged,interior ring,211.949056,67.652189,31.9191,4.7781
+b-convex-band,rotate,0,tagged,open front,126.961337,1.670249,1.3156,0.1180
+b-convex-band,rotate,0,tagged,wall run,143.375691,11.536529,8.0464,0.8148
+b-convex-band,rotate,0,tagged,lead,29.584583,12.995872,43.9279,0.9179
+b-convex-band,rotate,0,tagged,all cutting,1415.886563,183.631321,12.9694,12.9694
+b-convex-band,shift,0,tagged,spiral continuation,904.015895,89.776481,9.9309,6.3407
+b-convex-band,shift,0,tagged,interior ring,211.949056,67.652189,31.9191,4.7781
+b-convex-band,shift,0,tagged,open front,126.961337,1.670249,1.3156,0.1180
+b-convex-band,shift,0,tagged,wall run,143.375691,11.536529,8.0464,0.8148
+b-convex-band,shift,0,tagged,lead,29.584583,12.995872,43.9279,0.9179
+b-convex-band,shift,0,tagged,all cutting,1415.886563,183.631321,12.9694,12.9694
+b-convex-band,mirror,0,tagged,spiral continuation,901.480866,71.054628,7.8820,5.0340
+b-convex-band,mirror,0,tagged,interior ring,211.949688,67.652879,31.9193,4.7930
+b-convex-band,mirror,0,tagged,open front,126.317845,2.896015,2.2926,0.2052
+b-convex-band,mirror,0,tagged,wall run,143.277710,13.673465,9.5433,0.9687
+b-convex-band,mirror,0,tagged,lead,28.480141,13.468045,47.2892,0.9542
+b-convex-band,mirror,0,tagged,all cutting,1411.506250,168.745032,11.9550,11.9550
+b-convex-band,double,0,tagged,spiral continuation,1808.031791,179.552963,9.9309,6.3407
+b-convex-band,double,0,tagged,interior ring,423.898113,135.304379,31.9191,4.7781
+b-convex-band,double,0,tagged,open front,253.922674,3.340498,1.3156,0.1180
+b-convex-band,double,0,tagged,wall run,286.751383,23.073057,8.0464,0.8148
+b-convex-band,double,0,tagged,lead,59.169167,25.991745,43.9279,0.9179
+b-convex-band,double,0,tagged,all cutting,2831.773127,367.262642,12.9694,12.9694
+b-convex-band,wall-plus,0,tagged,spiral continuation,904.005060,88.146726,9.7507,6.2238
+b-convex-band,wall-plus,0,tagged,interior ring,211.949003,67.652173,31.9191,4.7767
+b-convex-band,wall-plus,0,tagged,open front,127.080433,2.041237,1.6063,0.1441
+b-convex-band,wall-plus,0,tagged,wall run,143.796937,10.407837,7.2379,0.7349
+b-convex-band,wall-plus,0,tagged,lead,29.450616,13.025826,44.2294,0.9197
+b-convex-band,wall-plus,0,tagged,all cutting,1416.282050,181.273798,12.7993,12.7993
+b-convex-band,wall-minus,0,tagged,spiral continuation,904.007011,89.869033,9.9412,6.3473
+b-convex-band,wall-minus,0,tagged,interior ring,211.949034,67.652182,31.9191,4.7782
+b-convex-band,wall-minus,0,tagged,open front,126.956460,1.670167,1.3155,0.1180
+b-convex-band,wall-minus,0,tagged,wall run,143.268993,11.590058,8.0897,0.8186
+b-convex-band,wall-minus,0,tagged,lead,29.679075,13.026727,43.8920,0.9201
+b-convex-band,wall-minus,0,tagged,all cutting,1415.860573,183.808167,12.9821,12.9821
+b-convex-band,dump,0,tagged,spiral continuation,909.759615,89.993964,9.8921,6.3291
+b-convex-band,dump,0,tagged,interior ring,212.204762,71.323911,33.6109,5.0161
+b-convex-band,dump,0,tagged,open front,123.343423,1.963134,1.5916,0.1381
+b-convex-band,dump,0,tagged,wall run,144.358845,7.602649,5.2665,0.5347
+b-convex-band,dump,0,tagged,lead,32.231620,14.419862,44.7382,1.0141
+b-convex-band,dump,0,tagged,all cutting,1421.898265,185.303520,13.0321,13.0321
+c-round-pocket,base,0,tagged,spiral continuation,493.433939,2.213513,0.4486,0.3874
+c-round-pocket,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+c-round-pocket,base,0,tagged,open front,0.000000,0.000000,,0.0000
+c-round-pocket,base,0,tagged,wall run,68.284532,4.948155,7.2464,0.8660
+c-round-pocket,base,0,tagged,lead,9.653079,0.000000,0.0000,0.0000
+c-round-pocket,base,0,tagged,all cutting,571.371549,7.161668,1.2534,1.2534
+c-round-pocket,rotate,0,tagged,spiral continuation,493.433939,2.213513,0.4486,0.3874
+c-round-pocket,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+c-round-pocket,rotate,0,tagged,open front,0.000000,0.000000,,0.0000
+c-round-pocket,rotate,0,tagged,wall run,68.284532,4.948155,7.2464,0.8660
+c-round-pocket,rotate,0,tagged,lead,9.653079,0.000000,0.0000,0.0000
+c-round-pocket,rotate,0,tagged,all cutting,571.371549,7.161668,1.2534,1.2534
+c-round-pocket,shift,0,tagged,spiral continuation,493.433939,2.213513,0.4486,0.3874
+c-round-pocket,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+c-round-pocket,shift,0,tagged,open front,0.000000,0.000000,,0.0000
+c-round-pocket,shift,0,tagged,wall run,68.284532,4.948155,7.2464,0.8660
+c-round-pocket,shift,0,tagged,lead,9.653079,0.000000,0.0000,0.0000
+c-round-pocket,shift,0,tagged,all cutting,571.371549,7.161668,1.2534,1.2534
+c-round-pocket,mirror,0,tagged,spiral continuation,493.433939,2.213513,0.4486,0.3867
+c-round-pocket,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+c-round-pocket,mirror,0,tagged,open front,0.000000,0.000000,,0.0000
+c-round-pocket,mirror,0,tagged,wall run,68.824329,5.757852,8.3660,1.0059
+c-round-pocket,mirror,0,tagged,lead,10.159282,0.000000,0.0000,0.0000
+c-round-pocket,mirror,0,tagged,all cutting,572.417550,7.971365,1.3926,1.3926
+c-round-pocket,double,0,tagged,spiral continuation,986.867877,4.427026,0.4486,0.3874
+c-round-pocket,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+c-round-pocket,double,0,tagged,open front,0.000000,0.000000,,0.0000
+c-round-pocket,double,0,tagged,wall run,136.569064,9.896311,7.2464,0.8660
+c-round-pocket,double,0,tagged,lead,19.306157,0.000000,0.0000,0.0000
+c-round-pocket,double,0,tagged,all cutting,1142.743098,14.323337,1.2534,1.2534
+c-round-pocket,wall-plus,0,tagged,spiral continuation,493.433771,2.213513,0.4486,0.3867
+c-round-pocket,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+c-round-pocket,wall-plus,0,tagged,open front,0.000000,0.000000,,0.0000
+c-round-pocket,wall-plus,0,tagged,wall run,68.820573,5.757537,8.3660,1.0058
+c-round-pocket,wall-plus,0,tagged,lead,10.159056,0.000000,0.0000,0.0000
+c-round-pocket,wall-plus,0,tagged,all cutting,572.413401,7.971050,1.3925,1.3925
+c-round-pocket,wall-minus,0,tagged,spiral continuation,493.450024,2.213513,0.4486,0.3863
+c-round-pocket,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+c-round-pocket,wall-minus,0,tagged,open front,0.000000,0.000000,,0.0000
+c-round-pocket,wall-minus,0,tagged,wall run,68.023294,7.558146,11.1111,1.3190
+c-round-pocket,wall-minus,0,tagged,lead,11.567770,0.000000,0.0000,0.0000
+c-round-pocket,wall-minus,0,tagged,all cutting,573.041088,9.771659,1.7052,1.7052
+c-round-pocket,dump,0,tagged,spiral continuation,493.455848,2.213513,0.4486,0.3864
+c-round-pocket,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+c-round-pocket,dump,0,tagged,open front,0.000000,0.000000,,0.0000
+c-round-pocket,dump,0,tagged,wall run,67.697098,6.204380,9.1649,1.0831
+c-round-pocket,dump,0,tagged,lead,11.659276,0.000000,0.0000,0.0000
+c-round-pocket,dump,0,tagged,all cutting,572.812223,8.417893,1.4696,1.4696
+d-off-centre-rectangle,base,0,tagged,spiral continuation,124.946263,2.658964,2.1281,0.1702
+d-off-centre-rectangle,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+d-off-centre-rectangle,base,0,tagged,open front,487.780445,7.746226,1.5881,0.4957
+d-off-centre-rectangle,base,0,tagged,wall run,78.895272,75.937989,96.2516,4.8599
+d-off-centre-rectangle,base,0,tagged,lead,392.623175,84.720485,21.5781,5.4220
+d-off-centre-rectangle,base,0,tagged,corner peel,478.291709,468.881001,98.0324,30.0077
+d-off-centre-rectangle,base,0,tagged,all cutting,1562.536865,639.944666,40.9555,40.9555
+d-off-centre-rectangle,rotate,0,tagged,spiral continuation,124.946263,2.658964,2.1281,0.1702
+d-off-centre-rectangle,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+d-off-centre-rectangle,rotate,0,tagged,open front,487.780445,7.746226,1.5881,0.4957
+d-off-centre-rectangle,rotate,0,tagged,wall run,78.895272,75.937989,96.2516,4.8599
+d-off-centre-rectangle,rotate,0,tagged,lead,392.623175,84.720485,21.5781,5.4220
+d-off-centre-rectangle,rotate,0,tagged,corner peel,478.291709,468.881001,98.0324,30.0077
+d-off-centre-rectangle,rotate,0,tagged,all cutting,1562.536865,639.944666,40.9555,40.9555
+d-off-centre-rectangle,shift,0,tagged,spiral continuation,124.946263,2.658964,2.1281,0.1702
+d-off-centre-rectangle,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+d-off-centre-rectangle,shift,0,tagged,open front,487.780445,7.746226,1.5881,0.4957
+d-off-centre-rectangle,shift,0,tagged,wall run,78.895272,75.937989,96.2516,4.8599
+d-off-centre-rectangle,shift,0,tagged,lead,392.623175,84.720485,21.5781,5.4220
+d-off-centre-rectangle,shift,0,tagged,corner peel,478.291709,468.881001,98.0324,30.0077
+d-off-centre-rectangle,shift,0,tagged,all cutting,1562.536865,639.944666,40.9555,40.9555
+d-off-centre-rectangle,mirror,0,tagged,spiral continuation,104.113385,2.025496,1.9455,0.1301
+d-off-centre-rectangle,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+d-off-centre-rectangle,mirror,0,tagged,open front,536.061424,15.580498,2.9065,1.0009
+d-off-centre-rectangle,mirror,0,tagged,wall run,64.622842,61.577498,95.2875,3.9556
+d-off-centre-rectangle,mirror,0,tagged,lead,373.634061,81.631796,21.8481,5.2438
+d-off-centre-rectangle,mirror,0,tagged,corner peel,478.291709,468.425229,97.9371,30.0905
+d-off-centre-rectangle,mirror,0,tagged,all cutting,1556.723420,629.240517,40.4208,40.4208
+d-off-centre-rectangle,double,0,tagged,spiral continuation,249.892526,5.317928,2.1281,0.1702
+d-off-centre-rectangle,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+d-off-centre-rectangle,double,0,tagged,open front,975.560891,15.492453,1.5881,0.4957
+d-off-centre-rectangle,double,0,tagged,wall run,157.790544,151.875978,96.2516,4.8599
+d-off-centre-rectangle,double,0,tagged,lead,785.246350,169.440971,21.5781,5.4220
+d-off-centre-rectangle,double,0,tagged,corner peel,956.583418,937.762001,98.0324,30.0077
+d-off-centre-rectangle,double,0,tagged,all cutting,3125.073729,1279.889331,40.9555,40.9555
+d-off-centre-rectangle,wall-plus,0,tagged,spiral continuation,124.944373,2.658881,2.1281,0.1760
+d-off-centre-rectangle,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+d-off-centre-rectangle,wall-plus,0,tagged,open front,487.677364,7.736676,1.5864,0.5120
+d-off-centre-rectangle,wall-plus,0,tagged,wall run,78.891589,75.934462,96.2517,5.0250
+d-off-centre-rectangle,wall-plus,0,tagged,lead,392.985611,85.082922,21.6504,5.6304
+d-off-centre-rectangle,wall-plus,0,tagged,corner peel,426.646241,418.137511,98.0057,27.6702
+d-off-centre-rectangle,wall-plus,0,tagged,all cutting,1511.145178,589.550451,39.0135,39.0135
+d-off-centre-rectangle,wall-minus,0,tagged,spiral continuation,124.950673,2.659158,2.1282,0.1570
+d-off-centre-rectangle,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+d-off-centre-rectangle,wall-minus,0,tagged,open front,504.202842,26.496518,5.2551,1.5641
+d-off-centre-rectangle,wall-minus,0,tagged,wall run,89.387017,88.200444,98.6725,5.2064
+d-off-centre-rectangle,wall-minus,0,tagged,lead,447.309725,134.298606,30.0236,7.9275
+d-off-centre-rectangle,wall-minus,0,tagged,corner peel,528.240391,509.391606,96.4318,30.0687
+d-off-centre-rectangle,wall-minus,0,tagged,all cutting,1694.090648,761.046332,44.9236,44.9236
+d-off-centre-rectangle,dump,0,tagged,spiral continuation,124.946723,2.658984,2.1281,0.1803
+d-off-centre-rectangle,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+d-off-centre-rectangle,dump,0,tagged,open front,487.778688,7.927523,1.6252,0.5375
+d-off-centre-rectangle,dump,0,tagged,wall run,78.894809,75.937538,96.2516,5.1488
+d-off-centre-rectangle,dump,0,tagged,lead,392.623175,84.901703,21.6242,5.7566
+d-off-centre-rectangle,dump,0,tagged,corner peel,390.622041,382.287590,97.8664,25.9202
+d-off-centre-rectangle,dump,0,tagged,all cutting,1474.865437,553.713339,37.5433,37.5433
+e-one-boss,base,0,tagged,spiral continuation,321.924630,19.533568,6.0677,0.9172
+e-one-boss,base,0,tagged,interior ring,36.112914,2.214613,6.1325,0.1040
+e-one-boss,base,0,tagged,open front,657.179437,239.291810,36.4119,11.2354
+e-one-boss,base,0,tagged,wall run,116.167293,111.654057,96.1149,5.2425
+e-one-boss,base,0,tagged,lead,567.885603,267.636828,47.1287,12.5663
+e-one-boss,base,0,tagged,corner peel,430.535448,401.644172,93.2895,18.8583
+e-one-boss,base,0,tagged,all cutting,2129.805324,1041.975049,48.9235,48.9235
+e-one-boss,rotate,0,tagged,spiral continuation,321.924630,19.533568,6.0677,0.9172
+e-one-boss,rotate,0,tagged,interior ring,36.112914,2.214613,6.1325,0.1040
+e-one-boss,rotate,0,tagged,open front,657.179437,239.291810,36.4119,11.2354
+e-one-boss,rotate,0,tagged,wall run,116.167293,111.654057,96.1149,5.2425
+e-one-boss,rotate,0,tagged,lead,567.885603,267.636828,47.1287,12.5663
+e-one-boss,rotate,0,tagged,corner peel,430.535448,401.644172,93.2895,18.8583
+e-one-boss,rotate,0,tagged,all cutting,2129.805324,1041.975049,48.9235,48.9235
+e-one-boss,shift,0,tagged,spiral continuation,321.924630,19.533568,6.0677,0.9172
+e-one-boss,shift,0,tagged,interior ring,36.112914,2.214613,6.1325,0.1040
+e-one-boss,shift,0,tagged,open front,657.179437,239.291810,36.4119,11.2354
+e-one-boss,shift,0,tagged,wall run,116.167293,111.654057,96.1149,5.2425
+e-one-boss,shift,0,tagged,lead,567.885603,267.636828,47.1287,12.5663
+e-one-boss,shift,0,tagged,corner peel,430.535448,401.644172,93.2895,18.8583
+e-one-boss,shift,0,tagged,all cutting,2129.805324,1041.975049,48.9235,48.9235
+e-one-boss,mirror,0,tagged,spiral continuation,356.617063,17.475162,4.9003,0.8594
+e-one-boss,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+e-one-boss,mirror,0,tagged,open front,717.084442,269.000159,37.5130,13.2286
+e-one-boss,mirror,0,tagged,wall run,107.641804,103.197252,95.8710,5.0749
+e-one-boss,mirror,0,tagged,lead,570.079995,293.573717,51.4969,14.4371
+e-one-boss,mirror,0,tagged,corner peel,282.043606,257.744332,91.3846,12.6751
+e-one-boss,mirror,0,tagged,all cutting,2033.466911,940.990621,46.2752,46.2752
+e-one-boss,double,0,tagged,spiral continuation,643.849259,39.067136,6.0677,0.9172
+e-one-boss,double,0,tagged,interior ring,72.225829,4.429226,6.1325,0.1040
+e-one-boss,double,0,tagged,open front,1314.358874,478.583620,36.4119,11.2354
+e-one-boss,double,0,tagged,wall run,232.334585,223.308115,96.1149,5.2425
+e-one-boss,double,0,tagged,lead,1135.771205,535.273657,47.1287,12.5663
+e-one-boss,double,0,tagged,corner peel,861.070896,803.288344,93.2895,18.8583
+e-one-boss,double,0,tagged,all cutting,4259.610649,2083.950098,48.9235,48.9235
+e-one-boss,wall-plus,0,tagged,spiral continuation,330.382537,17.644985,5.3408,0.8411
+e-one-boss,wall-plus,0,tagged,interior ring,36.112914,2.214613,6.1325,0.1056
+e-one-boss,wall-plus,0,tagged,open front,683.615638,262.604377,38.4140,12.5176
+e-one-boss,wall-plus,0,tagged,wall run,108.536725,103.865322,95.6960,4.9510
+e-one-boss,wall-plus,0,tagged,lead,574.225366,296.453334,51.6267,14.1311
+e-one-boss,wall-plus,0,tagged,corner peel,365.000736,338.181141,92.6522,16.1202
+e-one-boss,wall-plus,0,tagged,all cutting,2097.873918,1020.963772,48.6666,48.6666
+e-one-boss,wall-minus,0,tagged,spiral continuation,336.745416,18.847210,5.5969,0.8829
+e-one-boss,wall-minus,0,tagged,interior ring,36.112914,2.214613,6.1325,0.1037
+e-one-boss,wall-minus,0,tagged,open front,682.376496,311.183108,45.6028,14.5775
+e-one-boss,wall-minus,0,tagged,wall run,122.289065,118.684560,97.0525,5.5598
+e-one-boss,wall-minus,0,tagged,lead,560.560226,292.375846,52.1578,13.6964
+e-one-boss,wall-minus,0,tagged,corner peel,396.602134,377.014873,95.0612,17.6614
+e-one-boss,wall-minus,0,tagged,all cutting,2134.686251,1120.320211,52.4817,52.4817
+e-one-boss,dump,0,tagged,spiral continuation,308.016701,18.052653,5.8609,0.8517
+e-one-boss,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+e-one-boss,dump,0,tagged,open front,765.372942,323.073600,42.2113,15.2428
+e-one-boss,dump,0,tagged,wall run,119.687291,114.891191,95.9928,5.4206
+e-one-boss,dump,0,tagged,lead,565.594194,277.795062,49.1156,13.1065
+e-one-boss,dump,0,tagged,corner peel,360.848637,349.881752,96.9608,16.5076
+e-one-boss,dump,0,tagged,all cutting,2119.519766,1083.694259,51.1292,51.1292
+f-two-bosses,base,0,tagged,spiral continuation,529.769319,4.704074,0.8879,0.2428
+f-two-bosses,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+f-two-bosses,base,0,tagged,open front,414.293482,102.698715,24.7889,5.3000
+f-two-bosses,base,0,tagged,wall run,125.824709,120.197674,95.5279,6.2031
+f-two-bosses,base,0,tagged,lead,473.229976,149.919638,31.6801,7.7369
+f-two-bosses,base,0,tagged,corner peel,394.595713,374.150185,94.8186,19.3089
+f-two-bosses,base,0,tagged,all cutting,1937.713197,751.670285,38.7916,38.7916
+f-two-bosses,rotate,0,tagged,spiral continuation,529.769319,4.704074,0.8879,0.2428
+f-two-bosses,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+f-two-bosses,rotate,0,tagged,open front,414.293482,102.698715,24.7889,5.3000
+f-two-bosses,rotate,0,tagged,wall run,125.824709,120.197674,95.5279,6.2031
+f-two-bosses,rotate,0,tagged,lead,473.229976,149.919638,31.6801,7.7369
+f-two-bosses,rotate,0,tagged,corner peel,394.595713,374.150185,94.8186,19.3089
+f-two-bosses,rotate,0,tagged,all cutting,1937.713197,751.670285,38.7916,38.7916
+f-two-bosses,shift,0,tagged,spiral continuation,529.769319,4.704074,0.8879,0.2428
+f-two-bosses,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+f-two-bosses,shift,0,tagged,open front,414.293482,102.698715,24.7889,5.3000
+f-two-bosses,shift,0,tagged,wall run,125.824709,120.197674,95.5279,6.2031
+f-two-bosses,shift,0,tagged,lead,473.229976,149.919638,31.6801,7.7369
+f-two-bosses,shift,0,tagged,corner peel,394.595713,374.150185,94.8186,19.3089
+f-two-bosses,shift,0,tagged,all cutting,1937.713197,751.670285,38.7916,38.7916
+f-two-bosses,mirror,0,tagged,spiral continuation,529.769319,4.704074,0.8879,0.2423
+f-two-bosses,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+f-two-bosses,mirror,0,tagged,open front,414.293494,102.698712,24.7889,5.2895
+f-two-bosses,mirror,0,tagged,wall run,125.260205,119.731146,95.5859,6.1667
+f-two-bosses,mirror,0,tagged,lead,472.479976,149.169638,31.5716,7.6830
+f-two-bosses,mirror,0,tagged,corner peel,399.763553,378.856679,94.7702,19.5129
+f-two-bosses,mirror,0,tagged,all cutting,1941.566547,755.160249,38.8944,38.8944
+f-two-bosses,double,0,tagged,spiral continuation,1059.538637,9.408148,0.8879,0.2428
+f-two-bosses,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+f-two-bosses,double,0,tagged,open front,828.586963,205.397429,24.7889,5.3000
+f-two-bosses,double,0,tagged,wall run,251.649418,240.395347,95.5279,6.2031
+f-two-bosses,double,0,tagged,lead,946.459952,299.839277,31.6801,7.7369
+f-two-bosses,double,0,tagged,corner peel,789.191425,748.300369,94.8186,19.3089
+f-two-bosses,double,0,tagged,all cutting,3875.426395,1503.340570,38.7916,38.7916
+f-two-bosses,wall-plus,0,tagged,spiral continuation,529.765536,4.704074,0.8880,0.2358
+f-two-bosses,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+f-two-bosses,wall-plus,0,tagged,open front,414.133001,102.920080,24.8519,5.1590
+f-two-bosses,wall-plus,0,tagged,wall run,124.338212,118.809357,95.5534,5.9555
+f-two-bosses,wall-plus,0,tagged,lead,472.117540,148.884581,31.5355,7.4630
+f-two-bosses,wall-plus,0,tagged,corner peel,454.607818,433.893323,95.4434,21.7495
+f-two-bosses,wall-plus,0,tagged,all cutting,1994.962105,809.211415,40.5627,40.5627
+f-two-bosses,wall-minus,0,tagged,spiral continuation,529.778146,4.704074,0.8879,0.2296
+f-two-bosses,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+f-two-bosses,wall-minus,0,tagged,open front,365.767014,97.847053,26.7512,4.7761
+f-two-bosses,wall-minus,0,tagged,wall run,128.454171,123.593100,96.2157,6.0328
+f-two-bosses,wall-minus,0,tagged,lead,531.469030,185.928756,34.9839,9.0755
+f-two-bosses,wall-minus,0,tagged,corner peel,493.219734,458.568930,92.9746,22.3835
+f-two-bosses,wall-minus,0,tagged,all cutting,2048.688095,870.641913,42.4975,42.4975
+f-two-bosses,dump,0,tagged,spiral continuation,529.767961,4.704074,0.8879,0.2404
+f-two-bosses,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+f-two-bosses,dump,0,tagged,open front,398.650004,81.383559,20.4148,4.1594
+f-two-bosses,dump,0,tagged,wall run,131.484340,125.824430,95.6954,6.4307
+f-two-bosses,dump,0,tagged,lead,469.537083,152.622403,32.5049,7.8003
+f-two-bosses,dump,0,tagged,corner peel,427.188083,404.251156,94.6307,20.6606
+f-two-bosses,dump,0,tagged,all cutting,1956.627471,768.785621,39.2914,39.2914
+g-narrow-channel,base,0,tagged,spiral continuation,0.000000,0.000000,,
+g-narrow-channel,base,0,tagged,interior ring,0.000000,0.000000,,
+g-narrow-channel,base,0,tagged,open front,0.000000,0.000000,,
+g-narrow-channel,base,0,tagged,wall run,0.000000,0.000000,,
+g-narrow-channel,base,0,tagged,lead,0.000000,0.000000,,
+g-narrow-channel,base,0,tagged,all cutting,0.000000,0.000000,,
+g-narrow-channel,rotate,0,tagged,spiral continuation,0.000000,0.000000,,
+g-narrow-channel,rotate,0,tagged,interior ring,0.000000,0.000000,,
+g-narrow-channel,rotate,0,tagged,open front,0.000000,0.000000,,
+g-narrow-channel,rotate,0,tagged,wall run,0.000000,0.000000,,
+g-narrow-channel,rotate,0,tagged,lead,0.000000,0.000000,,
+g-narrow-channel,rotate,0,tagged,all cutting,0.000000,0.000000,,
+g-narrow-channel,shift,0,tagged,spiral continuation,0.000000,0.000000,,
+g-narrow-channel,shift,0,tagged,interior ring,0.000000,0.000000,,
+g-narrow-channel,shift,0,tagged,open front,0.000000,0.000000,,
+g-narrow-channel,shift,0,tagged,wall run,0.000000,0.000000,,
+g-narrow-channel,shift,0,tagged,lead,0.000000,0.000000,,
+g-narrow-channel,shift,0,tagged,all cutting,0.000000,0.000000,,
+g-narrow-channel,mirror,0,tagged,spiral continuation,0.000000,0.000000,,
+g-narrow-channel,mirror,0,tagged,interior ring,0.000000,0.000000,,
+g-narrow-channel,mirror,0,tagged,open front,0.000000,0.000000,,
+g-narrow-channel,mirror,0,tagged,wall run,0.000000,0.000000,,
+g-narrow-channel,mirror,0,tagged,lead,0.000000,0.000000,,
+g-narrow-channel,mirror,0,tagged,all cutting,0.000000,0.000000,,
+g-narrow-channel,double,0,tagged,spiral continuation,0.000000,0.000000,,
+g-narrow-channel,double,0,tagged,interior ring,0.000000,0.000000,,
+g-narrow-channel,double,0,tagged,open front,0.000000,0.000000,,
+g-narrow-channel,double,0,tagged,wall run,0.000000,0.000000,,
+g-narrow-channel,double,0,tagged,lead,0.000000,0.000000,,
+g-narrow-channel,double,0,tagged,all cutting,0.000000,0.000000,,
+g-narrow-channel,wall-plus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+g-narrow-channel,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+g-narrow-channel,wall-plus,0,tagged,open front,0.000000,0.000000,,0.0000
+g-narrow-channel,wall-plus,0,tagged,wall run,79.196400,78.829750,99.5370,95.1830
+g-narrow-channel,wall-plus,0,tagged,lead,3.622710,2.354761,65.0000,2.8433
+g-narrow-channel,wall-plus,0,tagged,all cutting,82.819110,81.184511,98.0263,98.0263
+g-narrow-channel,wall-minus,0,tagged,spiral continuation,0.000000,0.000000,,
+g-narrow-channel,wall-minus,0,tagged,interior ring,0.000000,0.000000,,
+g-narrow-channel,wall-minus,0,tagged,open front,0.000000,0.000000,,
+g-narrow-channel,wall-minus,0,tagged,wall run,0.000000,0.000000,,
+g-narrow-channel,wall-minus,0,tagged,lead,0.000000,0.000000,,
+g-narrow-channel,wall-minus,0,tagged,all cutting,0.000000,0.000000,,
+g-narrow-channel,dump,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+g-narrow-channel,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+g-narrow-channel,dump,0,tagged,open front,0.000000,0.000000,,0.0000
+g-narrow-channel,dump,0,tagged,wall run,79.199016,78.832354,99.5370,95.1832
+g-narrow-channel,dump,0,tagged,lead,3.622710,2.354761,65.0000,2.8432
+g-narrow-channel,dump,0,tagged,all cutting,82.821725,81.187115,98.0264,98.0264
+h-bottleneck,base,0,tagged,spiral continuation,99.791461,2.213513,2.2181,0.2023
+h-bottleneck,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+h-bottleneck,base,0,tagged,open front,435.364225,121.953050,28.0117,11.1462
+h-bottleneck,base,0,tagged,wall run,22.356715,19.354567,86.5716,1.7690
+h-bottleneck,base,0,tagged,lead,366.594378,181.226045,49.4350,16.5636
+h-bottleneck,base,0,tagged,corner peel,170.013553,162.375466,95.5074,14.8407
+h-bottleneck,base,0,tagged,all cutting,1094.120332,487.122642,44.5219,44.5219
+h-bottleneck,rotate,0,tagged,spiral continuation,99.791461,2.213513,2.2181,0.2023
+h-bottleneck,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+h-bottleneck,rotate,0,tagged,open front,435.364225,121.953050,28.0117,11.1462
+h-bottleneck,rotate,0,tagged,wall run,22.356715,19.354567,86.5716,1.7690
+h-bottleneck,rotate,0,tagged,lead,366.594378,181.226045,49.4350,16.5636
+h-bottleneck,rotate,0,tagged,corner peel,170.013553,162.375466,95.5074,14.8407
+h-bottleneck,rotate,0,tagged,all cutting,1094.120332,487.122642,44.5219,44.5219
+h-bottleneck,shift,0,tagged,spiral continuation,99.791461,2.213513,2.2181,0.2023
+h-bottleneck,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+h-bottleneck,shift,0,tagged,open front,435.364225,121.953050,28.0117,11.1462
+h-bottleneck,shift,0,tagged,wall run,22.356715,19.354567,86.5716,1.7690
+h-bottleneck,shift,0,tagged,lead,366.594378,181.226045,49.4350,16.5636
+h-bottleneck,shift,0,tagged,corner peel,170.013553,162.375466,95.5074,14.8407
+h-bottleneck,shift,0,tagged,all cutting,1094.120332,487.122642,44.5219,44.5219
+h-bottleneck,mirror,0,tagged,spiral continuation,99.791461,2.213513,2.2181,0.2023
+h-bottleneck,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+h-bottleneck,mirror,0,tagged,open front,435.363547,121.952629,28.0117,11.1460
+h-bottleneck,mirror,0,tagged,wall run,22.375741,19.373593,86.5830,1.7707
+h-bottleneck,mirror,0,tagged,lead,366.594378,181.226045,49.4350,16.5634
+h-bottleneck,mirror,0,tagged,corner peel,170.013553,162.375466,95.5074,14.8405
+h-bottleneck,mirror,0,tagged,all cutting,1094.138681,487.141247,44.5228,44.5228
+h-bottleneck,double,0,tagged,spiral continuation,199.582923,4.427026,2.2181,0.2023
+h-bottleneck,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+h-bottleneck,double,0,tagged,open front,870.728449,243.906100,28.0117,11.1462
+h-bottleneck,double,0,tagged,wall run,44.713429,38.709133,86.5716,1.7690
+h-bottleneck,double,0,tagged,lead,733.188757,362.452091,49.4350,16.5636
+h-bottleneck,double,0,tagged,corner peel,340.027107,324.750933,95.5074,14.8407
+h-bottleneck,double,0,tagged,all cutting,2188.240665,974.245283,44.5219,44.5219
+h-bottleneck,wall-plus,0,tagged,spiral continuation,99.789567,2.213513,2.2182,0.2010
+h-bottleneck,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+h-bottleneck,wall-plus,0,tagged,open front,428.507102,122.910691,28.6835,11.1623
+h-bottleneck,wall-plus,0,tagged,wall run,29.971154,26.441941,88.2246,2.4013
+h-bottleneck,wall-plus,0,tagged,lead,379.674981,187.291191,49.3293,17.0090
+h-bottleneck,wall-plus,0,tagged,corner peel,163.185419,156.627175,95.9811,14.2242
+h-bottleneck,wall-plus,0,tagged,all cutting,1101.128223,495.484510,44.9979,44.9979
+h-bottleneck,wall-minus,0,tagged,spiral continuation,99.795882,2.213513,2.2180,0.2229
+h-bottleneck,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+h-bottleneck,wall-minus,0,tagged,open front,356.805910,109.160001,30.5937,10.9948
+h-bottleneck,wall-minus,0,tagged,wall run,37.489351,35.603966,94.9709,3.5861
+h-bottleneck,wall-minus,0,tagged,lead,249.071720,119.166630,47.8443,12.0027
+h-bottleneck,wall-minus,0,tagged,corner peel,249.669828,231.772887,92.8318,23.3446
+h-bottleneck,wall-minus,0,tagged,all cutting,992.832691,497.916997,50.1511,50.1511
+h-bottleneck,dump,0,tagged,spiral continuation,99.792663,2.213513,2.2181,0.2634
+h-bottleneck,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+h-bottleneck,dump,0,tagged,open front,318.056872,50.767287,15.9617,6.0408
+h-bottleneck,dump,0,tagged,wall run,22.610144,19.334846,85.5140,2.3006
+h-bottleneck,dump,0,tagged,lead,236.748238,99.493552,42.0250,11.8387
+h-bottleneck,dump,0,tagged,corner peel,163.204732,156.830350,96.0942,18.6611
+h-bottleneck,dump,0,tagged,all cutting,840.412649,328.639548,39.1045,39.1045
+i-funnel,base,0,tagged,spiral continuation,121.389280,2.329767,1.9193,0.1789
+i-funnel,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+i-funnel,base,0,tagged,open front,617.972538,42.398090,6.8608,3.2553
+i-funnel,base,0,tagged,wall run,88.982227,84.389602,94.8387,6.4794
+i-funnel,base,0,tagged,lead,334.101562,95.532253,28.5938,7.3349
+i-funnel,base,0,tagged,corner peel,139.990888,134.143939,95.8233,10.2995
+i-funnel,base,0,tagged,all cutting,1302.436494,358.793651,27.5479,27.5479
+i-funnel,rotate,0,tagged,spiral continuation,121.389280,2.329767,1.9193,0.1789
+i-funnel,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+i-funnel,rotate,0,tagged,open front,617.972538,42.398090,6.8608,3.2553
+i-funnel,rotate,0,tagged,wall run,88.982227,84.389602,94.8387,6.4794
+i-funnel,rotate,0,tagged,lead,334.101562,95.532253,28.5938,7.3349
+i-funnel,rotate,0,tagged,corner peel,139.990888,134.143939,95.8233,10.2995
+i-funnel,rotate,0,tagged,all cutting,1302.436494,358.793651,27.5479,27.5479
+i-funnel,shift,0,tagged,spiral continuation,121.389280,2.329767,1.9193,0.1789
+i-funnel,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+i-funnel,shift,0,tagged,open front,617.972538,42.398090,6.8608,3.2553
+i-funnel,shift,0,tagged,wall run,88.982227,84.389602,94.8387,6.4794
+i-funnel,shift,0,tagged,lead,334.101562,95.532253,28.5938,7.3349
+i-funnel,shift,0,tagged,corner peel,139.990888,134.143939,95.8233,10.2995
+i-funnel,shift,0,tagged,all cutting,1302.436494,358.793651,27.5479,27.5479
+i-funnel,mirror,0,tagged,spiral continuation,121.389280,2.329767,1.9193,0.1787
+i-funnel,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+i-funnel,mirror,0,tagged,open front,617.973683,42.398822,6.8609,3.2522
+i-funnel,mirror,0,tagged,wall run,89.226726,84.585110,94.7980,6.4881
+i-funnel,mirror,0,tagged,lead,335.109242,96.539933,28.8085,7.4051
+i-funnel,mirror,0,tagged,corner peel,139.990888,134.143939,95.8233,10.2896
+i-funnel,mirror,0,tagged,all cutting,1303.689819,359.997571,27.6137,27.6137
+i-funnel,double,0,tagged,spiral continuation,242.778560,4.659535,1.9193,0.1789
+i-funnel,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+i-funnel,double,0,tagged,open front,1235.945075,84.796179,6.8608,3.2553
+i-funnel,double,0,tagged,wall run,177.964453,168.779204,94.8387,6.4794
+i-funnel,double,0,tagged,lead,668.203123,191.064505,28.5938,7.3349
+i-funnel,double,0,tagged,corner peel,279.981776,268.287878,95.8233,10.2995
+i-funnel,double,0,tagged,all cutting,2604.872987,717.587302,27.5479,27.5479
+i-funnel,wall-plus,0,tagged,spiral continuation,121.387382,2.329767,1.9193,0.1789
+i-funnel,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+i-funnel,wall-plus,0,tagged,open front,617.143231,42.185030,6.8355,3.2395
+i-funnel,wall-plus,0,tagged,wall run,92.064270,87.378675,94.9105,6.7101
+i-funnel,wall-plus,0,tagged,lead,331.617593,93.293610,28.1329,7.1643
+i-funnel,wall-plus,0,tagged,corner peel,139.984888,134.137939,95.8232,10.3009
+i-funnel,wall-plus,0,tagged,all cutting,1302.197365,359.325021,27.5937,27.5937
+i-funnel,wall-minus,0,tagged,spiral continuation,121.393707,2.329767,1.9192,0.1638
+i-funnel,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+i-funnel,wall-minus,0,tagged,open front,715.272320,194.303528,27.1650,13.6605
+i-funnel,wall-minus,0,tagged,wall run,65.766038,63.971209,97.2709,4.4975
+i-funnel,wall-minus,0,tagged,lead,374.230467,133.943290,35.7917,9.4169
+i-funnel,wall-minus,0,tagged,corner peel,145.710152,136.240296,93.5009,9.5784
+i-funnel,wall-minus,0,tagged,all cutting,1422.372684,530.788091,37.3171,37.3171
+i-funnel,dump,0,tagged,spiral continuation,121.390483,2.329767,1.9192,0.1817
+i-funnel,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+i-funnel,dump,0,tagged,open front,621.850831,57.701550,9.2790,4.5003
+i-funnel,dump,0,tagged,wall run,87.236540,82.372651,94.4245,6.4244
+i-funnel,dump,0,tagged,lead,335.754651,97.924868,29.1656,7.6374
+i-funnel,dump,0,tagged,corner peel,115.950063,110.277392,95.1077,8.6008
+i-funnel,dump,0,tagged,all cutting,1282.182568,350.606228,27.3445,27.3445
+j-reserved-bore,base,0,tagged,spiral continuation,148.235739,2.177212,1.4687,0.1841
+j-reserved-bore,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+j-reserved-bore,base,0,tagged,open front,431.731956,57.998276,13.4339,4.9044
+j-reserved-bore,base,0,tagged,wall run,58.204294,55.473081,95.3075,4.6909
+j-reserved-bore,base,0,tagged,lead,297.447085,106.014436,35.6414,8.9647
+j-reserved-bore,base,0,tagged,corner peel,246.956437,233.872407,94.7019,19.7765
+j-reserved-bore,base,0,tagged,all cutting,1182.575512,455.535412,38.5206,38.5206
+j-reserved-bore,rotate,0,tagged,spiral continuation,148.235739,2.177212,1.4687,0.1841
+j-reserved-bore,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+j-reserved-bore,rotate,0,tagged,open front,431.731956,57.998276,13.4339,4.9044
+j-reserved-bore,rotate,0,tagged,wall run,58.204294,55.473081,95.3075,4.6909
+j-reserved-bore,rotate,0,tagged,lead,297.447085,106.014436,35.6414,8.9647
+j-reserved-bore,rotate,0,tagged,corner peel,246.956437,233.872407,94.7019,19.7765
+j-reserved-bore,rotate,0,tagged,all cutting,1182.575512,455.535412,38.5206,38.5206
+j-reserved-bore,shift,0,tagged,spiral continuation,148.235739,2.177212,1.4687,0.1841
+j-reserved-bore,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+j-reserved-bore,shift,0,tagged,open front,431.731956,57.998276,13.4339,4.9044
+j-reserved-bore,shift,0,tagged,wall run,58.204294,55.473081,95.3075,4.6909
+j-reserved-bore,shift,0,tagged,lead,297.447085,106.014436,35.6414,8.9647
+j-reserved-bore,shift,0,tagged,corner peel,246.956437,233.872407,94.7019,19.7765
+j-reserved-bore,shift,0,tagged,all cutting,1182.575512,455.535412,38.5206,38.5206
+j-reserved-bore,mirror,0,tagged,spiral continuation,152.426615,8.571542,5.6234,0.7762
+j-reserved-bore,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+j-reserved-bore,mirror,0,tagged,open front,391.192153,18.430927,4.7115,1.6691
+j-reserved-bore,mirror,0,tagged,wall run,47.826814,44.859126,93.7949,4.0624
+j-reserved-bore,mirror,0,tagged,lead,286.272041,89.778613,31.3613,8.1303
+j-reserved-bore,mirror,0,tagged,corner peel,226.530300,213.093210,94.0683,19.2976
+j-reserved-bore,mirror,0,tagged,all cutting,1104.247922,374.733418,33.9356,33.9356
+j-reserved-bore,double,0,tagged,spiral continuation,296.471478,4.354424,1.4687,0.1841
+j-reserved-bore,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+j-reserved-bore,double,0,tagged,open front,863.463913,115.996552,13.4339,4.9044
+j-reserved-bore,double,0,tagged,wall run,116.408588,110.946162,95.3075,4.6909
+j-reserved-bore,double,0,tagged,lead,594.894170,212.028873,35.6414,8.9647
+j-reserved-bore,double,0,tagged,corner peel,493.912875,467.744813,94.7019,19.7765
+j-reserved-bore,double,0,tagged,all cutting,2365.151023,911.070823,38.5206,38.5206
+j-reserved-bore,wall-plus,0,tagged,spiral continuation,148.233843,2.177212,1.4688,0.1844
+j-reserved-bore,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+j-reserved-bore,wall-plus,0,tagged,open front,441.316445,59.984282,13.5921,5.0815
+j-reserved-bore,wall-plus,0,tagged,wall run,63.860961,61.027611,95.5633,5.1699
+j-reserved-bore,wall-plus,0,tagged,lead,295.529300,108.690983,36.7784,9.2077
+j-reserved-bore,wall-plus,0,tagged,corner peel,231.494373,219.195445,94.6872,18.5690
+j-reserved-bore,wall-plus,0,tagged,all cutting,1180.434922,451.075533,38.2127,38.2127
+j-reserved-bore,wall-minus,0,tagged,spiral continuation,148.240605,2.177212,1.4687,0.1704
+j-reserved-bore,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+j-reserved-bore,wall-minus,0,tagged,open front,436.057803,80.742025,18.5164,6.3197
+j-reserved-bore,wall-minus,0,tagged,wall run,59.895900,57.298252,95.6631,4.4848
+j-reserved-bore,wall-minus,0,tagged,lead,318.585330,122.557967,38.4694,9.5927
+j-reserved-bore,wall-minus,0,tagged,corner peel,314.837964,298.913227,94.9419,23.3961
+j-reserved-bore,wall-minus,0,tagged,all cutting,1277.617601,561.688684,43.9638,43.9638
+j-reserved-bore,dump,0,tagged,spiral continuation,148.236139,2.177212,1.4687,0.1796
+j-reserved-bore,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+j-reserved-bore,dump,0,tagged,open front,450.744077,70.531191,15.6477,5.8175
+j-reserved-bore,dump,0,tagged,wall run,53.415893,50.791883,95.0876,4.1894
+j-reserved-bore,dump,0,tagged,lead,289.126281,108.036805,37.3666,8.9110
+j-reserved-bore,dump,0,tagged,corner peel,270.873623,256.956504,94.8621,21.1941
+j-reserved-bore,dump,0,tagged,all cutting,1212.396012,488.493595,40.2916,40.2916
+k-one-pass-skin,base,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+k-one-pass-skin,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+k-one-pass-skin,base,0,tagged,open front,0.000000,0.000000,,0.0000
+k-one-pass-skin,base,0,tagged,wall run,142.860509,8.376893,5.8637,5.5009
+k-one-pass-skin,base,0,tagged,lead,9.421875,0.562500,5.9701,0.3694
+k-one-pass-skin,base,0,tagged,all cutting,152.282384,8.939393,5.8703,5.8703
+k-one-pass-skin,rotate,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+k-one-pass-skin,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+k-one-pass-skin,rotate,0,tagged,open front,0.000000,0.000000,,0.0000
+k-one-pass-skin,rotate,0,tagged,wall run,142.860509,8.376893,5.8637,5.5009
+k-one-pass-skin,rotate,0,tagged,lead,9.421875,0.562500,5.9701,0.3694
+k-one-pass-skin,rotate,0,tagged,all cutting,152.282384,8.939393,5.8703,5.8703
+k-one-pass-skin,shift,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+k-one-pass-skin,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+k-one-pass-skin,shift,0,tagged,open front,0.000000,0.000000,,0.0000
+k-one-pass-skin,shift,0,tagged,wall run,142.860509,8.376893,5.8637,5.5009
+k-one-pass-skin,shift,0,tagged,lead,9.421875,0.562500,5.9701,0.3694
+k-one-pass-skin,shift,0,tagged,all cutting,152.282384,8.939393,5.8703,5.8703
+k-one-pass-skin,mirror,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+k-one-pass-skin,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+k-one-pass-skin,mirror,0,tagged,open front,0.000000,0.000000,,0.0000
+k-one-pass-skin,mirror,0,tagged,wall run,143.375692,9.309872,6.4933,6.0836
+k-one-pass-skin,mirror,0,tagged,lead,9.656250,0.562500,5.8252,0.3676
+k-one-pass-skin,mirror,0,tagged,all cutting,153.031942,9.872372,6.4512,6.4512
+k-one-pass-skin,double,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+k-one-pass-skin,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+k-one-pass-skin,double,0,tagged,open front,0.000000,0.000000,,0.0000
+k-one-pass-skin,double,0,tagged,wall run,285.721017,16.753787,5.8637,5.5009
+k-one-pass-skin,double,0,tagged,lead,18.843750,1.125000,5.9701,0.3694
+k-one-pass-skin,double,0,tagged,all cutting,304.564767,17.878787,5.8703,5.8703
+k-one-pass-skin,wall-plus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+k-one-pass-skin,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+k-one-pass-skin,wall-plus,0,tagged,open front,0.000000,0.000000,,0.0000
+k-one-pass-skin,wall-plus,0,tagged,wall run,143.379431,9.217333,6.4286,6.0230
+k-one-pass-skin,wall-plus,0,tagged,lead,9.656250,0.562500,5.8252,0.3676
+k-one-pass-skin,wall-plus,0,tagged,all cutting,153.035681,9.779833,6.3906,6.3906
+k-one-pass-skin,wall-minus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+k-one-pass-skin,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+k-one-pass-skin,wall-minus,0,tagged,open front,0.000000,0.000000,,0.0000
+k-one-pass-skin,wall-minus,0,tagged,wall run,145.722682,11.572255,7.9413,7.4254
+k-one-pass-skin,wall-minus,0,tagged,lead,10.125000,1.031250,10.1852,0.6617
+k-one-pass-skin,wall-minus,0,tagged,all cutting,155.847682,12.603505,8.0871,8.0871
+k-one-pass-skin,dump,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+k-one-pass-skin,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+k-one-pass-skin,dump,0,tagged,open front,0.000000,0.000000,,0.0000
+k-one-pass-skin,dump,0,tagged,wall run,143.487754,9.029721,6.2930,5.9053
+k-one-pass-skin,dump,0,tagged,lead,9.421875,0.515625,5.4726,0.3372
+k-one-pass-skin,dump,0,tagged,all cutting,152.909629,9.545346,6.2425,6.2425
+l-asymmetric-skin,base,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+l-asymmetric-skin,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+l-asymmetric-skin,base,0,tagged,open front,210.970512,18.700458,8.8640,4.9332
+l-asymmetric-skin,base,0,tagged,wall run,141.461660,13.656910,9.6541,3.6027
+l-asymmetric-skin,base,0,tagged,lead,26.643311,13.480811,50.5974,3.5562
+l-asymmetric-skin,base,0,tagged,all cutting,379.075482,45.838179,12.0921,12.0921
+l-asymmetric-skin,rotate,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+l-asymmetric-skin,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+l-asymmetric-skin,rotate,0,tagged,open front,210.970512,18.700458,8.8640,4.9332
+l-asymmetric-skin,rotate,0,tagged,wall run,141.461660,13.656910,9.6541,3.6027
+l-asymmetric-skin,rotate,0,tagged,lead,26.643311,13.480811,50.5974,3.5562
+l-asymmetric-skin,rotate,0,tagged,all cutting,379.075482,45.838179,12.0921,12.0921
+l-asymmetric-skin,shift,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+l-asymmetric-skin,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+l-asymmetric-skin,shift,0,tagged,open front,210.970512,18.700458,8.8640,4.9332
+l-asymmetric-skin,shift,0,tagged,wall run,141.461660,13.656910,9.6541,3.6027
+l-asymmetric-skin,shift,0,tagged,lead,26.643311,13.480811,50.5974,3.5562
+l-asymmetric-skin,shift,0,tagged,all cutting,379.075482,45.838179,12.0921,12.0921
+l-asymmetric-skin,mirror,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+l-asymmetric-skin,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+l-asymmetric-skin,mirror,0,tagged,open front,210.970512,19.074098,9.0411,5.0432
+l-asymmetric-skin,mirror,0,tagged,wall run,140.381799,11.867802,8.4539,3.1379
+l-asymmetric-skin,mirror,0,tagged,lead,26.859375,13.500000,50.2618,3.5694
+l-asymmetric-skin,mirror,0,tagged,all cutting,378.211686,44.441899,11.7505,11.7505
+l-asymmetric-skin,double,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+l-asymmetric-skin,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+l-asymmetric-skin,double,0,tagged,open front,421.941023,37.400916,8.8640,4.9332
+l-asymmetric-skin,double,0,tagged,wall run,282.923320,27.313821,9.6541,3.6027
+l-asymmetric-skin,double,0,tagged,lead,53.286621,26.961621,50.5974,3.5562
+l-asymmetric-skin,double,0,tagged,all cutting,758.150964,91.676358,12.0921,12.0921
+l-asymmetric-skin,wall-plus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+l-asymmetric-skin,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+l-asymmetric-skin,wall-plus,0,tagged,open front,210.970865,18.700484,8.8640,4.9052
+l-asymmetric-skin,wall-plus,0,tagged,wall run,143.625297,15.817055,11.0127,4.1489
+l-asymmetric-skin,wall-plus,0,tagged,lead,26.643311,13.518311,50.7381,3.5459
+l-asymmetric-skin,wall-plus,0,tagged,all cutting,381.239472,48.035850,12.5999,12.5999
+l-asymmetric-skin,wall-minus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+l-asymmetric-skin,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+l-asymmetric-skin,wall-minus,0,tagged,open front,210.975386,18.700934,8.8640,4.9759
+l-asymmetric-skin,wall-minus,0,tagged,wall run,138.213283,10.416680,7.5367,2.7716
+l-asymmetric-skin,wall-minus,0,tagged,lead,26.643311,13.480811,50.5974,3.5869
+l-asymmetric-skin,wall-minus,0,tagged,all cutting,375.831979,42.598425,11.3344,11.3344
+l-asymmetric-skin,dump,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+l-asymmetric-skin,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+l-asymmetric-skin,dump,0,tagged,open front,213.957770,20.346895,9.5098,5.4240
+l-asymmetric-skin,dump,0,tagged,wall run,138.807081,10.495249,7.5610,2.7978
+l-asymmetric-skin,dump,0,tagged,lead,22.359375,11.325000,50.6499,3.0190
+l-asymmetric-skin,dump,0,tagged,all cutting,375.124227,42.167144,11.2408,11.2408
+m-tool-diameter,base,0,tagged,spiral continuation,0.000000,0.000000,,
+m-tool-diameter,base,0,tagged,interior ring,0.000000,0.000000,,
+m-tool-diameter,base,0,tagged,open front,0.000000,0.000000,,
+m-tool-diameter,base,0,tagged,wall run,0.000000,0.000000,,
+m-tool-diameter,base,0,tagged,lead,0.000000,0.000000,,
+m-tool-diameter,base,0,tagged,all cutting,0.000000,0.000000,,
+m-tool-diameter,rotate,0,tagged,spiral continuation,0.000000,0.000000,,
+m-tool-diameter,rotate,0,tagged,interior ring,0.000000,0.000000,,
+m-tool-diameter,rotate,0,tagged,open front,0.000000,0.000000,,
+m-tool-diameter,rotate,0,tagged,wall run,0.000000,0.000000,,
+m-tool-diameter,rotate,0,tagged,lead,0.000000,0.000000,,
+m-tool-diameter,rotate,0,tagged,all cutting,0.000000,0.000000,,
+m-tool-diameter,shift,0,tagged,spiral continuation,0.000000,0.000000,,
+m-tool-diameter,shift,0,tagged,interior ring,0.000000,0.000000,,
+m-tool-diameter,shift,0,tagged,open front,0.000000,0.000000,,
+m-tool-diameter,shift,0,tagged,wall run,0.000000,0.000000,,
+m-tool-diameter,shift,0,tagged,lead,0.000000,0.000000,,
+m-tool-diameter,shift,0,tagged,all cutting,0.000000,0.000000,,
+m-tool-diameter,mirror,0,tagged,spiral continuation,0.000000,0.000000,,
+m-tool-diameter,mirror,0,tagged,interior ring,0.000000,0.000000,,
+m-tool-diameter,mirror,0,tagged,open front,0.000000,0.000000,,
+m-tool-diameter,mirror,0,tagged,wall run,0.000000,0.000000,,
+m-tool-diameter,mirror,0,tagged,lead,0.000000,0.000000,,
+m-tool-diameter,mirror,0,tagged,all cutting,0.000000,0.000000,,
+m-tool-diameter,double,0,tagged,spiral continuation,0.000000,0.000000,,
+m-tool-diameter,double,0,tagged,interior ring,0.000000,0.000000,,
+m-tool-diameter,double,0,tagged,open front,0.000000,0.000000,,
+m-tool-diameter,double,0,tagged,wall run,0.000000,0.000000,,
+m-tool-diameter,double,0,tagged,lead,0.000000,0.000000,,
+m-tool-diameter,double,0,tagged,all cutting,0.000000,0.000000,,
+m-tool-diameter,wall-plus,0,tagged,spiral continuation,0.000000,0.000000,,
+m-tool-diameter,wall-plus,0,tagged,interior ring,0.000000,0.000000,,
+m-tool-diameter,wall-plus,0,tagged,open front,0.000000,0.000000,,
+m-tool-diameter,wall-plus,0,tagged,wall run,0.000000,0.000000,,
+m-tool-diameter,wall-plus,0,tagged,lead,0.000000,0.000000,,
+m-tool-diameter,wall-plus,0,tagged,all cutting,0.000000,0.000000,,
+m-tool-diameter,wall-minus,0,tagged,spiral continuation,0.000000,0.000000,,
+m-tool-diameter,wall-minus,0,tagged,interior ring,0.000000,0.000000,,
+m-tool-diameter,wall-minus,0,tagged,open front,0.000000,0.000000,,
+m-tool-diameter,wall-minus,0,tagged,wall run,0.000000,0.000000,,
+m-tool-diameter,wall-minus,0,tagged,lead,0.000000,0.000000,,
+m-tool-diameter,wall-minus,0,tagged,all cutting,0.000000,0.000000,,
+m-tool-diameter,dump,0,tagged,spiral continuation,0.000000,0.000000,,
+m-tool-diameter,dump,0,tagged,interior ring,0.000000,0.000000,,
+m-tool-diameter,dump,0,tagged,open front,0.000000,0.000000,,
+m-tool-diameter,dump,0,tagged,wall run,0.000000,0.000000,,
+m-tool-diameter,dump,0,tagged,lead,0.000000,0.000000,,
+m-tool-diameter,dump,0,tagged,all cutting,0.000000,0.000000,,
+n-short-side-band,base,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+n-short-side-band,base,0,tagged,interior ring,445.286563,356.341747,80.0253,21.7710
+n-short-side-band,base,0,tagged,open front,712.303140,283.312319,39.7741,17.3092
+n-short-side-band,base,0,tagged,wall run,410.468600,32.832878,7.9989,2.0060
+n-short-side-band,base,0,tagged,lead,68.710503,25.902953,37.6987,1.5826
+n-short-side-band,base,0,tagged,all cutting,1636.768805,698.389897,42.6688,42.6688
+n-short-side-band,rotate,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+n-short-side-band,rotate,0,tagged,interior ring,445.286563,356.341747,80.0253,21.7710
+n-short-side-band,rotate,0,tagged,open front,712.303140,283.312319,39.7741,17.3092
+n-short-side-band,rotate,0,tagged,wall run,410.468600,32.832878,7.9989,2.0060
+n-short-side-band,rotate,0,tagged,lead,68.710503,25.902953,37.6987,1.5826
+n-short-side-band,rotate,0,tagged,all cutting,1636.768805,698.389897,42.6688,42.6688
+n-short-side-band,shift,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+n-short-side-band,shift,0,tagged,interior ring,445.286563,356.341747,80.0253,21.7710
+n-short-side-band,shift,0,tagged,open front,712.303140,283.312319,39.7741,17.3092
+n-short-side-band,shift,0,tagged,wall run,410.468600,32.832878,7.9989,2.0060
+n-short-side-band,shift,0,tagged,lead,68.710503,25.902953,37.6987,1.5826
+n-short-side-band,shift,0,tagged,all cutting,1636.768805,698.389897,42.6688,42.6688
+n-short-side-band,mirror,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+n-short-side-band,mirror,0,tagged,interior ring,445.286563,356.341747,80.0253,21.7711
+n-short-side-band,mirror,0,tagged,open front,712.303140,283.312319,39.7741,17.3093
+n-short-side-band,mirror,0,tagged,wall run,410.467929,33.159652,8.0785,2.0259
+n-short-side-band,mirror,0,tagged,lead,68.710503,25.921703,37.7260,1.5837
+n-short-side-band,mirror,0,tagged,all cutting,1636.768135,698.735422,42.6899,42.6899
+n-short-side-band,double,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+n-short-side-band,double,0,tagged,interior ring,890.573125,712.683495,80.0253,21.7710
+n-short-side-band,double,0,tagged,open front,1424.606279,566.624638,39.7741,17.3092
+n-short-side-band,double,0,tagged,wall run,820.937199,65.665755,7.9989,2.0060
+n-short-side-band,double,0,tagged,lead,137.421006,51.805907,37.6987,1.5826
+n-short-side-band,double,0,tagged,all cutting,3273.537609,1396.779795,42.6688,42.6688
+n-short-side-band,wall-plus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+n-short-side-band,wall-plus,0,tagged,interior ring,445.286723,356.341874,80.0253,21.7686
+n-short-side-band,wall-plus,0,tagged,open front,712.350050,283.981182,39.8654,17.3481
+n-short-side-band,wall-plus,0,tagged,wall run,410.572248,32.671714,7.9576,1.9959
+n-short-side-band,wall-plus,0,tagged,lead,68.745659,25.863110,37.6214,1.5800
+n-short-side-band,wall-plus,0,tagged,all cutting,1636.954679,698.857880,42.6926,42.6926
+n-short-side-band,wall-minus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+n-short-side-band,wall-minus,0,tagged,interior ring,445.285496,356.340908,80.0253,21.7686
+n-short-side-band,wall-minus,0,tagged,open front,712.301188,283.310923,39.7740,17.3072
+n-short-side-band,wall-minus,0,tagged,wall run,410.462938,33.157985,8.0782,2.0256
+n-short-side-band,wall-minus,0,tagged,lead,68.902397,26.094848,37.8722,1.5941
+n-short-side-band,wall-minus,0,tagged,all cutting,1636.952020,698.904663,42.6955,42.6955
+n-short-side-band,dump,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+n-short-side-band,dump,0,tagged,interior ring,445.242140,356.123295,79.9842,23.9588
+n-short-side-band,dump,0,tagged,open front,560.292863,146.778922,26.1968,9.8748
+n-short-side-band,dump,0,tagged,wall run,412.382899,42.136101,10.2177,2.8348
+n-short-side-band,dump,0,tagged,lead,68.481255,18.634445,27.2110,1.2537
+n-short-side-band,dump,0,tagged,all cutting,1486.399156,563.672763,37.9220,37.9220
+o-boss-bridge,base,0,tagged,spiral continuation,201.399944,4.427026,2.1981,0.2066
+o-boss-bridge,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+o-boss-bridge,base,0,tagged,open front,797.467492,86.143230,10.8021,4.0195
+o-boss-bridge,base,0,tagged,wall run,126.804049,121.596242,95.8930,5.6738
+o-boss-bridge,base,0,tagged,lead,607.702774,213.718760,35.1683,9.9723
+o-boss-bridge,base,0,tagged,corner peel,409.749519,379.329779,92.5760,17.6999
+o-boss-bridge,base,0,tagged,all cutting,2143.123778,805.215038,37.5720,37.5720
+o-boss-bridge,rotate,0,tagged,spiral continuation,201.399944,4.427026,2.1981,0.2066
+o-boss-bridge,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+o-boss-bridge,rotate,0,tagged,open front,797.467492,86.143230,10.8021,4.0195
+o-boss-bridge,rotate,0,tagged,wall run,126.804049,121.596242,95.8930,5.6738
+o-boss-bridge,rotate,0,tagged,lead,607.702774,213.718760,35.1683,9.9723
+o-boss-bridge,rotate,0,tagged,corner peel,409.749519,379.329779,92.5760,17.6999
+o-boss-bridge,rotate,0,tagged,all cutting,2143.123778,805.215038,37.5720,37.5720
+o-boss-bridge,shift,0,tagged,spiral continuation,201.399944,4.427026,2.1981,0.2066
+o-boss-bridge,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+o-boss-bridge,shift,0,tagged,open front,797.467492,86.143230,10.8021,4.0195
+o-boss-bridge,shift,0,tagged,wall run,126.804049,121.596242,95.8930,5.6738
+o-boss-bridge,shift,0,tagged,lead,607.702774,213.718760,35.1683,9.9723
+o-boss-bridge,shift,0,tagged,corner peel,409.749519,379.329779,92.5760,17.6999
+o-boss-bridge,shift,0,tagged,all cutting,2143.123778,805.215038,37.5720,37.5720
+o-boss-bridge,mirror,0,tagged,spiral continuation,201.399944,4.427026,2.1981,0.2064
+o-boss-bridge,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+o-boss-bridge,mirror,0,tagged,open front,800.350100,72.878660,9.1058,3.3982
+o-boss-bridge,mirror,0,tagged,wall run,140.499631,135.637376,96.5393,6.3246
+o-boss-bridge,mirror,0,tagged,lead,592.586104,208.323637,35.1550,9.7138
+o-boss-bridge,mirror,0,tagged,corner peel,409.773896,385.931270,94.1815,17.9954
+o-boss-bridge,mirror,0,tagged,all cutting,2144.609674,807.197969,37.6385,37.6385
+o-boss-bridge,double,0,tagged,spiral continuation,402.799887,8.854052,2.1981,0.2066
+o-boss-bridge,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+o-boss-bridge,double,0,tagged,open front,1594.934984,172.286461,10.8021,4.0195
+o-boss-bridge,double,0,tagged,wall run,253.608098,243.192484,95.8930,5.6738
+o-boss-bridge,double,0,tagged,lead,1215.405548,427.437521,35.1683,9.9723
+o-boss-bridge,double,0,tagged,corner peel,819.499039,758.659558,92.5760,17.6999
+o-boss-bridge,double,0,tagged,all cutting,4286.247556,1610.430076,37.5720,37.5720
+o-boss-bridge,wall-plus,0,tagged,spiral continuation,201.396137,4.427026,2.1982,0.2134
+o-boss-bridge,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+o-boss-bridge,wall-plus,0,tagged,open front,807.047998,89.778049,11.1243,4.3282
+o-boss-bridge,wall-plus,0,tagged,wall run,129.488487,124.917554,96.4700,6.0223
+o-boss-bridge,wall-plus,0,tagged,lead,610.224393,219.823943,36.0235,10.5978
+o-boss-bridge,wall-plus,0,tagged,corner peel,326.086320,297.070588,91.1018,14.3219
+o-boss-bridge,wall-plus,0,tagged,all cutting,2074.243335,736.017160,35.4836,35.4836
+o-boss-bridge,wall-minus,0,tagged,spiral continuation,201.408826,4.427026,2.1980,0.1922
+o-boss-bridge,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+o-boss-bridge,wall-minus,0,tagged,open front,777.954894,117.158665,15.0598,5.0866
+o-boss-bridge,wall-minus,0,tagged,wall run,128.978426,124.815629,96.7725,5.4190
+o-boss-bridge,wall-minus,0,tagged,lead,639.098217,247.475980,38.7227,10.7445
+o-boss-bridge,wall-minus,0,tagged,corner peel,555.840016,506.811676,91.1794,22.0039
+o-boss-bridge,wall-minus,0,tagged,all cutting,2303.280379,1000.688976,43.4463,43.4463
+o-boss-bridge,dump,0,tagged,spiral continuation,201.399199,4.427026,2.1981,0.1996
+o-boss-bridge,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+o-boss-bridge,dump,0,tagged,open front,827.120469,128.862647,15.5797,5.8089
+o-boss-bridge,dump,0,tagged,wall run,106.019035,101.273749,95.5241,4.5653
+o-boss-bridge,dump,0,tagged,lead,623.672403,230.613851,36.9768,10.3957
+o-boss-bridge,dump,0,tagged,corner peel,460.138818,421.322070,91.5641,18.9926
+o-boss-bridge,dump,0,tagged,all cutting,2218.349925,886.499342,39.9621,39.9621
+p-island-funnel,base,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+p-island-funnel,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+p-island-funnel,base,0,tagged,open front,3914.653504,1318.779879,33.6883,28.6772
+p-island-funnel,base,0,tagged,wall run,95.604661,55.134387,57.6691,1.1989
+p-island-funnel,base,0,tagged,lead,588.452277,336.499527,57.1838,7.3173
+p-island-funnel,base,0,tagged,all cutting,4598.710443,1710.413792,37.1933,37.1933
+p-island-funnel,rotate,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+p-island-funnel,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+p-island-funnel,rotate,0,tagged,open front,3914.653504,1318.779879,33.6883,28.6772
+p-island-funnel,rotate,0,tagged,wall run,95.604661,55.134387,57.6691,1.1989
+p-island-funnel,rotate,0,tagged,lead,588.452277,336.499527,57.1838,7.3173
+p-island-funnel,rotate,0,tagged,all cutting,4598.710443,1710.413792,37.1933,37.1933
+p-island-funnel,shift,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+p-island-funnel,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+p-island-funnel,shift,0,tagged,open front,3914.653504,1318.779879,33.6883,28.6772
+p-island-funnel,shift,0,tagged,wall run,95.604661,55.134387,57.6691,1.1989
+p-island-funnel,shift,0,tagged,lead,588.452277,336.499527,57.1838,7.3173
+p-island-funnel,shift,0,tagged,all cutting,4598.710443,1710.413792,37.1933,37.1933
+p-island-funnel,mirror,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+p-island-funnel,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+p-island-funnel,mirror,0,tagged,open front,3980.109652,1380.121899,34.6755,29.5078
+p-island-funnel,mirror,0,tagged,wall run,100.944878,60.971060,60.4004,1.3036
+p-island-funnel,mirror,0,tagged,lead,596.090797,342.175323,57.4032,7.3159
+p-island-funnel,mirror,0,tagged,all cutting,4677.145327,1783.268283,38.1273,38.1273
+p-island-funnel,double,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+p-island-funnel,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+p-island-funnel,double,0,tagged,open front,7829.307009,2637.559757,33.6883,28.6772
+p-island-funnel,double,0,tagged,wall run,191.209322,110.268774,57.6691,1.1989
+p-island-funnel,double,0,tagged,lead,1176.904555,672.999053,57.1838,7.3173
+p-island-funnel,double,0,tagged,all cutting,9197.420885,3420.827584,37.1933,37.1933
+p-island-funnel,wall-plus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+p-island-funnel,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+p-island-funnel,wall-plus,0,tagged,open front,3982.108183,1377.699043,34.5972,29.5965
+p-island-funnel,wall-plus,0,tagged,wall run,105.602183,63.369155,60.0074,1.3613
+p-island-funnel,wall-plus,0,tagged,lead,567.225035,341.219626,60.1560,7.3303
+p-island-funnel,wall-plus,0,tagged,all cutting,4654.935401,1782.287824,38.2881,38.2881
+p-island-funnel,wall-minus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+p-island-funnel,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+p-island-funnel,wall-minus,0,tagged,open front,3993.314893,1377.151394,34.4864,29.4165
+p-island-funnel,wall-minus,0,tagged,wall run,99.595955,56.563452,56.7929,1.2082
+p-island-funnel,wall-minus,0,tagged,lead,588.650669,367.027794,62.3507,7.8399
+p-island-funnel,wall-minus,0,tagged,all cutting,4681.561518,1800.742640,38.4646,38.4646
+p-island-funnel,dump,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+p-island-funnel,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+p-island-funnel,dump,0,tagged,open front,3949.686863,1357.973559,34.3818,29.0049
+p-island-funnel,dump,0,tagged,wall run,98.826499,58.583944,59.2796,1.2513
+p-island-funnel,dump,0,tagged,lead,633.370601,344.835993,54.4446,7.3653
+p-island-funnel,dump,0,tagged,all cutting,4681.883963,1761.393496,37.6215,37.6215
+q-exterior-thin-skin,base,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,base,0,tagged,open front,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,base,0,tagged,wall run,178.051157,12.324606,6.9219,6.9219
+q-exterior-thin-skin,base,0,tagged,lead,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,base,0,tagged,all cutting,178.051157,12.324606,6.9219,6.9219
+q-exterior-thin-skin,rotate,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,rotate,0,tagged,open front,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,rotate,0,tagged,wall run,178.051157,12.324606,6.9219,6.9219
+q-exterior-thin-skin,rotate,0,tagged,lead,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,rotate,0,tagged,all cutting,178.051157,12.324606,6.9219,6.9219
+q-exterior-thin-skin,shift,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,shift,0,tagged,open front,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,shift,0,tagged,wall run,178.051157,12.324606,6.9219,6.9219
+q-exterior-thin-skin,shift,0,tagged,lead,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,shift,0,tagged,all cutting,178.051157,12.324606,6.9219,6.9219
+q-exterior-thin-skin,mirror,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,mirror,0,tagged,open front,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,mirror,0,tagged,wall run,177.989503,12.305733,6.9137,6.9137
+q-exterior-thin-skin,mirror,0,tagged,lead,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,mirror,0,tagged,all cutting,177.989503,12.305733,6.9137,6.9137
+q-exterior-thin-skin,double,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,double,0,tagged,open front,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,double,0,tagged,wall run,356.102313,24.649212,6.9219,6.9219
+q-exterior-thin-skin,double,0,tagged,lead,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,double,0,tagged,all cutting,356.102313,24.649212,6.9219,6.9219
+q-exterior-thin-skin,wall-plus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,wall-plus,0,tagged,open front,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,wall-plus,0,tagged,wall run,178.052099,12.325210,6.9222,6.9222
+q-exterior-thin-skin,wall-plus,0,tagged,lead,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,wall-plus,0,tagged,all cutting,178.052099,12.325210,6.9222,6.9222
+q-exterior-thin-skin,wall-minus,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,wall-minus,0,tagged,open front,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,wall-minus,0,tagged,wall run,178.048958,12.323197,6.9212,6.9212
+q-exterior-thin-skin,wall-minus,0,tagged,lead,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,wall-minus,0,tagged,all cutting,178.048958,12.323197,6.9212,6.9212
+q-exterior-thin-skin,dump,0,tagged,spiral continuation,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,dump,0,tagged,open front,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,dump,0,tagged,wall run,178.050669,12.283882,6.8991,6.8991
+q-exterior-thin-skin,dump,0,tagged,lead,0.000000,0.000000,,0.0000
+q-exterior-thin-skin,dump,0,tagged,all cutting,178.050669,12.283882,6.8991,6.8991
+r-boss-wall-corner,base,0,tagged,spiral continuation,123.283590,2.253134,1.8276,0.3016
+r-boss-wall-corner,base,0,tagged,interior ring,0.000000,0.000000,,0.0000
+r-boss-wall-corner,base,0,tagged,open front,230.251803,34.955402,15.1814,4.6790
+r-boss-wall-corner,base,0,tagged,wall run,43.944812,41.931150,95.4177,5.6127
+r-boss-wall-corner,base,0,tagged,lead,201.153847,75.711272,37.6385,10.1343
+r-boss-wall-corner,base,0,tagged,corner peel,148.443130,138.907792,93.5764,18.5935
+r-boss-wall-corner,base,0,tagged,all cutting,747.077181,293.758752,39.3211,39.3211
+r-boss-wall-corner,rotate,0,tagged,spiral continuation,123.283590,2.253134,1.8276,0.3016
+r-boss-wall-corner,rotate,0,tagged,interior ring,0.000000,0.000000,,0.0000
+r-boss-wall-corner,rotate,0,tagged,open front,230.251803,34.955402,15.1814,4.6790
+r-boss-wall-corner,rotate,0,tagged,wall run,43.944812,41.931150,95.4177,5.6127
+r-boss-wall-corner,rotate,0,tagged,lead,201.153847,75.711272,37.6385,10.1343
+r-boss-wall-corner,rotate,0,tagged,corner peel,148.443130,138.907792,93.5764,18.5935
+r-boss-wall-corner,rotate,0,tagged,all cutting,747.077181,293.758752,39.3211,39.3211
+r-boss-wall-corner,shift,0,tagged,spiral continuation,123.283590,2.253134,1.8276,0.3016
+r-boss-wall-corner,shift,0,tagged,interior ring,0.000000,0.000000,,0.0000
+r-boss-wall-corner,shift,0,tagged,open front,230.251803,34.955402,15.1814,4.6790
+r-boss-wall-corner,shift,0,tagged,wall run,43.944812,41.931150,95.4177,5.6127
+r-boss-wall-corner,shift,0,tagged,lead,201.153847,75.711272,37.6385,10.1343
+r-boss-wall-corner,shift,0,tagged,corner peel,148.443130,138.907792,93.5764,18.5935
+r-boss-wall-corner,shift,0,tagged,all cutting,747.077181,293.758752,39.3211,39.3211
+r-boss-wall-corner,mirror,0,tagged,spiral continuation,123.044998,2.251979,1.8302,0.3117
+r-boss-wall-corner,mirror,0,tagged,interior ring,0.000000,0.000000,,0.0000
+r-boss-wall-corner,mirror,0,tagged,open front,208.858583,17.953661,8.5961,2.4849
+r-boss-wall-corner,mirror,0,tagged,wall run,39.853493,37.711763,94.6260,5.2195
+r-boss-wall-corner,mirror,0,tagged,lead,189.251121,62.235923,32.8854,8.6137
+r-boss-wall-corner,mirror,0,tagged,corner peel,161.513237,149.377423,92.4862,20.6745
+r-boss-wall-corner,mirror,0,tagged,all cutting,722.521431,269.530749,37.3042,37.3042
+r-boss-wall-corner,double,0,tagged,spiral continuation,246.567180,4.506268,1.8276,0.3016
+r-boss-wall-corner,double,0,tagged,interior ring,0.000000,0.000000,,0.0000
+r-boss-wall-corner,double,0,tagged,open front,460.503605,69.910805,15.1814,4.6790
+r-boss-wall-corner,double,0,tagged,wall run,87.889623,83.862300,95.4177,5.6127
+r-boss-wall-corner,double,0,tagged,lead,402.307694,151.422545,37.6385,10.1343
+r-boss-wall-corner,double,0,tagged,corner peel,296.886260,277.815585,93.5764,18.5935
+r-boss-wall-corner,double,0,tagged,all cutting,1494.154362,587.517503,39.3211,39.3211
+r-boss-wall-corner,wall-plus,0,tagged,spiral continuation,123.281865,2.253134,1.8276,0.2972
+r-boss-wall-corner,wall-plus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+r-boss-wall-corner,wall-plus,0,tagged,open front,230.196053,35.041854,15.2226,4.6220
+r-boss-wall-corner,wall-plus,0,tagged,wall run,43.040054,41.116766,95.5314,5.4233
+r-boss-wall-corner,wall-plus,0,tagged,lead,202.663059,77.401620,38.1923,10.2093
+r-boss-wall-corner,wall-plus,0,tagged,corner peel,158.970307,149.514319,94.0517,19.7209
+r-boss-wall-corner,wall-plus,0,tagged,all cutting,758.151339,305.327694,40.2727,40.2727
+r-boss-wall-corner,wall-minus,0,tagged,spiral continuation,123.287613,2.253134,1.8275,0.2749
+r-boss-wall-corner,wall-minus,0,tagged,interior ring,0.000000,0.000000,,0.0000
+r-boss-wall-corner,wall-minus,0,tagged,open front,220.330554,44.127405,20.0278,5.3837
+r-boss-wall-corner,wall-minus,0,tagged,wall run,46.671175,44.634727,95.6366,5.4456
+r-boss-wall-corner,wall-minus,0,tagged,lead,213.343205,88.105477,41.2975,10.7492
+r-boss-wall-corner,wall-minus,0,tagged,corner peel,216.015324,191.623480,88.7083,23.3788
+r-boss-wall-corner,wall-minus,0,tagged,all cutting,819.647872,370.744223,45.2321,45.2321
+r-boss-wall-corner,dump,0,tagged,spiral continuation,123.282550,2.253134,1.8276,0.3054
+r-boss-wall-corner,dump,0,tagged,interior ring,0.000000,0.000000,,0.0000
+r-boss-wall-corner,dump,0,tagged,open front,215.826371,28.930448,13.4045,3.9211
+r-boss-wall-corner,dump,0,tagged,wall run,41.924160,39.476520,94.1617,5.3505
+r-boss-wall-corner,dump,0,tagged,lead,192.658374,67.151609,34.8553,9.1014
+r-boss-wall-corner,dump,0,tagged,corner peel,164.122742,154.647456,94.2267,20.9602
+r-boss-wall-corner,dump,0,tagged,all cutting,737.814197,292.459167,39.6386,39.6386

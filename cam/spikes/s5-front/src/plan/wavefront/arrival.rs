@@ -1,8 +1,8 @@
-//! Verify closed-region proposals against the stock the schedule can reach.
+//! Verify recovery proposals against the stock the schedule can reach.
 
 use crate::{
     clearance::ClearedColumns,
-    eval::FinishStretch,
+    eval::{FinishStretch, SectionTravelStock},
     section::{Level, MoveKind, PassFamily, PathPoint, Point},
 };
 
@@ -63,7 +63,7 @@ impl PlanarTransfer {
             }
         }
         // The raw schedule can retract a provisional travel-only suffix.
-        self.consumed = output.len();
+        self.consumed = output.len().max(1);
     }
 
     pub(in super::super) fn allows(&self, stock: &ClearedColumns, from: Point, to: Point) -> bool {
@@ -79,8 +79,9 @@ pub(in super::super) struct Replay {
     chart: Chart,
     depth: f64,
     wall_retry: bool,
-    stock: ClearedColumns,
-    section: CutReplay,
+    stock: Option<ClearedColumns>,
+    section: Option<CutReplay>,
+    travel: SectionTravelStock,
     consumed: usize,
     entries: Vec<std::ops::Range<usize>>,
 }
@@ -88,7 +89,7 @@ pub(in super::super) struct Replay {
 impl Replay {
     pub(super) fn new(
         level: &Level,
-        stock: &ClearedColumns,
+        stock: Option<&ClearedColumns>,
         chart: Chart,
         wall_retry: bool,
     ) -> Result<Self, String> {
@@ -96,8 +97,9 @@ impl Replay {
             chart,
             depth: level.depth,
             wall_retry,
-            stock: stock.clone(),
-            section: CutReplay::new(level)?,
+            stock: stock.cloned(),
+            section: stock.map(|_| CutReplay::new(level)).transpose()?,
+            travel: SectionTravelStock::new(level, &level.before_path)?,
             consumed: 1,
             entries: Vec::new(),
         })
@@ -106,18 +108,27 @@ impl Replay {
     fn sync(&mut self, path: &[PathPoint]) {
         for i in self.consumed..path.len() {
             let [a, b] = [path[i - 1], path[i]].map(|p| self.chart.world_pose(p));
+            self.travel.stamp(a, b);
             if b.kind.is_cut_pass() {
-                self.stock.stamp(a, b);
-                let _ = self.section.sweep(a.xy(), b.xy(), false, false);
+                if let Some(stock) = &mut self.stock {
+                    stock.stamp(a, b);
+                }
+                if let Some(section) = &mut self.section {
+                    let _ = section.sweep(a.xy(), b.xy(), false, false);
+                }
             } else if let Some(entry) = self.entries.iter().find(|entry| entry.contains(&i)) {
-                self.stock.stamp(a, b);
-                self.section.stamp_entry(a, b, self.depth);
-                if i + 1 == entry.end {
-                    let endpoint = PathPoint {
-                        kind: MoveKind::Cut,
-                        ..b
-                    };
-                    self.stock.stamp(endpoint, endpoint);
+                if let Some(stock) = &mut self.stock {
+                    stock.stamp(a, b);
+                    if i + 1 == entry.end {
+                        let endpoint = PathPoint {
+                            kind: MoveKind::Cut,
+                            ..b
+                        };
+                        stock.stamp(endpoint, endpoint);
+                    }
+                }
+                if let Some(section) = &mut self.section {
+                    section.stamp_entry(a, b, self.depth);
                 }
             }
         }
@@ -136,18 +147,86 @@ pub(super) fn clear_link(planner: &mut Planner<'_>, from: Point, to: Point) -> b
         return true;
     };
     replay.sync(&planner.path);
-    replay.stock.clear_link(
-        replay.chart.world(from),
-        replay.chart.world(to),
-        replay.depth,
-    )
+    let [from, to] = [from, to].map(|point| replay.chart.world(point));
+    replay.travel.clear(from, to)
+        && replay
+            .stock
+            .as_ref()
+            .is_none_or(|stock| stock.clear_link(from, to, replay.depth))
+}
+
+pub(super) struct SectionTravel {
+    chart: Chart,
+    depth: f64,
+    stock: SectionTravelStock,
+}
+
+impl SectionTravel {
+    pub(super) fn clear(&self, from: Point, to: Point) -> bool {
+        self.stock
+            .clear(self.chart.world(from), self.chart.world(to))
+    }
+
+    pub(super) fn stamp(&mut self, from: Point, to: Point) {
+        let pose = |point| {
+            let [x, y] = self.chart.world(point);
+            PathPoint {
+                x,
+                y,
+                z_chart_depth: self.depth,
+                kind: MoveKind::Cut,
+            }
+        };
+        self.stock.stamp(pose(from), pose(to));
+    }
+}
+
+fn section_travel(planner: &mut Planner<'_>, unposted_only: bool) -> Option<SectionTravel> {
+    let replay = planner.closed_arrivals.as_mut()?;
+    if unposted_only && replay.stock.is_some() {
+        return None;
+    }
+    replay.sync(&planner.path);
+    Some(SectionTravel {
+        chart: replay.chart,
+        depth: replay.depth,
+        stock: replay.travel.clone(),
+    })
+}
+
+pub(super) fn unposted_travel(planner: &mut Planner<'_>) -> Option<SectionTravel> {
+    section_travel(planner, true)
+}
+
+/// The section raster follows the emitted prefix, including the cuts on
+/// this run. Keep a chord fed if that raster cannot clear it as travel.
+pub(super) fn certify_wall_travel(planner: &mut Planner<'_>, trial: &mut Trial) {
+    if !trial.clear_chords.contains(&true) {
+        return;
+    }
+    let Some(mut travel) = section_travel(planner, false) else {
+        return;
+    };
+    for (pair, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
+        let [a, b] = [pair[0], pair[1]];
+        *clear &= travel.clear(a, b);
+        if !*clear {
+            travel.stamp(a, b);
+        }
+    }
 }
 
 pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Block> {
     let Some(replay) = &mut planner.closed_arrivals else {
         return Ok(());
     };
+    if replay.stock.is_none() {
+        return Ok(());
+    }
     replay.sync(&planner.path);
+    let (Some(stock), Some(section)) = (&replay.stock, &replay.section) else {
+        return Ok(());
+    };
     let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
     let world = |[x, y]: Point| {
         replay.chart.world_pose(PathPoint {
@@ -161,14 +240,19 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
         && planner.path.last().is_some_and(|p| {
             p.xy() == start && (p.z_chart_depth - planner.level.depth).abs() <= EPS
         });
-    if !continuous && !replay.stock.clear_arrival(world(start).xy(), replay.depth) {
+    if !continuous && !stock.clear_arrival(world(start).xy(), replay.depth) {
         return Err(Block {
             at: start,
-            reason: "closed pass has no axial arrival on committed stock",
+            reason: "pass has no axial arrival on scheduled stock",
         });
     }
-    let mut section = replay.section.clone();
-    for pair in trial.chain.windows(2) {
+    let mut section = section.clone();
+    for (index, pair) in trial.chain.windows(2).enumerate() {
+        // The scheduler certifies transfers separately. They do not stamp
+        // stock ahead of the next loaded chord.
+        if trial.wall_contour_start.is_some() && trial.clear_chords.get(index) == Some(&true) {
+            continue;
+        }
         let [a, b] = [pair[0], pair[1]].map(world);
         let finishing = trial
             .finish
@@ -177,7 +261,7 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
         if section.sweep(a.xy(), b.xy(), true, finishing).is_err() {
             return Err(Block {
                 at: pair[1],
-                reason: "closed pass exceeds climb or engagement in the posted section chart",
+                reason: "pass exceeds climb or engagement in the posted section chart",
             });
         }
     }
@@ -186,18 +270,23 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
 
 /// Check the emitted wall approach and each subsequent chord in schedule order.
 pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Block> {
-    let Some(&start) = trial.chain.first() else {
+    let Some(start) = trial.lead.first().or_else(|| trial.chain.first()).copied() else {
         return Err(Block {
             at: planner.field.origin,
             reason: "wall recovery has no usable chord",
         });
     };
+    if !wall_retry(planner) {
+        return check(planner, trial);
+    }
+    let air = planner.contour_air(trial);
     let Some(replay) = &mut planner.closed_arrivals else {
         return Ok(());
     };
     replay.sync(&planner.path);
-    let mut stock = replay.stock.clone();
-    let mut section = replay.section.clone();
+    let (Some(mut stock), Some(mut section)) = (replay.stock.clone(), replay.section.clone()) else {
+        return Ok(());
+    };
     let world = |point| replay.chart.world(point);
     let depth = replay.depth;
     let current = planner
@@ -228,9 +317,16 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
             reason: "wall recovery has no arrival on scheduled stock",
         });
     }
-    for (i, chord) in trial.chain.windows(2).enumerate() {
+    let chords = trial
+        .lead
+        .windows(2)
+        .map(|chord| (chord, false))
+        .chain(trial.chain.windows(2).enumerate().map(|(i, chord)| {
+            (chord, air.iter().any(|&(first, last, _)| (first..last).contains(&i)))
+        }));
+    for (chord, clear) in chords {
         let [a, b] = [world(chord[0]), world(chord[1])];
-        if trial.clear_chords.get(i) == Some(&true) {
+        if clear {
             if !stock.clear_link(a, b, depth) && !stock.clear_arrival(b, depth) {
                 return Err(Block {
                     at: chord[1],
@@ -266,6 +362,13 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
     Ok(())
 }
 
+pub(super) fn has_schedule(planner: &Planner<'_>) -> bool {
+    planner
+        .closed_arrivals
+        .as_ref()
+        .is_some_and(|replay| replay.stock.is_some())
+}
+
 pub(super) fn wall_retry(planner: &Planner<'_>) -> bool {
     planner
         .closed_arrivals
@@ -276,7 +379,7 @@ pub(super) fn wall_retry(planner: &Planner<'_>) -> bool {
 /// The unscheduled planner lacks the world-section load replay above. Test a
 /// chosen peel and its finishing records in the independent chart first.
 pub(super) fn planar_load(planner: &Planner<'_>, trial: &Trial) -> Result<(), Block> {
-    if planner.closed_arrivals.is_some() {
+    if has_schedule(planner) {
         return Ok(());
     }
     let Some(&start) = trial.chain.first() else {

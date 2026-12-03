@@ -16,7 +16,7 @@ use super::{arrival, closed, passes, remaining_after_pass, wall};
 pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame::Frame) -> bool {
     let section = &planner.level.section;
     let stock = Polygon::new(&section.stock_polylines);
-    if planner.closed_arrivals.is_none()
+    if !arrival::has_schedule(planner)
         || section
             .wall_offset_polylines
             .iter()
@@ -31,7 +31,7 @@ pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame
     let current = planner.current();
     walls.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
     for wall in walls {
-        if let Some((after, trial)) = rim_span(planner, &wall.points, remaining) {
+        if let Some((after, trial, _)) = rim_span(planner, &wall.points, remaining) {
             planner.commit_as(trial, PassFamily::WallOffset);
             remaining = after;
         }
@@ -39,14 +39,32 @@ pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame
         // hide the already cleared start of the next wall piece.
         let mut i = 0;
         while i + 1 < wall.points.len() {
-            let mut end = i + 1;
-            let mut length = distance(wall.points[i], wall.points[end]);
-            while end + 1 < wall.points.len() && length < 2.0 * planner.radius {
-                length += distance(wall.points[end], wall.points[end + 1]);
-                end += 1;
-            }
-            let span = &wall.points[i..=end];
-            if let Some((after, trial)) = rim_span(planner, span, remaining) {
+            let mut end = rim_span_end(&wall.points, i, planner.radius);
+            if let Some((mut after, mut trial, offset)) =
+                rim_span(planner, &wall.points[i..=end], remaining)
+            {
+                if let Some(offset) = offset {
+                    while end + 1 < wall.points.len() {
+                        let next = rim_span_end(&wall.points, end, planner.radius);
+                        let last = rim_span_end(&wall.points, next, planner.radius);
+                        let joined = [last, next].into_iter().find_map(|through| {
+                            join_rim_span(
+                                planner,
+                                &trial,
+                                &wall.points[end + 1..=through],
+                                offset,
+                                after,
+                            )
+                            .map(|(residue, joined)| (through, residue, joined))
+                        });
+                        let Some((through, residue, joined)) = joined else {
+                            break;
+                        };
+                        end = through;
+                        after = residue;
+                        trial = joined;
+                    }
+                }
                 planner.commit_as(trial, PassFamily::WallOffset);
                 remaining = after;
             }
@@ -56,7 +74,68 @@ pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame
     remaining < before
 }
 
-fn rim_span(planner: &mut Planner<'_>, span: &[Point], remaining: usize) -> Option<(usize, Trial)> {
+fn rim_span_end(points: &[Point], start: usize, radius: f64) -> usize {
+    let mut end = start;
+    let mut length = 0.0;
+    for chord in points[start..].windows(2) {
+        length += distance(chord[0], chord[1]);
+        end += 1;
+        if length >= 2.0 * radius {
+            break;
+        }
+    }
+    end
+}
+
+fn join_rim_span(
+    planner: &mut Planner<'_>,
+    original: &Trial,
+    next: &[Point],
+    offset: Point,
+    remaining: usize,
+) -> Option<(usize, Trial)> {
+    let mut chain = original.chain.clone();
+    chain.extend(next.iter().map(|&p| add(p, offset)));
+    let count = chain.len();
+    let prefix = original.chain.len() - 1;
+    let joined = certify_chain(
+        planner,
+        chain,
+        original.wall_contour_start.unwrap_or(0),
+        false,
+    )
+    .ok()?;
+    if joined.chain.len() != count
+        || !joined.chain.starts_with(&original.chain)
+        || !joined.clear_chords.starts_with(&original.clear_chords)
+        || planner
+            .contour_air(&joined)
+            .iter()
+            .any(|&(_, end, down)| !down && end >= prefix)
+    {
+        return None;
+    }
+    let prior = closed::prior_bodies(planner, PassFamily::WallOffset);
+    if !rim_clear_of_prior(planner, &prior, &joined) {
+        return None;
+    }
+    let after = remaining_after_pass(remaining, &joined.material)?;
+    Some((after, joined))
+}
+
+fn rim_clear_of_prior(planner: &Planner<'_>, prior: &CutChords, trial: &Trial) -> bool {
+    trial
+        .chain
+        .windows(2)
+        .zip(&trial.clear_chords)
+        .all(|(chord, clear)| *clear || !super::crossings::crosses_prior(planner, prior, chord))
+}
+
+fn rim_span(
+    planner: &mut Planner<'_>,
+    span: &[Point],
+    remaining: usize,
+) -> Option<(usize, Trial, Option<Point>)> {
     if span.windows(2).all(|chord| {
         planner
             .material
@@ -66,38 +145,42 @@ fn rim_span(planner: &mut Planner<'_>, span: &[Point], remaining: usize) -> Opti
     }
     let mut best = None;
     let prior = closed::prior_bodies(planner, PassFamily::WallOffset);
-    let Some(direct) = span.first().zip(span.last()) else {
-        return None;
-    };
-    let short = distance(*direct.0, *direct.1) <= 3.0 * planner.radius;
+    let (&first, &last) = span.first().zip(span.last())?;
     let contour = Contour {
         points: span.to_vec(),
         closed: false,
     };
-    let mut trials = Vec::new();
-    if let Ok(run) = wall::recover_span(planner, &contour, remaining) {
-        trials.push(run.cut.trial);
-    }
-    if short {
-        trials.extend(
-            inset_runs(planner, span)
-                .into_iter()
-                .filter_map(|run| certify_run(planner, &run, false, true).trial),
-        );
-    }
-    for trial in trials {
+    if let Ok(run) = wall::recover_span(planner, &contour, remaining, 0.0) {
+        let trial = run.cut.trial;
         if let Some(after) = remaining_after_pass(remaining, &trial.material)
-            && best.as_ref().is_none_or(|(old, _)| after < *old)
-            && trial
-                .chain
-                .windows(2)
-                .zip(&trial.clear_chords)
-                .all(|(chord, &clear)| {
-                    clear || !super::crossings::crosses_prior(planner, &prior, chord)
-                })
-            && arrival::check_wall(planner, &trial).is_ok()
+            && rim_clear_of_prior(planner, &prior, &trial)
+            && (run.scheduled || arrival::check_wall(planner, &trial).is_ok())
         {
-            best = Some((after, trial));
+            best = Some((after, trial, None));
+        }
+    }
+    if distance(first, last) > 3.0 * planner.radius {
+        return best;
+    }
+    for run in inset_runs(planner, span) {
+        let outcome = certify_run(planner, &run, false, true);
+        if let Some(trial) = outcome.trial
+            && let Some(after) = remaining_after_pass(remaining, &trial.material)
+            && best.as_ref().is_none_or(|(old, _, _)| after < *old)
+            && rim_clear_of_prior(planner, &prior, &trial)
+        {
+            // Only a cut that reached its own span's end can continue on
+            // that same inset. A partial cut keeps the old one-span retry.
+            let offset = trial
+                .chain
+                .last()
+                .zip(run.last())
+                .zip(span.last())
+                .filter(|&((&to, &end), _)| {
+                    distance(to, end) <= crate::tolerance::chart_roundoff(planner.radius)
+                })
+                .map(|((_, &end), &wall)| sub(end, wall));
+            best = Some((after, trial, offset));
         }
     }
     best
@@ -109,25 +192,20 @@ pub(super) fn recover_wall(
     planner: &mut Planner<'_>,
     span: &Contour,
     remaining: usize,
+    minimum_body: f64,
 ) -> Result<wall::Run, Block> {
-    let ordinary = wall::recover_span(planner, span, remaining);
+    let failure = match wall::recover_span(planner, span, remaining, minimum_body) {
+        Ok(candidate) => return Ok(candidate),
+        Err(failure) => failure,
+    };
+    if minimum_body > 0.0 {
+        return Err(failure);
+    }
     let enclosed = span.points.windows(2).any(|chord| {
         let inward = left(unit(sub(chord[1], chord[0])));
         let bank = add(lerp(chord[0], chord[1], 0.5), scale(inward, planner.step));
         planner.field.legal(bank, bank) && planner.field.enclosed_at(bank)
     });
-    let failure = match ordinary {
-        Ok(candidate) => {
-            if enclosed && !arrival::wall_retry(planner) {
-                arrival::check(planner, &candidate.cut.trial)?;
-            }
-            match scheduled_wall(planner, candidate, remaining) {
-                Ok(candidate) => return Ok(candidate),
-                Err(failure) => failure,
-            }
-        }
-        Err(failure) => failure,
-    };
     let Some((&first, &last)) = span.points.first().zip(span.points.last()) else {
         return Err(failure);
     };
@@ -198,6 +276,7 @@ pub(super) fn recover_wall(
                 endings: Some([passes::Ending::Cleared, ending]),
             },
             exit,
+            scheduled: true,
         });
     }
     if let Some(gap) = left_at_allowance {
@@ -215,8 +294,9 @@ pub(super) fn scheduled_wall(
     planner: &mut Planner<'_>,
     candidate: wall::Run,
     remaining: usize,
+    minimum_body: f64,
 ) -> Result<wall::Run, Block> {
-    if !arrival::wall_retry(planner) {
+    if candidate.scheduled || !arrival::wall_retry(planner) {
         return Ok(candidate);
     }
     let trial = &candidate.cut.trial;
@@ -244,10 +324,14 @@ pub(super) fn scheduled_wall(
             points: run.to_vec(),
             closed: false,
         };
-        if let Ok(retry) = wall::recover_span(planner, &contour, remaining)
+        if let Ok(mut retry) = wall::recover_span(planner, &contour, remaining, minimum_body)
             && arrival::check_wall(planner, &retry.cut.trial).is_ok()
         {
+            retry.scheduled = true;
             return Ok(retry);
+        }
+        if minimum_body > 0.0 {
+            continue;
         }
         let outcome = certify_run(planner, run, true, true);
         if let Some(retry) = outcome.trial
@@ -260,6 +344,7 @@ pub(super) fn scheduled_wall(
                     endings: Some([passes::Ending::Cleared, ending]),
                 },
                 exit,
+                scheduled: true,
             });
         }
     }
@@ -614,10 +699,7 @@ fn certify_chain(
     trial.wall_contour_start = Some(lead);
     trial.wall_front_lead = (lead > 0).then_some(lead);
     closed::certify_travel(planner, &mut trial, true);
-    arrival::check(planner, &trial)?;
-    if arrival::wall_retry(planner) {
-        arrival::check_wall(planner, &trial)?;
-    }
+    arrival::check_wall(planner, &trial)?;
     Ok(trial)
 }
 

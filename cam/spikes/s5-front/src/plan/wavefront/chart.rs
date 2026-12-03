@@ -35,9 +35,9 @@ pub(in super::super) fn plan_in_chart(
         return plan_section(&level, mode, None);
     };
     // The chart is free to rotate. Rank its routes with planar costs.
-    let arrivals = stock
-        .map(|stock| super::arrival::Replay::new(level, stock, chart, mode.schedule_arrivals))
-        .transpose()?;
+    let arrivals = Some(super::arrival::Replay::new(
+        level, stock, chart, mode.schedule_arrivals,
+    )?);
     let mut local = chart.map_level(level);
     super::wall::clean_dump(&mut local);
     let mut plan = crate::eval::with_posted_model(None, || {
