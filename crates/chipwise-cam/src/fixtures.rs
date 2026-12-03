@@ -39,31 +39,38 @@ impl Default for Fixtures {
 }
 
 impl Fixtures {
+    /// Whether the setup keeps the automatic vise and its seating parallels.
+    /// Keep-outs and boxes add to it; a clamp in the setup, a vise
+    /// configuration or legacy boxes define the holding instead.
     pub(crate) fn automatic_vise(&self, setup: &Value) -> bool {
         let (legacy, vise, items) = self.parts();
+        let id = setup["id"].as_str().unwrap_or_default();
         setup["workholding"]["source"] == "auto"
             && setup["vise"].is_object()
             && setup["automatic_flip"].is_null()
             && vise.is_none()
             && legacy.is_empty()
-            && items.is_empty()
+            && !items
+                .iter()
+                .any(|item| item.kind == FixtureKind::Clamp && item.in_setup(id))
     }
 
     /// The default vise model holds the automatic flip only when nothing
-    /// authored stands in its way: no vise configuration or legacy boxes, no
-    /// item for every setup, and no clamp outside the primary setup.
-    /// Keep-outs and boxes scoped to named setups apply on the flip too.
+    /// authored defines other holding for it: no vise configuration or
+    /// legacy boxes, and no clamp that applies outside the primary setup.
+    /// Keep-outs and boxes apply on the flip as on any setup.
     pub(crate) fn supports_automatic_flip_vise(&self, primary: &str) -> bool {
         let (legacy, vise, _) = self.parts();
         legacy.is_empty() && vise.is_none() && self.against_flip(primary).next().is_none()
     }
 
     fn against_flip<'a>(&'a self, primary: &'a str) -> impl Iterator<Item = &'a FixtureItem> {
-        self.parts().2.iter().filter(move |item| match &item.setup {
-            None => true,
-            Some(scope) => {
-                item.kind == FixtureKind::Clamp && scope.ids().iter().any(|id| id != primary)
-            }
+        self.parts().2.iter().filter(move |item| {
+            item.kind == FixtureKind::Clamp
+                && item
+                    .setup
+                    .as_ref()
+                    .is_none_or(|scope| scope.ids().iter().any(|id| id != primary))
         })
     }
 
@@ -1137,7 +1144,7 @@ pub(crate) fn flip_refusal_reason(geometry: &Value, fixtures: &Fixtures) -> Opti
         names.push("the authored vise".into());
     }
     Some(format!(
-        "Automatic flip workholding requires the default vise model, and {} {} it. Scope a fixture to setup {primary} (a keep-out may also name the flip setup), or add the second setup yourself.",
+        "Automatic flip workholding requires the default vise model, and {} {} it. Scope a clamp to setup {primary}, or add the second setup yourself.",
         names.join(", "),
         if names.len() == 1 {
             "changes"

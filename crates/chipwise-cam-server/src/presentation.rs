@@ -520,6 +520,11 @@ pub(crate) fn snapshot(
             if let Some(values) = draft.setup_settings.get(&setup.id) {
                 view["setupSettings"] = values.clone();
             }
+            let (settable, refused) = crate::draft::settable(setup);
+            view["settable"] = json!(settable);
+            if !refused.is_empty() {
+                view["settableReasons"] = Value::Object(refused);
+            }
             if let Some(limit) = native.get("vise_lowest_side_z") {
                 view["viseLowestSideZ"] = limit.clone();
             }

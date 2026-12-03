@@ -1200,17 +1200,13 @@ impl Draft {
             .iter()
             .position(|setup| setup.id == id)
             .ok_or_else(|| format!("unknown setup {id}"))?;
-        // The planner holds an automatic flip in its own vise model.
-        let flip = self.engine.setups[index].generated == Some(GeneratedSetup::Flip);
+        let (_, refused) = settable(&self.engine.setups[index]);
         let mut values = self.setup_settings.remove(id).unwrap_or_else(|| json!({}));
         for (key, value) in object(body, "setup settings")? {
+            if let Some(reason) = refused.get(key).filter(|_| !value.is_null()) {
+                return Err(reason.as_str().unwrap_or_default().into());
+            }
             match key.as_str() {
-                "fixture" if flip && !value.is_null() => {
-                    return Err(
-                        "The automatic flip is held in the vise. Add a manual setup on this side to choose its fixture."
-                            .into(),
-                    );
-                }
                 "origin" if !value.is_null() => {
                     object(value, "origin")?;
                     compat::configure_origin(native_origin(value)?, value)?;
@@ -1265,6 +1261,22 @@ impl Draft {
             }
         }
         Ok(())
+    }
+}
+
+/// The setupSettings fields a setup accepts, and the reason for each field it
+/// refuses. The command and the snapshot both use this.
+pub(crate) fn settable(setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
+    if setup.generated == Some(GeneratedSetup::Flip) {
+        // The planner holds an automatic flip in its own vise model.
+        let mut refused = Map::new();
+        refused.insert(
+            "fixture".into(),
+            json!("The automatic flip is always held in the vise. Add a manual setup on this side to choose its fixture."),
+        );
+        (vec!["origin", "wcs", "note"], refused)
+    } else {
+        (vec!["origin", "wcs", "fixture", "note"], Map::new())
     }
 }
 

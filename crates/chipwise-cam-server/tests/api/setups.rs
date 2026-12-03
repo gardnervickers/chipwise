@@ -759,15 +759,21 @@ async fn automatic_flip_takes_its_own_origin_and_offset() {
     assert_eq!(readiness(&planned), readiness(&initial));
     assert_eq!(planned["setups"][0]["frame"], initial["setups"][0]["frame"]);
 
+    // The snapshot states what each setup accepts, with the command's reason.
+    assert_eq!(
+        planned["setups"][0]["settable"],
+        json!(["origin", "wcs", "fixture", "note"])
+    );
+    assert!(planned["setups"][0]["settableReasons"].is_null());
+    assert_eq!(moved["settable"], json!(["origin", "wcs", "note"]));
+    let reason = &moved["settableReasons"]["fixture"];
+    assert!(
+        reason.as_str().unwrap().contains("always held in the vise"),
+        "{moved}"
+    );
     let refused =
         refused_setup_settings(&job, "bottom", json!({"fixture":"plate"}), rev(&planned)).await;
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .contains("held in the vise"),
-        "{refused}"
-    );
+    assert_eq!(&refused["error"], reason);
 }
 
 /// A centered first-setup origin keeps the automatic flip, and a fixture box
@@ -809,11 +815,11 @@ async fn centered_origin_keeps_the_flip_and_names_an_overlapping_fixture() {
         "{blockers:?}"
     );
 
-    // An item that also applies to the flip side keeps the flip from its vise
+    // A clamp that also applies to the flip side keeps the flip from its vise
     // model; the readiness warning names it.
-    let everywhere = job
-        .edit("PUT", "/fixtures", clamp(Value::Null), rev(&scoped))
-        .await;
+    let mut unscoped = clamp(Value::Null);
+    unscoped["items"][0]["kind"] = json!("clamp");
+    let everywhere = job.edit("PUT", "/fixtures", unscoped, rev(&scoped)).await;
     let everywhere = job.plan(rev(&everywhere)).await;
     assert_eq!(everywhere["setups"].as_array().unwrap().len(), 1);
     let notes = everywhere["readiness"]["notes"].as_array().unwrap();
@@ -937,4 +943,53 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
     let (a, b) = (corner(&planned, &before), corner(&moved, &after));
     assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-6), "{a:?} vs {b:?}");
     assert_ne!(before["center"], after["center"]);
+}
+
+/// A keep-out adds to the automatic vise and its parallels instead of
+/// replacing them. Clear of the cutters, it leaves the plan as it was.
+#[tokio::test]
+async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let ids = |setup: &Value| {
+        let mut ids = setup["fixtures"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        ids(&initial["setups"][0]),
+        ["auto-parallel-0", "auto-parallel-1"]
+    );
+    let item = |x: f64| {
+        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,0],
+            "size":[20,30],"zMin":-1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]})
+    };
+    // The reported box stands 10 mm above the stock top, 5 mm from its
+    // edge, where the face mill overhangs: it stays an obstacle, but the
+    // vise, its parallels and the flip remain.
+    let edit = job.edit("PUT", "/fixtures", item(-77.), 1).await;
+    let near = job.plan(rev(&edit)).await;
+    assert_eq!(
+        ids(&near["setups"][0]),
+        ["auto-parallel-0", "auto-parallel-1", "k1"]
+    );
+    assert_eq!(near["setups"].as_array().unwrap().len(), 2);
+
+    let edit = job.edit("PUT", "/fixtures", item(-120.), rev(&near)).await;
+    let clear = job.plan(rev(&edit)).await;
+    assert_eq!(
+        ids(&clear["setups"][0]),
+        ["auto-parallel-0", "auto-parallel-1", "k1"]
+    );
+    assert_eq!(
+        readiness(&clear),
+        readiness(&initial),
+        "{}",
+        clear["readiness"]
+    );
 }
