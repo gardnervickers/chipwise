@@ -2143,6 +2143,7 @@ impl super::Planned {
             remap[i] = output.len() - 1;
             i += 1;
         }
+        let tracked = self.tracks_levels();
         let mut destinations = vec![
             None;
             source_order.as_ref().map_or(original.len(), |order| {
@@ -2196,17 +2197,45 @@ impl super::Planned {
             }
             spans
         };
+        let tracked_runs = |first: usize, last: usize| {
+            if !tracked || source_order.is_some() {
+                return runs(first, last);
+            }
+            let mut spans = Vec::new();
+            let mut pending: Option<(usize, usize)> = None;
+            for i in first..=last {
+                if let Some(dest) = destinations[i] {
+                    if let Some((begin, prior)) = pending {
+                        let continuous = dest > prior
+                            && output[prior + 1..dest].iter().all(|p| {
+                                on_floor(*p) && matches!(p.kind, MoveKind::Link | MoveKind::Rapid)
+                            });
+                        if !continuous {
+                            spans.push((begin, prior));
+                            pending = None;
+                        }
+                    }
+                    pending = Some((pending.map_or(dest, |(begin, _)| begin), dest));
+                } else if original[i].kind.is_cut_pass()
+                    && let Some(span) = pending.take()
+                {
+                    spans.push(span);
+                }
+            }
+            spans.extend(pending);
+            spans
+        };
         self.pass_tags = self
             .pass_tags
             .iter()
             .flat_map(|tag| {
-                runs(tag.first_chord, tag.last_chord).into_iter().map(
-                    |(first_chord, last_chord)| crate::section::PassTag {
+                tracked_runs(tag.first_chord, tag.last_chord)
+                    .into_iter()
+                    .map(|(first_chord, last_chord)| crate::section::PassTag {
                         first_chord,
                         last_chord,
                         family: tag.family,
-                    },
-                )
+                    })
             })
             .collect();
         self.pass_tags.sort_by_key(|tag| tag.first_chord);

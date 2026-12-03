@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::{
     eval::{engagement_degrees, forward_engagement},
-    section::{EdgeKind, MoveKind, PassFamily, Point, segments},
+    section::{EdgeKind, MoveKind, PassFamily, PassTag, Point, segments},
 };
 
 use super::{
@@ -21,7 +21,7 @@ use crate::plan::{
 
 const LEVEL_CHANGE_PER_RADIUS: f64 = 0.25;
 const PROJECTION_ITERATIONS: usize = 8;
-const LEVEL_CORRECTIONS: usize = 2;
+const FACE_CORRECTIONS: usize = 1;
 const CHORD_DIVISIONS: usize = 3;
 
 pub(super) fn enabled() -> bool {
@@ -59,6 +59,8 @@ struct PassLog {
     level: f64,
     corrections: usize,
     predicted_peak_degrees: f64,
+    preview_level: f64,
+    widest_certified_gap_radius: Option<f64>,
     local_drops: Vec<LevelDrop>,
     leftovers: Vec<Leftover>,
     end: &'static str,
@@ -180,7 +182,7 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
         let pitch = planner.material.pitch;
         let mut target = initial;
         let mut measured = 0.0;
-        for correction in 0..=LEVEL_CORRECTIONS {
+        for correction in 0..=FACE_CORRECTIONS {
             // Probe cutter contact at the projected clear-face stations.
             // This estimates the widest loaded gap without tracing or
             // certifying a candidate pass.
@@ -204,17 +206,68 @@ impl<F: Fn(Point) -> Sample> Level<'_, F> {
                 })
                 .fold(0.0, f64::max);
             if (measured - planner.aim).abs() <= 0.04 * planner.aim
-                || correction == LEVEL_CORRECTIONS
+                || correction == FACE_CORRECTIONS
                 || measured == 0.0
             {
                 return (target, correction, measured);
             }
-            let radial = |degrees: f64| 1.0 - degrees.to_radians().cos();
-            target = (target * (radial(planner.aim) / radial(measured)).clamp(0.25, 4.0))
-                .clamp(initial * 0.125, peak * 0.98);
+            target = (target
+                * (radial_fraction(planner.aim) / radial_fraction(measured)).clamp(0.25, 4.0))
+            .clamp(initial * 0.125, peak * 0.98);
         }
-        (target, LEVEL_CORRECTIONS, measured)
+        (target, FACE_CORRECTIONS, measured)
     }
+
+    // Measure the widest effective radial gap across the first certified
+    // body. A successful preview mutates only the scratch stock. The pass
+    // must still certify its arrival and every chord against the live stock.
+    fn measure_trace(
+        &self,
+        planner: &Planner<'_>,
+        search: &Search,
+        start: &Start,
+        target: f64,
+        limit: usize,
+    ) -> Option<f64> {
+        let mut trial = search.clone();
+        let mut at = start.lane;
+        let initial_heading = self.tangent(at)?;
+        let mut travel = 0.0;
+        let mut peak: f64 = 0.0;
+        let length = (self.pitch * 0.5).min(planner.radius / 8.0);
+        for _ in 0..limit {
+            let tangent = self.tangent(at)?;
+            let Some(next) = self.project(add(at, scale(tangent, length)), target) else {
+                break;
+            };
+            if distance(at, next) > 1.5 * length || dot(sub(next, at), tangent) < 0.5 * length {
+                break;
+            }
+            if !Search::legal(planner, at, next) {
+                break;
+            }
+            peak = peak.max(
+                trial
+                    .check_peak(planner, at, next, 1.10 * planner.aim)
+                    .ok()?,
+            );
+            travel += distance(at, next);
+            if travel > 2.0 * planner.radius
+                && distance(next, start.lane) <= 2.0 * length
+                && dot(sub(at, start.lane), initial_heading) < 0.0
+                && dot(sub(next, start.lane), initial_heading) >= 0.0
+                && dot(initial_heading, tangent) > 0.5
+            {
+                break;
+            }
+            at = next;
+        }
+        (travel > planner.radius && peak > 0.0).then(|| radial_fraction(peak))
+    }
+}
+
+fn radial_fraction(degrees: f64) -> f64 {
+    1.0 - degrees.to_radians().cos()
 }
 
 struct Start {
@@ -600,22 +653,49 @@ impl Tracker {
             counts.bite_handoffs += 1;
             return Err(Refusal::Field);
         }
-        let (target, corrections, predicted_peak_degrees) =
+        let (mut target, corrections, predicted_peak_degrees) =
             field.prediction(planner, &faces, initial, peak);
         let mut log = PassLog {
             level: target,
             corrections,
             predicted_peak_degrees,
+            preview_level: target,
+            widest_certified_gap_radius: None,
             local_drops: Vec::new(),
             leftovers: Vec::new(),
             end: "no exterior start",
         };
-        let Some(start) = start(planner, search, grid, &field, &faces, target, continuation) else {
+        let Some(mut chosen) = start(planner, search, grid, &field, &faces, target, continuation)
+        else {
             counts.buried_starts += 1;
             counts.bite_handoffs += 1;
             counts.pass_log.push(log);
             return Err(Refusal::Station);
         };
+        let limit = 8 * component.points.len().max(1);
+        if let Some(gap) = field.measure_trace(planner, search, &chosen, target, limit) {
+            log.widest_certified_gap_radius = Some(gap);
+            let desired = Search::aim_advance(planner) / planner.radius;
+            let corrected =
+                (target * (desired / gap).clamp(0.5, 2.0)).clamp(initial * 0.125, peak * 0.98);
+            if (corrected - target).abs() > 0.01 * target
+                && let Some(adjusted) = start(
+                    planner,
+                    search,
+                    grid,
+                    &field,
+                    &faces,
+                    corrected,
+                    continuation,
+                )
+            {
+                target = corrected;
+                chosen = adjusted;
+                log.level = target;
+                log.corrections += 1;
+            }
+        }
+        let start = chosen;
         let mut access = Some(start.access);
         let mut chain = vec![start.point];
         let mut at = start.point;
@@ -668,7 +748,6 @@ impl Tracker {
         let mut leftover = None;
         let stock = Polygon::new(&planner.level.section.stock_polylines);
         let open_edges = open_stock_edges(planner);
-        let limit = 8 * component.points.len().max(1);
         let mut reason = Refusal::Geometry;
         let mut at_open_edge = false;
         for _ in 0..limit {
@@ -895,7 +974,18 @@ impl Tracker {
         } else {
             PassFamily::OneWayOffset
         };
-        planner.tag_passes_from(first_chord, family);
+        if let Some(first) =
+            (first_chord..planner.path.len()).find(|&i| planner.path[i].kind.is_cut_pass())
+        {
+            let last = (first..planner.path.len())
+                .rfind(|&i| planner.path[i].kind.is_cut_pass())
+                .unwrap_or(first);
+            planner.pass_tags.push(PassTag {
+                first_chord: first,
+                last_chord: last,
+                family,
+            });
+        }
         counts.passes += usize::from(removed);
         counts.tangent_starts += usize::from(access.is_none() && !start.blend);
         counts.blended_starts +=

@@ -98,6 +98,7 @@ impl Counts {
     }
 }
 
+#[derive(Clone)]
 pub(in crate::plan) struct Search {
     chart: Chart,
     section: Material,
@@ -329,6 +330,23 @@ impl Search {
         b: Point,
         allow_finish: bool,
     ) -> Result<bool, Refusal> {
+        let normal = 1.10 * planner.aim;
+        let limit = if allow_finish {
+            1.25 * planner.aim
+        } else {
+            normal
+        };
+        self.check_peak(planner, a, b, limit)
+            .map(|peak| peak > normal)
+    }
+
+    pub(super) fn check_peak(
+        &mut self,
+        planner: &Planner<'_>,
+        a: Point,
+        b: Point,
+        limit: f64,
+    ) -> Result<f64, Refusal> {
         if !Self::legal(planner, a, b) {
             return Err(Refusal::Geometry);
         }
@@ -336,12 +354,6 @@ impl Search {
         let r = self.section.radius;
         let pitch = self.section.pitch;
         let heading = unit(sub(b, a));
-        let normal = 1.10 * planner.aim;
-        let limit = if allow_finish {
-            1.25 * planner.aim
-        } else {
-            normal
-        };
         let mut peak = self.scheduled_peak(planner, a, b, limit)?;
         let [world_a, world_b] = [a, b].map(|p| self.chart.world(p));
         self.section
@@ -369,7 +381,7 @@ impl Search {
                 pose(world_b, depth, MoveKind::Cut),
             );
         }
-        Ok(peak > normal)
+        Ok(peak)
     }
 
     pub(super) fn has_scheduled_stock(&self) -> bool {
