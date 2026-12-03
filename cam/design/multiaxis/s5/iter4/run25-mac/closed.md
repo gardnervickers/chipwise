@@ -63,9 +63,9 @@ The exact serialized point and move-kind diff preserves every prior cut chord. A
 
 | Replay | Kernel residue, mm² | Run 24 → merge → run 25 residue, mm² | Independent floor contacts | Wrong-direction mm | Rapid collisions | Omitted cut / entry | X | Run 24 → 25 plan s |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| L5 isolated | 154.793 | 195.776 → 195.592 → 160.893 | 0 | 0.000 | 0 | 0 / 0 | 0 | 6.871 → 32.727 |
-| L6 isolated | 188.288 | 194.106 → 193.438 → 189.773 | 0 | 0.000 | 0 | 0 / 0 | 0 | 6.719 → 14.208 |
-| Whole schedule, posted gates | 954.448 | 2003.669 → 1868.994 → 1862.042 | 5 in planar section replay | 0.000 posted | 0 posted | 0 / 0 posted | — | 52.243 → 74.540 |
+| L5 isolated | 154.793 | 195.776 → 195.592 → 160.893 | 0 | 0.000 | 0 | 0 / 0 | 0 | 6.871 → 31.920 |
+| L6 isolated | 188.288 | 194.106 → 193.438 → 189.773 | 0 | 0.000 | 0 | 0 / 0 | 0 | 6.719 → 14.248 |
+| Whole schedule, posted gates | 954.448 | 2003.669 → 1868.994 → 1862.042 | 5 in planar section replay | 0.000 posted | 0 posted | 0 / 0 posted | — | 52.243 → 73.951 |
 
 The merged isolated L6 replay omitted 5 chords. The merged whole-schedule replay omitted 3 on L6 and 27 on L7. The wall hook restored both isolated zero gates and the posted whole-schedule zero gates. The whole-schedule independent floor-contact column uses separate planar verification. The posted gate below uses committed 3D stock. The isolated and scheduled path histories produce different residue.
 
@@ -91,7 +91,7 @@ The merged isolated L6 replay omitted 5 chords. The merged whole-schedule replay
 | Fed links plus rapids | 844.841 | 352.302 | 787.848 | 806.781 |
 | Entry | 417.401 | 143.426 | 143.426 | 143.426 |
 
-The Manifold coverage gate remains open. Dedicated stay-down cycle optimization was conditional on passing coverage.
+The largest scheduled residue outside L5/L6 is on L8–L11. L8 records 175.887 mm² of planner residue at (53.797, 72.359) mm after the checked passes stopped. L9–L11 each record 192.762 mm² at (52.016, 72.359) mm because the interior front lacked wall clearance or minimum live stock removal. The table uses the independent reachable subset. Dedicated stay-down cycle optimization remains gated by coverage.
 
 ## Cached production camcheck
 
@@ -108,6 +108,10 @@ The cached release test executable is `chipwise_cam-fb661380b5ec815f`. Its SHA-2
 
 Mold run 25 reports L7 missing horizontal floor cutting, L10 missing horizontal floor cutting, L11 omitted 57 planned cut chords, L12 omitted 13 planned cut chords, L14 missing horizontal floor cutting.
 
+The first omitted wall chords on L11 and L12 have `no_certified_arrival`. Their destination stations are (50.670, 68.667) mm on L11 and (7.154, 33.819) mm on L12.
+
+Entry violations are zero in all six posted receipts. Manifold has horizontal floor cutting on all 12 levels.
+
 ## Coupon acceptance
 
 The R/64 reach raster measures residue. d retains its ideal-reachable ceiling and a 1 mm² normalized twin spread. Each cusp twin uses its own production kernel residue limit. Every variant must also pass geometry, finishing and the zero gates. The columns list independent floor travel contact chords, wrong-direction mm, failed rapid chords and posted omissions. Planar coupons have no posted replay, shown as —. X counts proper crossings within a cutting family.
@@ -118,14 +122,14 @@ The production reference uses the cached, unchanged `Adaptive::generate` impleme
 
 | Variant | Residue run 23 → 24 → 25 / gate, mm² | Zero gates run 24 → 25 | X run 24 → 25 | Plan s run 24 → 25 | Result |
 | --- | ---: | --- | ---: | ---: | --- |
-| base | 2.188 → 1.239 → 1.230 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.074 → 1.988 | pass |
-| rotate | 2.188 → 1.239 → 1.230 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.084 → 1.980 | pass |
-| shift | 2.188 → 1.239 → 1.230 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.062 → 1.981 | pass |
-| mirror | 2.180 → 1.257 → 1.230 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.011 → 2.033 | pass |
-| double | 8.754 → 4.957 → 4.922 / 26.214 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.071 → 1.984 | pass |
-| wall-plus | 2.188 → 1.274 → 1.266 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.086 → 2.002 | pass |
-| wall-minus | 2.742 → 1.863 → 1.863 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.505 → 2.738 | pass |
-| dump | 2.197 → 1.564 → 1.556 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.107 → 2.041 | pass |
+| base | 2.188 → 1.239 → 1.230 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.074 → 1.997 | pass |
+| rotate | 2.188 → 1.239 → 1.230 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.084 → 1.993 | pass |
+| shift | 2.188 → 1.239 → 1.230 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.062 → 1.992 | pass |
+| mirror | 2.180 → 1.257 → 1.230 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.011 → 2.051 | pass |
+| double | 8.754 → 4.957 → 4.922 / 26.214 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.071 → 2.008 | pass |
+| wall-plus | 2.188 → 1.274 → 1.266 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.086 → 2.038 | pass |
+| wall-minus | 2.742 → 1.863 → 1.863 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.505 → 2.677 | pass |
+| dump | 2.197 → 1.564 → 1.556 / 6.553 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.107 → 2.028 | pass |
 
 8/8 pass.
 
@@ -133,14 +137,14 @@ The production reference uses the cached, unchanged `Adaptive::generate` impleme
 
 | Variant | Residue run 23 → 24 → 25 / gate, mm² | Zero gates run 24 → 25 | X run 24 → 25 | Plan s run 24 → 25 | Result |
 | --- | ---: | --- | ---: | ---: | --- |
-| base | 787.755 → 125.367 → 102.630 / 116.587 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.220 → 22.855 | pass |
-| rotate | 787.755 → 125.367 → 102.630 / 124.708 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.008 → 24.390 | pass |
-| shift | 787.755 → 125.367 → 102.630 / 94.808 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.103 → 23.083 | coverage |
-| mirror | 784.107 → 187.049 → 159.521 / 117.255 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.934 → 25.761 | coverage |
-| double | 3151.020 → 501.469 → 410.520 / 491.168 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.164 → 22.362 | pass |
-| wall-plus | 787.913 → 184.008 → 158.335 / 104.880 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 7.429 → 26.975 | geometry or motion |
-| wall-minus | 821.566 → 159.495 → 159.073 / 775.969 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 8.278 → 9.464 | pass |
-| dump | 795.639 → 140.643 → 138.278 (137.769 adjusted) / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 4.390 → 7.571 | coverage |
+| base | 787.755 → 125.367 → 102.630 / 116.587 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.220 → 22.922 | pass |
+| rotate | 787.755 → 125.367 → 102.630 / 124.708 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.008 → 23.780 | pass |
+| shift | 787.755 → 125.367 → 102.630 / 94.808 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.103 → 23.145 | coverage |
+| mirror | 784.107 → 187.049 → 159.521 / 117.255 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.934 → 25.905 | coverage |
+| double | 3151.020 → 501.469 → 410.520 / 491.168 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 6.164 → 22.428 | pass |
+| wall-plus | 787.913 → 184.008 → 159.759 / 104.880 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 7.429 → 25.530 | coverage |
+| wall-minus | 821.566 → 159.495 → 159.073 / 775.969 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 8.278 → 9.515 | pass |
+| dump | 795.639 → 140.643 → 138.278 (137.769 adjusted) / 9.367 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 4.390 → 7.648 | coverage |
 
 4/8 pass.
 
@@ -148,14 +152,14 @@ The production reference uses the cached, unchanged `Adaptive::generate` impleme
 
 | Variant | Residue run 23 → 24 → 25 / gate, mm² | Zero gates run 24 → 25 | X run 24 → 25 | Plan s run 24 → 25 | Result |
 | --- | ---: | --- | ---: | ---: | --- |
-| base | 189.686 → 186.390 → 159.732 / 170.631 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.095 → 25.401 | pass |
-| rotate | 189.686 → 186.390 → 159.732 / 180.633 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.075 → 26.849 | pass |
-| shift | 189.686 → 186.390 → 159.732 / 178.506 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.072 → 25.237 | pass |
-| mirror | 188.429 → 186.319 → 171.114 / 144.483 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 7.801 → 21.239 | coverage |
-| double | 758.742 → 745.559 → 638.930 / 697.148 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.069 → 24.672 | pass |
-| wall-plus | 190.793 → 186.680 → 159.829 / 180.633 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.097 → 25.276 | pass |
-| wall-minus | 220.052 → 216.237 → 171.053 / 170.692 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 8.381 → 39.434 | coverage |
-| dump | 231.688 → 198.606 → 156.472 / 149.695 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 4.609 → 34.610 | geometry or motion |
+| base | 189.686 → 186.390 → 159.732 / 170.631 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.095 → 25.450 | pass |
+| rotate | 189.686 → 186.390 → 159.732 / 180.633 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.075 → 26.231 | pass |
+| shift | 189.686 → 186.390 → 159.732 / 178.506 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.072 → 25.164 | pass |
+| mirror | 188.429 → 186.319 → 171.114 / 144.483 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 7.801 → 21.334 | coverage |
+| double | 758.742 → 745.559 → 638.930 / 697.148 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.069 → 24.705 | pass |
+| wall-plus | 190.793 → 186.680 → 159.829 / 180.633 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.097 → 25.378 | pass |
+| wall-minus | 220.052 → 216.237 → 171.053 / 170.692 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 8.381 → 39.911 | coverage |
+| dump | 231.688 → 198.606 → 162.211 / 149.695 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 4.609 → 29.555 | coverage |
 
 5/8 pass.
 
@@ -163,14 +167,14 @@ The production reference uses the cached, unchanged `Adaptive::generate` impleme
 
 | Variant | Residue run 23 → 24 → 25 / gate, mm² | Zero gates run 24 → 25 | X run 24 → 25 | Plan s run 24 → 25 | Result |
 | --- | ---: | --- | ---: | ---: | --- |
-| base | 68.810 → 64.521 → 64.529 / 54.870 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.250 → 3.111 | coverage |
-| rotate | 68.810 → 64.521 → 64.529 / 62.587 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.249 → 3.107 | coverage |
-| shift | 68.810 → 64.521 → 64.529 / 71.191 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.249 → 3.101 | pass |
-| mirror | 63.185 → 61.198 → 57.709 / 87.003 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.016 → 5.278 | pass |
-| double | 275.238 → 258.082 → 258.117 / 220.148 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.255 → 3.319 | coverage |
-| wall-plus | 63.554 → 66.612 → 64.406 / 75.568 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.243 → 3.154 | pass |
-| wall-minus | 73.512 → 71.851 → 49.975 / 48.401 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.627 → 21.253 | coverage |
-| dump | 87.662 → 70.576 → 70.233 / 51.812 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.148 → 5.326 | coverage |
+| base | 68.810 → 64.521 → 64.529 / 54.870 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.250 → 3.122 | coverage |
+| rotate | 68.810 → 64.521 → 64.529 / 62.587 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.249 → 3.126 | coverage |
+| shift | 68.810 → 64.521 → 64.529 / 71.191 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.249 → 3.143 | pass |
+| mirror | 63.185 → 61.198 → 57.709 / 87.003 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.016 → 5.249 | pass |
+| double | 275.238 → 258.082 → 258.117 / 220.148 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.255 → 3.247 | coverage |
+| wall-plus | 63.554 → 66.612 → 64.406 / 75.568 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.243 → 3.226 | pass |
+| wall-minus | 73.512 → 71.851 → 49.975 / 48.401 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.627 → 20.763 | coverage |
+| dump | 87.662 → 70.576 → 70.233 / 51.812 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 1.148 → 5.079 | coverage |
 
 3/8 pass.
 
@@ -178,14 +182,14 @@ The production reference uses the cached, unchanged `Adaptive::generate` impleme
 
 | Variant | Residue run 23 → 24 → 25 / gate, mm² | Zero gates run 24 → 25 | X run 24 → 25 | Plan s run 24 → 25 | Result |
 | --- | ---: | --- | ---: | ---: | --- |
-| base | 45.132 → 33.539 → 33.847 / 43.945 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.914 → 6.269 | pass |
-| rotate | 45.132 → 33.539 → 33.847 / 46.397 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.914 → 6.286 | pass |
-| shift | 45.132 → 33.539 → 33.847 / 46.301 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.908 → 6.625 | pass |
-| mirror | 45.132 → 32.862 → 33.223 / 52.330 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.977 → 6.924 | pass |
-| double | 180.527 → 134.156 → 135.387 / 215.262 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.906 → 6.828 | pass |
-| wall-plus | 44.886 → 32.115 → 32.449 / 43.444 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.989 → 7.338 | pass |
-| wall-minus | 38.540 → 34.040 → 34.014 / 42.891 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.138 → 8.929 | pass |
-| dump | 78.486 → 31.465 → 31.315 / 39.243 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 2.555 → 7.030 | pass |
+| base | 45.132 → 33.539 → 33.847 / 43.945 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.914 → 6.341 | pass |
+| rotate | 45.132 → 33.539 → 33.847 / 46.397 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.914 → 6.391 | pass |
+| shift | 45.132 → 33.539 → 33.847 / 46.301 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.908 → 6.643 | pass |
+| mirror | 45.132 → 32.862 → 33.223 / 52.330 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.977 → 6.976 | pass |
+| double | 180.527 → 134.156 → 135.387 / 215.262 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.906 → 6.698 | pass |
+| wall-plus | 44.886 → 32.115 → 32.449 / 43.444 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 3.989 → 7.253 | pass |
+| wall-minus | 38.540 → 34.040 → 34.014 / 42.891 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 5.138 → 8.854 | pass |
+| dump | 78.486 → 31.465 → 31.315 / 39.243 | 0 / 0.000 / 0 / — → 0 / 0.000 / 0 / — | 0 → 0 | 2.555 → 7.016 | pass |
 
 8/8 pass.
 
@@ -236,13 +240,22 @@ The planner measures each gap in its own chart. The preceding table uses the ind
 - e dump retains 69.478 mm² at (41.859, 10.828) under `engagement above normal ceiling`.
 - e dump retains 67.623 mm² at (42.234, 37.172) under `centre-domain or protected-stock chord limit`.
 
+The raw e dump allowance subtraction consists of small disconnected remnants along the four outer shoulders. They lie away from both bridge footprints, so a bridge penetration depth does not apply. Their exact point list is in the candidate's `level-0-after.json`.
+
+| Outer shoulder | X range, mm | Y range, mm | Gap count | Area, mm² |
+| --- | --- | --- | ---: | ---: |
+| southwest | 8.016–12.047 | 6.328–11.578 | 20 | 0.176 |
+| southeast | 59.953–63.141 | 6.328–8.953 | 12 | 0.105 |
+| northwest | 9.141–12.047 | 39.516–41.672 | 8 | 0.070 |
+| northeast | 59.859–63.047 | 39.141–41.672 | 11 | 0.158 |
+
 ## Scope and verification
 
 `wedge::certify(planner: &mut Planner<'_>, run: &[Point], finishing: bool) -> Outcome`
 
 Supply a directed wall or bank piece in climb order, starting on the cleared side. The rule checks the live cutter sweep, legal centre, protected-stock clearance, climb, engagement and available finishing budget. A stopped piece can return its useful prefix and a measured leftover with a reason. The caller selects the family, commits the prefix, updates live stock and withdraws. Use `wedge::withdraw(planner, &committed_run)` for a checked retrace with axial clearance when the swept capsule ends. The box wall-lap hook calls `wedge::recover_wall(planner, span, remaining)`. It keeps ordinary wall recovery, checks the scheduled arrival on enclosed spans and tries a local inset or continuation on a refused open span.
 
-Candidate cuts in the independent coupon chart initially showed left-side witness lengths of 0.050 mm on e base at (35.392, 13.848), 0.071 mm on e wall-plus at (34.289, 35.906) and 0.080 mm on o mirror at (−44.373, 37.320). Before committing a terminal peel in an unscheduled section, the planner now replays that peel in the independent chart and rejects left-side stock. The posted planner continues to check its chronological scheduled stock.
+Candidate cuts in the independent coupon chart initially showed left-side witness lengths of 0.050 mm on e base at (35.392, 13.848), 0.071 mm on e wall-plus at (34.289, 35.906) and 0.080 mm on o mirror at (−44.373, 37.320). Before committing a terminal peel in an unscheduled section, the planner now replays the draft commit in the independent chart and rejects left-side stock or unrecorded engagement. The posted planner continues to check its chronological scheduled stock.
 
 The deepest Bracket B0.2 dead end still uses axial clearance when neither a roll-off nor a retrace has a full swept capsule. A separate departure trial certified one earlier roll-off at (−2.762, 43.212) mm and kept L0 at 8.771 mm². Its L2 residue rose to 13.104 mm² and the deepest tip still required axial clearance. The Bracket marker covers the prescribed B0.2 area and zero-motion gates.
 
@@ -252,7 +265,7 @@ The focused release tests passed 36 planner checks and 25 evaluator checks. Each
 
 | Rust file relative to `plan/wavefront/` | Added | Removed | Change |
 | --- | ---: | ---: | --- |
-| `arrival.rs` | 65 | 0 | Independent climb check for unscheduled terminal peels |
+| `arrival.rs` | 55 | 2 | Independent climb and load replay for unscheduled terminal peels |
 | `closed.rs` | 31 | 1 | Inboard retry for a straight wall strip |
 | `closed_corner.rs` | 119 | 22 | Inboard rounded peel, straight-wall continuation and cusp candidates |
 | `crossings.rs` | 8 | 1 | Preserve the world section for independent replay |
