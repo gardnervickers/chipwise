@@ -14,7 +14,8 @@ use std::{
 
 use axum::http::StatusCode;
 use chipwise_cam::{
-    CancellationToken, Part, PlanProgress, Planned, Planner, analyse_step, engine::NextRegistry,
+    CancellationToken, Part, PlanBuilt, PlanProgress, Planned, Planner, analyse_step,
+    engine::NextRegistry,
 };
 use chipwise_camcheck::gate::Gate;
 use serde::{Deserialize, Serialize};
@@ -650,9 +651,16 @@ impl App {
                     job.plan_progress(rev, progress);
                 }
             })));
+            let observer = Arc::downgrade(job);
+            engine.set_built(Some(Box::new(move |built| {
+                if let Some(job) = observer.upgrade() {
+                    job.plan_built(rev, built);
+                }
+            })));
             engine.set_cancellation(cancellation.clone());
             let plan = engine.plan_preview_with_registry(part, input, self.registry());
             engine.set_progress(None);
+            engine.set_built(None);
             engine.set_cancellation(CancellationToken::default());
             match plan {
                 Err(_) if cancellation.is_cancelled() => return Ok(None),
@@ -726,6 +734,7 @@ impl App {
         state.reused_plan = reused || reused_import || reused_disk;
         job.record_outcomes(&state, &plan);
         state.plan = Some(plan);
+        state.built = BuiltPaths::default();
         state.outline = None;
         state.working = false;
         job.record(
@@ -989,7 +998,24 @@ pub(crate) struct JobState {
     pub latest_post: Option<String>,
     events: VecDeque<Value>,
     last_poll: Option<ObservedPlan>,
+    /// Toolpaths of the revision being planned, as each operation finishes.
+    pub(crate) built: BuiltPaths,
 }
+
+/// Each operation's toolpath as soon as the planner has it, so a client can
+/// show them before the whole plan is published. Replaced by the plan.
+#[derive(Default)]
+pub(crate) struct BuiltPaths {
+    pub rev: u64,
+    pub ops: Vec<BuiltPath>,
+}
+
+/// An operation id, its setup's work frame and its toolpath.
+pub(crate) type BuiltPath = (
+    String,
+    crate::geometry::Frame,
+    Arc<chipwise_toolpath::Toolpath>,
+);
 
 impl JobState {
     pub(crate) fn operation_preview_gates(
@@ -1216,6 +1242,7 @@ impl Session {
                 draft,
                 events,
                 last_poll: None,
+                built: BuiltPaths::default(),
                 working: true,
                 settling: false,
                 cancellation: CancellationToken::default(),
@@ -1469,6 +1496,34 @@ impl Session {
         );
     }
 
+    fn plan_built(&self, rev: u64, built: PlanBuilt) {
+        let Ok(frame) = crate::geometry::Frame::from_setup(built.setup) else {
+            return;
+        };
+        let path = Arc::new(built.path.clone());
+        let Ok(mut state) = self.lock() else { return };
+        if state.rev != rev || !state.working {
+            return;
+        }
+        if state.built.rev != rev {
+            state.built = BuiltPaths {
+                rev,
+                ops: Vec::new(),
+            };
+        }
+        let ops = &mut state.built.ops;
+        match ops.iter_mut().find(|(id, ..)| id == built.operation) {
+            Some(entry) => *entry = (built.operation.to_owned(), frame, path),
+            None => ops.push((built.operation.to_owned(), frame, path)),
+        }
+        // Live only: a client that joins later asks /built for all of them,
+        // so these never push earlier events out of the replay buffer.
+        drop(state);
+        let _ = self
+            .channel
+            .send(json!({"type":"built", "rev":rev, "op":built.operation, "pass":built.pass}));
+    }
+
     pub fn deviation_url(&self, rev: u64) -> String {
         format!("/api/jobs/{}/verify/stock?rev={rev}", self.id)
     }
@@ -1582,6 +1637,12 @@ mod tests {
             .filter(|event| event["phase"] == "planning" && event["op"].is_string())
             .collect();
         assert!(progress.len() > 1, "each planned operation is reported");
+        assert!(
+            events
+                .iter()
+                .any(|event| event["type"] == "built" && event["op"].is_string()),
+            "each toolpath is handed over as soon as it is made"
+        );
         assert!(progress.iter().all(|event| {
             event["pct"].as_u64().unwrap() < 100
                 && event["done"].as_u64().unwrap() < event["total"].as_u64().unwrap()

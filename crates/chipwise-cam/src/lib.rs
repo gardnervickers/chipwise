@@ -328,6 +328,19 @@ pub struct PlanProgress<'a> {
 
 type PlanProgressFn = Box<dyn Fn(PlanProgress) + Send>;
 
+/// One operation's toolpath has just been planned. A preview only: the plan
+/// that is published can still differ, and a later pass can plan it again.
+#[derive(Clone, Copy)]
+pub struct PlanBuilt<'a> {
+    pub operation: &'a str,
+    /// The plan's setup record, with its `origin_model` and `rotation`.
+    pub setup: &'a Value,
+    pub path: &'a Toolpath,
+    pub pass: usize,
+}
+
+type PlanBuiltFn = Box<dyn Fn(PlanBuilt) + Send>;
+
 #[derive(Clone, Copy)]
 enum PlanScope {
     /// Setups, operations and tools without toolpaths.
@@ -343,6 +356,7 @@ enum PlanScope {
 pub struct Planner {
     contact_backend: chipwise_contact::ContactBackend,
     progress: Option<PlanProgressFn>,
+    built: Option<PlanBuiltFn>,
     cancellation: CancellationToken,
     geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
@@ -365,6 +379,11 @@ impl Planner {
     /// Reports each operation before it is planned. `None` stops the reports.
     pub fn set_progress(&mut self, progress: Option<PlanProgressFn>) {
         self.progress = progress;
+    }
+
+    /// Hands over each operation's toolpath as soon as it is planned. `None` stops it.
+    pub fn set_built(&mut self, built: Option<PlanBuiltFn>) {
+        self.built = built;
     }
 
     /// Stops the plans that follow once the token is canceled. They return
@@ -1342,6 +1361,16 @@ fn plan_with_assemblies(
                     }
                     if path.cutting_length() > 0. {
                         cutting_operations.insert(id.clone());
+                    }
+                    if let PlanScope::Paths { pass, .. } = scope
+                        && let Some(built) = &cache.built
+                    {
+                        built(PlanBuilt {
+                            operation: &id,
+                            setup,
+                            path: &path,
+                            pass,
+                        });
                     }
                     toolpaths.push(path);
                 }

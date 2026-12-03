@@ -81,6 +81,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/mesh", get(mesh))
         .route("/api/jobs/{id}/features", get(features))
         .route("/api/jobs/{id}/toolpaths", get(toolpaths))
+        .route("/api/jobs/{id}/built", get(built_toolpaths))
         .route("/api/jobs/{id}/settings", patch(settings))
         .route("/api/jobs/{id}/tools/{tool}", put(save_tool))
         .route("/api/jobs/{id}/fixtures", put(fixtures))
@@ -610,6 +611,41 @@ async fn toolpaths(
     };
     let body =
         toolpath_body(move |writer| geometry::write_toolpaths(writer, &planned, &setups, display));
+    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
+#[derive(Deserialize)]
+struct BuiltQuery {
+    rev: Option<u64>,
+    op: Option<String>,
+}
+
+/// The toolpaths planned so far while the job's revision is still being
+/// planned, or one of them. Empty once the plan is published.
+async fn built_toolpaths(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<BuiltQuery>,
+) -> Result<Response, ApiError> {
+    let job = app.find(&id)?;
+    let paths: Vec<_> = {
+        let state = job.lock()?;
+        check_rev(&state, query.rev)?;
+        if state.built.rev == state.rev {
+            state
+                .built
+                .ops
+                .iter()
+                .filter(|(op, ..)| query.op.as_ref().is_none_or(|id| id == op))
+                .map(|(_, frame, path)| (*frame, Arc::clone(path)))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    let body = toolpath_body(move |writer| {
+        geometry::write_built_toolpaths(writer, paths.iter().map(|(frame, path)| (*frame, &**path)))
+    });
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 

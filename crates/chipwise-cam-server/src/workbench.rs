@@ -162,7 +162,7 @@ workbench_assets!(
     "ui/adder.js",
     "ui/items.js",
     "contracts/setup.js",
-    "ui/card.js",
+    "ui/options.js",
     "ui/scrubber.js",
     "ui/menus.js",
     "ui/shop.js",

@@ -83,6 +83,10 @@ export const api = {
   async toolpaths(id, setup, rev, signal) {
     return decodeToolpaths(await request(query(job(id, '/toolpaths'), { setup, rev }), { signal }));
   },
+  // Toolpaths finished so far while a revision is being planned (or one of them).
+  async built(id, rev, op, signal) {
+    return decodeToolpaths(await request(query(job(id, '/built'), { rev, op }), { signal }));
+  },
   simUrl: (id, rev, setup, resolution) => url(query(job(id, '/sim'), { rev, setup, resolution })),
   settings: (id, body) => request(job(id, '/settings'), { method: 'PATCH', body }),
   fixtures: (id, body) => request(job(id, '/fixtures'), { method: 'PUT', body }),

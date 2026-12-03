@@ -16,48 +16,65 @@ export class PathLayer {
   }
 
   set(ops) {
-    for (const op of this.ops.values()) { op.base.geometry.dispose(); op.bold.geometry.dispose(); op.base.material.dispose(); op.bold.material.dispose(); }
-    this.group.clear();
-    this.ops.clear();
-    for (const {id, positions, kinds, motions} of ops) {
-      const n = positions.length/6;
-      if (!n) continue;
-      const colors = new Float32Array(n*6);
-      const cumulative = new Float64Array(n+1);
-      // Each display segment's share of its op's time, from its length and feed.
-      const feeds = new Float32Array(n).fill(1000);
-      let s = 0;
-      for (const motion of motions ?? []) {
-        for (let k = 0; k < motion.segments && s < n; k++, s++) feeds[s] = motion.feed > 0 ? motion.feed : RAPID_FEED;
-      }
-      for (let i = 0; i < n; i++) {
-        const rapid = kinds?.[i] === 'rapid';
-        const c = this.ghost ? GHOST : rapid ? RAPID : SCRIBE;
-        colors.set([c.r,c.g,c.b,c.r,c.g,c.b],i*6);
-        const o = i*6;
-        const len = Math.hypot(positions[o+3]-positions[o],positions[o+4]-positions[o+1],positions[o+5]-positions[o+2]);
-        cumulative[i+1] = cumulative[i]+len/(rapid ? RAPID_FEED : feeds[i]);
-      }
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
-      geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));
-      geometry.computeBoundingBox();
-      const base = new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,
-        opacity:this.ghost ? .85 : .28,depthWrite:false}));
-      // Same buffers, own draw range: the bright copy grows behind the playhead.
-      const trail = new THREE.BufferGeometry();
-      trail.setAttribute('position',geometry.attributes.position);
-      trail.setAttribute('color',geometry.attributes.color);
-      const bold = new THREE.LineSegments(trail,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.95,depthWrite:false}));
-      base.renderOrder = bold.renderOrder = 5;
-      base.visible = bold.visible = this.ghost;
-      bold.geometry.setDrawRange(0,0);
-      this.group.add(base,bold);
-      this.ops.set(id,{base,bold,cumulative,n});
+    for (const id of [...this.ops.keys()]) this.drop(id);
+    for (const op of ops) this.put(op);
+  }
+
+  drop(id) {
+    const op = this.ops.get(id);
+    if (!op) return;
+    op.base.geometry.dispose(); op.bold.geometry.dispose(); op.base.material.dispose(); op.bold.material.dispose();
+    this.group.remove(op.base, op.bold);
+    this.ops.delete(id);
+    if (this.focused === id) this.focused = null;
+  }
+
+  // Adds one op's path, or replaces it.
+  put({id, positions, kinds, motions}) {
+    this.drop(id);
+    const n = positions.length/6;
+    if (!n) return;
+    const colors = new Float32Array(n*6);
+    const cumulative = new Float64Array(n+1);
+    // Each display segment's share of its op's time, from its length and feed.
+    const feeds = new Float32Array(n).fill(1000);
+    let s = 0;
+    for (const motion of motions ?? []) {
+      for (let k = 0; k < motion.segments && s < n; k++, s++) feeds[s] = motion.feed > 0 ? motion.feed : RAPID_FEED;
     }
+    for (let i = 0; i < n; i++) {
+      const rapid = kinds?.[i] === 'rapid';
+      const c = this.ghost ? GHOST : rapid ? RAPID : SCRIBE;
+      colors.set([c.r,c.g,c.b,c.r,c.g,c.b],i*6);
+      const o = i*6;
+      const len = Math.hypot(positions[o+3]-positions[o],positions[o+4]-positions[o+1],positions[o+5]-positions[o+2]);
+      cumulative[i+1] = cumulative[i]+len/(rapid ? RAPID_FEED : feeds[i]);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
+    geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));
+    geometry.computeBoundingBox();
+    const base = new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,
+      opacity:this.ghost ? .85 : .28,depthWrite:false}));
+    // Same buffers, own draw range: the bright copy grows behind the playhead.
+    const trail = new THREE.BufferGeometry();
+    trail.setAttribute('position',geometry.attributes.position);
+    trail.setAttribute('color',geometry.attributes.color);
+    const bold = new THREE.LineSegments(trail,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:.95,depthWrite:false}));
+    base.renderOrder = bold.renderOrder = 5;
+    base.visible = bold.visible = this.ghost;
+    bold.geometry.setDrawRange(0,0);
+    this.group.add(base,bold);
+    this.ops.set(id,{base,bold,cumulative,n});
   }
 
   setTimes(times) { this.times = times; }
+
+  // Machine time of one op's path, in seconds, from its lengths and feeds.
+  seconds(id) {
+    const op = this.ops.get(id);
+    return op ? op.cumulative[op.n]*60 : 0;
+  }
 
   // Show one op's path, bright up to setup time t. A null op shows nothing (or, for a ghost, everything).
   focus(id, t) {
