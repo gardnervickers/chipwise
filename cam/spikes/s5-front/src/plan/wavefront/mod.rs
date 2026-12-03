@@ -12,6 +12,8 @@ mod frame;
 mod inventory;
 mod passes;
 mod poisson;
+mod split;
+mod split_roll;
 #[cfg(test)]
 mod tests;
 mod wall;
@@ -221,18 +223,32 @@ impl Planner<'_> {
                     Err(_) => wall_refused_at = Some(remaining),
                 }
             }
+            let closed = (visits <= COMPONENT_ITERATION_LIMIT)
+                .then(|| closed::next(self, &component, grid.frame, remaining, &mut stats))
+                .flatten();
             let result = if visits > COMPONENT_ITERATION_LIMIT {
                 Err(Block {
                     at: component.seed,
                     reason: "wavefront component reached its iteration limit",
                 })
+            } else if let Some(next) = closed {
+                match next {
+                    Ok(closed::Next::Runs(sweeps)) => {
+                        remaining = self.material.residue_cells().count();
+                        for sweep in sweeps {
+                            grid.update(self, &sweep);
+                        }
+                        finishing_tips = false;
+                        continue;
+                    }
+                    Ok(closed::Next::Candidate(candidate, family)) => Ok((candidate, family)),
+                    Err(block) => Err(block),
+                }
             } else if !component.touches_clear {
-                closed::next(self, &component, grid.frame, remaining).unwrap_or(Err(Block {
+                Err(Block {
                     at: component.seed,
                     reason: "active component has no cleared centre at its boundary",
-                }))
-            } else if let Some(next) = closed::next(self, &component, grid.frame, remaining) {
-                next
+                })
             } else {
                 let time = Instant::now();
                 let solved = grid.solve(&component);

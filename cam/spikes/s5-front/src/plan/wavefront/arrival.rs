@@ -165,6 +165,39 @@ pub(super) fn clear_link(planner: &mut Planner<'_>, from: Point, to: Point) -> b
             .is_none_or(|stock| stock.clear_link(from, to, replay.depth))
 }
 
+pub(super) struct SplitLoad {
+    chart: Chart,
+    section: CutReplay,
+}
+
+impl SplitLoad {
+    pub(super) fn chord(&mut self, a: Point, b: Point, allowance: bool) -> Result<(), Block> {
+        self.section
+            .sweep(self.chart.world(a), self.chart.world(b), true, allowance)
+            .map_err(|_| Block {
+                at: b,
+                reason: "split chord exceeds climb or engagement in the posted section chart",
+            })
+    }
+}
+
+pub(super) fn split_load(planner: &mut Planner<'_>) -> Option<SplitLoad> {
+    let replay = planner.closed_arrivals.as_mut()?;
+    replay.sync(&planner.path);
+    Some(SplitLoad {
+        chart: replay.chart,
+        section: replay.section.clone()?,
+    })
+}
+
+/// A tentative stay-down replacement may remove one trailing retract.
+/// The retract stamps no stock, so only the replay cursor needs rewinding.
+pub(super) fn rewind_trailing_travel(planner: &mut Planner<'_>) {
+    if let Some(replay) = &mut planner.closed_arrivals {
+        replay.consumed = replay.consumed.min(planner.path.len());
+    }
+}
+
 pub(super) struct SectionTravel {
     chart: Chart,
     depth: f64,
