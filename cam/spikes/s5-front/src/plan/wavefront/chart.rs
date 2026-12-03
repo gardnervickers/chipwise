@@ -42,10 +42,10 @@ pub(in super::super) fn plan_in_chart(
         mode.schedule_arrivals,
     )?);
     let mut local = chart.map_level(level);
-    super::wall::clean_dump(&mut local);
     let stepper = super::stepper::enabled()
-        .then(|| super::stepper::Search::new(level, chart, stock))
+        .then(|| super::stepper::Search::new(&local, chart, stock))
         .transpose()?;
+    super::wall::clean_dump(&mut local);
     let mut plan = crate::eval::with_posted_model(None, || {
         super::inventory::section(level.level, || {
             super::crossings::with_frame(level, chart, || {

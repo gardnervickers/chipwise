@@ -17,12 +17,16 @@ use super::{
     poisson::{Component, Grid},
 };
 use crate::plan::{
-    EPS, Finish, LINK_MARGIN, MAX_PASSES, MAX_VERTICES,
+    EPS, Finish, LINK_MARGIN,
     geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
     material::Material,
 };
 
 const MAX_STATIONS: usize = 256;
+const FIELD_DEFLECTION: f64 = 15.0_f64.to_radians();
+const AIM_ERROR_FRACTION: f64 = 0.05;
+const FALLBACK_BRACKET: f64 = std::f64::consts::FRAC_PI_4;
+const FALLBACK_TRIES: usize = 30;
 
 pub(super) fn enabled() -> bool {
     std::env::var_os("S5_STEPPER").is_some_and(|value| value == "1")
@@ -39,8 +43,7 @@ pub(super) enum Refusal {
     ScheduledDirection,
     ScheduledLoad,
     NoRemoval,
-    PassLimit,
-    ChordLimit,
+    Target,
 }
 
 impl Refusal {
@@ -54,8 +57,7 @@ impl Refusal {
             Self::ScheduledDirection => "stepper scheduled certificate found left-side load",
             Self::ScheduledLoad => "stepper scheduled load exceeds the chord allowance",
             Self::NoRemoval => "stepper chord removes no sampled stock",
-            Self::PassLimit => "stepper reached its pass limit",
-            Self::ChordLimit => "stepper reached its chord limit",
+            Self::Target => "stepper did not bracket a climb chord at target load",
         }
     }
 }
@@ -68,12 +70,18 @@ pub(super) struct Counts {
     inaccessible: usize,
     stations: usize,
     evaluations: usize,
+    edge_attempts: usize,
+    constructed_chords: usize,
+    fallback_chords: usize,
     certificates: usize,
     emitted_chords: usize,
     slide_chords: usize,
     allowance_chords: usize,
     halves: usize,
     terminal_targets: usize,
+    terminal_slide_chords: usize,
+    terminal_pass_ends: usize,
+    half_pass_ends: usize,
     tangent_exits: usize,
     station_refusals: BTreeMap<Refusal, usize>,
     pass_ends: BTreeMap<Refusal, usize>,
@@ -88,7 +96,7 @@ impl Counts {
 
 pub(in crate::plan) struct Search {
     chart: Chart,
-    world_section: Material,
+    section: Material,
     committed: Option<ClearedColumns>,
     angles: EngagementAngles,
     consumed: usize,
@@ -100,6 +108,7 @@ struct Cursor {
     point: Point,
     heading: Option<Point>,
     advance: f64,
+    turns: [f64; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -113,6 +122,8 @@ struct Step {
     cursor: Cursor,
     slide: bool,
     finishing: bool,
+    terminal_target: bool,
+    half_target: bool,
 }
 
 enum Access {
@@ -126,6 +137,11 @@ struct Target {
     advance: f64,
     terminal: bool,
     half: bool,
+}
+
+struct Bank {
+    near: f64,
+    width: f64,
 }
 
 impl Target {
@@ -148,8 +164,15 @@ impl Target {
 }
 
 fn turn(from: Point, toward: Point, limit: f64) -> Point {
-    let angle = dot(left(from), toward).atan2(dot(from, toward));
-    let (sine, cosine) = angle.clamp(-limit, limit).sin_cos();
+    rotate(from, signed_turn(from, toward).clamp(-limit, limit))
+}
+
+fn signed_turn(from: Point, toward: Point) -> f64 {
+    dot(left(from), toward).atan2(dot(from, toward))
+}
+
+fn rotate(from: Point, angle: f64) -> Point {
+    let (sine, cosine) = angle.sin_cos();
     add(scale(from, cosine), scale(left(from), sine))
 }
 
@@ -192,7 +215,7 @@ impl Search {
     ) -> Result<Self, String> {
         Ok(Self {
             chart,
-            world_section: Material::new(level, false)?,
+            section: Material::new(level, true)?,
             committed: stock.cloned(),
             angles: engagement_angles(),
             consumed: 1,
@@ -202,15 +225,12 @@ impl Search {
 
     fn sync(&mut self, planner: &Planner<'_>) {
         for i in self.consumed..planner.path.len() {
-            let [a, b] = [planner.path[i - 1], planner.path[i]].map(|p| self.chart.world_pose(p));
+            let [a, b] = [planner.path[i - 1], planner.path[i]];
             if b.kind.is_cut_pass() || b.kind.is_entry() {
                 if let Some(stock) = &mut self.committed {
-                    stock.stamp(a, b);
+                    stock.stamp(self.chart.world_pose(a), self.chart.world_pose(b));
                 }
-                let depth = self
-                    .chart
-                    .world_pose(pose([0.0; 2], planner.level.depth, MoveKind::Cut))
-                    .z_chart_depth;
+                let depth = planner.level.depth;
                 if b.z_chart_depth <= depth + EPS {
                     let start = if a.z_chart_depth > depth + EPS {
                         lerp(
@@ -222,9 +242,9 @@ impl Search {
                     } else {
                         a.xy()
                     };
-                    self.world_section.stamp(start);
-                    for point in samples(start, b.xy(), self.world_section.pitch) {
-                        self.world_section.stamp(point);
+                    self.section.stamp(start);
+                    for point in samples(start, b.xy(), self.section.pitch) {
+                        self.section.stamp(point);
                     }
                 }
             }
@@ -308,10 +328,9 @@ impl Search {
         if !Self::legal(planner, a, b) {
             return Err(Refusal::Geometry);
         }
-        let [a, b] = [a, b].map(|p| self.chart.world(p));
         let depth = self.depth(planner);
-        let r = self.world_section.radius;
-        let pitch = self.world_section.pitch;
+        let r = self.section.radius;
+        let pitch = self.section.pitch;
         let heading = unit(sub(b, a));
         let normal = 1.10 * planner.aim;
         let limit = if allow_finish {
@@ -320,16 +339,23 @@ impl Search {
             normal
         };
         let mut peak: f64 = 0.0;
+        let [world_a, world_b] = [a, b].map(|p| self.chart.world(p));
         if let Some(stock) = &self.committed {
-            let mut prior = a;
-            for point in samples(a, b, pitch) {
+            let world_heading = unit(sub(world_b, world_a));
+            let world_r = r / self.chart.local_length(1.0);
+            let world_pitch = pitch / self.chart.local_length(1.0);
+            let mut prior = world_a;
+            for point in samples(world_a, world_b, world_pitch) {
                 let sides = forward_engagement(
-                    |q| distance(q, prior) >= r - 0.0001 && !stock.point_clear(q, depth + 0.0001),
+                    |q| {
+                        distance(q, prior) >= world_r - 0.0001
+                            && !stock.point_clear(q, depth + 0.0001)
+                    },
                     point,
-                    heading,
+                    world_heading,
                     &self.angles,
-                    r,
-                    pitch,
+                    world_r,
+                    world_pitch,
                 );
                 if sides[1] > 0 {
                     return Err(Refusal::ScheduledDirection);
@@ -342,7 +368,7 @@ impl Search {
                 prior = point;
             }
         }
-        self.world_section
+        self.section
             .try_sweep(a, samples(a, b, pitch), |material, point| {
                 let sides = forward_engagement(
                     |q| material.occupied(q),
@@ -362,7 +388,10 @@ impl Search {
                 Ok(())
             })?;
         if let Some(stock) = &mut self.committed {
-            stock.stamp(pose(a, depth, MoveKind::Cut), pose(b, depth, MoveKind::Cut));
+            stock.stamp(
+                pose(world_a, depth, MoveKind::Cut),
+                pose(world_b, depth, MoveKind::Cut),
+            );
         }
         Ok(peak > normal)
     }
@@ -371,29 +400,22 @@ impl Search {
         planner.radius * (1.0 - planner.level.max_engagement_rad.cos())
     }
 
-    fn depth_ahead(planner: &Planner<'_>, cursor: Point, heading: Point, aim: f64) -> f64 {
+    fn bank(planner: &Planner<'_>, base: Point, normal: Point, aim: f64) -> Option<Bank> {
         let r = planner.radius;
         let pitch = planner.material.pitch;
-        let normal = right(heading);
-        // The angular contact station lies ahead of the disc centre by this
-        // amount on a straight bank. Read the unswept bank on that normal.
-        let ahead = (2.0 * r * aim - aim * aim).max(0.0).sqrt();
-        let base = add(cursor, scale(heading, ahead));
         let point = |offset| add(base, scale(normal, offset));
         let range = r + 3.0 * aim;
         let count = (range / pitch).ceil() as usize;
-        let mut far_centre: f64 = 0.0;
-        let mut started = false;
+        let mut far_centre = None;
         let mut stock = None;
         let mut far_stock = 0.0;
         for i in 0..=count {
             let depth = i as f64 * pitch;
             let at = point(depth);
             if planner.field.legal(at, at) {
-                started = true;
-                far_centre = depth;
-            } else if started {
-                started = false;
+                far_centre = Some(depth);
+            } else if far_centre.is_some_and(|far| depth > far + r) {
+                break;
             }
             if planner.material.occupied(at) {
                 stock.get_or_insert(depth);
@@ -401,17 +423,159 @@ impl Search {
             } else if stock.is_some() && depth - far_stock >= 2.0 * pitch {
                 break;
             }
-            if !started && far_centre > 0.0 && depth > far_centre + r {
-                break;
+        }
+        stock.map(|near| {
+            let far = far_centre.map_or(far_stock, |centre| far_stock.min(centre + r));
+            Bank {
+                near: (near - pitch * 0.5).max(0.0),
+                width: (far + pitch - near).max(pitch),
+            }
+        })
+    }
+
+    fn depth_ahead(planner: &Planner<'_>, cursor: Point, heading: Point, aim: f64) -> f64 {
+        let ahead = (2.0 * planner.radius * aim - aim * aim).max(0.0).sqrt();
+        let base = add(cursor, scale(heading, ahead));
+        Self::bank(planner, base, right(heading), aim).map_or(2.0 * aim, |bank| bank.width)
+    }
+
+    fn construct(
+        planner: &Planner<'_>,
+        at: Point,
+        tangent: Point,
+        length: f64,
+        aim: f64,
+        constrain: &impl Fn(Point) -> Option<Point>,
+    ) -> Option<Offer> {
+        let radius = planner.radius;
+        let predicted = add(at, scale(tangent, length));
+        let station = add(predicted, scale(tangent, radius * aim.sin()));
+        let normal = right(tangent);
+        let bank = Self::bank(planner, station, normal, Self::aim_advance(planner))?;
+        let contact = add(station, scale(normal, bank.near));
+        let radial = sub(contact, at);
+        let radial_length = distance(contact, at);
+        let across = radius * aim.cos();
+        if radial_length <= radius || !(0.0..=radius).contains(&across) {
+            return None;
+        }
+        // C - P lies across the chord by R cos(aim) and forward by
+        // the chord length plus R sin(aim). Solve for both at once.
+        let heading = rotate(unit(radial), (across / radial_length).asin());
+        let bounded = constrain(heading)?;
+        if dot(bounded, heading) < 1.0 - EPS {
+            return None;
+        }
+        let chord = (radial_length * radial_length - across * across).sqrt() - radius * aim.sin();
+        if !(length * 0.5..=(radius / 4.0)).contains(&chord) {
+            return None;
+        }
+        let point = add(at, scale(heading, chord));
+        if !Self::legal(planner, at, point) {
+            return None;
+        }
+        Some(Offer {
+            point,
+            heading,
+            slide: false,
+        })
+    }
+
+    fn fallback(
+        &self,
+        planner: &Planner<'_>,
+        cursor: Cursor,
+        origin: Point,
+        prior: Point,
+        length: f64,
+        aim: f64,
+        limit: f64,
+        counts: &mut Counts,
+    ) -> Result<Offer, Refusal> {
+        let radius = planner.radius;
+        let turn_bound = max_turn(length, radius).min(FALLBACK_BRACKET);
+        let field_turn = signed_turn(origin, prior);
+        let low = (-turn_bound).max(field_turn - FIELD_DEFLECTION);
+        let high = turn_bound.min(field_turn + FIELD_DEFLECTION);
+        if low > high {
+            return Err(Refusal::Geometry);
+        }
+        let predict = (cursor.turns.iter().sum::<f64>() / 3.0).clamp(low, high);
+        let mut over: Option<(f64, f64)> = None;
+        let mut under: Option<(f64, f64)> = None;
+        let mut last_point = None;
+        let mut saw_removal = false;
+        let mut nearest: Option<(Offer, f64)> = None;
+        for index in 0..FALLBACK_TRIES {
+            let angle = match index {
+                0 => predict,
+                1 if predict != low => low,
+                1 | 2 if predict != high => high,
+                _ => {
+                    let (Some((a, ea)), Some((b, eb))) = (over, under) else {
+                        break;
+                    };
+                    let span = b - a;
+                    if span <= EPS {
+                        break;
+                    }
+                    a + span * (ea / (ea - eb)).clamp(0.1, 0.9)
+                }
+            };
+            let direction = rotate(origin, angle);
+            let point = add(cursor.point, scale(direction, length));
+            let (point, heading, slide) = if Self::legal(planner, cursor.point, point) {
+                (point, direction, false)
+            } else if let Some((point, heading)) =
+                Self::slide(planner, cursor.point, point, origin, length)
+            {
+                (point, heading, true)
+            } else {
+                continue;
+            };
+            if last_point == Some(point) {
+                continue;
+            }
+            last_point = Some(point);
+            let actual = unit(sub(point, cursor.point));
+            let sides = forward_engagement(
+                |q| distance(q, cursor.point) >= radius - 0.0001 && planner.material.occupied(q),
+                point,
+                actual,
+                &self.angles,
+                radius,
+                planner.material.pitch,
+            );
+            counts.evaluations += 1;
+            let load = engagement_degrees([sides[0], 0]);
+            let error = load - aim;
+            let removing = removes(&planner.material, cursor.point, point);
+            saw_removal |= removing;
+            if sides[1] == 0 && load <= limit && removing {
+                let offer = Offer {
+                    point,
+                    heading,
+                    slide,
+                };
+                if error.abs() <= AIM_ERROR_FRACTION * aim {
+                    return Ok(offer);
+                }
+                if nearest.is_none_or(|(_, previous)| error.abs() < previous) {
+                    nearest = Some((offer, error.abs()));
+                }
+            }
+            if error > 0.0 {
+                if over.is_none_or(|(old, _)| angle > old) {
+                    over = Some((angle, error));
+                }
+            } else if under.is_none_or(|(old, _)| angle < old) {
+                under = Some((angle, error));
             }
         }
-        stock.map_or(2.0 * aim, |near| {
-            let far = if far_centre > 0.0 {
-                far_stock.min(far_centre + r)
-            } else {
-                far_stock
-            };
-            (far + pitch - near).max(pitch)
+        nearest.map(|(offer, _)| offer).ok_or(if saw_removal {
+            Refusal::Target
+        } else {
+            Refusal::NoRemoval
         })
     }
 
@@ -424,7 +588,8 @@ impl Search {
         counts: &mut Counts,
     ) -> Result<Step, Refusal> {
         let radius = planner.radius;
-        let length = radius / 8.0;
+        let mean_turn = (cursor.turns.iter().sum::<f64>() / 3.0).abs();
+        let length = radius / 64.0 * mean_turn.recip().clamp(1.0, 8.0);
         let turn_bound = max_turn(length, radius);
         let prior = {
             let slope = gradient(add(
@@ -456,85 +621,51 @@ impl Search {
             target.terminal && planner.finish_mm + length <= 0.01 * (planner.cut_mm + length);
         let limit = planner.aim * if finishing { 1.25 } else { 1.10 };
         let origin = cursor.heading.unwrap_or(prior);
-        let initial = turn(origin, prior, turn_bound * 0.5);
-        let mut best: Option<(Offer, f64)> = None;
-        let mut direction = initial;
-        let mut examined = Vec::new();
-        for _ in 0..3 {
-            let point = add(cursor.point, scale(direction, length));
-            let offer = if Self::legal(planner, cursor.point, point) {
-                Some((point, direction, false))
-            } else {
-                Self::slide(planner, cursor.point, point, origin, length)
-                    .map(|(point, heading)| (point, heading, true))
-            };
-            let Some((point, heading, slide)) = offer else {
-                direction = turn(
-                    origin,
-                    add(direction, scale(left(direction), 0.35)),
-                    turn_bound,
-                );
-                continue;
-            };
-            if examined.iter().any(|&old| distance(old, point) <= EPS) {
-                break;
-            }
-            examined.push(point);
-            let actual = unit(sub(point, cursor.point));
-            // Probe the measured chord end against the start disc. The full
-            // section and scheduled-stock checks run only on the chosen chord.
-            let sides = forward_engagement(
-                |q| distance(q, cursor.point) >= radius - 0.0001 && planner.material.occupied(q),
-                point,
-                actual,
-                &self.angles,
-                radius,
-                planner.material.pitch,
-            );
-            counts.evaluations += 1;
-            let load = engagement_degrees([sides[0], 0]);
-            let error = aim - load;
-            let score = 4.0 * engagement_degrees([0, sides[1]])
-                + (load - limit).max(0.0) * 4.0
-                + error.abs();
-            if best.is_none_or(|(_, old)| score < old) {
-                best = Some((
-                    Offer {
-                        point,
-                        heading,
-                        slide,
-                    },
-                    score,
-                ));
-            }
-            let correction = if sides[1] > 0 {
-                0.25
-            } else {
-                -error.to_radians() * 0.8
-            };
-            let (sine, cosine) = correction.clamp(-turn_bound, turn_bound).sin_cos();
-            direction = turn(
-                origin,
-                add(scale(actual, cosine), scale(left(actual), sine)),
-                turn_bound,
-            );
-        }
-        let (offer, _) = best.ok_or(Refusal::Geometry)?;
-        if !removes(&planner.material, cursor.point, offer.point) {
-            return Err(Refusal::NoRemoval);
-        }
+        let constrain = |heading| {
+            let toward_field = turn(prior, heading, FIELD_DEFLECTION);
+            let actual = turn(origin, toward_field, turn_bound);
+            (dot(actual, prior) >= FIELD_DEFLECTION.cos() - EPS).then_some(actual)
+        };
+        let initial = constrain(prior).ok_or(Refusal::Geometry)?;
+        counts.edge_attempts += 1;
+        let constructed = Self::construct(
+            planner,
+            cursor.point,
+            initial,
+            length,
+            aim.to_radians(),
+            &constrain,
+        )
+        .filter(|offer| removes(&planner.material, cursor.point, offer.point));
+        let offer = match constructed {
+            Some(offer) => offer,
+            None => self.fallback(planner, cursor, origin, prior, length, aim, limit, counts)?,
+        };
+        let offered_length = distance(cursor.point, offer.point);
+        let finishing = finishing
+            && planner.finish_mm + offered_length <= 0.01 * (planner.cut_mm + offered_length);
         counts.certificates += 1;
         let allowance = self.check(planner, cursor.point, offer.point, finishing)?;
+        counts.constructed_chords += usize::from(constructed.is_some());
+        counts.fallback_chords += usize::from(constructed.is_none());
         counts.halves += usize::from(target.half);
         counts.terminal_targets += usize::from(target.terminal);
+        counts.terminal_slide_chords += usize::from(target.terminal && offer.slide);
         Ok(Step {
             cursor: Cursor {
                 point: offer.point,
                 heading: Some(offer.heading),
                 advance,
+                turns: [
+                    cursor.turns[1],
+                    cursor.turns[2],
+                    signed_turn(origin, offer.heading),
+                ],
             },
             slide: offer.slide,
             finishing: allowance,
+            terminal_target: target.terminal,
+            half_target: target.half,
         })
     }
 
@@ -546,13 +677,14 @@ impl Search {
         if !planner.material.clear_capsule(from, to, r) {
             return false;
         }
-        let [a, b] = [from, to].map(|p| self.chart.world(p));
-        self.world_section
-            .clear_capsule(a, b, self.world_section.radius)
-            && self
-                .committed
-                .as_ref()
-                .is_none_or(|stock| stock.clear_link(a, b, self.depth(planner)))
+        self.section.clear_capsule(from, to, self.section.radius)
+            && self.committed.as_ref().is_none_or(|stock| {
+                stock.clear_link(
+                    self.chart.world(from),
+                    self.chart.world(to),
+                    self.depth(planner),
+                )
+            })
     }
 
     fn access(&self, planner: &Planner<'_>, to: Point, outside: Option<Point>) -> Option<Access> {
@@ -573,11 +705,7 @@ impl Search {
         let into_station = distance(air, to) <= EPS
             || (Self::legal(planner, air, to)
                 && planner.material.clear_capsule(air, to, planner.radius)
-                && self.world_section.clear_capsule(
-                    self.chart.world(air),
-                    self.chart.world(to),
-                    self.world_section.radius,
-                )
+                && self.section.clear_capsule(air, to, self.section.radius)
                 && self.committed.as_ref().is_none_or(|stock| {
                     stock.clear_fed_strip(
                         self.chart.world(air),
@@ -674,9 +802,6 @@ impl Search {
         component: &Component,
         counts: &mut Counts,
     ) -> Result<Vec<Point>, Refusal> {
-        if counts.passes == MAX_PASSES {
-            return Err(Refusal::PassLimit);
-        }
         self.sync(planner);
         let gradient = grid.streamline(component);
         let radius = planner.radius;
@@ -774,6 +899,7 @@ impl Search {
                 point: start,
                 heading: None,
                 advance: aim,
+                turns: [0.0; 3],
             };
             match self.step(planner, &gradient, cursor, Some(heading), counts) {
                 Ok(step) => {
@@ -814,9 +940,6 @@ impl Search {
             counts.emitted_chords += 1;
             counts.slide_chords += usize::from(step.slide);
             counts.allowance_chords += usize::from(step.finishing);
-            if chain.len() == MAX_VERTICES {
-                break Refusal::ChordLimit;
-            }
             step = match self.step(planner, &gradient, step.cursor, None, counts) {
                 Ok(step) => step,
                 Err(reason) => break reason,
@@ -839,6 +962,8 @@ impl Search {
         self.consumed = planner.path.len();
         self.previous.clone_from(&chain);
         counts.passes += 1;
+        counts.terminal_pass_ends += usize::from(step.terminal_target);
+        counts.half_pass_ends += usize::from(step.half_target);
         *counts.pass_ends.entry(stop).or_default() += 1;
         Ok(chain)
     }
@@ -848,9 +973,20 @@ fn removes(material: &Material, a: Point, b: Point) -> bool {
     let r = material.radius;
     let low = std::array::from_fn(|i| a[i].min(b[i]) - r);
     let high = std::array::from_fn(|i| a[i].max(b[i]) + r);
-    material
-        .residue_in_box(low, high)
-        .any(|p| distance(a, p) > r && segment_distance(p, a, b) <= r)
+    let chord = sub(b, a);
+    let length = distance(a, b);
+    let intervals = (length / material.pitch).ceil().max(1.0);
+    // Each accepted chord must consume a distinct residue cell in the
+    // actual sampled sweep. The finite, subtract-only stock then bounds
+    // the number of chords and passes without a separate pass budget.
+    material.residue_in_box(low, high).any(|p| {
+        if distance(a, p) <= r || segment_distance(p, a, b) > r {
+            return false;
+        }
+        let t = (dot(sub(p, a), chord) / dot(chord, chord)).clamp(0.0, 1.0);
+        let sample = (t * intervals).round() / intervals;
+        distance(lerp(a, b, sample), p) <= r
+    })
 }
 
 #[cfg(test)]
