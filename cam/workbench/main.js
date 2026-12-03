@@ -31,7 +31,9 @@ const S = {
 
 const viewport = new Viewport($('#gl'), $('#cube'));
 const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
-  enqueue('Reorder toolpaths', (id) => api.reorder(id, {setup, order}))});
+  enqueue('Reorder toolpaths', (id) => api.reorder(id, {setup, order})),
+  onSetup:showSetup,
+  onAdd:addToSetup});
 const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => openFeature(featureById(id))});
 const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; closeCard(); viewport.undive(); seek(t); }, onPlay:togglePlay});
 const card = new Card($('#card'), viewport, {onPick:cardPick});
@@ -325,12 +327,7 @@ function select(id) {
   } else {
     viewport.undive();
     const entity = findEntity(S.doc, id);
-    if (entity?.type === 'fixture' || entity?.type === 'setup') {
-      const setupId = id.split(':')[1];
-      const span = S.timeline.spans.find((s) => s.setup === setupId);
-      if (span && viewport.active !== setupId) seek(span.t0);
-      else if (viewport.active !== setupId) viewport.activate(setupId, true);
-    }
+    if (entity?.type === 'fixture' || entity?.type === 'setup') showSetup(id.split(':')[1]);
   }
   renderTree();
   renderInspector();
@@ -349,7 +346,21 @@ function renderTree() {
   if (!S.doc) return;
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
-  tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total});
+  const kinds = [...S.manifest.kinds.values()].map((k) => ({id:k.id, label:k.name ?? S.manifest.kindLabel(k.id),
+    family:k.family ?? k.schema?.family, ...S.manifest.availability(k.id)}));
+  tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total, kinds});
+}
+
+// A toolpath added from the tree starts with nothing targeted; the inspector
+// then asks for the faces or features it should cut.
+function addToSetup(setup, kind) {
+  closeCard();
+  enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
+    const result = await api.commands(id, [{action:'add', body:{kind, setup}}]);
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; }
+    return result;
+  });
 }
 
 function renderInspector() {
@@ -395,6 +406,15 @@ async function loadIssues() {
     S.issues = {issues:[], error:error.message};
   }
   if (S.menu === 'issues') renderMenu();
+}
+
+// Turns the view to a setup: the playhead moves to its first toolpath, so
+// playback does not turn the view straight back.
+function showSetup(setupId) {
+  if (viewport.active === setupId) return;
+  const span = S.timeline.spans.find((s) => s.setup === setupId);
+  if (span) seek(span.t0);
+  else viewport.activate(setupId, true);
 }
 
 // Selects what an issue is about and marks where it is on the part.
@@ -641,7 +661,9 @@ const avoidField = (op) => S.manifest.fields(op.kind).find((f) => widgetOf(f) ==
 
 function closeCard() {
   S.card?.abort?.abort();
-  if (card.close()) { S.card = null; viewport.setHighlight([]); }
+  const shut = card.close();
+  if (shut) { S.card = null; viewport.setHighlight([]); }
+  return shut;
 }
 
 function cardPick(kind, data) {
@@ -720,7 +742,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === '[') { stepSpeed(-1); return; }
   if (e.target.closest('button')) return;
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
-  else if (e.key === 'Escape') { if (!closeCard()) closeMenu(); }
+  else if (e.key === 'Escape') { if (!closeCard() && !tree.closeAdd()) closeMenu(); }
   else if (e.key === 'f') viewport.fit();
 });
 
