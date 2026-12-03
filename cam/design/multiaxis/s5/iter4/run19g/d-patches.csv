@@ -1,0 +1,9 @@
+variant,patch,run19d_mm2,largest_remaining_intersection_mm2
+base,D.1,4.131,0.009
+base,D.2,2.900,0.018
+base,D.3,2.804,0.009
+base,D.4,1.986,0.018
+mirror,M.1,7.198,0.009
+mirror,M.2,3.964,0.009
+mirror,M.3,2.892,0.018
+mirror,M.4,1.951,0.018
