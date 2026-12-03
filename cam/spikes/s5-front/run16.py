@@ -25,7 +25,7 @@ TWINS = ("rotate", "shift", "mirror", "double")
 REPEATS = ((1, 1), (1, 2), (1, 3), (4, 1), (4, 2), (4, 3))
 
 
-def spike(args, workers=1, log=None, model=None):
+def spike(args, workers=1, log=None, model=None, probes=None):
     env = dict(os.environ, RAYON_NUM_THREADS=str(workers), RUST_TEST_THREADS=str(workers),
                RUST_BACKTRACE="1")
     for key in tuple(env):
@@ -33,6 +33,8 @@ def spike(args, workers=1, log=None, model=None):
             del env[key]
     if model is not None:
         env["S5_POST_MODEL"] = str(model)
+    if probes is not None:
+        env["S5_ORIENTATION_PROBES"] = str(probes)
     context = log.open("a") if log else nullcontext()
     with context as output:
         result = subprocess.run(
@@ -58,21 +60,21 @@ def setups(include_real):
     return cases
 
 
-def plan(source, out, workers, model=None):
+def plan(source, out, workers, model=None, probes=None):
     out.mkdir(parents=True, exist_ok=True)
     log = out / "run.log"
     log.write_text("")
-    spike(["plan", source, out, "--fronts", "harmonic-trial"], workers, log, model)
+    spike(["plan", source, out, "--fronts", "harmonic-trial"], workers, log, model, probes)
 
 
-def audit(task):
+def audit(task, probes=None):
     name, level, variant, source = task
     out = OUT / "corpus" / name / variant
     image = f"machinist-level-{level}.png"
     state = {"plan": "pass", "tagged_replay": "pass"}
     log = out / "run.log"
     try:
-        plan(source, out, 1)
+        plan(source, out, 1, probes=probes)
     except RuntimeError:
         state = {"plan": "fail", "tagged_replay": "unavailable",
                  "diagnostics": log.read_text().strip()}
@@ -83,10 +85,17 @@ def audit(task):
             spike(replay, log=log)
         except RuntimeError:
             diagnostics = log.read_text().strip().splitlines()[-1]
+        else:
+            receipt = next(row for row in read(out / "metrics.json")["levels"] if row["level"] == level)
+            gap = receipt["after"].get("evaluation_gap") or receipt["before"].get("evaluation_gap")
+            diagnostics = gap["reason"] if gap else None
+        if diagnostics:
             state["tagged_replay"] = "fail"
             state["diagnostics"] = diagnostics
             if "lead tag must cover only in-plane" not in diagnostics:
-                raise
+                (out / "state.json").write_text(json.dumps(state, indent=2) + "\n")
+                print(f"{name} {variant}: {state['plan']}/{state['tagged_replay']}", flush=True)
+                return
             # Keep the original path and failed metadata. Measure the emitted
             # geometry on a copy with lead tags removed, labelled separately.
             fallback = out / "without-lead-tags"
@@ -139,6 +148,17 @@ def audit_corpus(include_twins):
             tasks.extend((name, level, variant, dest / variant) for variant in TWINS)
     with ThreadPoolExecutor(max_workers=4) as workers:
         list(workers.map(audit, tasks))
+
+
+def coupon_twins():
+    """Run all five variants of each synthetic coupon with one process at a time."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name, level, source in setups(False):
+        dest = OUT / "inputs" / name
+        spike(["coupons", "twins", source, dest], log=OUT / "twins-input.log")
+        audit((name, level, "base", source))
+        for variant in TWINS:
+            audit((name, level, variant, dest / variant))
 
 
 def read(path):
@@ -208,9 +228,21 @@ def determinism(scheduled):
 
 
 def main():
+    global OUT, BIN, REPORT
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("baseline", "twins", "determinism", "scheduled-determinism"))
-    phase = parser.parse_args().phase
+    parser.add_argument("phase", choices=("baseline", "twins", "coupon-twins", "determinism", "scheduled-determinism"))
+    parser.add_argument("--out", type=Path, help="receipt directory for coupon-twins")
+    parser.add_argument("--bin", type=Path, default=BIN)
+    args = parser.parse_args()
+    phase = args.phase
+    BIN = args.bin.resolve()
+    if args.out and phase != "coupon-twins":
+        parser.error("--out requires coupon-twins")
+    if phase == "coupon-twins":
+        OUT = (args.out or SPIKE / "out/run18-coupons").resolve()
+        REPORT = OUT / "pictures"
+        coupon_twins()
+        return
     if phase == "baseline":
         audit_corpus(False)
     elif phase == "twins":

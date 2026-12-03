@@ -590,7 +590,7 @@ impl CutRejection {
 impl CutReplay {
     fn new(level: &crate::section::Level) -> Result<Self, String> {
         Ok(Self {
-            material: super::Material::new(level)?,
+            material: super::Material::new(level, false)?,
             angles: crate::eval::engagement_angles(),
             aim: level.max_engagement_rad.to_degrees(),
         })

@@ -20,12 +20,18 @@ pub(super) struct Motion {
     length: f64,
     unit: [f64; 3],
     feed: f64,
+    accel: f64,
     start_speed: f64,
     end_speed: f64,
 }
 
 impl Motion {
-    fn new(chord_index: usize, from: &PathPoint, to: &PathPoint) -> Option<Self> {
+    fn new(
+        chord_index: usize,
+        from: &PathPoint,
+        to: &PathPoint,
+        units_per_mm: f64,
+    ) -> Option<Self> {
         let [a, b] = [from.xy(), to.xy()];
         let z = [from.z_chart_depth, to.z_chart_depth];
         let delta = [b[0] - a[0], b[1] - a[1], z[1] - z[0]];
@@ -40,7 +46,8 @@ impl Motion {
             z,
             length,
             unit: delta.map(|d| d / length),
-            feed: if rapid(to.kind) { RAPID_FEED } else { CUT_FEED },
+            feed: units_per_mm * if rapid(to.kind) { RAPID_FEED } else { CUT_FEED },
+            accel: units_per_mm * ACCEL,
             start_speed: 0.0,
             end_speed: 0.0,
         })
@@ -98,19 +105,20 @@ impl Motion {
     fn seconds_at(&self, fraction: f64) -> f64 {
         let distance = self.length * fraction;
         let [u, v] = [self.start_speed, self.end_speed];
-        let peak = ((2.0 * ACCEL * self.length + u * u + v * v) * 0.5)
+        let peak = ((2.0 * self.accel * self.length + u * u + v * v) * 0.5)
             .sqrt()
             .min(self.feed);
-        let accel_distance = ((peak * peak - u * u) / (2.0 * ACCEL)).max(0.0);
-        let decel_distance = ((peak * peak - v * v) / (2.0 * ACCEL)).max(0.0);
+        let accel_distance = ((peak * peak - u * u) / (2.0 * self.accel)).max(0.0);
+        let decel_distance = ((peak * peak - v * v) / (2.0 * self.accel)).max(0.0);
         let cruise_distance = (self.length - accel_distance - decel_distance).max(0.0);
         if distance <= accel_distance {
-            ((u * u + 2.0 * ACCEL * distance).sqrt() - u) / ACCEL
+            ((u * u + 2.0 * self.accel * distance).sqrt() - u) / self.accel
         } else if distance <= accel_distance + cruise_distance {
-            (peak - u) / ACCEL + (distance - accel_distance) / peak
+            (peak - u) / self.accel + (distance - accel_distance) / peak
         } else {
-            let full_time = (2.0 * peak - u - v) / ACCEL + cruise_distance / peak;
-            full_time - ((v * v + 2.0 * ACCEL * (self.length - distance)).sqrt() - v) / ACCEL
+            let full_time = (2.0 * peak - u - v) / self.accel + cruise_distance / peak;
+            full_time
+                - ((v * v + 2.0 * self.accel * (self.length - distance)).sqrt() - v) / self.accel
         }
     }
 }
@@ -128,10 +136,14 @@ pub(super) fn cutting(kind: MoveKind) -> bool {
 }
 
 pub(super) fn timed(path: &[PathPoint]) -> Vec<Motion> {
+    timed_in_units(path, 1.0)
+}
+
+pub(super) fn timed_in_units(path: &[PathPoint], units_per_mm: f64) -> Vec<Motion> {
     let mut motions = path
         .windows(2)
         .enumerate()
-        .filter_map(|(index, pair)| Motion::new(index + 1, &pair[0], &pair[1]))
+        .filter_map(|(index, pair)| Motion::new(index + 1, &pair[0], &pair[1], units_per_mm))
         .collect::<Vec<_>>();
     let mut junctions = vec![0.0_f64; motions.len() + 1];
     for (i, pair) in motions.windows(2).enumerate() {
@@ -140,17 +152,17 @@ pub(super) fn timed(path: &[PathPoint]) -> Vec<Motion> {
             let dot = a.unit.iter().zip(b.unit).map(|(x, y)| x * y).sum::<f64>();
             let half_turn = dot.clamp(-1.0, 1.0).acos() * 0.5;
             let cosine = half_turn.cos();
-            let radius = (CORNER_DEVIATION * cosine / (1.0 - cosine))
+            let radius = ((CORNER_DEVIATION * units_per_mm) * cosine / (1.0 - cosine))
                 .min(0.5 * a.length.min(b.length) / half_turn.tan());
-            junctions[i + 1] = a.feed.min((ACCEL * radius).sqrt());
+            junctions[i + 1] = a.feed.min((a.accel * radius).sqrt());
         }
     }
     for (i, segment) in motions.iter().enumerate() {
-        let reachable = junctions[i].hypot((2.0 * ACCEL * segment.length).sqrt());
+        let reachable = junctions[i].hypot((2.0 * segment.accel * segment.length).sqrt());
         junctions[i + 1] = junctions[i + 1].min(reachable);
     }
     for (i, segment) in motions.iter_mut().enumerate().rev() {
-        let reachable = junctions[i + 1].hypot((2.0 * ACCEL * segment.length).sqrt());
+        let reachable = junctions[i + 1].hypot((2.0 * segment.accel * segment.length).sqrt());
         junctions[i] = junctions[i].min(reachable);
         segment.start_speed = junctions[i];
         segment.end_speed = junctions[i + 1];

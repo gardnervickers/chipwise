@@ -301,11 +301,11 @@ fn render_chart(
         None,
     );
     let mut residue = DrawingPath::default();
-    for &[[left, bottom], [right, top]] in &evaluation.reachable_residue_spans {
-        residue.move_to(chart.screen([left, top]));
-        residue.line_to(chart.screen([right, top]));
-        residue.line_to(chart.screen([right, bottom]));
-        residue.line_to(chart.screen([left, bottom]));
+    for &[first, a, b, c] in &evaluation.reachable_residue_spans {
+        residue.move_to(chart.screen(first));
+        for p in [a, b, c] {
+            residue.line_to(chart.screen(p));
+        }
         residue.close();
     }
     canvas.path(residue, Some(RESIDUE), None);
@@ -729,6 +729,10 @@ fn draw_title(canvas: &mut Canvas, level: &Level, metrics: &Metrics) {
             format!("SHORT PASSES {}", metrics.short_passes),
             format!("REVERSALS {}", metrics.in_cut_reversals),
             format!("STATION RETURNS {}", metrics.station_returns),
+            format!(
+                "TIGHT TURNS {} / ENTRY SPIRALS {}",
+                metrics.tight_turns, metrics.entry_spirals
+            ),
         ],
         &[
             format!("COUNTER-FLOW {:.1}%", 100.0 * metrics.counter_flow_fraction),

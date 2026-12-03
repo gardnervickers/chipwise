@@ -4,9 +4,58 @@ use serde::Serialize;
 
 use crate::section::{MoveKind, PassFamily, Point};
 
-use super::motion::{Motion, lerp};
+use super::{
+    ANGLE_STEP,
+    grid::Mask,
+    motion::{Motion, lerp},
+    sample_count,
+    verify::LINK_MARGIN_FRACTION,
+};
 
-pub(super) const CROSSING_LOAD_DEG: f64 = 5.0;
+// Arc length is angle in radians times R. Ignore isolated occupied bins
+// and grazing raster slivers narrower than an eighth of the cutter radius.
+pub(super) fn has_loaded_arc(sides: [usize; 2]) -> bool {
+    ((sides[0] + sides[1]) as f64 * ANGLE_STEP).to_radians() > 1.0 / 8.0
+}
+
+/// Probe the swept travel capsule in chord coordinates. Each longitudinal
+/// station integrates the occupied width across its normal, including the
+/// two end caps. The diagnostic ignores stock slivers under R/16.
+pub(super) fn transit_has_stock(
+    stock: &Mask,
+    motion: &Motion,
+    radius: f64,
+) -> Result<bool, String> {
+    let reach = radius * (1.0 + LINK_MARGIN_FRACTION);
+    // Every occupied probe has a cell centre within R/32. This rejection
+    // only avoids walking proven-empty chords in the detailed probe.
+    if !stock.intersects_capsule(motion.from, motion.to, reach + radius / 32.0) {
+        return Ok(false);
+    }
+    let pitch = radius / 16.0;
+    let extent = motion.planar + 2.0 * reach;
+    let stations = sample_count(extent, pitch)?;
+    let [x, y] = motion.heading();
+    for station in 0..stations {
+        let along = -reach + extent * (station as f64 + 0.5) / stations as f64;
+        let cap = (along - along.clamp(0.0, motion.planar)).abs();
+        let half_width = (reach * reach - cap * cap).max(0.0).sqrt();
+        let samples = sample_count(2.0 * half_width, pitch)?;
+        let step = 2.0 * half_width / samples as f64;
+        let centre = [motion.from[0] + x * along, motion.from[1] + y * along];
+        let mut occupied_width = 0.0;
+        for i in 0..samples {
+            let normal = -half_width + (i as f64 + 0.5) * step;
+            if stock.occupied([centre[0] - normal * y, centre[1] + normal * x]) {
+                occupied_width += step;
+                if occupied_width > radius / 16.0 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
 
 struct Chord<'a> {
     motion: &'a Motion,

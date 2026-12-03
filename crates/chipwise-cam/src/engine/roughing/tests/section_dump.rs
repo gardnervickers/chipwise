@@ -1620,16 +1620,7 @@ fn camcheck_json(
             }
         }
         previous_entry = entry_level;
-        let bucket = if rapid {
-            &mut split.rapid_s
-        } else {
-            match origin.kind {
-                MoveKind::Cut | MoveKind::Lead => &mut split.cutting_s,
-                MoveKind::Ramp | MoveKind::Plunge => &mut split.entry_s,
-                _ => &mut split.fed_links_s,
-            }
-        };
-        *bucket += duration;
+        record_posted_time(split, origin.kind, rapid, duration);
     }
     let cycle = CycleSplit::measure(replay);
     assert!((splits.iter().map(|s| s.entry_s).sum::<f64>() - cycle.entry_s).abs() < 1e-6);
@@ -1664,6 +1655,18 @@ fn camcheck_json(
     })
 }
 
+fn record_posted_time(split: &mut CycleSplit, kind: MoveKind, rapid: bool, seconds: f64) {
+    if rapid {
+        split.rapid_s += seconds;
+    } else {
+        match kind {
+            MoveKind::Cut | MoveKind::Lead => split.cutting_s += seconds,
+            MoveKind::Ramp | MoveKind::Plunge => split.entry_s += seconds,
+            _ => split.fed_links_s += seconds,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct AfterFile {
     after_path: Vec<PathPoint<String>>,
@@ -1676,7 +1679,39 @@ struct AfterFile {
     #[serde(default)]
     link_tags: Vec<AfterLink>,
     #[serde(default)]
+    pass_tags: Vec<AfterPass>,
+    #[serde(default)]
     link_checks: Option<AfterLinkChecks>,
+}
+
+#[derive(Deserialize)]
+struct AfterPass {
+    first_chord: usize,
+    last_chord: usize,
+    family: String,
+}
+
+impl AfterFile {
+    fn chord_families(&self) -> Vec<&str> {
+        let mut tags: Vec<_> = self.pass_tags.iter().collect();
+        // A lap tag may enclose tags for its constituent passes. Let the
+        // narrower tag own shared chords in the timing attribution.
+        tags.sort_by_key(|tag| std::cmp::Reverse(tag.last_chord.saturating_sub(tag.first_chord)));
+        let mut families = vec![None; self.after_path.len()];
+        for tag in tags {
+            if let Some(chords) = families.get_mut(tag.first_chord..=tag.last_chord) {
+                chords.fill(Some(tag.family.as_str()));
+            }
+        }
+        let mut next = "after_passes";
+        let mut by_chord = Vec::with_capacity(families.len());
+        for family in families.into_iter().rev() {
+            next = family.unwrap_or(next);
+            by_chord.push(next);
+        }
+        by_chord.reverse();
+        by_chord
+    }
 }
 
 #[derive(Deserialize)]
@@ -2082,17 +2117,34 @@ fn replay_after(
     result["swept_link_certificate_required"] = json!(require_certificate);
     result["chord_contacts"] = json!(contacts);
     let mut link_seconds = BTreeMap::new();
-    for (origin, timed) in replay
+    let chord_families: Vec<_> = paths.iter().map(AfterFile::chord_families).collect();
+    let mut family_times: Vec<BTreeMap<&str, CycleSplit>> =
+        (0..paths.len()).map(|_| BTreeMap::new()).collect();
+    for ((origin, timed), &rapid) in replay
         .sweep
         .motion
         .origins
         .iter()
         .zip(&replay.sweep.motion.moves)
+        .zip(&replay.commanded_rapid)
     {
-        if let Some(&key) = link_sources.get(&(origin.span, origin.item)) {
-            *link_seconds.entry(key).or_insert(0.0) += timed.t1 - timed.t0;
+        let key = (origin.span, origin.item);
+        let seconds = timed.t1 - timed.t0;
+        if let Some(&link) = link_sources.get(&key) {
+            *link_seconds.entry(link).or_insert(0.0) += seconds;
+        }
+        if let Some(&level) = sources.get(&key) {
+            // Charge each posted block to its first source chord's pass, or
+            // the next pass for approach motion between passes.
+            let family = chords
+                .get(&key)
+                .and_then(|&(_, chord)| chord_families[level].get(chord).copied())
+                .unwrap_or("transfer");
+            let split = family_times[level].entry(family).or_default();
+            record_posted_time(split, origin.kind, rapid, seconds);
         }
     }
+    result["family_times"] = json!(family_times);
     result["link_times"] = json!(
         link_seconds
             .into_iter()

@@ -28,6 +28,71 @@ pub(super) struct RegionPose {
     pub(super) exit: Point,
 }
 
+/// Give equal-cost tour jobs ranks based on their directed geometry and the
+/// neighboring motion. A symmetric set can still have equivalent ranks.
+fn geometric_job_order(
+    poses: &[(Point, Point)],
+    entry: Option<Point>,
+    exit: Option<Point>,
+    radius: f64,
+) -> Vec<usize> {
+    let centroid = |points: &[Point]| {
+        let Some(&origin) = points.first() else {
+            return [0.0, 0.0];
+        };
+        let mut sum = [0.0, 0.0];
+        for p in points {
+            for axis in 0..2 {
+                sum[axis] += p[axis] - origin[axis];
+            }
+        }
+        std::array::from_fn(|axis| origin[axis] + sum[axis] / points.len() as f64)
+    };
+    let anchor = entry.unwrap_or_else(|| centroid(&poses.iter().map(|p| p.0).collect::<Vec<_>>()));
+    let goal = exit.unwrap_or(anchor);
+    let measure = |a, b| (distance(a, b) * (1_000_000.0 / radius)).round() as u64;
+    let key = |index: usize| {
+        let (start, end) = poses[index];
+        [
+            measure(start, anchor),
+            measure(end, goal),
+            measure(start, goal),
+            measure(end, anchor),
+            measure(start, end),
+        ]
+    };
+    let mut ids: Vec<_> = (0..poses.len()).collect();
+    ids.sort_by_cached_key(|&i| key(i));
+    for ties in ids.chunk_by_mut(|&a, &b| key(a) == key(b)) {
+        if ties.len() <= 1 {
+            continue;
+        }
+        ties.sort_by_cached_key(|&i| {
+            let (start, end) = poses[i];
+            let mut relative: Vec<_> = poses
+                .iter()
+                .map(|&(a, b)| {
+                    [
+                        measure(start, a),
+                        measure(end, b),
+                        measure(start, b),
+                        measure(end, a),
+                    ]
+                })
+                .collect();
+            relative.sort_unstable();
+            relative
+        });
+    }
+    ids
+}
+
+fn cost_units(seconds: f64) -> f64 {
+    // Rounded integer microseconds keep equal totals equal even when their
+    // terms are added in a different order.
+    (seconds * 1_000_000.0).round()
+}
+
 impl Planner<'_> {
     pub(super) fn region_order(&self, regions: &[RegionPose]) -> Vec<usize> {
         let _timer = self.profile.measure(Stage::Order);
@@ -69,14 +134,18 @@ impl Planner<'_> {
             seconds
         };
         let input: Vec<_> = (0..n).collect();
+        let poses: Vec<_> = regions.iter().map(|r| (r.entry.xy(), r.exit)).collect();
+        let ids = geometric_job_order(&poses, start.map(PathPoint::xy), None, self.radius);
+        let ranked_cost = |from: Option<usize>, to| motion_cost(from.map(|i| ids[i]), ids[to]);
         let before = tour_seconds(&input, motion_cost);
-        let ordered = if exact {
-            exact_order(n, motion_cost)
+        let ranked = if exact {
+            exact_order(n, ranked_cost)
         } else {
-            greedy_two_opt(n, motion_cost)
+            greedy_two_opt(n, ranked_cost)
         };
+        let ordered: Vec<_> = ranked.into_iter().map(|i| ids[i]).collect();
         let after = tour_seconds(&ordered, motion_cost);
-        if model.is_some() && after >= before {
+        if model.is_some() && cost_units(after) > cost_units(before) {
             self.profile.record_order(exact, false, before, before);
             input
         } else {
@@ -221,18 +290,24 @@ fn path_point([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
 }
 
 fn exact_order(n: usize, cost: impl Fn(Option<usize>, usize) -> f64) -> Vec<usize> {
+    if n < 2 {
+        return (0..n).collect();
+    }
+    let edge_cost = |from, to| cost_units(cost(from, to));
     let all = (1 << n) - 1;
-    let mut states = vec![(f64::INFINITY, usize::MAX); (all + 1) * n];
+    // Every rank fits in four bits with at most EXACT_REGIONS jobs. A
+    // prefix compares in travel order, starting at the entry.
+    let mut states = vec![(f64::INFINITY, u64::MAX, usize::MAX); (all + 1) * n];
     let edges: Vec<_> = (0..n)
         .flat_map(|from| (0..n).map(move |to| (from, to)))
-        .map(|(from, to)| cost(Some(from), to))
+        .map(|(from, to)| edge_cost(Some(from), to))
         .collect();
     for i in 0..n {
-        states[(1 << i) * n + i] = (cost(None, i), usize::MAX);
+        states[(1 << i) * n + i] = (edge_cost(None, i), i as u64, usize::MAX);
     }
     for visited in 1..=all {
         for last in 0..n {
-            let prior_cost = states[visited * n + last].0;
+            let (prior_cost, prefix, _) = states[visited * n + last];
             if !prior_cost.is_finite() {
                 continue;
             }
@@ -241,7 +316,11 @@ fn exact_order(n: usize, cost: impl Fn(Option<usize>, usize) -> f64) -> Vec<usiz
                     continue;
                 }
                 let with_next = visited | (1 << next);
-                let candidate = (prior_cost + edges[last * n + next], last);
+                let candidate = (
+                    prior_cost + edges[last * n + next],
+                    (prefix << 4) | next as u64,
+                    last,
+                );
                 let incumbent = &mut states[with_next * n + next];
                 if candidate < *incumbent {
                     *incumbent = candidate;
@@ -250,13 +329,20 @@ fn exact_order(n: usize, cost: impl Fn(Option<usize>, usize) -> f64) -> Vec<usiz
         }
     }
     let mut last = (0..n)
-        .min_by(|&a, &b| states[all * n + a].0.total_cmp(&states[all * n + b].0))
+        .min_by(|&a, &b| {
+            let a = states[all * n + a];
+            let b = states[all * n + b];
+            a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+        })
         .unwrap();
+    if !states[all * n + last].0.is_finite() {
+        return (0..n).collect();
+    }
     let mut visited = all;
     let mut order = Vec::with_capacity(n);
     while visited != 0 {
         order.push(last);
-        let prior = states[visited * n + last].1;
+        let prior = states[visited * n + last].2;
         visited ^= 1 << last;
         last = prior;
     }
@@ -265,6 +351,10 @@ fn exact_order(n: usize, cost: impl Fn(Option<usize>, usize) -> f64) -> Vec<usiz
 }
 
 fn greedy_two_opt(n: usize, cost: impl Fn(Option<usize>, usize) -> f64) -> Vec<usize> {
+    if n < 2 {
+        return (0..n).collect();
+    }
+    let edge_cost = |from, to| cost_units(cost(from, to));
     let mut pending = (0..n).collect::<Vec<_>>();
     let mut order = Vec::with_capacity(n);
     let mut checks = 0;
@@ -273,7 +363,7 @@ fn greedy_two_opt(n: usize, cost: impl Fn(Option<usize>, usize) -> f64) -> Vec<u
         let (next, _, _) = pending
             .iter()
             .enumerate()
-            .map(|(index, &id)| (index, id, cost(from, id)))
+            .map(|(index, &id)| (index, id, edge_cost(from, id)))
             .min_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)))
             .unwrap();
         checks += pending.len();
@@ -290,7 +380,7 @@ fn greedy_two_opt(n: usize, cost: impl Fn(Option<usize>, usize) -> f64) -> Vec<u
         let mut reversed = vec![0.0; n];
         for (i, pair) in order.windows(2).enumerate() {
             let [a, b] = [pair[0], pair[1]];
-            reversed[i + 1] = reversed[i] + cost(Some(b), a) - cost(Some(a), b);
+            reversed[i + 1] = reversed[i] + edge_cost(Some(b), a) - edge_cost(Some(a), b);
         }
         checks += n;
         let mut best = (0.0, 0, 0);
@@ -301,12 +391,12 @@ fn greedy_two_opt(n: usize, cost: impl Fn(Option<usize>, usize) -> f64) -> Vec<u
                     break 'pairs;
                 }
                 checks += 1;
-                let mut delta =
-                    reversed[j] - reversed[i] + cost(prior, order[j]) - cost(prior, order[i]);
+                let mut delta = reversed[j] - reversed[i] + edge_cost(prior, order[j])
+                    - edge_cost(prior, order[i]);
                 if let Some(&next) = order.get(j + 1) {
-                    delta += cost(Some(order[i]), next) - cost(Some(order[j]), next);
+                    delta += edge_cost(Some(order[i]), next) - edge_cost(Some(order[j]), next);
                 }
-                if delta < best.0 - 1e-9 {
+                if delta < best.0 {
                     best = (delta, i, j);
                 }
             }
@@ -330,5 +420,21 @@ mod tests {
         let cost = |from: Option<usize>, to: usize| from.map_or(entry[to], |i| transitions[i][to]);
         assert_eq!(exact_order(3, cost), [1, 2, 0]);
         assert_eq!(greedy_two_opt(3, cost), [0, 1, 2]);
+    }
+
+    #[test]
+    fn equal_cost_jobs_keep_geometric_ranks_under_reflection_and_permutation() {
+        let poses = [
+            ([1.0, 0.0], [2.0, 1.0]),
+            ([0.0, 1.0], [1.0, 2.0]),
+            ([3.0, 2.0], [4.0, 2.0]),
+        ];
+        let order = geometric_job_order(&poses, Some([0.0, 0.0]), None, 1.0);
+        let ids = [1, 2, 0];
+        let reflect = |[x, y]: Point| [4.0 - x, y + 1.0];
+        let reflected = ids.map(|i| (reflect(poses[i].0), reflect(poses[i].1)));
+        let other = geometric_job_order(&reflected, Some(reflect([0.0, 0.0])), None, 1.0);
+        assert_eq!(order, other.into_iter().map(|i| ids[i]).collect::<Vec<_>>());
+        assert_eq!(exact_order(3, |_, _| 1.0), [0, 1, 2]);
     }
 }

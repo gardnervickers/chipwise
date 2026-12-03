@@ -60,11 +60,15 @@ pub(super) struct Mask {
 }
 
 impl Mask {
-    pub(super) fn region(lattice: Lattice, loops: &[Vec<Point>]) -> Self {
-        let mut mask = Self {
+    pub(super) fn empty(lattice: Lattice) -> Self {
+        Self {
             lattice,
             bits: vec![0; lattice.rows * lattice.words],
-        };
+        }
+    }
+
+    pub(super) fn region(lattice: Lattice, loops: &[Vec<Point>]) -> Self {
+        let mut mask = Self::empty(lattice);
         let mut crossings = Vec::new();
         let edges = segments(loops).collect::<Vec<_>>();
         for row in 0..lattice.rows {
@@ -190,7 +194,7 @@ impl Mask {
         mask
     }
 
-    fn add_capsule(&mut self, a: Point, b: Point, radius: f64) {
+    pub(super) fn add_capsule(&mut self, a: Point, b: Point, radius: f64) {
         for (row, left, right) in self.lattice.capsule_spans(a, b, radius) {
             self.set_span(row, left, right);
         }

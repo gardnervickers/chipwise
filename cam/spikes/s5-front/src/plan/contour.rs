@@ -4,7 +4,7 @@ use crate::section::Point;
 
 use super::{
     field::Field,
-    geometry::{add, scale},
+    geometry::{add, dot, scale, sub},
 };
 
 const NONE: usize = usize::MAX;
@@ -72,8 +72,11 @@ pub(super) fn trace_window(
     let cell = |p: f64, axis: usize| ((p - field.origin[axis]) / field.pitch) as usize;
     let x0 = cell(lo_x, 0).saturating_sub(2);
     let y0 = cell(lo_y, 1).saturating_sub(2);
-    let x1 = (cell(hi_x, 0) + 4).min(field.width);
-    let y1 = (cell(hi_y, 1) + 4).min(field.height);
+    let x1 = cell(hi_x, 0).saturating_add(4).min(field.width);
+    let y1 = cell(hi_y, 1).saturating_add(4).min(field.height);
+    if x0 >= x1 || y0 >= y1 {
+        return Vec::new();
+    }
     let mut values = Vec::with_capacity((x1 - x0) * (y1 - y0));
     for y in y0..y1 {
         for x in x0..x1 {
@@ -151,9 +154,21 @@ pub(super) fn marching_squares(
             match count {
                 2 => join(crossings[0], crossings[1]),
                 4 => {
-                    // Bilinear asymptotic decider. A tie connects the lower-left
-                    // and upper-right corner classes across the cell.
-                    if v[0] * v[2] >= v[1] * v[3] {
+                    // The bilinear decider compares the products of the two
+                    // diagonal classes. At an unresolved saddle, connect the
+                    // high-field class independent of its diagonal.
+                    let magnitude = v.iter().map(|value| value.abs()).fold(0.0, f64::max);
+                    let v = v.map(|value| value / magnitude);
+                    let diagonal = v[0] * v[2];
+                    let cross_diagonal = v[1] * v[3];
+                    let difference = diagonal - cross_diagonal;
+                    let tolerance = 32.0 * f64::EPSILON * diagonal.max(cross_diagonal);
+                    let connect_diagonal = if difference.abs() > tolerance {
+                        difference > 0.0
+                    } else {
+                        !low[0]
+                    };
+                    if connect_diagonal {
                         join(0, 1);
                         join(2, 3);
                     } else {
@@ -220,6 +235,42 @@ pub(super) fn marching_squares(
 }
 
 impl Contour {
+    /// Put station zero at the projection of a fixed geometric reference.
+    /// The projection does not depend on the contour's direction or trace seam.
+    pub(super) fn station_from(&mut self, reference: Point) {
+        if !self.closed || self.points.len() < 3 {
+            return;
+        }
+        let n = self.points.len();
+        let Some((i, station)) = (0..n)
+            .filter_map(|i| {
+                let a = self.points[i];
+                let b = self.points[(i + 1) % n];
+                let chord = sub(b, a);
+                let squared = dot(chord, chord);
+                (squared > EPS * EPS).then(|| {
+                    let t = (dot(sub(reference, a), chord) / squared).clamp(0.0, 1.0);
+                    (i, lerp(a, b, t))
+                })
+            })
+            .min_by(|(_, a), (_, b)| {
+                (distance(*a, reference) / EPS)
+                    .round()
+                    .total_cmp(&(distance(*b, reference) / EPS).round())
+            })
+        else {
+            return;
+        };
+        if distance(station, self.points[i]) <= EPS {
+            self.points.rotate_left(i);
+        } else {
+            self.points.rotate_left((i + 1) % n);
+            if distance(station, self.points[0]) > EPS {
+                self.points.insert(0, station);
+            }
+        }
+    }
+
     pub(super) fn resample(&self, spacing: f64, max_vertices: usize) -> Option<Self> {
         if !spacing.is_finite() || spacing <= 0.0 {
             return None;
@@ -332,6 +383,26 @@ mod tests {
     }
 
     #[test]
+    fn station_projection_survives_a_new_trace_seam_and_reversed_traversal() {
+        let mut base = Contour {
+            points: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]],
+            closed: true,
+        };
+        let mut reversed = base.clone();
+        reversed.points.rotate_left(1);
+        reversed.points.reverse();
+        base.station_from([1.0, -1.0]);
+        reversed.station_from([1.0, -1.0]);
+        assert_eq!(base.points[0], [1.0, 0.0]);
+        assert_eq!(base.points[0], reversed.points[0]);
+        assert!(
+            base.points[1..]
+                .iter()
+                .eq(reversed.points[1..].iter().rev())
+        );
+    }
+
+    #[test]
     fn exact_iso_plateau_deduplicates_vertex_hits() {
         let vertical = grid(3, 3, &[-1., 0., 0., -1., 0., 0., -1., 0., 0.]);
         assert_eq!(vertical.len(), 1);
@@ -358,6 +429,26 @@ mod tests {
         assert!(first[0][0] == 0. && first[1][1] == 0.);
         let second = &keep_high_connected[1].points;
         assert!(second[0][0] == 1. && second[1][1] == 1.);
+    }
+
+    #[test]
+    fn unresolved_saddle_connects_high_corners_on_either_diagonal() {
+        for delta in [0.0, f64::EPSILON] {
+            let one = grid(2, 2, &[-1.0 - delta, 1.0, 1.0, -1.0]);
+            let mirror = grid(2, 2, &[1.0, -1.0 - delta, -1.0, 1.0]);
+            assert_eq!(one.len(), 2);
+            assert_eq!(mirror.len(), 2);
+            for contour in one {
+                let [a, b] = contour.points.as_slice() else {
+                    panic!("expected one saddle segment");
+                };
+                let [from, to] = [[1.0 - b[0], b[1]], [1.0 - a[0], a[1]]];
+                assert!(mirror.iter().any(|reflected| {
+                    distance(reflected.points[0], from) < EPS
+                        && distance(reflected.points[1], to) < EPS
+                }));
+            }
+        }
     }
 
     #[test]

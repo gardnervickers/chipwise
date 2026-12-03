@@ -190,11 +190,13 @@ impl Planner<'_> {
             reason: "source descent and its floor footprint passed the geometry checks",
         });
         if unified {
-            let core =
-                floor_circle(&sweeps, self.material.pitch).map(|seed| super::wall_distance::Core {
+            let either_winding = matches!(self.front_mode.solved, Some(super::Equation::Laplace));
+            let core = floor_circle(&sweeps, self.material.pitch, either_winding).map(|seed| {
+                super::wall_distance::Core {
                     seed,
                     radius: distance(seed, end.xy()),
-                });
+                }
+            });
             let rail = sweeps
                 .iter()
                 .copied()
@@ -206,7 +208,7 @@ impl Planner<'_> {
                 first_chord: first_entry_chord,
             });
         }
-        if let Some(seed) = floor_circle(&sweeps, self.material.pitch) {
+        if let Some(seed) = floor_circle(&sweeps, self.material.pitch, false) {
             let radius = distance(seed, end.xy());
             if self.front_mode.poisson && self.try_poisson_front(seed, radius) {
                 return None;
@@ -675,8 +677,8 @@ impl Planner<'_> {
 }
 
 /// Fit the cutter-centre orbit from source floor chords. Reject strokes and
-/// racetracks, and require an actual complete counterclockwise orbit.
-fn floor_circle(sweeps: &[[Point; 2]], pitch: f64) -> Option<Point> {
+/// racetracks, and require a complete orbit with a consistent winding.
+fn floor_circle(sweeps: &[[Point; 2]], pitch: f64, either_winding: bool) -> Option<Point> {
     let n = sweeps.len().checked_sub(1)?;
     if n < 12 {
         return None;
@@ -699,11 +701,45 @@ fn floor_circle(sweeps: &[[Point; 2]], pitch: f64) -> Option<Point> {
     if rho < pitch || distance(sweeps[0][1], a) > 2.0 * pitch {
         return None;
     }
+    let [from, to] = sweeps[n];
+    let clockwise = dot(left(sub(from, center)), sub(to, center)) < 0.0;
+    let winding = if either_winding && clockwise {
+        -1.0
+    } else {
+        1.0
+    };
     sweeps[1..]
         .iter()
         .all(|&[from, to]| {
             (distance(center, to) - rho).abs() < pitch
-                && dot(left(sub(from, center)), sub(to, center)) > 0.0
+                && winding * dot(left(sub(from, center)), sub(to, center)) > 0.0
         })
         .then_some(center)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harmonic_floor_circle_accepts_either_consistent_winding() {
+        let centre = [3.0, -2.0];
+        let pitch = 0.07;
+        for winding in [1.0, -1.0] {
+            let orbit: Vec<_> = (0..=36)
+                .map(|i| {
+                    let angle = winding * TAU * i as f64 / 36.0;
+                    add(centre, [angle.cos(), angle.sin()])
+                })
+                .collect();
+            let mut sweeps = vec![[orbit[0]; 2]];
+            sweeps.extend(orbit.windows(2).map(|w| [w[0], w[1]]));
+            let fit = floor_circle(&sweeps, pitch, true).expect("complete circular orbit");
+            assert!(distance(centre, fit) < pitch);
+            assert_eq!(floor_circle(&sweeps, pitch, false).is_some(), winding > 0.0);
+
+            sweeps[2].swap(0, 1);
+            assert!(floor_circle(&sweeps, pitch, true).is_none());
+        }
+    }
 }

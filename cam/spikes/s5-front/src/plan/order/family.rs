@@ -8,10 +8,10 @@ use crate::{
     section::{MoveKind, PassFamily, PassTag, PathPoint, Point},
 };
 
-use super::{EXACT_REGIONS, exact_order, greedy_two_opt};
+use super::{EXACT_REGIONS, exact_order, geometric_job_order, greedy_two_opt};
 use crate::plan::{
     EPS,
-    geometry::{distance, dot, sub, unit},
+    geometry::{distance, dot, proper_crossing, segment_distance, sub, unit},
 };
 
 /// A regular return joins consecutive long, similarly directed passes whose
@@ -55,11 +55,13 @@ pub(in crate::plan) struct FamilyOrder {
     pub(in crate::plan) scheduled_passes: usize,
 }
 
-struct Pass {
+struct Pass<'a> {
     chords: RangeInclusive<usize>,
+    path: &'a [PathPoint],
     start: PathPoint,
     end: PathPoint,
     bounds: [Point; 2],
+    radius: f64,
     phase: Phase,
     family_job: bool,
 }
@@ -73,9 +75,9 @@ enum Phase {
     Wall,
 }
 
-impl Pass {
-    fn new(path: &[PathPoint], tag: &PassTag, radius: f64) -> Option<Self> {
-        let moves = &path[tag.first_chord..=tag.last_chord];
+impl<'a> Pass<'a> {
+    fn new(path: &'a [PathPoint], tag: &PassTag, radius: f64) -> Option<Self> {
+        let moves = path.get(tag.first_chord..=tag.last_chord)?;
         let phase = match tag.family {
             _ if moves.iter().any(|p| p.kind == MoveKind::WallContour) => Phase::Wall,
             PassFamily::OffsetRing | PassFamily::OneWayOffset | PassFamily::WallOffset => {
@@ -84,9 +86,10 @@ impl Pass {
             PassFamily::CornerPeel | PassFamily::LeftoverArc => Phase::Cleanup,
             _ => return None,
         };
-        let range = tag.first_chord - 1..=tag.last_chord;
-        let first = path[*range.start()];
-        let last = path[*range.end()];
+        let range = tag.first_chord.checked_sub(1)?..=tag.last_chord;
+        let pass_path = path.get(range)?;
+        let first = *pass_path.first()?;
+        let last = *pass_path.last()?;
         if !moves
             .iter()
             .all(|p| p.kind.is_cut_pass() && (p.z_chart_depth - first.z_chart_depth).abs() < EPS)
@@ -95,7 +98,7 @@ impl Pass {
         }
         let mut lo = first.xy();
         let mut hi = lo;
-        for p in &path[range] {
+        for p in pass_path {
             for axis in 0..2 {
                 lo[axis] = lo[axis].min(p.xy()[axis]);
                 hi[axis] = hi[axis].max(p.xy()[axis]);
@@ -103,12 +106,14 @@ impl Pass {
         }
         Some(Self {
             chords: tag.first_chord..=tag.last_chord,
+            path: pass_path,
             start: first,
             end: last,
             bounds: [
                 lo.map(|v| v - radius - 0.0001),
                 hi.map(|v| v + radius + 0.0001),
             ],
+            radius: radius + 0.0001,
             phase,
             family_job: (phase != Phase::Cleanup || tag.family == PassFamily::CornerPeel)
                 && distance(first.xy(), last.xy()) >= 0.25 * radius,
@@ -126,9 +131,34 @@ impl Pass {
     }
 
     fn shares_stock(&self, other: &Self) -> bool {
-        (0..2).all(|axis| {
-            self.bounds[0][axis] <= other.bounds[1][axis]
-                && other.bounds[0][axis] <= self.bounds[1][axis]
+        // Axis-aligned bounds only prune pairs. The stock dependency comes
+        // from the intersection of the actual swept cutter capsules.
+        let overlaps = |[lo, hi]: [Point; 2], [a, b]: [Point; 2], margin: f64| {
+            (0..2).all(|i| a[i] <= hi[i] + margin && lo[i] <= b[i] + margin)
+        };
+        if !overlaps(self.bounds, other.bounds, 0.0) {
+            return false;
+        }
+        let bounds = |a: Point, b: Point| {
+            [
+                std::array::from_fn(|i| a[i].min(b[i])),
+                std::array::from_fn(|i| a[i].max(b[i])),
+            ]
+        };
+        let reach = self.radius + other.radius;
+        self.path.windows(2).any(|pair| {
+            let (a, b) = (pair[0].xy(), pair[1].xy());
+            let chord = bounds(a, b);
+            overlaps(chord, other.bounds, self.radius)
+                && other.path.windows(2).any(|other| {
+                    let (c, d) = (other[0].xy(), other[1].xy());
+                    overlaps(chord, bounds(c, d), reach)
+                        && (segment_distance(a, c, d) <= reach
+                            || segment_distance(b, c, d) <= reach
+                            || segment_distance(c, a, b) <= reach
+                            || segment_distance(d, a, b) <= reach
+                            || proper_crossing(a, b, c, d))
+                })
         })
     }
 }
@@ -215,7 +245,7 @@ impl Schedule {
     fn write_span(
         &mut self,
         path: &[PathPoint],
-        passes: &[Pass],
+        passes: &[Pass<'_>],
         cursor: &mut usize,
         stock: &ClearedColumns,
         radius: f64,
@@ -240,7 +270,7 @@ impl Schedule {
     fn write_families(
         &mut self,
         path: &[PathPoint],
-        passes: &[Pass],
+        passes: &[Pass<'_>],
         cursor: &mut usize,
         stock: &ClearedColumns,
         radius: f64,
@@ -255,9 +285,20 @@ impl Schedule {
         let mut batch_start = 1;
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for index in 1..=passes.len() - 1 {
+            let pass = &passes[index];
             let family = groups
                 .iter()
-                .position(|group| passes[index].continues(&passes[*group.last().unwrap()], radius));
+                .enumerate()
+                .filter_map(|(i, group)| {
+                    let prior = &passes[*group.last()?];
+                    pass.continues(prior, radius).then(|| {
+                        let start = distance(pass.start.xy(), prior.start.xy());
+                        let end = distance(pass.end.xy(), prior.end.xy());
+                        (i, start + end, start)
+                    })
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))
+                .map(|(i, _, _)| i);
             let conflict = groups.iter().enumerate().any(|(i, group)| {
                 Some(i) != family
                     && group
@@ -285,7 +326,7 @@ impl Schedule {
     fn write_regions(
         &mut self,
         path: &[PathPoint],
-        passes: &[Pass],
+        passes: &[Pass<'_>],
         cursor: &mut usize,
         stock: &ClearedColumns,
     ) -> bool {
@@ -312,19 +353,31 @@ impl Schedule {
             (passes[group[0]].start, passes[*group.last().unwrap()].end)
         };
         let first_exit = region_pose(0).1;
+        let n = regions.len() - 1;
+        let poses: Vec<_> = (1..regions.len())
+            .map(|i| {
+                let (entry, exit) = region_pose(i);
+                (entry.xy(), exit.xy())
+            })
+            .collect();
+        let ids = geometric_job_order(
+            &poses,
+            Some(first_exit.xy()),
+            Some(goal.xy()),
+            passes[0].radius,
+        );
         let edge = |from: Option<usize>, to: usize| {
-            let prior = from.map_or(first_exit, |i| region_pose(i + 1).1);
-            let (start, finish) = region_pose(to + 1);
+            let prior = from.map_or(first_exit, |i| region_pose(ids[i] + 1).1);
+            let (start, finish) = region_pose(ids[to] + 1);
             via(prior, start) + via(finish, goal) - via(prior, goal)
         };
-        let n = regions.len() - 1;
         let tour = if n <= EXACT_REGIONS {
             exact_order(n, edge)
         } else {
             greedy_two_opt(n, edge)
         };
         let ordered: Vec<_> = std::iter::once(0)
-            .chain(tour.into_iter().map(|i| i + 1))
+            .chain(tour.into_iter().map(|i| ids[i] + 1))
             .flat_map(|i| regions[i].iter().copied())
             .collect();
         if ordered.iter().copied().eq(0..end) {
@@ -349,7 +402,7 @@ impl Schedule {
     fn write_transition(
         &mut self,
         path: &[PathPoint],
-        passes: &[Pass],
+        passes: &[Pass<'_>],
         from: usize,
         to: usize,
         clearance: f64,
@@ -368,7 +421,7 @@ impl Schedule {
     fn write_batch(
         &mut self,
         path: &[PathPoint],
-        passes: &[Pass],
+        passes: &[Pass<'_>],
         groups: &[Vec<usize>],
         start: usize,
         end: usize,
@@ -395,15 +448,43 @@ impl Schedule {
         // Cleanup and wall jobs only become eligible after the preceding
         // phase has been scheduled. No solver move splits a family.
         for current_phase in [Phase::Front, Phase::Cleanup, Phase::Wall] {
-            let jobs: Vec<_> = (0..groups.len())
+            let base_jobs: Vec<_> = (0..groups.len())
                 .filter(|&i| phase(i) == current_phase)
                 .collect();
-            if jobs.is_empty() {
+            if base_jobs.is_empty() {
                 continue;
             }
+            let next_phase = (0..groups.len())
+                .map(phase)
+                .filter(|&p| p > current_phase)
+                .min();
             let exit = (0..groups.len())
-                .find(|&i| phase(i) > current_phase)
-                .map_or(goal, |i| group_pose(i).0);
+                .filter(|&i| Some(phase(i)) == next_phase)
+                .map(|i| group_pose(i).0)
+                .min_by(|&a, &b| {
+                    distance(previous.xy(), a.xy())
+                        .total_cmp(&distance(previous.xy(), b.xy()))
+                        .then_with(|| {
+                            distance(goal.xy(), a.xy()).total_cmp(&distance(goal.xy(), b.xy()))
+                        })
+                })
+                .unwrap_or(goal);
+            let poses: Vec<_> = base_jobs
+                .iter()
+                .map(|&i| {
+                    let (entry, exit) = group_pose(i);
+                    (entry.xy(), exit.xy())
+                })
+                .collect();
+            let jobs: Vec<_> = geometric_job_order(
+                &poses,
+                Some(previous.xy()),
+                Some(exit.xy()),
+                passes[0].radius,
+            )
+            .into_iter()
+            .map(|i| base_jobs[i])
+            .collect();
             // The exit potential telescopes across the directed tour.
             let edge = |from: Option<usize>, to: usize| {
                 let prior = from.map_or(previous, |i| group_pose(jobs[i]).1);
@@ -474,7 +555,7 @@ impl Schedule {
     }
 }
 
-fn overlapping_regions(passes: &[Pass]) -> Vec<Vec<usize>> {
+fn overlapping_regions(passes: &[Pass<'_>]) -> Vec<Vec<usize>> {
     let mut region: Vec<_> = (0..passes.len()).collect();
     for (i, pass) in passes.iter().enumerate() {
         for j in 0..i {
@@ -515,4 +596,43 @@ fn lifted_price(from: PathPoint, to: PathPoint, clearance: f64, stock: &ClearedC
     posted_block_seconds(from, above_from, stock.model)
         + posted_block_seconds(above_from, above_to, stock.model)
         + posted_block_seconds(above_to, down, stock.model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_pass_boxes_do_not_imply_shared_stock() {
+        let tag = PassTag {
+            first_chord: 1,
+            last_chord: 1,
+            family: PassFamily::OneWayOffset,
+        };
+        let block = |[x, y]: Point| PathPoint {
+            x,
+            y,
+            z_chart_depth: 0.0,
+            kind: MoveKind::Cut,
+        };
+        let a = [[0.0, 0.0], [6.0, 6.0]];
+        let b = [[0.0, 3.0], [6.0, 9.0]];
+        let c = [[0.0, 2.0], [6.0, 8.0]];
+        let identity = |p| p;
+        let rotate = |[x, y]: Point| {
+            [
+                (x + y) * std::f64::consts::FRAC_1_SQRT_2,
+                (y - x) * std::f64::consts::FRAC_1_SQRT_2,
+            ]
+        };
+        for transform in [identity as fn(Point) -> Point, rotate] {
+            let motions = |points: [Point; 2]| points.map(|p| block(transform(p)));
+            let [a_path, b_path, c_path] = [a, b, c].map(motions);
+            let a_pass = Pass::new(&a_path, &tag, 1.0).unwrap();
+            let b_pass = Pass::new(&b_path, &tag, 1.0).unwrap();
+            let c_pass = Pass::new(&c_path, &tag, 1.0).unwrap();
+            assert!(!a_pass.shares_stock(&b_pass));
+            assert!(a_pass.shares_stock(&c_pass));
+        }
+    }
 }

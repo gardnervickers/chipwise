@@ -124,6 +124,60 @@ fn a_short_planar_link_preserves_reversal_history_and_a_lift_breaks_it() {
 }
 
 #[test]
+fn a_constant_sense_coil_is_a_tight_turn_and_its_entry_part_is_reported_separately() {
+    let level = level(rectangle([-8.0, 8.0], [-2.0, 2.0]));
+    let arc: Vec<_> = (0..=18)
+        .map(|i| {
+            let angle = (i as f64 * 10.0).to_radians();
+            PathPoint {
+                x: 0.45 * angle.cos(),
+                y: 0.45 * angle.sin(),
+                ..point(0.0, 0.0, MoveKind::Cut)
+            }
+        })
+        .collect();
+    let ordinary = evaluate(&level, &arc).unwrap().metrics;
+    assert_eq!(ordinary.in_cut_reversals, 0);
+    assert_eq!(ordinary.tight_turns, 1);
+    assert_eq!(ordinary.entry_spirals, 0);
+
+    let entry = [
+        point(0.0, 0.0, MoveKind::Ramp),
+        PathPoint {
+            kind: MoveKind::Ramp,
+            ..arc[0]
+        },
+    ];
+    let from_entry = evaluate(
+        &level,
+        &entry
+            .into_iter()
+            .chain(arc.into_iter().skip(1))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
+    .metrics;
+    assert_eq!(from_entry.in_cut_reversals, 0);
+    assert_eq!(from_entry.tight_turns, 0);
+    assert_eq!(from_entry.entry_spirals, 1);
+}
+
+#[test]
+fn a_heading_change_with_both_turning_senses_still_reverses() {
+    let mut reversal = Reversals::new(2.0);
+    for degrees in [0.0_f64, -20.0, 0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        reversal.start_chord([cos, sin], 0.1);
+        assert!(!reversal.cut([cos, sin], 0.1));
+    }
+    for degrees in [140.0_f64, 160.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        reversal.start_chord([cos, sin], 0.1);
+        assert_eq!(reversal.cut([cos, sin], 0.1), degrees > 148.0);
+    }
+}
+
+#[test]
 fn low_load_distinguishes_wall_contour_and_clear_lead() {
     let level = level(rectangle([-8.0, 8.0], [-2.0, -1.8]));
     let path = [
@@ -179,7 +233,7 @@ fn entries_keep_their_travel_and_floor_load_outside_lateral_statistics() {
 
 #[test]
 fn independent_replay_flags_a_link_inside_the_clearance_margin() {
-    let level = level(rectangle([-2.0, 2.0], [1.02, 1.04]));
+    let level = level(rectangle([-2.0, 2.0], [1.001, 1.04]));
     let path = [
         point(-4.0, 0.0, MoveKind::Link),
         point(4.0, 0.0, MoveKind::Link),
@@ -410,4 +464,171 @@ fn disconnected_rest_stock_is_grouped_separately_inside_one_centre_island() {
     assert_eq!(evaluation.orderliness.passes.len(), 2);
     assert_eq!(evaluation.orderliness.regions.len(), 2);
     assert_eq!(evaluation.orderliness.consecutive_pairs, 0);
+}
+
+#[test]
+fn evaluator_agrees_on_a_fixed_path_and_its_four_twins() {
+    use crate::section::PassFamily::{LeftoverArc, OffsetRing};
+    use serde_json::{Value, to_value};
+
+    // Stock on one side of a long chord tests handedness as well as load.
+    let mut level = level(rectangle([-7.0, 7.0], [-4.0, 3.0]));
+    level.section.stock_polylines = vec![rectangle([-8.0, 8.0], [-5.0, 5.0])];
+    level.section.centre_domain_polylines = level.section.stock_polylines.clone();
+    level.section.protected_polylines = vec![rectangle([6.0, 7.0], [3.0, 4.0])];
+    let pose = |x, y, z, kind| PathPoint {
+        x,
+        y,
+        z_chart_depth: z,
+        kind,
+    };
+    use MoveKind::{Cut, Link, Plunge, Rapid, Retract};
+    let path = [
+        pose(-5.0, -3.0, 0.0, Cut),
+        pose(4.0, 3.0, 0.0, Cut),
+        pose(4.0, 3.0, 1.0, Retract),
+        pose(4.0, -3.0, 1.0, Rapid),
+        pose(4.0, -3.0, 0.0, Plunge),
+        pose(-5.0, 3.0, 0.0, Cut),
+        pose(-4.0, 2.8, 0.0, Cut),
+        pose(-4.0, 2.8, 1.0, Retract),
+        pose(-0.8, -0.2, 1.0, Rapid),
+        pose(-0.8, -0.2, 0.0, Plunge),
+        pose(-0.2, 0.2, 0.0, Link),
+        pose(0.2, 0.2, 0.0, Link),
+    ];
+    let tags = [
+        PassTag {
+            first_chord: 1,
+            last_chord: 1,
+            family: OffsetRing,
+        },
+        PassTag {
+            first_chord: 5,
+            last_chord: 6,
+            family: LeftoverArc,
+        },
+    ];
+    let (reference, verification) =
+        evaluate_tagged_after(&level, &path, &[], 0.0, &tags, &[], &[]).unwrap();
+    let residue = coupon_reach::measure(&level, &path).unwrap();
+    assert!(reference.metrics.cut_crossings > 0);
+    assert!(reference.metrics.clear_transit_cut_crossings > 0);
+    assert!(reference.metrics.in_cut_reversals > 0);
+    assert!(!reference.orderliness.heading_jumps.is_empty());
+    assert!(!reference.orderliness.tiny_moves.is_empty());
+    assert!(reference.orderliness.fed_air_share > 0.0);
+    assert!(reference.metrics.engagement_p95_deg > 0.0);
+    assert!(reference.metrics.reachable_residue_mm2 > 0.0);
+    assert!(
+        !reference
+            .orderliness
+            .gate_misses
+            .contains(&"same-family cut crossings")
+    );
+    let mut same_family = tags.clone();
+    same_family[1].family = tags[0].family;
+
+    // Compare all scalar fields, counts, and gates. Lengths and areas are
+    // converted to base units. World-coordinate witnesses and physical-time
+    // estimates have their own units. A literal mirror swaps milling sides.
+    fn equivalent(a: &Value, b: &Value, field: &str, scale: f64, mirror: bool) {
+        if matches!(field, "at" | "start")
+            || field.starts_with("first_") && field.ends_with("_at")
+            || field.ends_with("_s")
+            || mirror && matches!(field, "counter_flow_fraction" | "non_climb_mm")
+        {
+            return;
+        }
+        match (a, b) {
+            (Value::Object(a), Value::Object(b)) => {
+                assert_eq!(a.len(), b.len(), "{field}");
+                for (key, value) in a {
+                    equivalent(value, &b[key], key, scale, mirror);
+                }
+            }
+            (Value::Array(a), Value::Array(b)) => {
+                assert_eq!(a.len(), b.len(), "{field}");
+                for (a, b) in a.iter().zip(b) {
+                    equivalent(a, b, field, scale, mirror);
+                }
+            }
+            (Value::Number(a), Value::Number(b)) if a.is_f64() => {
+                let factor = if field.ends_with("_mm2") {
+                    scale * scale
+                } else if field.ends_with("_deg_per_mm") {
+                    1.0 / scale
+                } else if field.ends_with("_mm") {
+                    scale
+                } else {
+                    1.0
+                };
+                let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap() / factor);
+                assert!((a - b).abs() <= 1e-9, "{field}: {a} vs {b}");
+            }
+            _ => assert_eq!(a, b, "{field}"),
+        }
+    }
+
+    let (sin, cos) = 37.0_f64.to_radians().sin_cos();
+    let rotate = |[x, y]: Point| [cos * x - sin * y, sin * x + cos * y];
+    for (transform, scale, mirror) in [
+        (&rotate as &dyn Fn(Point) -> Point, 1.0, false),
+        (&|[x, y]| [x + 0.37, y - 1.13], 1.0, false),
+        (&|[x, y]| [-x, y], 1.0, true),
+        (&|[x, y]| [2.0 * x, 2.0 * y], 2.0, false),
+    ] {
+        let mut twin = level.clone();
+        twin.top *= scale;
+        twin.depth *= scale;
+        twin.tool_radius *= scale;
+        twin.stepover *= scale;
+        for ring in [
+            &mut twin.section.stock_polylines,
+            &mut twin.section.removable_polylines,
+            &mut twin.section.centre_domain_polylines,
+            &mut twin.section.protected_polylines,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ring.iter_mut().for_each(|p| *p = transform(*p));
+            if mirror {
+                ring[1..].reverse();
+            }
+        }
+        let path = path.map(|p| {
+            let [x, y] = transform(p.xy());
+            pose(x, y, p.z_chart_depth * scale, p.kind)
+        });
+        let (evaluation, checks) =
+            evaluate_tagged_after(&twin, &path, &[], 0.0, &tags, &[], &[]).unwrap();
+        let reach = coupon_reach::measure(&twin, &path).unwrap();
+        for (a, b) in [
+            (to_value(reference.metrics), to_value(evaluation.metrics)),
+            (
+                to_value(&reference.orderliness),
+                to_value(&evaluation.orderliness),
+            ),
+            (to_value(&verification), to_value(&checks)),
+            (
+                to_value(verification.rapid_checks),
+                to_value(checks.rapid_checks),
+            ),
+            (to_value(&residue), to_value(&reach)),
+        ] {
+            equivalent(&a.unwrap(), &b.unwrap(), "", scale, mirror);
+        }
+        let (evaluation, _) =
+            evaluate_tagged_after(&twin, &path, &[], 0.0, &same_family, &[], &[]).unwrap();
+        assert!(
+            evaluation
+                .orderliness
+                .gate_misses
+                .contains(&"same-family cut crossings")
+        );
+        if mirror {
+            assert_ne!(verification.non_climb_mm, checks.non_climb_mm);
+        }
+    }
 }

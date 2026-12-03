@@ -54,6 +54,8 @@ struct LevelMetrics<'a> {
     #[serde(flatten)]
     metrics: &'a Metrics,
     orderliness: &'a eval::orderliness::Details,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evaluation_gap: Option<eval::EvaluationGap>,
 }
 
 fn main() -> ExitCode {
@@ -142,7 +144,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(), Box<dyn Error>> {
+fn plan_directory(
+    input: &Path,
+    out: &Path,
+    mut mode: plan::FrontMode,
+) -> Result<(), Box<dyn Error>> {
     let files = level_files(input)?;
     fs::create_dir_all(out)?;
     #[derive(Deserialize)]
@@ -152,6 +158,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
     let model = env::var_os("S5_POST_MODEL")
         .map(|file| read_json::<ReplayModel>(Path::new(&file)).map(|m| m.planner_model))
         .transpose()?;
+    mode.schedule_arrivals = mode.inspect_incomplete && model.is_some();
     let mut stock = None;
     let mut preceding_departure = None;
     let mut deepest_prior = f64::INFINITY;
@@ -173,7 +180,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             } else {
                 0
             };
-        let plan = |level: &Level| {
+        let plan = |level: &Level, mode| {
             eval::with_posted_model(model, || plan::plan_with_fronts(level, mode))
                 .map_err(|err| format!("{}: {err}", file.display()))
         };
@@ -185,13 +192,43 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             })
             .cloned();
         let preparation_ms = preparation.elapsed().as_secs_f64() * 1000.0;
-        let mut planned = plan(&dump.level)?;
+        let mut planned = if let Some(probes) = env::var_os("S5_ORIENTATION_PROBES") {
+            let probes = read_json(Path::new(&probes))?;
+            let trace = out.join(format!("level-{index}-orientation.json"));
+            plan::orientation_trace::write(probes, &trace, || plan(&dump.level, mode))??
+        } else {
+            plan(&dump.level, mode)?
+        };
         let mut link_checks = stock
             .as_mut()
             .map(|stock| planned.certify_links(&dump.level, stock))
             .transpose()?;
         let mut open_floor_stock_admitted = false;
         let mut discarded_plan_ms = 0.0;
+        if planned.uses_schedule_arrivals()
+            && link_checks.as_ref().is_some_and(|checks| {
+                checks.omitted_cut_chords > 0 || checks.omitted_entry_chords > 0
+            })
+            && let Some(mut prior) = transfer_stock
+                .clone()
+                .or_else(|| clearance::ClearedColumns::new(&dump.level, model?))
+        {
+            // The deferred starts are provisional until the schedule can
+            // certify them all. Replay the locally checked fallback from the
+            // same incoming stock, before advancing the schedule.
+            let mut fallback = plan(
+                &dump.level,
+                plan::FrontMode {
+                    schedule_arrivals: false,
+                    ..mode
+                },
+            )?;
+            let checks = fallback.certify_links(&dump.level, &mut prior)?;
+            discarded_plan_ms += planned.plan_wall_ms();
+            planned = fallback;
+            link_checks = Some(checks);
+            stock = Some(prior);
+        }
         if let Some(mut prior_stock) = retry_stock
             && let Some(current) = &link_checks
             && current.omitted_cut_mm > dump.level.tool_radius
@@ -206,21 +243,27 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             // substantial part of its output and the kernel has an open entry.
             let retry = std::time::Instant::now();
             clearance::admit_open_floor_stock(&mut dump.level, prior_stock.model);
-            let mut alternate = plan(&dump.level)?;
+            let mut alternate = plan(
+                &dump.level,
+                plan::FrontMode {
+                    schedule_arrivals: false,
+                    ..mode
+                },
+            )?;
             let alternate_checks = alternate.certify_links(&dump.level, &mut prior_stock)?;
             let retry_ms = retry.elapsed().as_secs_f64() * 1000.0;
             if alternate_checks.omitted_cut_mm < current.omitted_cut_mm
                 && alternate_checks.omitted_entry_chords == 0
                 && alternate.after_path.iter().any(|p| p.kind.is_cut_pass())
             {
-                discarded_plan_ms = planned.plan_wall_ms();
+                discarded_plan_ms += planned.plan_wall_ms();
                 alternate.add_preparation_time((retry_ms - alternate.plan_wall_ms()).max(0.0));
                 planned = alternate;
                 link_checks = Some(alternate_checks);
                 stock = Some(prior_stock);
                 open_floor_stock_admitted = true;
             } else {
-                discarded_plan_ms = retry_ms;
+                discarded_plan_ms += retry_ms;
             }
         }
         planned.add_preparation_time(preparation_ms + discarded_plan_ms);
@@ -255,6 +298,7 @@ fn plan_directory(input: &Path, out: &Path, mode: plan::FrontMode) -> Result<(),
             link_checks.is_some(),
             uncertified,
             boundary_fed,
+            planned.link_margin_mm,
         );
         let link_checks = link_checks.map(serde_json::to_value).transpose()?;
         write_json(
@@ -327,6 +371,7 @@ fn classify_links(
     physical: bool,
     uncertified: &[usize],
     boundary_fed: &[usize],
+    link_margin_mm: f64,
 ) -> Vec<LinkTag> {
     let mut lead_chords = vec![false; path.len()];
     for lead in leads {
@@ -356,7 +401,7 @@ fn classify_links(
             } else {
                 "centre_chord_and_planar_live_stock_capsule"
             },
-            stock_margin_mm: if boundary { 0.0 } else { plan::LINK_MARGIN },
+            stock_margin_mm: if boundary { 0.0 } else { link_margin_mm },
         });
         if let Some(tag) = tags.last_mut().filter(|tag| {
             tag.kind == kind && tag.last_chord + 1 == chord && tag.certificate == certificate
@@ -385,10 +430,17 @@ fn evaluate_directory(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
     let mut evaluations = Vec::with_capacity(files.len());
     for (index, file) in files {
         let level = read_level(index, &file)?.level;
-        let evaluation = eval::evaluate(&level, &level.before_path)
-            .map_err(|err| format!("{}: {err}", file.display()))?;
-        render::render_level(&level, &evaluation, out)?;
-        headers.push((level.level, level.top, level.depth));
+        let (evaluation, gap) = match eval::evaluate(&level, &level.before_path) {
+            Ok(evaluation) => {
+                render::render_level(&level, &evaluation, out)?;
+                (evaluation, None)
+            }
+            Err(reason) => (
+                Default::default(),
+                Some(eval::EvaluationGap::new(&level, reason)),
+            ),
+        };
+        headers.push((level.level, level.top, level.depth, gap));
         evaluations.push(evaluation);
     }
     let report = MetricsReport {
@@ -396,12 +448,13 @@ fn evaluate_directory(input: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
         levels: headers
             .into_iter()
             .zip(&evaluations)
-            .map(|((level, top, depth), evaluation)| LevelMetrics {
+            .map(|((level, top, depth, gap), evaluation)| LevelMetrics {
                 level,
                 top,
                 depth,
                 metrics: &evaluation.metrics,
                 orderliness: &evaluation.orderliness,
+                evaluation_gap: gap,
             })
             .collect(),
         totals: eval::totals(&evaluations),

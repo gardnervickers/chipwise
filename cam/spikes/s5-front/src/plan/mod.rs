@@ -1,4 +1,5 @@
 //! Deterministic front following for independently dumped planar sections.
+mod chart;
 mod contour;
 mod entry;
 mod fallback;
@@ -10,9 +11,11 @@ mod link;
 mod material;
 mod motion;
 mod order;
+pub(super) mod orientation_trace;
 mod pocket;
 mod profile;
 mod ring;
+mod ring_roles;
 mod round_refinement;
 mod solved_front;
 #[cfg(test)]
@@ -20,7 +23,7 @@ mod tests;
 mod wall_distance;
 mod wavefront;
 
-use std::{collections::HashMap, rc::Rc, time::Instant};
+use std::{borrow::Cow, collections::HashMap, rc::Rc, time::Instant};
 
 use serde::Serialize;
 
@@ -31,6 +34,7 @@ use crate::{
     },
 };
 
+use chart::Chart;
 use contour::Contour;
 use field::Field;
 use geometry::{add, distance, segment_distance, sub, unit};
@@ -43,9 +47,11 @@ const MAX_VERTICES: usize = 3200;
 const MAX_STARTS: usize = 80;
 const EPS: f64 = 1e-8;
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Planned {
     pub(super) after_path: Path,
+    #[serde(skip)]
+    pub(super) link_margin_mm: f64,
     pass_tags: Vec<PassTag>,
     pub(super) lead_tags: Vec<LeadTag>,
     path_exceptions: Vec<PathException>,
@@ -111,9 +117,11 @@ struct Notice {
 
 #[derive(Serialize)]
 struct Gap {
+    level: usize,
+    region: Option<usize>,
     kind: &'static str,
     location: Point,
-    reason: &'static str,
+    reason: Cow<'static, str>,
     area_mm2: f64,
 }
 
@@ -165,6 +173,7 @@ struct Planner<'a> {
     solved_attempts: Vec<solved_front::SolvedAttempt>,
     leftover_regions: Vec<solved_front::LeftoverRegion>,
     front_mode: FrontMode,
+    geometry_chart: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -180,6 +189,7 @@ pub(crate) struct FrontMode {
     pub(crate) legacy: bool,
     pub(crate) solved: Option<Equation>,
     pub(crate) inspect_incomplete: bool,
+    pub(crate) schedule_arrivals: bool,
     pub(crate) wavefront: bool,
 }
 
@@ -191,6 +201,7 @@ impl FrontMode {
             legacy: false,
             solved: None,
             inspect_incomplete: false,
+            schedule_arrivals: false,
             wavefront: false,
         }
     }
@@ -219,11 +230,125 @@ pub(crate) fn plan_with_fronts(level: &Level, front_mode: FrontMode) -> Result<P
 
 fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String> {
     let started = Instant::now();
+    if let Err(reason) = level.validate(&level.before_path) {
+        return Ok(Planned::section_gap(level, reason.into(), started));
+    }
+    // Posted replay supplies a physical blank and per-axis machine costs in
+    // its original chart. An isolated section has no such fixed machine axes.
+    let chart = if matches!(front_mode.solved, Some(Equation::Laplace))
+        && front_mode.inspect_incomplete
+        && crate::eval::posted_model().is_none()
+    {
+        Chart::from_stock(level)
+    } else {
+        None
+    };
+    let mapped = ring_roles::normalize(level, chart.map(|chart| chart.section(level)));
+    let input = mapped.as_ref().unwrap_or(level);
+    let run = || {
+        input.validate(&input.before_path)?;
+        plan_in_chart(input, front_mode, started, chart.is_some())
+    };
+    let result = if let Some(chart) = chart {
+        orientation_trace::in_chart(chart, run).map(|mut planned| {
+            planned.restore_chart(chart);
+            planned
+        })
+    } else {
+        run()
+    };
+    Ok(result.unwrap_or_else(|reason| Planned::section_gap(level, reason.into(), started)))
+}
+
+impl Planned {
+    pub(crate) fn uses_schedule_arrivals(&self) -> bool {
+        self.fallbacks
+            .iter()
+            .any(|notice| notice.kind == "scheduled_harmonic_arrival")
+    }
+
+    fn section_gap(level: &Level, reason: Cow<'static, str>, started: Instant) -> Self {
+        let rings = &level.section.removable_polylines;
+        let area: f64 = rings.iter().map(|ring| fronts_pde::area(ring)).sum();
+        let location = rings
+            .iter()
+            .flatten()
+            .find(|p| p.iter().all(|v| v.is_finite()))
+            .copied()
+            .unwrap_or_default();
+        Self {
+            gaps: vec![Gap {
+                level: level.level,
+                region: None,
+                kind: "unplanned_section",
+                location,
+                reason,
+                area_mm2: if area.is_finite() { area.abs() } else { 0.0 },
+            }],
+            link_margin_mm: LINK_MARGIN,
+            plan_wall_ms: started.elapsed().as_secs_f64() * 1_000.0,
+            plan_threads: 1,
+            plan_profile: plan_profile(),
+            ..Self::default()
+        }
+    }
+
+    fn restore_chart(&mut self, chart: Chart) {
+        self.link_margin_mm *= chart.mm_per_unit;
+        for p in &mut self.after_path {
+            [p.x, p.y] = chart.world(p.xy());
+            p.z_chart_depth *= chart.mm_per_unit;
+        }
+        for notice in &mut self.fallbacks {
+            notice.location = chart.world(notice.location);
+        }
+        for gap in &mut self.gaps {
+            gap.location = chart.world(gap.location);
+            gap.area_mm2 *= chart.mm_per_unit.powi(2);
+        }
+        for stretch in &mut self.finish_stretches {
+            stretch.from = chart.world(stretch.from);
+            stretch.to = chart.world(stretch.to);
+            stretch.length_mm *= chart.mm_per_unit;
+        }
+        self.finish_stretch_mm *= chart.mm_per_unit;
+        for check in &mut self.pocket_checks {
+            check.tip = chart.world(check.tip);
+            if let Some(rejection) = &mut check.last_rejection {
+                rejection.at = chart.world(rejection.at);
+                if rejection.check == "three_point_radius_mm" {
+                    rejection.measured *= chart.mm_per_unit;
+                    rejection.limit *= chart.mm_per_unit;
+                }
+            }
+        }
+        for region in &mut self.region_methods {
+            region.first_vertex = chart.world(region.first_vertex);
+        }
+        for region in &mut self.wall_regions {
+            region.width_mm *= chart.mm_per_unit;
+            region.stepover_mm *= chart.mm_per_unit;
+        }
+        for attempt in &mut self.solved_attempts {
+            attempt.restore_chart(chart);
+        }
+        for region in &mut self.leftover_regions {
+            region.restore_chart(chart);
+        }
+    }
+}
+
+fn plan_in_chart(
+    level: &Level,
+    front_mode: FrontMode,
+    started: Instant,
+    geometry_chart: bool,
+) -> Result<Planned, String> {
     let profile = Rc::new(Profile::default());
     let fields = profile.measure(Stage::Fields);
-    level.validate(&level.before_path)?;
-    let field = Field::new(level)?;
+    let field = Field::new(level, geometry_chart)?;
     let components = field.components();
+    orientation_trace::regions(&field, &components);
     let spacing = (level.tool_radius / 8.0).max(1.5 * field.pitch);
     let mut labels = vec![usize::MAX; field.remaining.len()];
     for (i, component) in components.iter().enumerate() {
@@ -235,7 +360,7 @@ fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String>
         field,
         level,
         profile: Rc::clone(&profile),
-        material: Material::new(level)?,
+        material: Material::new(level, geometry_chart)?,
         path: Vec::new(),
         pass_tags: Vec::new(),
         lead_tags: Vec::new(),
@@ -269,6 +394,7 @@ fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String>
         solved_attempts: Vec::new(),
         leftover_regions: Vec::new(),
         front_mode,
+        geometry_chart,
     };
     drop(fields);
     let wavefront = if front_mode.wavefront {
@@ -391,6 +517,7 @@ fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String>
         .collect();
     Ok(Planned {
         after_path: planner.path,
+        link_margin_mm: LINK_MARGIN,
         pass_tags: planner.pass_tags,
         lead_tags: planner.lead_tags,
         path_exceptions: planner.path_exceptions,
@@ -403,11 +530,7 @@ fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String>
         ring_stats: planner.ring_stats,
         plan_wall_ms: started.elapsed().as_secs_f64() * 1_000.0,
         plan_threads: 1,
-        plan_profile: if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        },
+        plan_profile: plan_profile(),
         stage_ms: profile.report(),
         counters: profile.counters(),
         pocket_checks: planner.pocket_checks,
@@ -417,6 +540,14 @@ fn plan_section(level: &Level, front_mode: FrontMode) -> Result<Planned, String>
         leftover_regions: planner.leftover_regions,
         wavefront,
     })
+}
+
+fn plan_profile() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -751,8 +882,14 @@ impl Planner<'_> {
                 )
             };
             gaps.push(Gap {
+                level: self.level.level,
+                region: self
+                    .field
+                    .cell(location)
+                    .map(|cell| self.labels[cell])
+                    .filter(|&label| label < self.components),
                 kind,
-                reason,
+                reason: reason.into(),
                 location,
                 area_mm2: count * self.material.pitch.powi(2),
             });

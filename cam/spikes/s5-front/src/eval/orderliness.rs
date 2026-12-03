@@ -8,7 +8,7 @@ use crate::section::{
 };
 
 use super::{
-    dot, leads,
+    Frame, dot, leads,
     motion::{EPS, Motion, lerp},
 };
 
@@ -17,7 +17,7 @@ const SPACING_CV_LIMIT: f64 = 0.15;
 const PARALLELISM_LIMIT_DEG: f64 = 10.0;
 const MONOTONICITY_MIN: f64 = 0.9;
 const LEAD_JUMP_DEG: f64 = 15.0;
-const HEADING_BREAK_DEG: f64 = 30.0;
+pub(super) const HEADING_BREAK_DEG: f64 = 30.0;
 const FED_AIR_LIMIT: f64 = 0.05;
 
 #[derive(Default, Serialize)]
@@ -57,6 +57,47 @@ pub(crate) struct Details {
     pub below_5_deg_share: f64,
     pub exceptions: Vec<PathException>,
     pub gate_misses: Vec<&'static str>,
+}
+
+impl Details {
+    pub(super) fn map_output(&mut self, frame: Frame) {
+        let scale = frame.mm_per_unit;
+        for pass in &mut self.passes {
+            pass.start = frame.world(pass.start);
+            pass.cutting_mm *= scale;
+        }
+        for region in &mut self.regions {
+            for mean in [
+                &mut region.spacing_mean_mm,
+                &mut region.first_pass_stock_distance_mean_mm,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *mean *= scale;
+            }
+            region.median_pass_mm *= scale;
+        }
+        for event in self
+            .early_region_switches
+            .iter_mut()
+            .chain(&mut self.non_tangent_leads)
+            .chain(&mut self.inconsistent_leads)
+            .chain(&mut self.heading_jumps)
+            .chain(&mut self.tiny_moves)
+            .chain(&mut self.short_family_passes)
+            .chain(&mut self.fed_air)
+        {
+            event.at = frame.world(event.at);
+            event.length_mm *= scale;
+        }
+        self.tiny_moves_mm *= scale;
+        self.fed_air_mm *= scale;
+        self.fed_mm *= scale;
+        if let Some(value) = &mut self.smoothness_p99_deg_per_mm {
+            *value /= scale;
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -188,7 +229,7 @@ impl ChordIndex {
             .sum()
     }
 
-    fn nearest(&self, point: Point, best: &mut (f64, Option<Chord>)) {
+    fn nearest(&self, point: Point, heading: Option<Point>, best: &mut (f64, Option<Chord>)) {
         if self.bound(point) > best.0 {
             return;
         }
@@ -196,7 +237,13 @@ impl ChordIndex {
             ChordNode::Leaf(chords) => {
                 for &chord in chords {
                     let distance = chord.distance2(point);
-                    if distance < best.0 {
+                    if distance < best.0
+                        || (distance == best.0
+                            && heading.zip(best.1).is_some_and(|(heading, prior)| {
+                                turn(heading, chord.heading()).abs()
+                                    < turn(heading, prior.heading()).abs()
+                            }))
+                    {
                         *best = (distance, Some(chord));
                     }
                 }
@@ -207,8 +254,8 @@ impl ChordIndex {
                 } else {
                     (b, a)
                 };
-                first.nearest(point, best);
-                second.nearest(point, best);
+                first.nearest(point, heading, best);
+                second.nearest(point, heading, best);
             }
         }
     }
@@ -497,7 +544,9 @@ fn measure_regions(
                 let at = motion.point((active.start + active.end) * 0.5);
                 let mut nearest = (max_distance2 + EPS, None);
                 for other in adjacent.into_iter().flatten() {
-                    passes[other].index.nearest(at, &mut nearest);
+                    passes[other]
+                        .index
+                        .nearest(at, Some(motion.heading()), &mut nearest);
                 }
                 if let Some(chord) = nearest.1 {
                     let angle = turn(motion.heading(), chord.heading()).abs();
@@ -520,11 +569,11 @@ fn measure_regions(
                     next_sample += pass_pitch;
                     let point = motion.point(active.start + (active.end - active.start) * fraction);
                     let mut nearest = (f64::INFINITY, None);
-                    reference.nearest(point, &mut nearest);
+                    reference.nearest(point, None, &mut nearest);
                     if let Some(connecting) =
                         previous.and_then(|other| passes[other].connecting.as_ref())
                     {
-                        connecting.nearest(point, &mut nearest);
+                        connecting.nearest(point, None, &mut nearest);
                     }
                     if nearest.1.is_none() {
                         continue;
@@ -945,10 +994,6 @@ pub(super) fn measure(
             "inconsistent lead radius",
         ),
         (unexcepted(&details.heading_jumps), "cut heading jumps"),
-        (
-            family_gate.is_none() && details.cut_crossings > 0,
-            "cut crossings",
-        ),
         (
             family_gate.is_some_and(|crossings| crossings.same_family_cut_crossings > 0),
             "same-family cut crossings",

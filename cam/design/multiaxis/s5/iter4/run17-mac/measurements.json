@@ -1,0 +1,1314 @@
+{
+  "c-round-pocket": {
+    "base": {
+      "scale": 1,
+      "plan_ms": 68.64983399999998,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "P",
+        "R": "P",
+        "M": "P",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 705.2588174939816,
+      "engagement_p95_deg": 43.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 17,
+      "tiny_unexcepted": 0,
+      "first_tiny": null,
+      "reachable_residue_nominal_mm2": 2.53125,
+      "ideal_reachable_nominal_mm2": 907.453125,
+      "family_counts": {
+        "spiral_to_offset": 15,
+        "offset_ring": 1,
+        "wall_offset": 2
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          64,
+          64
+        ],
+        "solve_ms": 2.4435,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 18,
+        "passes": 18,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 2575,
+        "active_components": 1,
+        "solve_iterations": 34,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 18,
+        "harmonic_chord_checks": 2290,
+        "accepted_front_chains": 18,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "enclosed_entry_reused",
+        "location": [
+          37.2,
+          24.0
+        ],
+        "reason": "source descent and its floor footprint passed the geometry checks"
+      },
+      "very_low_engagement_fed_share": 0.04612176721376457,
+      "fed_air_share": 0.0,
+      "gap_count": 256,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 740.091796875,
+        "lateral_cut_nominal_mm": 8.144323483059175
+      }
+    },
+    "rotate": {
+      "scale": 1,
+      "plan_ms": 52.999959,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "P",
+        "R": "P",
+        "M": "P",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 705.2587982676826,
+      "engagement_p95_deg": 43.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 17,
+      "tiny_unexcepted": 0,
+      "first_tiny": null,
+      "reachable_residue_nominal_mm2": 2.7421875,
+      "ideal_reachable_nominal_mm2": 907.541015625,
+      "family_counts": {
+        "spiral_to_offset": 15,
+        "offset_ring": 1,
+        "wall_offset": 2
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          64,
+          64
+        ],
+        "solve_ms": 1.1220830000000002,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 18,
+        "passes": 18,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 2575,
+        "active_components": 1,
+        "solve_iterations": 34,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 18,
+        "harmonic_chord_checks": 2302,
+        "accepted_front_chains": 18,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "enclosed_entry_reused",
+        "location": [
+          15.265680418110138,
+          41.55477110239123
+        ],
+        "reason": "source descent and its floor footprint passed the geometry checks"
+      },
+      "very_low_engagement_fed_share": 0.045794138686941946,
+      "fed_air_share": 0.0,
+      "gap_count": 255,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 740.14453125,
+        "lateral_cut_nominal_mm": 8.14009579591618
+      },
+      "twin_comparison": {
+        "differences": [],
+        "cut_fraction_delta": -2.7261338075845742e-08,
+        "residue_nominal_mm2_delta": 0.2109375
+      }
+    },
+    "shift": {
+      "scale": 1,
+      "plan_ms": 50.594459,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "P",
+        "R": "P",
+        "M": "P",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 705.2588174939825,
+      "engagement_p95_deg": 43.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 17,
+      "tiny_unexcepted": 0,
+      "first_tiny": null,
+      "reachable_residue_nominal_mm2": 2.53125,
+      "ideal_reachable_nominal_mm2": 907.453125,
+      "family_counts": {
+        "spiral_to_offset": 15,
+        "offset_ring": 1,
+        "wall_offset": 2
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          64,
+          64
+        ],
+        "solve_ms": 1.135292,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 18,
+        "passes": 18,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 2575,
+        "active_components": 1,
+        "solve_iterations": 34,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 18,
+        "harmonic_chord_checks": 2290,
+        "accepted_front_chains": 18,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "enclosed_entry_reused",
+        "location": [
+          37.57,
+          22.87
+        ],
+        "reason": "source descent and its floor footprint passed the geometry checks"
+      },
+      "very_low_engagement_fed_share": 0.04612176721376452,
+      "fed_air_share": 0.0,
+      "gap_count": 256,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 740.091796875,
+        "lateral_cut_nominal_mm": 8.144323483059177
+      },
+      "twin_comparison": {
+        "differences": [],
+        "cut_fraction_delta": 1.3322676295501878e-15,
+        "residue_nominal_mm2_delta": 0.0
+      }
+    },
+    "mirror": {
+      "scale": 1,
+      "plan_ms": 51.544667000000004,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "P",
+        "R": "P",
+        "M": "P",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 705.2588088372463,
+      "engagement_p95_deg": 43.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 17,
+      "tiny_unexcepted": 0,
+      "first_tiny": null,
+      "reachable_residue_nominal_mm2": 2.53125,
+      "ideal_reachable_nominal_mm2": 907.453125,
+      "family_counts": {
+        "spiral_to_offset": 15,
+        "offset_ring": 1,
+        "wall_offset": 2
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          64,
+          64
+        ],
+        "solve_ms": 1.158125,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 18,
+        "passes": 18,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 2575,
+        "active_components": 1,
+        "solve_iterations": 34,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 18,
+        "harmonic_chord_checks": 2290,
+        "accepted_front_chains": 18,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "enclosed_entry_reused",
+        "location": [
+          -37.2,
+          24.0
+        ],
+        "reason": "source descent and its floor footprint passed the geometry checks"
+      },
+      "very_low_engagement_fed_share": 0.046121772674990374,
+      "fed_air_share": 0.0,
+      "gap_count": 256,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 739.9599609375,
+        "lateral_cut_nominal_mm": 8.145957495227169
+      },
+      "twin_comparison": {
+        "differences": [],
+        "cut_fraction_delta": -1.2274550931223871e-08,
+        "residue_nominal_mm2_delta": 0.0
+      }
+    },
+    "double": {
+      "scale": 2,
+      "plan_ms": 68.916791,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "P",
+        "R": "P",
+        "M": "P",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 704.0280292060477,
+      "engagement_p95_deg": 43.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 17,
+      "tiny_unexcepted": 0,
+      "first_tiny": null,
+      "reachable_residue_nominal_mm2": 2.53125,
+      "ideal_reachable_nominal_mm2": 907.453125,
+      "family_counts": {
+        "spiral_to_offset": 15,
+        "offset_ring": 1,
+        "wall_offset": 3
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          64,
+          64
+        ],
+        "solve_ms": 1.182375,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 18,
+        "passes": 19,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 2575,
+        "active_components": 1,
+        "solve_iterations": 34,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 18,
+        "harmonic_chord_checks": 2290,
+        "accepted_front_chains": 18,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "contour_air_link",
+        "location": [
+          93.92480097671458,
+          47.17963182767524
+        ],
+        "reason": "clear contour span was faster than a lift"
+      },
+      "very_low_engagement_fed_share": 0.04601440674317964,
+      "fed_air_share": 0.0,
+      "gap_count": 256,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 740.091796875,
+        "lateral_cut_nominal_mm": 8.144628571116819
+      },
+      "twin_comparison": {
+        "differences": [
+          "families"
+        ],
+        "cut_fraction_delta": -0.001745158312670747,
+        "residue_nominal_mm2_delta": 0.0
+      }
+    },
+    "clockwise": {
+      "scale": 1,
+      "plan_ms": 54.286126,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "F",
+        "R": "P",
+        "M": "P",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 735.6341074509982,
+      "engagement_p95_deg": 43.0,
+      "engagement_max_deg": 50.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 18,
+      "tiny_unexcepted": 3,
+      "first_tiny": {
+        "at": [
+          34.80911534819268,
+          23.895811093399843
+        ],
+        "length_mm": 7.710730650489231,
+        "first_chord": 397,
+        "last_chord": 434,
+        "exception": null
+      },
+      "reachable_residue_nominal_mm2": 2.53125,
+      "ideal_reachable_nominal_mm2": 907.453125,
+      "family_counts": {
+        "spiral_to_offset": 17,
+        "offset_ring": 1,
+        "wall_offset": 2
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          64,
+          64
+        ],
+        "solve_ms": 1.3561249999999998,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 19,
+        "passes": 20,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 2575,
+        "active_components": 1,
+        "solve_iterations": 34,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 22,
+        "harmonic_chord_checks": 2394,
+        "accepted_front_chains": 19,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "enclosed_entry_reused",
+        "location": [
+          37.2,
+          24.0
+        ],
+        "reason": "source descent and its floor footprint passed the geometry checks"
+      },
+      "very_low_engagement_fed_share": 0.04779518271629287,
+      "fed_air_share": 0.0004312097909682552,
+      "gap_count": 256
+    }
+  },
+  "d-off-centre-rectangle": {
+    "base": {
+      "scale": 1,
+      "plan_ms": 262.78950000000003,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "F",
+        "R": "P",
+        "M": "F",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 5342.843880225186,
+      "engagement_p95_deg": 36.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 87,
+      "tiny_unexcepted": 56,
+      "first_tiny": {
+        "at": [
+          53.74955023791998,
+          24.013437090719265
+        ],
+        "length_mm": 20.231486667877196,
+        "first_chord": 19630,
+        "last_chord": 19715,
+        "exception": null
+      },
+      "reachable_residue_nominal_mm2": 0.984375,
+      "ideal_reachable_nominal_mm2": 1310.6953125,
+      "family_counts": {
+        "spiral_to_offset": 5,
+        "offset_ring": 187,
+        "wall_offset": 5
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          101,
+          48
+        ],
+        "solve_ms": 2.752208,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 107,
+        "passes": 197,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 3958,
+        "active_components": 1,
+        "solve_iterations": 51,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 108,
+        "harmonic_chord_checks": 38947,
+        "accepted_front_chains": 107,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "contour_air_link",
+        "location": [
+          53.56578340909091,
+          31.974290000000003
+        ],
+        "reason": "clear contour span was faster than a lift"
+      },
+      "very_low_engagement_fed_share": 0.23086459521206998,
+      "fed_air_share": 0.07865982569641512,
+      "gap_count": 104,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 1143.2724609375,
+        "lateral_cut_nominal_mm": 8.147215241577388
+      }
+    },
+    "rotate": {
+      "scale": 1,
+      "plan_ms": 486.580042,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "F",
+        "R": "P",
+        "M": "F",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 7051.147730446669,
+      "engagement_p95_deg": 34.0,
+      "engagement_max_deg": 49.5,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 76,
+      "tiny_unexcepted": 2,
+      "first_tiny": {
+        "at": [
+          25.0086920685199,
+          51.27220585066939
+        ],
+        "length_mm": 13.185907210728121,
+        "first_chord": 36531,
+        "last_chord": 36562,
+        "exception": null
+      },
+      "reachable_residue_nominal_mm2": 5.1416015625,
+      "ideal_reachable_nominal_mm2": 1313.0595703125,
+      "family_counts": {
+        "spiral_to_offset": 5,
+        "offset_ring": 96,
+        "wall_offset": 2
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          108,
+          97
+        ],
+        "solve_ms": 2.5527089999999997,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 103,
+        "passes": 103,
+        "wall_branches": 0,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 3907,
+        "active_components": 1,
+        "solve_iterations": 50,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 104,
+        "harmonic_chord_checks": 36553,
+        "accepted_front_chains": 103,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "pocket_band_blocked",
+        "location": [
+          -4.846620000000001,
+          36.38394
+        ],
+        "reason": "material intercepted on the left"
+      },
+      "very_low_engagement_fed_share": 0.5456932060716974,
+      "fed_air_share": 1.0,
+      "gap_count": 506,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "P",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 717.1875,
+        "lateral_cut_nominal_mm": 595.7221023675055
+      },
+      "twin_comparison": {
+        "differences": [
+          "families",
+          "cut +32.0%",
+          "residue +4.16"
+        ],
+        "cut_fraction_delta": 0.3197368084334673,
+        "residue_nominal_mm2_delta": 4.1572265625
+      }
+    },
+    "shift": {
+      "scale": 1,
+      "plan_ms": 265.51425100000006,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "F",
+        "R": "P",
+        "M": "F",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 5347.913830947026,
+      "engagement_p95_deg": 36.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 87,
+      "tiny_unexcepted": 61,
+      "first_tiny": {
+        "at": [
+          54.11955023791999,
+          22.88343709071927
+        ],
+        "length_mm": 20.231486667877228,
+        "first_chord": 19630,
+        "last_chord": 19715,
+        "exception": null
+      },
+      "reachable_residue_nominal_mm2": 0.984375,
+      "ideal_reachable_nominal_mm2": 1310.6953125,
+      "family_counts": {
+        "spiral_to_offset": 5,
+        "offset_ring": 187,
+        "wall_offset": 8
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          101,
+          48
+        ],
+        "solve_ms": 2.826459,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 107,
+        "passes": 200,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 3958,
+        "active_components": 1,
+        "solve_iterations": 51,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 107,
+        "harmonic_chord_checks": 39268,
+        "accepted_front_chains": 107,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "contour_air_link",
+        "location": [
+          54.34429000000001,
+          15.409614435563899
+        ],
+        "reason": "clear contour span was faster than a lift"
+      },
+      "very_low_engagement_fed_share": 0.2329019503493261,
+      "fed_air_share": 0.08117685362564502,
+      "gap_count": 104,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 1143.2724609375,
+        "lateral_cut_nominal_mm": 8.147215241577412
+      },
+      "twin_comparison": {
+        "differences": [
+          "families"
+        ],
+        "cut_fraction_delta": 0.0009489236136217549,
+        "residue_nominal_mm2_delta": 0.0
+      }
+    },
+    "mirror": {
+      "scale": 1,
+      "plan_ms": 259.235292,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "F",
+        "R": "P",
+        "M": "F",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 5343.025111918278,
+      "engagement_p95_deg": 36.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 82,
+      "tiny_unexcepted": 60,
+      "first_tiny": {
+        "at": [
+          -53.74950892808642,
+          24.400973062296554
+        ],
+        "length_mm": 20.229833543246507,
+        "first_chord": 19608,
+        "last_chord": 19693,
+        "exception": null
+      },
+      "reachable_residue_nominal_mm2": 0.984375,
+      "ideal_reachable_nominal_mm2": 1310.6953125,
+      "family_counts": {
+        "spiral_to_offset": 5,
+        "offset_ring": 191,
+        "wall_offset": 5
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          101,
+          48
+        ],
+        "solve_ms": 2.974,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 107,
+        "passes": 201,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 3958,
+        "active_components": 1,
+        "solve_iterations": 51,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 108,
+        "harmonic_chord_checks": 38988,
+        "accepted_front_chains": 107,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "contour_air_link",
+        "location": [
+          -53.56578340909091,
+          16.02571
+        ],
+        "reason": "clear contour span was faster than a lift"
+      },
+      "very_low_engagement_fed_share": 0.2273069454234059,
+      "fed_air_share": 0.07436265230814636,
+      "gap_count": 104,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 1139.30859375,
+        "lateral_cut_nominal_mm": 16.82019766671012
+      },
+      "twin_comparison": {
+        "differences": [
+          "families"
+        ],
+        "cut_fraction_delta": 3.392045456585002e-05,
+        "residue_nominal_mm2_delta": 0.0
+      }
+    },
+    "double": {
+      "scale": 2,
+      "plan_ms": 261.926875,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "F",
+        "R": "P",
+        "M": "F",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 4472.3811455469695,
+      "engagement_p95_deg": 37.0,
+      "engagement_max_deg": 49.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 101,
+      "tiny_unexcepted": 69,
+      "first_tiny": {
+        "at": [
+          107.49910450070344,
+          48.02687472442342
+        ],
+        "length_mm": 38.616990540609756,
+        "first_chord": 19630,
+        "last_chord": 19714,
+        "exception": null
+      },
+      "reachable_residue_nominal_mm2": 0.984375,
+      "ideal_reachable_nominal_mm2": 1310.6953125,
+      "family_counts": {
+        "spiral_to_offset": 5,
+        "offset_ring": 239,
+        "wall_offset": 5
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          101,
+          48
+        ],
+        "solve_ms": 2.87425,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 107,
+        "passes": 249,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 3958,
+        "active_components": 1,
+        "solve_iterations": 51,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 108,
+        "harmonic_chord_checks": 38947,
+        "accepted_front_chains": 107,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "contour_air_link",
+        "location": [
+          107.13156693181818,
+          63.94858000000001
+        ],
+        "reason": "clear contour span was faster than a lift"
+      },
+      "very_low_engagement_fed_share": 0.1491030283471159,
+      "fed_air_share": 0.0655965870931105,
+      "gap_count": 104,
+      "run16": {
+        "gates": {
+          "E": "P",
+          "D": "P",
+          "C": "P",
+          "X": "P",
+          "V": "F",
+          "T": "F",
+          "R": "F",
+          "M": "F",
+          "G": "P",
+          "O": "\u2014"
+        },
+        "reachable_residue_nominal_mm2": 1143.2724609375,
+        "lateral_cut_nominal_mm": 8.147035259588245
+      },
+      "twin_comparison": {
+        "differences": [
+          "families",
+          "cut -16.3%"
+        ],
+        "cut_fraction_delta": -0.16292123711492923,
+        "residue_nominal_mm2_delta": 0.0
+      }
+    },
+    "clockwise": {
+      "scale": 1,
+      "plan_ms": 273.453833,
+      "tagged_replay": "pass",
+      "gates": {
+        "E": "P",
+        "D": "P",
+        "C": "P",
+        "X": "P",
+        "O": "\u2014",
+        "V": "F",
+        "T": "F",
+        "R": "P",
+        "M": "F",
+        "G": "P"
+      },
+      "lateral_cut_nominal_mm": 5354.345130820391,
+      "engagement_p95_deg": 36.0,
+      "engagement_max_deg": 50.0,
+      "finish_stretch_mm": 0.0,
+      "reversal_count": 89,
+      "tiny_unexcepted": 59,
+      "first_tiny": {
+        "at": [
+          22.809115348192677,
+          19.895811093399843
+        ],
+        "length_mm": 7.710730650489225,
+        "first_chord": 397,
+        "last_chord": 434,
+        "exception": null
+      },
+      "reachable_residue_nominal_mm2": 0.984375,
+      "ideal_reachable_nominal_mm2": 1310.6953125,
+      "family_counts": {
+        "spiral_to_offset": 6,
+        "offset_ring": 188,
+        "wall_offset": 5
+      },
+      "solved_attempt": {
+        "region": 0,
+        "open": false,
+        "grid": [
+          101,
+          48
+        ],
+        "solve_ms": 3.341125,
+        "nearest_sub_pitch_neck": null,
+        "phase": 1.0,
+        "complement": null,
+        "rungs": 108,
+        "passes": 199,
+        "wall_branches": 1,
+        "complete": false,
+        "field_owned": true,
+        "contour_values": 0,
+        "rung_trials": 0,
+        "active_nodes": 3958,
+        "active_components": 1,
+        "solve_iterations": 51,
+        "neck_updates": 0,
+        "neck_complement": null,
+        "exact_front_trials": 112,
+        "harmonic_chord_checks": 39006,
+        "accepted_front_chains": 108,
+        "trimmed_mm": 0.0
+      },
+      "verification": {
+        "illegal_centre_chords": 0,
+        "protected_overlap_chords": 0,
+        "uncleared_link_chords": 0,
+        "non_climb_mm": 0.0,
+        "over_normal_unrecorded_mm": 0.0,
+        "over_finishing_limit_mm": 0.0,
+        "unmatched_finish_stretches": 0,
+        "finish_budget_ok": true,
+        "first_illegal_centre_at": null,
+        "first_protected_overlap_at": null,
+        "first_uncleared_link_at": null,
+        "first_non_climb_at": null,
+        "first_over_normal_unrecorded_at": null,
+        "first_over_finishing_limit_at": null
+      },
+      "last_notice": {
+        "kind": "contour_air_link",
+        "location": [
+          53.56578340909091,
+          31.974290000000003
+        ],
+        "reason": "clear contour span was faster than a lift"
+      },
+      "very_low_engagement_fed_share": 0.23079138202163585,
+      "fed_air_share": 0.07852650711239212,
+      "gap_count": 104
+    }
+  }
+}

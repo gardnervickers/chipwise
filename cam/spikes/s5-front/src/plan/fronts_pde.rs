@@ -5,6 +5,7 @@ use crate::section::{PassFamily, Point, bounds};
 use super::{
     Block, EPS, Join, MAX_VERTICES, Notice, Planner, Shape, Stage, Trial, Work,
     contour::{Contour, marching_squares},
+    field::Polygon,
     geometry::{distance, lerp, scale, sub, unit},
     pocket::{ArcLength, align_at_seam, contains},
 };
@@ -67,9 +68,10 @@ impl Grid {
         neck: Option<(Point, f64)>,
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
-        Self::solve_mask(ring, pitch, source, neck, false, mask)
+        Self::solve_region(ring, pitch, source, neck, false, false, mask)
     }
 
+    #[cfg(test)]
     pub(super) fn solve_partitioned(
         ring: &[Point],
         pitch: f64,
@@ -77,7 +79,7 @@ impl Grid {
         neck: Option<(Point, f64)>,
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
-        Self::solve_mask(ring, pitch, source, neck, true, mask)
+        Self::solve_region(ring, pitch, source, neck, true, false, mask)
     }
 
     /// Solve a unit-conductance Laplace stencil on a uniform lattice.
@@ -215,34 +217,49 @@ impl Grid {
         })
     }
 
-    fn solve_mask(
+    pub(super) fn solve_region(
         ring: &[Point],
         pitch: f64,
         source: f64,
         neck: Option<(Point, f64)>,
         separate_components: bool,
+        geometry_chart: bool,
         mask: impl Fn(Point) -> Cell,
     ) -> Option<Self> {
         let (lo, hi) = bounds(&[ring.to_vec()])?;
-        let axes = [0, 1].map(|axis| {
-            let origin = lo[axis] - 2.0 * pitch;
-            let count = ((hi[axis] - origin) / pitch).ceil() as usize + 3;
+        if !pitch.is_finite() || pitch <= 0.0 {
+            return None;
+        }
+        let [x, y] = [0, 1].map(|axis| {
+            let mut origin = lo[axis] - 2.0 * pitch;
+            let intervals = ((hi[axis] - origin) / pitch).ceil();
+            if !intervals.is_finite() || intervals > (MAX_CELLS - 3) as f64 {
+                return None;
+            }
+            let count = intervals as usize + 3;
+            if geometry_chart {
+                origin = lo[axis] + 0.5 * (hi[axis] - lo[axis] - (count - 1) as f64 * pitch);
+            }
             let uniform: Vec<_> = (0..count).map(|i| origin + i as f64 * pitch).collect();
             let Some((p, gap)) = neck.filter(|_| !separate_components) else {
-                return uniform;
+                return Some(uniform);
             };
             let fine = gap / (2.0 * std::f64::consts::SQRT_2);
             let centre = p[axis];
             let start = uniform.partition_point(|&x| x < centre - pitch);
             let stop = uniform.partition_point(|&x| x <= centre + pitch);
             if start == 0 || stop == uniform.len() {
-                return uniform;
+                return Some(uniform);
             }
             let mut refined = uniform[..start].to_vec();
             for boundary in [uniform[start - 1], uniform[stop]] {
-                let count = ((boundary - centre).abs() / fine).ceil() as usize;
+                let stations = ((boundary - centre).abs() / fine).ceil();
+                if !stations.is_finite() || !(1.0..=MAX_CELLS as f64).contains(&stations) {
+                    return None;
+                }
+                let count = stations as usize;
                 let segment =
-                    (0..count).map(|i| centre + (boundary - centre) * i as f64 / count as f64);
+                    (0..count).map(|i| centre + (boundary - centre) * i as f64 / stations);
                 if boundary < centre {
                     refined.extend(segment.rev().take(count - 1));
                 } else {
@@ -250,8 +267,9 @@ impl Grid {
                 }
             }
             refined.extend_from_slice(&uniform[stop..]);
-            refined
+            Some(refined)
         });
+        let axes = [x?, y?];
         let [width, height] = axes.each_ref().map(Vec::len);
         let size = width.checked_mul(height)?;
         if size > MAX_CELLS {
@@ -607,11 +625,25 @@ fn solve(
 }
 
 pub(super) fn area(ring: &[Point]) -> f64 {
-    ring.iter()
-        .zip(ring.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
-        .sum::<f64>()
-        * 0.5
+    let Some(&anchor) = ring.first() else {
+        return 0.0;
+    };
+    let mut twice_area = 0.0;
+    let mut roundoff = 0.0;
+    for (a, b) in ring[1..]
+        .windows(2)
+        .map(|pair| (sub(pair[0], anchor), sub(pair[1], anchor)))
+    {
+        twice_area += a[0] * b[1] - a[1] * b[0];
+        // A collinear ring can acquire a tiny cross product after rotation.
+        // Bound it using lengths so that the bound also holds on an axis.
+        roundoff += a[0].hypot(a[1]) * b[0].hypot(b[1]);
+    }
+    if twice_area.abs() <= 8.0 * f64::EPSILON * roundoff {
+        0.0
+    } else {
+        0.5 * twice_area
+    }
 }
 
 fn hole_point(ring: &[Point]) -> Option<Point> {
@@ -635,17 +667,22 @@ fn hole_point(ring: &[Point]) -> Option<Point> {
 }
 
 pub(super) fn boss_offsets<'a>(rings: &'a [Vec<Point>], outer: usize) -> Vec<(&'a [Point], Point)> {
+    let Some(envelope) = rings.get(outer) else {
+        return Vec::new();
+    };
+    let envelope = Polygon::new(std::slice::from_ref(envelope));
+    let nested: Vec<_> = rings
+        .iter()
+        .enumerate()
+        .filter(|&(i, ring)| i != outer && area(ring) > 0.0 && envelope.contains_ring(ring))
+        .map(|(_, ring)| Polygon::new(std::slice::from_ref(ring)))
+        .collect();
     rings
         .iter()
         .filter(|ring| {
             area(ring) < 0.0
-                && contains(&rings[outer], ring[0])
-                && !rings.iter().enumerate().any(|(i, other)| {
-                    i != outer
-                        && area(other) > 0.0
-                        && contains(&rings[outer], other[0])
-                        && contains(other, ring[0])
-                })
+                && envelope.contains_ring(ring)
+                && !nested.iter().any(|other| other.contains_ring(ring))
         })
         .filter_map(|ring| Some((ring.as_slice(), hole_point(ring)?)))
         .collect()
@@ -1072,6 +1109,17 @@ impl Planner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_station_counts_refuse_the_field_before_allocating() {
+        let ring = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let mask = |_| Cell::Unknown;
+        assert!(Grid::solve_refined(&ring, f64::MIN_POSITIVE, 0.0, None, mask).is_none());
+        assert!(
+            Grid::solve_refined(&ring, 0.1, 0.0, Some(([0.0, 0.0], f64::MIN_POSITIVE)), mask,)
+                .is_none()
+        );
+    }
 
     #[test]
     fn mixed_strip_preserves_a_linear_gradient_through_the_wall_collar() {

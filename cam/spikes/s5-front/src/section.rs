@@ -94,27 +94,27 @@ impl PathPoint {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum Orientation {
     /// Closed loops use a nonzero winding fill. Their closing chord is implicit.
     #[serde(rename = "ccw_outer_cw_holes")]
     CcwOuterCwHoles,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum EdgeKind {
     Open,
     Closed,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Edge {
     pub kind: EdgeKind,
     /// An open polyline, even when the boundary is classified as a closed wall.
     pub points: Vec<Point>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Section {
     pub orientation: Orientation,
     pub stock_polylines: Polylines,
@@ -131,7 +131,7 @@ pub struct Section {
     pub edges: Vec<Edge>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Level {
     pub level: usize,
     pub top: f64,

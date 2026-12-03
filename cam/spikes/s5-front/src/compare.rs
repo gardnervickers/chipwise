@@ -191,6 +191,8 @@ struct TimedMetrics {
     #[serde(skip_serializing_if = "Option::is_none")]
     verification: Option<eval::Verification>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    evaluation_gap: Option<eval::EvaluationGap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     rapid_certificate_replay: Option<eval::RapidChecks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     posted: Option<PostedMetrics>,
@@ -265,9 +267,14 @@ pub(super) fn run(
         let level = dump.level;
         let planned_file = after_file(out, index);
         let planned: AfterPath = read_json(&planned_file)?;
-        let mut before = eval::evaluate(&level, &level.before_path)
-            .map_err(|err| format!("{}: {err}", file.display()))?;
-        let (mut after, verification) = eval::evaluate_tagged_after(
+        let (mut before, before_gap) = match eval::evaluate(&level, &level.before_path) {
+            Ok(evaluation) => (evaluation, None),
+            Err(reason) => (
+                Default::default(),
+                Some(eval::EvaluationGap::new(&level, reason)),
+            ),
+        };
+        let (mut after, verification, after_gap) = match eval::evaluate_tagged_after(
             &level,
             &planned.after_path,
             &planned.finish_stretches,
@@ -275,24 +282,36 @@ pub(super) fn run(
             &planned.pass_tags,
             &planned.lead_tags,
             &planned.path_exceptions,
-        )
-        .map_err(|err| format!("{}: {err}", planned_file.display()))?;
-        render::render_pair(&level, &before, &after, &before_dir, &after_dir)?;
-        render::render_machinist(&level, &planned.after_path, &after, out)?;
+        ) {
+            Ok((evaluation, verification)) => (evaluation, Some(verification), None),
+            Err(reason) => (
+                Default::default(),
+                None,
+                Some(eval::EvaluationGap::new(&level, reason)),
+            ),
+        };
         let kernel_ms = dump.kernel_level_ms.or(dump.plan_wall_ms);
         let posted_level = posted.as_ref().and_then(|replay| replay.at_level(index));
         let empty_scope =
             level.section.centre_domain_polylines.is_empty() && level.before_path.is_empty();
-        let misses = legacy_gate(
-            &before.metrics,
-            &after.metrics,
-            dump.kernel_level_ms,
-            &planned,
-            kernel_timing.as_ref().unwrap(),
-            &verification,
-            posted_level,
-            empty_scope,
-        );
+        let misses = if before_gap.is_none()
+            && let Some(verification) = &verification
+        {
+            render::render_pair(&level, &before, &after, &before_dir, &after_dir)?;
+            render::render_machinist(&level, &planned.after_path, &after, out)?;
+            legacy_gate(
+                &before.metrics,
+                &after.metrics,
+                dump.kernel_level_ms,
+                &planned,
+                kernel_timing.as_ref().unwrap(),
+                verification,
+                posted_level,
+                empty_scope,
+            )
+        } else {
+            vec!["evaluation gap"]
+        };
         levels.push(LevelComparison {
             level: index,
             top: level.top,
@@ -310,6 +329,7 @@ pub(super) fn run(
                         PostedMetrics::new(cycle, &before.metrics, PostedContact::default())
                     }),
                     metrics: before.metrics,
+                    evaluation_gap: before_gap,
                     orderliness: Some(std::mem::take(&mut before.orderliness)),
                     plan_wall_ms: kernel_ms,
                     plan_wall_ms_scope: if dump.kernel_level_ms.is_some() {
@@ -343,8 +363,9 @@ pub(super) fn run(
                     ),
                     spiral_revolutions: planned.spiral_revolutions,
                     reused_entry_chords: planned.reused_entry_chords,
-                    rapid_certificate_replay: Some(verification.rapid_checks),
-                    verification: Some(verification),
+                    rapid_certificate_replay: verification.as_ref().map(|v| v.rapid_checks),
+                    verification,
+                    evaluation_gap: after_gap,
                     ..TimedMetrics::default()
                 },
             },
@@ -358,7 +379,15 @@ pub(super) fn run(
     } else {
         0
     };
-    let mut ranked: Vec<_> = levels.iter().skip(first_third).collect();
+    let has_images = |level: &LevelComparison| {
+        level.comparison.before.evaluation_gap.is_none()
+            && level.comparison.after.evaluation_gap.is_none()
+    };
+    let mut ranked: Vec<_> = levels
+        .iter()
+        .skip(first_third)
+        .filter(|level| has_images(level))
+        .collect();
     ranked.sort_by_key(|level| {
         let before = &level.comparison.before.metrics;
         (
@@ -374,7 +403,11 @@ pub(super) fn run(
         .take(2)
         .collect();
     for &level in requested {
-        if !image_levels.contains(&level) {
+        if !image_levels.contains(&level)
+            && levels
+                .iter()
+                .any(|row| row.level == level && has_images(row))
+        {
             image_levels.push(level);
         }
     }

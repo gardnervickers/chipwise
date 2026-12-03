@@ -129,9 +129,21 @@ fn funnel_residue(before: &Evaluation, after: &Evaluation) -> [Funnel; 2] {
         evaluation
             .reachable_residue_spans
             .iter()
-            .map(|&[a, b]| {
+            .map(|corners| {
+                // The frozen stock is rectangular with a world-aligned
+                // datum, so these footprints are axis-aligned rectangles.
                 (0..2)
-                    .map(|axis| (b[axis].min(hi[axis]) - a[axis].max(lo[axis])).max(0.0))
+                    .map(|axis| {
+                        let min = corners
+                            .iter()
+                            .map(|p| p[axis])
+                            .fold(f64::INFINITY, f64::min);
+                        let max = corners
+                            .iter()
+                            .map(|p| p[axis])
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        (max.min(hi[axis]) - min.max(lo[axis])).max(0.0)
+                    })
                     .product::<f64>()
             })
             .sum()
