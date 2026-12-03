@@ -540,7 +540,42 @@ struct Ray(Arc<RayState>);
 struct RayState {
     intervals: Archive,
     material: Option<Range>,
-    single_live: bool,
+    live_check: LiveCheck,
+}
+
+/// Most cut rays have only one or two live intervals, even when they retain a
+/// long history of cuts. Keep their slot indices in the ray state's padding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum LiveCheck {
+    #[default]
+    Search,
+    Envelope,
+    Slots {
+        first: u16,
+        last: u16,
+    },
+}
+
+impl LiveCheck {
+    fn new(intervals: &[Interval], live_count: usize, exact_envelope: bool) -> Self {
+        if exact_envelope {
+            return Self::Envelope;
+        }
+        if !(1..=2).contains(&live_count) || intervals.len() > usize::from(u16::MAX) {
+            return Self::Search;
+        }
+        let live = |interval: &Interval| interval.source == UNCUT;
+        let first = intervals.iter().position(live).expect("live interval");
+        let last = if live_count == 1 {
+            first
+        } else {
+            intervals.iter().rposition(live).expect("live interval")
+        };
+        Self::Slots {
+            first: first as u16,
+            last: last as u16,
+        }
+    }
 }
 
 impl Deref for Ray {
@@ -555,7 +590,7 @@ impl PartialEq for Ray {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
             || (self.material_key() == other.material_key()
-                && self.single_live == other.single_live
+                && self.live_check == other.live_check
                 && self.intervals == other.intervals)
     }
 }
@@ -565,17 +600,17 @@ impl Eq for Ray {}
 impl Hash for Ray {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.material_key().hash(state);
-        self.single_live.hash(state);
+        self.live_check.hash(state);
         self.intervals.hash(state);
     }
 }
 
 impl Ray {
-    fn new(intervals: Archive, material: Option<Range>, single_live: bool) -> Self {
+    fn new(intervals: Archive, material: Option<Range>, live_check: LiveCheck) -> Self {
         Self(Arc::new(RayState {
             intervals,
             material,
-            single_live,
+            live_check,
         }))
     }
 
@@ -589,12 +624,13 @@ impl Ray {
     }
 
     fn from_intervals(intervals: Vec<Interval>) -> Self {
-        let single_live = intervals.len() == 1 && intervals[0].source == UNCUT;
+        // Mesh and transferred stock seed only live intervals.
+        let live_check = LiveCheck::new(&intervals, intervals.len(), intervals.len() == 1);
         let material = intervals
             .first()
             .zip(intervals.last())
             .map(|(a, b)| Range::new(a.range.low, b.range.high));
-        Self::new(Archive::Plain(intervals), material, single_live)
+        Self::new(Archive::Plain(intervals), material, live_check)
     }
 
     fn uncut(material: Option<Range>) -> Self {
@@ -609,7 +645,11 @@ impl Ray {
                     .collect(),
             ),
             material,
-            material.is_some(),
+            if material.is_some() {
+                LiveCheck::Envelope
+            } else {
+                LiveCheck::Search
+            },
         )
     }
 
@@ -631,7 +671,18 @@ impl Ray {
         {
             return false;
         }
-        self.single_live || self.intervals.has_material(range)
+        match self.live_check {
+            LiveCheck::Envelope => true,
+            LiveCheck::Search => self.intervals.has_material(range),
+            LiveCheck::Slots { first, last } => {
+                let overlaps = |slot| {
+                    let interval = self.intervals.get(usize::from(slot)).expect("live slot");
+                    let ends_before = interval.range.high <= range.low;
+                    !ends_before && interval.range.low < range.high
+                };
+                overlaps(first) || (first != last && overlaps(last))
+            }
+        }
     }
 }
 
@@ -722,7 +773,8 @@ impl RaySweep {
     fn finish(mut self, compact: bool) -> Ray {
         // The cached envelope may conservatively retain a snapped edge.
         // Use it without an archive lookup only when it is the live interval.
-        let single_live = matches!(self.live.as_slice(), [live] if self.material.is_some_and(
+        let live_count = self.live.len();
+        let exact_envelope = matches!(self.live.as_slice(), [live] if self.material.is_some_and(
             |bounds| bounds.low == live.low && bounds.high == live.high
         ));
         self.removed
@@ -736,10 +788,11 @@ impl RaySweep {
             let compare = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0));
             compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
         });
+        let live_check = LiveCheck::new(&self.removed, live_count, exact_envelope);
         Ray::new(
             Archive::new(self.removed, compact),
             self.material,
-            single_live,
+            live_check,
         )
     }
 }
@@ -1333,12 +1386,13 @@ fn sweep_grid(
             let swept = record.sweep;
             let middle = swept.min[spindle].midpoint(swept.max[spindle]);
             let first = *rows.start();
+            let intersection = swept.along(axis);
             let sections = rows
                 .map(|index| {
                     let mut point = [0.0; 3];
                     point[spindle] = middle;
                     point[across] = grid.coordinate(across, index);
-                    swept.ray(point, axis, limits)
+                    intersection.at(point, limits)
                 })
                 .collect();
             Ok::<_, String>(Some(TransverseRows {
@@ -1473,14 +1527,29 @@ fn sweep_grid(
                 None
             };
             let transverse = &transverse_rows[source as usize];
+            let low_bit = columns.start - a0;
+            let high_bit = columns.end - a0;
+            let mut pending_columns = (1_u32 << high_bit) - (1_u32 << low_bit);
+            // A missing transverse section excludes the whole row or column.
+            if let Some(section) = transverse.as_ref().filter(|section| section.across == u) {
+                for a in columns {
+                    if section.sections[a - section.first].is_none() {
+                        pending_columns &= !(1 << (a - a0));
+                    }
+                }
+            }
+            let transverse_in_rows = transverse.as_ref().filter(|section| section.across == v);
             let mut intersection = None;
             for b in rows {
+                let row_section =
+                    transverse_in_rows.map(|section| section.sections[b - section.first]);
+                if matches!(row_section, Some(None)) {
+                    continue;
+                }
                 let mut point = [0.0; 3];
                 point[v] = coordinates[1][b];
                 let mut completed = axial.as_ref().map_or(0, |rows| rows[b - b0]);
-                let low_bit = columns.start - a0;
-                let high_bit = columns.end - a0;
-                let mut pending = ((1_u32 << high_bit) - (1_u32 << low_bit)) & !completed;
+                let mut pending = pending_columns & !completed;
                 while pending != 0 {
                     let bit = pending.trailing_zeros();
                     let a = a0 + bit as usize;
@@ -1494,11 +1563,9 @@ fn sweep_grid(
                         continue;
                     };
                     let removed = match transverse {
-                        Some(rows) => {
-                            let radial = if rows.across == u { a } else { b };
-                            rows.sections[radial - rows.first]
-                                .and_then(|range| range.intersect(limits))
-                        }
+                        Some(section) => row_section
+                            .unwrap_or_else(|| section.sections[a - section.first])
+                            .and_then(|range| range.intersect(limits)),
                         None => {
                             point[u] = coordinates[0][a];
                             intersection
@@ -2535,6 +2602,35 @@ mod tests {
         assert_eq!(ray.at(0.75), Some(11));
         assert_eq!(ray.at(0.8), Some(UNCUT));
         assert_eq!(ray.at(1.0), Some(13));
+    }
+
+    #[test]
+    fn sparse_live_slots_match_archive_search_at_cuts_and_gaps() {
+        for compact in [false, true] {
+            for live_count in [1, 2, 3] {
+                let intervals: Vec<_> = (0..8)
+                    .map(|index| Interval {
+                        range: Range::new(f64::from(index), f64::from(index + 1)),
+                        source: if index % 2 == 0 && index / 2 < live_count {
+                            UNCUT
+                        } else {
+                            index
+                        },
+                    })
+                    .collect();
+                let bounds = Some(Range::new(0.0, 8.0));
+                let live_check = LiveCheck::new(&intervals, live_count as usize, false);
+                let cached = Ray::new(Archive::new(intervals.clone(), compact), bounds, live_check);
+                let reference =
+                    Ray::new(Archive::new(intervals, compact), bounds, LiveCheck::Search);
+                for low in 0..16 {
+                    for high in low + 1..=16 {
+                        let query = Range::new(f64::from(low) * 0.5, f64::from(high) * 0.5);
+                        assert_eq!(cached.has_material(query), reference.has_material(query));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

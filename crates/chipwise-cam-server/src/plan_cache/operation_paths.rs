@@ -54,7 +54,7 @@ mod tests {
         },
     };
 
-    use chipwise_cam::{Job, Planner, analyse_step};
+    use chipwise_cam::{Job, OperationPlanningSource, Planner, analyse_step};
     use chipwise_geom::{Curve3, Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
     use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
     use serde_json::json;
@@ -121,6 +121,7 @@ mod tests {
         const EXPECTED_PATHS: usize = 28;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
+        let saved_inputs = serde_json::to_vec(&Job::default()).unwrap();
         let store = || {
             Arc::new(CountWrites {
                 files: OperationPaths::new(workspace.path()),
@@ -129,7 +130,7 @@ mod tests {
         };
         let run = |store: Arc<CountWrites>| {
             let plan = Planner::with_operation_paths(store)
-                .plan_preview(&part, Job::default())
+                .plan_preview(&part, serde_json::from_slice(&saved_inputs).unwrap())
                 .unwrap();
             let paths: usize = plan
                 .programs
@@ -200,20 +201,34 @@ mod tests {
                 .collect();
             assert_eq!(threaded.len(), 1);
             assert_eq!(threaded[0].1.cylinders().count(), 4);
-            (paths, serde_json::to_vec(&plan).unwrap())
+            let misses = plan
+                .operation_outcomes
+                .iter()
+                .filter(|outcome| {
+                    outcome
+                        .planning
+                        .is_some_and(|planning| planning.source == OperationPlanningSource::Planned)
+                })
+                .count();
+            ((paths, serde_json::to_vec(&plan).unwrap()), misses)
         };
         let cold = store();
-        let expected = run(cold.clone());
+        let (expected, cold_misses) = run(cold.clone());
+        assert_eq!(cold_misses, expected.0);
         assert_eq!(cold.writes.load(Ordering::Relaxed), expected.0);
 
         let restart = store();
-        assert_eq!(run(restart.clone()), expected);
+        let (restored, misses) = run(restart.clone());
+        assert_eq!(misses, 0);
+        assert!(restored == expected, "restored plan bytes changed");
         assert_eq!(restart.writes.load(Ordering::Relaxed), 0);
 
         let file = restart.files.0.entries().unwrap().next().unwrap().path();
         fs::write(file, b"truncated").unwrap();
         let repaired = store();
-        assert_eq!(run(repaired.clone()), expected);
+        let (restored, misses) = run(repaired.clone());
+        assert_eq!(misses, 1);
+        assert!(restored == expected, "repaired plan bytes changed");
         assert_eq!(repaired.writes.load(Ordering::Relaxed), 1);
     }
 }

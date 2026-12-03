@@ -59,6 +59,52 @@ fn tools() -> BTreeMap<u32, Tool> {
     )])
 }
 
+#[test]
+fn repeated_cut_replay_preserves_dexel_snapshot() {
+    use sha2::{Digest, Sha256};
+
+    let mut moves: Vec<_> = (0..40)
+        .map(|index| {
+            let y = 0.5 + f64::from(index as u32) / 16.0;
+            cut(
+                [0.0, 0.0, 1.0],
+                [0.25, y, 1.5],
+                [5.75, y, 1.5],
+                index,
+                index as f64 * 2.0,
+            )
+        })
+        .collect();
+    moves.push(cut(
+        [0.0, 0.6, 0.8],
+        [3.75, 0.5, 2.5],
+        [3.75, 3.5, 2.0],
+        moves.len(),
+        moves.len() as f64 * 2.0,
+    ));
+    let tool = tools();
+    let settings = Settings {
+        spacing: Some(0.0625),
+        ..Settings::default()
+    };
+    let replay = simulate_poses(&moves, SHAPE, &tool, None, settings).unwrap();
+    let mut hash = Sha256::new();
+    for grid in &replay.rays {
+        for ray in grid.iter() {
+            hash.update((ray.intervals.len() as u32).to_le_bytes());
+            for interval in ray.intervals.iter() {
+                hash.update(interval.range.low.to_bits().to_le_bytes());
+                hash.update(interval.range.high.to_bits().to_le_bytes());
+                hash.update(interval.source.to_le_bytes());
+            }
+        }
+    }
+    assert_eq!(
+        format!("{:x}", hash.finalize()),
+        "bfc9719b6e7cced21565e1d58646fb949954f4fff1f829b6d98acad9bf3861c4"
+    );
+}
+
 fn barrel() -> Tool {
     let definition = chipwise_tools::Tool {
         id: "tangent6".into(),

@@ -119,17 +119,29 @@ impl Archive {
     }
 
     pub(super) fn has_material(&self, range: Range) -> bool {
-        if let Self::Plain(entries) = self {
-            let first = entries.partition_point(|entry| entry.range.high <= range.low);
-            return entries[first..]
-                .iter()
-                .take_while(|entry| entry.range.low < range.high)
-                .any(|entry| entry.source == UNCUT);
+        match self {
+            Self::Plain(entries) => {
+                let first = entries.partition_point(|entry| entry.range.high <= range.low);
+                entries[first..]
+                    .iter()
+                    .take_while(|entry| entry.range.low < range.high)
+                    .any(|entry| entry.source == UNCUT)
+            }
+            Self::Contiguous { low, entries } => {
+                let first = entries.partition_point(|&entry| endpoint(entry) <= range.low);
+                let mut low = first.checked_sub(1).map_or(*low, |i| endpoint(entries[i]));
+                for &entry in &entries[first..] {
+                    if low.partial_cmp(&range.high) != Some(std::cmp::Ordering::Less) {
+                        break;
+                    }
+                    if entry[2] == UNCUT {
+                        return true;
+                    }
+                    low = endpoint(entry);
+                }
+                false
+            }
         }
-        let first = self.partition_upper(|high| high <= range.low);
-        self.from(first)
-            .take_while(|entry| entry.range.low < range.high)
-            .any(|entry| entry.source == UNCUT)
     }
 
     pub(super) fn partition_upper(&self, before: impl Fn(f64) -> bool) -> usize {
