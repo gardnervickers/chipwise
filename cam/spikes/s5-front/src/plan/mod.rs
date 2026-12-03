@@ -1007,6 +1007,17 @@ impl Planner<'_> {
         }
         drop(links);
         let air = self.contour_air(&trial);
+        // A certified prefix can end within its proposed lead, or replace
+        // part of that lead with a lift. Tag only the contiguous fed prefix
+        // that actually emits one chord per chain step.
+        let emitted_lead = trial.wall_front_lead.map(|proposed| {
+            air.iter()
+                .filter_map(|&(first, _, down)| (!down).then_some(first))
+                .fold(
+                    proposed.min(trial.chain.len().saturating_sub(1)),
+                    usize::min,
+                )
+        });
         let _fields = profile.measure(Stage::Fields);
         let mut gaps = air.into_iter().peekable();
         let mut air_mm = 0.0;
@@ -1098,7 +1109,7 @@ impl Planner<'_> {
                 });
             }
         }
-        if let Some(n) = trial.wall_front_lead.filter(|&n| n >= 2) {
+        if let Some(n) = emitted_lead.filter(|&n| n >= 2) {
             self.lead_tags.push(LeadTag {
                 first_chord: first_chain_chord,
                 last_chord: first_chain_chord + n - 1,

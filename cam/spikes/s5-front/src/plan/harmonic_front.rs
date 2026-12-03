@@ -1070,6 +1070,13 @@ impl Planner<'_> {
             }
             match result {
                 Ok(mut front) => {
+                    if history.finishing_leftovers && front.trial.chain.len() <= lead + 1 {
+                        failure = front.stopped.unwrap_or(Block {
+                            at: points[start],
+                            reason: "the trial stopped before the loaded contour",
+                        });
+                        continue;
+                    }
                     if history.finishing_leftovers && !wall {
                         let arc = &front.trial.chain[lead..];
                         let arc_mm: f64 = arc.windows(2).map(|w| distance(w[0], w[1])).sum();
