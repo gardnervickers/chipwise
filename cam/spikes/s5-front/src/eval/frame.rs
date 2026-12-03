@@ -151,6 +151,16 @@ impl Frame {
         std::array::from_fn(|i| p[0] * self.x[i] + p[1] * self.y[i])
     }
 
+    pub(super) fn local_path_point(self, point: PathPoint, depth: f64) -> PathPoint {
+        let [x, y] = self.local(point.xy());
+        PathPoint {
+            x,
+            y,
+            kind: point.kind,
+            z_chart_depth: snap((point.z_chart_depth - depth) / self.mm_per_unit),
+        }
+    }
+
     pub(super) fn inputs(
         self,
         level: &Level,
@@ -184,15 +194,7 @@ impl Frame {
         }
         let path: Vec<_> = path
             .iter()
-            .map(|p| {
-                let [x, y] = self.local(p.xy());
-                PathPoint {
-                    x,
-                    y,
-                    kind: p.kind,
-                    z_chart_depth: snap((p.z_chart_depth - level.depth) / self.mm_per_unit),
-                }
-            })
+            .map(|&point| self.local_path_point(point, level.depth))
             .collect();
         local.before_path.clear();
         local.top = level.stepdown() / self.mm_per_unit;

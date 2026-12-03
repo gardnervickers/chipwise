@@ -189,12 +189,39 @@ pub(super) fn recover_span(
     planner: &mut Planner<'_>,
     span: &Contour,
     remaining: usize,
+    minimum_body: f64,
 ) -> Result<Run, Block> {
     let mut failure = Block {
         at: span.points.first().copied().unwrap_or(planner.field.origin),
         reason: "wall span has no certified approach from cleared stock",
     };
+    let finishing = minimum_body == 0.0;
+    let mut narrow = Vec::new();
+    if !finishing {
+        let mut end = span.points.len().saturating_sub(1);
+        let mut length = 0.0;
+        for (i, chord) in span.points.windows(2).enumerate().rev() {
+            let [a, b] = [chord[0], chord[1]];
+            if narrow_strip(planner, a, b) {
+                length += distance(a, b);
+            } else {
+                end = i;
+                length = 0.0;
+            }
+            narrow.push((end, length));
+        }
+        narrow.reverse();
+    }
     for (i, chord) in span.points.windows(2).enumerate() {
+        let end = if finishing {
+            span.points.len() - 1
+        } else {
+            let (end, length) = narrow[i];
+            if length < minimum_body {
+                continue;
+            }
+            end
+        };
         let at = chord[0];
         let backwards = unit(sub(at, chord[1]));
         let approaches: Vec<_> =
@@ -205,8 +232,8 @@ pub(super) fn recover_span(
                 distance(*a, *b) <= crate::tolerance::chart_roundoff(planner.radius)
             });
             let lead_chords = route.len().saturating_sub(1);
-            route.extend_from_slice(&span.points[i + 1..]);
-            let mut trial = match passes::certify_prefix(planner, route, true, Join::Lift(None)) {
+            route.extend_from_slice(&span.points[i + 1..=end]);
+            let mut trial = match passes::certify_prefix(planner, route, finishing, Join::Lift(None)) {
                 Ok(trial) => trial,
                 Err(block) => {
                     failure = block;
@@ -258,6 +285,23 @@ pub(super) fn recover_span(
             if after_wall >= before_wall {
                 continue;
             }
+            if minimum_body > 0.0 {
+                let mut contiguous = 0.0;
+                let mut max_body = 0.0_f64;
+                for (chord, &clear) in trial.chain[lead_chords..].windows(2)
+                    .zip(&trial.clear_chords[lead_chords..])
+                {
+                    if clear {
+                        contiguous = 0.0;
+                    } else {
+                        contiguous += distance(chord[0], chord[1]);
+                        max_body = max_body.max(contiguous);
+                    }
+                }
+                if max_body < minimum_body {
+                    continue;
+                }
+            }
             let (ending, exit) = span_exit(planner, &trial);
             return Ok(Run {
                 cut: Candidate {
@@ -269,6 +313,16 @@ pub(super) fn recover_span(
         }
     }
     Err(failure)
+}
+
+fn narrow_strip(planner: &Planner<'_>, a: Point, b: Point) -> bool {
+    // With climb winding, the left normal points from the exact wall
+    // towards the cleared boundary. Test the full chord one stepover in.
+    let normal = scale(left(unit(sub(b, a))), planner.step);
+    let from = add(a, normal);
+    let to = add(b, normal);
+    planner.field.legal(from, to)
+        && planner.material.clear_capsule(from, to, planner.radius)
 }
 
 pub(super) fn finishing_block(trial: &Trial, at: Point) -> Block {

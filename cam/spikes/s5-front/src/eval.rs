@@ -11,6 +11,7 @@ pub(super) mod residue;
 mod run14c;
 #[cfg(test)]
 mod tests;
+mod travel_stock;
 mod verify;
 
 use std::collections::VecDeque;
@@ -27,6 +28,7 @@ use motion::{EPS, Motion, cutting, lerp, rapid, timed};
 pub(crate) use motion::{
     posted_block_seconds, posted_model, posted_rapid_seconds, with_posted_model,
 };
+pub(crate) use travel_stock::SectionTravelStock;
 pub(crate) use verify::{FinishStretch, RapidChecks, TravelDomain, Verification};
 
 const ANGLE_STEP: f64 = 0.5;

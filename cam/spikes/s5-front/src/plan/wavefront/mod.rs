@@ -12,10 +12,7 @@ mod poisson;
 mod tests;
 mod wall;
 
-use std::{
-    collections::{HashMap, HashSet},
-    time::Instant,
-};
+use std::{collections::HashSet, time::Instant};
 
 use serde::Serialize;
 
@@ -122,7 +119,6 @@ impl Planner<'_> {
         let walls = wall::contours(self);
         let mut wall_only_iterations = 0;
         let mut wall_refused_at = None;
-        let mut attempted = HashMap::<_, TrialLevels>::new();
         let mut deferred_tips = HashSet::new();
         let mut finishing_tips = false;
         let mut remaining = self.material.residue_cells().count();
@@ -139,7 +135,7 @@ impl Planner<'_> {
                     break;
                 }
                 let Ok((candidate, after)) =
-                    self.wavefront_wall(&walls, grid.frame, remaining, true)
+                    self.wavefront_wall(&walls, grid.frame, remaining, 0.0)
                 else {
                     break;
                 };
@@ -177,7 +173,7 @@ impl Planner<'_> {
             let visits = grid.visit(&component);
             stats.iterations += 1;
             stats.max_component_iterations = stats.max_component_iterations.max(visits);
-            let mut levels = attempted.remove(&key).unwrap_or_default();
+            let mut levels = TrialLevels::default();
             if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                 eprintln!(
                     "wavefront component at {:?}: {} cells, iteration {visits}",
@@ -186,12 +182,13 @@ impl Planner<'_> {
                 );
             }
             if visits <= COMPONENT_ITERATION_LIMIT && wall_refused_at != Some(remaining) {
-                match self.wavefront_wall(&walls, grid.frame, remaining, false) {
+                match self.wavefront_wall(
+                    &walls, grid.frame, remaining, SHORT_FRONT_DIAMETERS * 2.0 * self.radius,
+                ) {
                     Ok((candidate, after)) => {
                         let sweep = candidate.cut.trial.chain.clone();
                         self.commit_wall(candidate, &mut stats);
                         remaining = after;
-                        attempted.insert(key, levels);
                         grid.update(self, &sweep);
                         finishing_tips = false;
                         continue;
@@ -297,7 +294,6 @@ impl Planner<'_> {
                     }
                     self.commit_as(trial, family);
                     remaining = after;
-                    attempted.insert(key, levels);
                     if lifted_end && let Some(end) = self.current() {
                         self.emit(end, self.safe_z, crate::section::MoveKind::Retract);
                     }
@@ -317,7 +313,35 @@ impl Planner<'_> {
             }
         }
         closed::finish_walls(self, grid.frame);
+        self.drop_terminal_wall_travel();
         stats
+    }
+
+    fn drop_terminal_wall_travel(&mut self) {
+        let retract = self
+            .path
+            .last()
+            .copied()
+            .filter(|point| point.kind == MoveKind::Retract);
+        let end = self.path.len() - usize::from(retract.is_some());
+        let Some(last) = self.path[..end].iter().rposition(|point| {
+            !matches!(point.kind, MoveKind::Link | MoveKind::Rapid)
+                || (point.z_chart_depth - self.level.depth).abs() > super::EPS
+        }) else {
+            return;
+        };
+        let point = self.path[last];
+        if last + 1 == end || point.kind != MoveKind::WallContour {
+            return;
+        }
+        self.path.truncate(last + 1);
+        self.lead_tags.retain(|tag| tag.last_chord <= last);
+        self.fallbacks.retain(|notice| {
+            notice.kind != "contour_air_link" || notice.location != point.xy()
+        });
+        if let Some(retract) = retract {
+            self.emit(point.xy(), retract.z_chart_depth, MoveKind::Retract);
+        }
     }
 
     fn replay_wavefront_entries(&mut self) {
@@ -512,7 +536,7 @@ impl Planner<'_> {
         walls: &[Contour],
         frame: frame::Frame,
         remaining: usize,
-        recover: bool,
+        minimum_wall_body: f64,
     ) -> Result<(wall::Run, usize), Block> {
         let current = self.wavefront_pose();
         let mut runs: Vec<_> = walls
@@ -545,7 +569,7 @@ impl Planner<'_> {
                 trial.wall_contour_start.get_or_insert(0);
                 wall::record_finishing_runs(trial, self.spacing);
                 if !self.finish_budget(trial) {
-                    if recover && run.closed {
+                    if run.closed {
                         split.push(wall::open_lap(
                             &run,
                             wall::finishing_block(trial, self.field.origin),
@@ -573,7 +597,7 @@ impl Planner<'_> {
                     if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
                         eprintln!("wavefront wall at {:?}: {}", block.at, block.reason);
                     }
-                    if recover && from_lap {
+                    if from_lap {
                         if run.closed {
                             split.extend(wall::loaded_spans(
                                 self,
@@ -587,11 +611,11 @@ impl Planner<'_> {
                 }
             }
         }
-        // Try split runs after the interior search is exhausted. A partial
-        // wall cut must not displace a front on stock that can still advance.
+        // Only a long, narrow split run can precede the interior front.
+        // Once the field has no active sites, allow short wall finishes too.
         split.sort_by(|a, b| compare_contours(a, b, current, self.radius, frame));
         for span in split {
-            match wall::recover_span(self, &span, remaining) {
+            match wall::recover_span(self, &span, remaining, minimum_wall_body) {
                 Ok(candidate) => {
                     if let Some(after) =
                         remaining_after_pass(remaining, &candidate.cut.trial.material)

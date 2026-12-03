@@ -26,7 +26,7 @@ pub(super) struct Motion {
 }
 
 impl Motion {
-    fn new(
+    pub(super) fn new(
         chord_index: usize,
         from: &PathPoint,
         to: &PathPoint,
