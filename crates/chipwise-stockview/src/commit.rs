@@ -192,6 +192,12 @@ impl DexelStock {
         self.state.sim.material_extents()
     }
 
+    /// Farthest extent of material along the line through `origin`, measured
+    /// relative to `origin` along `direction`. A line missing stock has no extent.
+    pub fn height_at(&self, origin: Point3, direction: Unit3) -> Result<Option<f64>> {
+        self.height(origin, direction)
+    }
+
     /// Identity of the current native stock for planning queries.
     pub fn material_fingerprint(&self) -> [u8; 32] {
         *self

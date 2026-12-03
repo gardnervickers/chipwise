@@ -18,6 +18,7 @@ pub(crate) struct SetupContext {
     flip_note: Option<String>,
     flip_touch_off: Option<String>,
     flip_touch_off_labels: Option<[String; 3]>,
+    flip_touch_off_summary: Option<String>,
     flip_jaws: Option<[Bounds; 2]>,
 }
 
@@ -37,22 +38,30 @@ impl SetupContext {
         let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
         let flip = &geometry["automatic_flip"];
         let touch = &flip["touch_off"];
-        let flip_touch_off = touch["x"]
-            .as_str()
-            .zip(touch["y"].as_str())
-            .zip(touch["z"].as_str())
-            .map(|((x, y), z)| {
-                // A datum at the touched surface reads as X0, as elsewhere on the sheet.
-                let word = |axis: &str, key: &str| match touch[key].as_f64() {
-                    Some(mm) if mm.abs() >= 0.005 => format!("{axis}{mm:.2}"),
-                    _ => format!("{axis}0"),
-                };
-                format!(
-                    "{} = {x}, {} = {y}, Z0 = {z}",
-                    word("X", "x_mm"),
-                    word("Y", "y_mm")
-                )
-            });
+        let word = |axis: &str, mm: f64| {
+            if mm.abs() >= 0.005 {
+                format!("{axis}{mm:.2}")
+            } else {
+                format!("{axis}0")
+            }
+        };
+        let words = touch["x_mm"]
+            .as_f64()
+            .zip(touch["y_mm"].as_f64())
+            .map(|(x, y)| [word("X", x), word("Y", y), "Z0".into()]);
+        let flip_touch_off = words.as_ref().and_then(|[wx, wy, wz]| {
+            let [x, y, z] = [
+                touch["x"].as_str()?,
+                touch["y"].as_str()?,
+                touch["z"].as_str()?,
+            ];
+            Some(format!("{wx} = {x}, {wy} = {y}, {wz} = {z}"))
+        });
+        let flip_touch_off_labels = <[String; 3]>::deserialize(&touch["labels"]).ok();
+        let flip_touch_off_summary = words
+            .as_ref()
+            .zip(flip_touch_off_labels.as_ref())
+            .map(|([wx, wy, wz], [x, y, z])| format!("{wx} {x}\n{wy} {y}\n{wz} {z}"));
         let flip_jaws = flip["predecessor"].as_str().and_then(|_| {
             let jaws = geometry["fixtures"]
                 .as_array()?
@@ -82,7 +91,8 @@ impl SetupContext {
             grip_depth: geometry["vise"]["gripDepth"].as_f64(),
             flip_note: flip["operator_note"].as_str().map(str::to_owned),
             flip_touch_off,
-            flip_touch_off_labels: <[String; 3]>::deserialize(&touch["labels"]).ok(),
+            flip_touch_off_labels,
+            flip_touch_off_summary,
             flip_jaws,
         })
     }
@@ -105,7 +115,8 @@ impl SetupContext {
 
     pub(crate) fn operator_note(&self, wcs: &str) -> Option<String> {
         if let Some(note) = &self.flip_note {
-            return Some(format!("Use {wcs} for this setup. {note}"));
+            let touch_off = self.flip_touch_off.as_deref()?;
+            return Some(format!("Before loading, set {wcs}. {touch_off}. {note}"));
         }
         let previous = self.previous_side.as_deref()?;
         let orientation = if matches!(
@@ -230,6 +241,9 @@ impl SetupContext {
         setup["touchOff"] = json!(self.touch_off());
         if let Some(labels) = &self.flip_touch_off_labels {
             setup["touchOffLabels"] = json!(labels);
+        }
+        if let Some(summary) = &self.flip_touch_off_summary {
+            setup["touchOffSummary"] = json!(summary);
         }
         if let Some(note) = self.operator_note(&self.wcs) {
             setup["operatorNote"] = json!(note);

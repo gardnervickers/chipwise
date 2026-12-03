@@ -1,6 +1,8 @@
 use chipwise_cam::{
     GeneratedSetup, Job, Planner, Setup, Stock, Workholding, analyse_step, engine::NextRegistry,
 };
+use chipwise_geom::{Curve3, Point3};
+use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
@@ -303,6 +305,116 @@ fn bracket_flip_cannot_start_without_primary_cuts() {
         "{}",
         planned.readiness
     );
+}
+
+#[test]
+fn flip_contour_tabs_bridge_the_carried_web() {
+    for (name, step, floor, tabs) in [
+        ("Bracket", BRACKET, 18.5, &[[3.0, 1.0]][..]),
+        ("Mold", MOLD, 28.5, &[[3.0, 1.0], [8.0, 2.0]][..]),
+    ] {
+        let part = analyse_step(step).unwrap();
+        let mut planner = Planner::default();
+        let outline = planner
+            .outline(&part, Job::default(), NextRegistry::production())
+            .unwrap();
+        let profile = outline.plan["setups"][1]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["required_flip_cut"] == true && op["outer"].is_array())
+            .unwrap();
+        let id = profile["id"].as_str().unwrap();
+        let mut job = outline.job;
+        for &[width, height] in tabs {
+            let operation = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+            operation.overrides.insert(
+                "tabs".into(),
+                json!({"count": 4, "width": width, "height": height}),
+            );
+            let planned = planner.plan_with_final_stock(&part, job.clone()).unwrap();
+            let path = planned.programs[1]
+                .toolpaths
+                .iter()
+                .find(|path| path.op.0 == id)
+                .unwrap_or_else(|| panic!("{name}: {}", planned.readiness));
+            let setup = &planned.plan["setups"][1];
+            let origin: [f64; 3] = serde_json::from_value(setup["origin_model"].clone()).unwrap();
+            let to_work_z = |z: f64| origin[2] - z;
+            // The G54 cut ends 0.5 mm above the G55 floor. The programmed
+            // tab must rise by the requested height plus that overlap.
+            let web_bottom = floor + 0.5;
+            let tab_top = web_bottom + height;
+            let stock = planned.committed_stock().unwrap();
+            let occupied = |point| stock.occupied_at(point, stock.time_s()).unwrap();
+            let mut has_floor = false;
+            let mut bridges = 0;
+            for span in &path.spans {
+                let Span::ConstantAxis { axis, moves } = span else {
+                    continue;
+                };
+                for movement in moves
+                    .iter()
+                    .filter(|movement| movement.kind == MoveKind::Cut)
+                {
+                    let Curve3::Line { from, to } = movement.curve else {
+                        continue;
+                    };
+                    let start = to_work_z(from.z);
+                    let end = to_work_z(to.z);
+                    has_floor |= (start - floor).abs() < 1e-6 && (end - floor).abs() < 1e-6;
+
+                    if (start - tab_top).abs() > 0.15 || (end - tab_top).abs() > 0.15 {
+                        continue;
+                    }
+                    // Climb cutting keeps the part to the right. Probe inside
+                    // the 12 mm cutter's footprint, 0.8 mm outside the wall.
+                    let inward = (to - from).normalize().cross(axis.get());
+                    let point = from.midpoint(to) + inward * 5.2;
+                    let min = Point3::from_array(part.bbox.min).truncate();
+                    let max = Point3::from_array(part.bbox.max).truncate();
+                    let xy = point.truncate();
+                    if xy == xy.clamp(min, max) {
+                        continue;
+                    }
+                    let at = |z| Point3::new(point.x, point.y, origin[2] - z);
+                    if occupied(at(web_bottom + height / 2.0)) {
+                        assert!(
+                            !occupied(at(web_bottom - 0.25)),
+                            "{name}: uncut overlap at {xy}"
+                        );
+                        assert!(
+                            !occupied(at(tab_top + 0.25)),
+                            "{name}: stock above tab at {xy}"
+                        );
+                        bridges += 1;
+                    }
+                }
+            }
+            assert!(
+                has_floor && bridges > 0,
+                "{name}: floor {has_floor}, retained bridges {bridges}"
+            );
+        }
+
+        let operation = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+        operation
+            .overrides
+            .insert("floor_z_mm".into(), json!(floor + 1.5));
+        let blocked = planner.plan_preview(&part, job).unwrap();
+        let outcome = blocked
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == id)
+            .unwrap();
+        assert_eq!(outcome["diagnostic"]["code"], "tab_setup", "{outcome:?}");
+        assert!(
+            outcome["diagnostic"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("continuous web")
+        );
+    }
 }
 
 #[test]
