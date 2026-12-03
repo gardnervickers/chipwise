@@ -3810,7 +3810,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -3818,7 +3818,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "essential",
-          "editable": false
+          "editable": true
         },
         {
           "key": "depth",
@@ -4531,7 +4531,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -4539,7 +4539,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": true
         },
         {
           "key": "toolId",
@@ -4790,7 +4790,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -4798,7 +4798,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": true
         },
         {
           "key": "toolId",
@@ -5013,7 +5013,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -5021,7 +5021,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": true
         },
         {
           "key": "depth",
@@ -5440,7 +5440,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -5448,7 +5448,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "standard",
-          "editable": false
+          "editable": true
         },
         {
           "key": "depth",
@@ -5946,7 +5946,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -5954,7 +5954,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "hidden",
-          "editable": false
+          "editable": true
         },
         {
           "key": "depthZ",
@@ -6212,7 +6212,7 @@
         },
         {
           "key": "dwell",
-          "native": null,
+          "native": "dwell_s",
           "label": "Dwell",
           "unit": "s",
           "type": "number",
@@ -6220,7 +6220,7 @@
           "choices": null,
           "default": 0.0,
           "tier": "hidden",
-          "editable": false
+          "editable": true
         },
         {
           "key": "floorZ",

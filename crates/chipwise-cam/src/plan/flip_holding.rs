@@ -28,6 +28,8 @@ pub(crate) struct FlipHolding {
     pub jaw_contact_bounds: Bounds,
     pub seat_face: u64,
     pub seat_bounds: [Bounds; 2],
+    #[serde(default)]
+    pub part_center: Option<V3>,
     pub stop_face: u64,
     pub stop_bounds: Bounds,
     pub profile_floor_z: Option<f64>,
@@ -353,14 +355,8 @@ pub(super) fn resolve(
                 )
             });
             let operator_note = format!(
-                "Before loading, touch off X{:.2} at {x}, Y{:.2} at {y}, and Z0 at the support tops. Turn the blank 180° about the primary {} axis. Seat machined face {seat_face} on both supports at Z{:.2} mm in this work offset. Support 1 spans {a}. Support 2 spans {b}. Leave clearance under the rest of the face. Locate machined face {stop_face} against the end stop and close the jaws across {} on machined faces {} and {} (nominal gap {opening:.2} mm, jaw height {grip:.2} mm). Keep the retained web attached until the opposite program removes it.",
-                touch_off.x_mm,
-                touch_off.y_mm,
-                axis[flip_axis],
-                seat_bounds[0].max[2],
-                axis[across],
-                jaw_faces[0],
-                jaw_faces[1],
+                "Turn the blank 180° about the primary {} axis. Seat machined face {seat_face} on both supports at Z{:.2} mm in this work offset. Support 1 spans {a}. Support 2 spans {b}. Leave clearance under the rest of the face. Locate machined face {stop_face} against the end stop and close the jaws across {} on machined faces {} and {} (nominal gap {opening:.2} mm, jaw height {grip:.2} mm). Keep the retained web attached until the opposite program removes it.",
+                axis[flip_axis], seat_bounds[0].max[2], axis[across], jaw_faces[0], jaw_faces[1],
             );
             return Ok(FlipHolding {
                 predecessor: candidate.primary_setup.clone(),
@@ -374,6 +370,7 @@ pub(super) fn resolve(
                 jaw_contact_bounds,
                 seat_face,
                 seat_bounds,
+                part_center: Some(part_center),
                 stop_face,
                 stop_bounds,
                 profile_floor_z,

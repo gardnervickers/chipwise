@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { openWorkbench } from './browser.mjs';
+import { openWorkbench, waitForSettledReadiness } from './browser.mjs';
 import { checkSimulationFixtures } from './playback-perf.mjs';
 import { checkSimulationSetups } from './simulation-setups.mjs';
 import { checkReload, checkRestoredFindingJump } from './session.mjs';
@@ -76,7 +76,7 @@ async function testToolSelection() {
     });
     assert.equal(selected.length,2);
     // Small cutters take the native planner a while to rough the bracket.
-    await page.waitForFunction(() => ['ready','incomplete','blocked'].includes(document.querySelector('#readiness').dataset.state),null,{timeout:90_000});
+    await waitForSettledReadiness(page,{timeout:90_000});
     const allowedWrites = writes.filter((write) => Array.isArray(write.allowed));
     assert.deepEqual(allowedWrites.map((write) => write.allowed),[selected]);
     await control('Select all').click();
@@ -329,7 +329,7 @@ async function run() {
   await corner.getByRole('spinbutton',{name:'Size Y (mm)'}).fill('16');
   await corner.getByRole('button',{name:'Add keep-out',exact:true}).click();
   await page.getByRole('rowheader',{name:/K1.*Keep-out/}).waitFor();
-  await page.locator('#readiness:is([data-state=ready], [data-state=incomplete], [data-state=blocked], [data-state=idle])').waitFor();
+  await waitForSettledReadiness(page);
   if (native) {
     // The K1 corner covers part of the profile. Planning trims those paths around it and reports the leftover.
     const job = await currentJob(), {jobId} = job;

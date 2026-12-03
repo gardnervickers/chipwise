@@ -72,6 +72,9 @@ CHECKS AND NOTES
 {{ step|paragraph("  " ~ loop.index ~ " [ ] ") }}
 {% endfor %}
 HOLDING AND ORIGIN
+{% if setup.workholding_adequacy %}
+{{ (setup.workholding_adequacy.classification ~ " · " ~ setup.workholding_adequacy.summary)|paragraph("  " ~ "WORKHOLDING"|label(13)) }}
+{% endif %}
 {% for fact in setup.hold %}
 {{ fact.value|replace("\n", ", ")|paragraph("  " ~ fact.label|label(13)) }}
 {% if fact.detail %}

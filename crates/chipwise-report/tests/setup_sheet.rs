@@ -15,7 +15,7 @@ const GENERATED_AT: &str = "2026-11-27 14:02";
 const INPUTS: &[&str] = &["job", "post", "verify", "tools", "machines", "materials"];
 const CASES: &[(&str, usize, &str)] = &[
     ("manifold", 2, "READY TO RUN"),
-    ("bracket-clamps", 1, "READY TO RUN"),
+    ("bracket-clamps", 1, "POSTED — PART INCOMPLETE"),
     ("not-ready", 1, "NOT READY — DO NOT RUN"),
     ("draft", 1, "DRAFT — NOT POSTED"),
     ("disabled-op", 1, "READY TO RUN"),
@@ -116,6 +116,47 @@ fn setup_sheet_lists_enabled_workbench_tabs_as_plate_retention() {
     let text = render_text(&sheet);
     assert!(text.contains(&description.replace('×', "x")));
     assert_text_contract("plate retention", &text);
+}
+
+#[test]
+fn setup_sheet_prints_each_workholding_assessment_and_preserves_numeric_evidence() {
+    let top = json!({
+        "classification": "OK",
+        "summary": "12.0% support, 20.0 mm CoG margin, 0.0 mm overhang. Face stock, factor 4.20.",
+        "supportPercent": 12.0,
+        "safetyFactor": 4.2,
+        "heaviestOperation": {"id": "face-top"},
+    });
+    let bottom = json!({
+        "classification": "WARN",
+        "summary": "1.64% support, 2.9 mm CoG margin, 55.5 mm overhang. Face the flip, factor 1.75.",
+        "supportPercent": 1.64,
+        "safetyFactor": 1.75,
+        "heaviestOperation": {"id": "face-bottom"},
+    });
+    let input: ReportInput = serde_json::from_value(json!({
+        "job": {"setups": [
+            {"id": "top", "workholdingAdequacy": top},
+            {"id": "bottom", "workholdingAdequacy": bottom},
+        ]}
+    }))
+    .unwrap();
+    let sheet = build_model(&input);
+    let rendered: Value = serde_json::from_str(&render_json(&sheet)).unwrap();
+    assert_eq!(rendered["setups"][0]["workholding_adequacy"], top);
+    assert_eq!(rendered["setups"][1]["workholding_adequacy"], bottom);
+
+    let text = render_text(&sheet);
+    assert!(text.contains("WORKHOLDING  OK"));
+    assert!(text.contains("WORKHOLDING  WARN"));
+    assert!(text.contains("55.5 mm overhang"));
+    assert!(text.contains("factor 1.75"));
+    assert_text_contract("workholding assessment", &text);
+
+    let html = render_html(&sheet);
+    assert!(html.contains("<dt>WORKHOLDING</dt><dd><strong>OK</strong>"));
+    assert!(html.contains("<dt>WORKHOLDING</dt><dd><strong>WARN</strong>"));
+    assert!(html.contains("Face the flip, factor 1.75"));
 }
 
 fn program_files(path: &Path) -> impl Iterator<Item = PathBuf> {
@@ -318,7 +359,10 @@ fn server_cli_skips_optional_404s_and_posts_only_on_request() {
     let job = fs::read_to_string(fixture("draft").join("job.json")).unwrap();
     let post = json!({
         "rev": 2,
-        "files": [{"name": "draft_setup1.nc", "lines": 42}],
+        "files": [{"name": "draft_setup1.nc", "setup": "top", "lines": 42,
+            "approachZMm": 14.5, "toolNumbers": [4]}],
+        "sections": [{"setup": "top", "op": "op-1", "startLine": 10, "endLine": 20,
+            "bottomZMm": -1.25, "heights": {"retract_z_mm": 3, "highest_rapid_z_mm": 15}}],
         "export": {"eligible": true}
     })
     .to_string();
@@ -395,6 +439,13 @@ fn server_cli_skips_optional_404s_and_posts_only_on_request() {
         );
         let text = fs::read_to_string(output_dir.0.join("draft-setup-sheet.txt")).unwrap();
         assert!(text.contains(status), "server run with post_now={post_now}");
+        if post_now {
+            assert!(text.contains("Approach Z") && text.contains("14.5 mm"));
+            assert!(text.contains("Highest retract Z 3 mm"));
+            assert!(text.contains("Highest rapid Z (program) 15 mm"));
+            assert!(text.contains("-1.25"));
+            assert!(text.contains("Load T4"));
+        }
     }
 
     let requests = application.join().unwrap();

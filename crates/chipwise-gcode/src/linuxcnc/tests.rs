@@ -230,6 +230,58 @@ fn arcs_use_active_plane_and_center_mode() {
 }
 
 #[test]
+fn work_z_range_of_xy_helix() {
+    let report = program("G17 G0 X5 Z8\nG2 X0 Y5 Z-3 I-5 P2 F100\nM2");
+    assert_eq!(report.segments[1].work_z_range(), (-3.0, 8.0));
+}
+
+#[test]
+fn work_z_range_of_zx_and_yz_arcs_in_both_directions() {
+    // Both radii are 5 mm, with the circle centered at work Z10. The short
+    // sweeps within one quadrant reach neither Z extreme. The long sweeps
+    // reaching the opposite side of the circle pass both Z extremes.
+    for (plane, axis, center, forward) in [("G18", 'X', "I20", "G3"), ("G19", 'Y', "J20", "G2")] {
+        let reverse = if forward == "G2" { "G3" } else { "G2" };
+        for (motion, start, end, expected) in [
+            (forward, (23, 14), (24, 13), (13.0, 14.0)),
+            (reverse, (24, 13), (23, 14), (13.0, 14.0)),
+            (reverse, (23, 14), (24, 13), (5.0, 15.0)),
+            (forward, (24, 13), (23, 14), (5.0, 15.0)),
+            (reverse, (23, 14), (17, 14), (14.0, 15.0)),
+            (forward, (23, 14), (17, 14), (5.0, 14.0)),
+        ] {
+            let (start_axis, start_z) = start;
+            let (end_axis, end_z) = end;
+            let source = format!(
+                "{plane} G90.1 G0 {axis}{start_axis} Z{start_z}\n\
+                 {motion} {axis}{end_axis} Z{end_z} {center} K10 F100\nM2"
+            );
+            let range = program(&source).segments[1].work_z_range();
+            assert_eq!(range, expected, "{source}");
+        }
+    }
+}
+
+#[test]
+fn work_z_range_of_full_circle_and_multi_turn_non_xy_helix() {
+    let circle = program("G18 G90.1 G0 X23 Z14\nG2 I20 K10 F100\nM2");
+    assert_eq!(circle.segments[1].work_z_range(), (5.0, 15.0));
+
+    let helix = program("G19 G90.1 G0 X7 Y23 Z14\nG3 X-3 Y24 Z13 J20 K10 P2 F100\nM2");
+    assert_eq!(helix.segments[1].work_z_range(), (5.0, 15.0));
+}
+
+#[test]
+fn work_z_range_of_cubic_includes_the_interior_extreme() {
+    let mut report = program("G17 G0 Z1\nG5 X1 I0 J1 P0 Q1 F100\nM2");
+    let segment = &mut report.segments[1];
+    let controls = &mut segment.spline.as_mut().unwrap().controls_work;
+    controls[1][2] = 5.0;
+    controls[2][2] = 5.0;
+    assert_eq!(segment.work_z_range(), (1.0, 4.0));
+}
+
+#[test]
 fn pecks_return_to_r_then_use_selected_final_clearance() {
     let report = program(concat!(
         "G0 Z12\n",

@@ -212,8 +212,12 @@ async fn libraries_assets_and_local_host_are_available() {
         .unwrap();
     assert_eq!(linuxcnc["ext"], ".ngc");
     assert!(linuxcnc["optionsSchema"].is_object());
+    // The root opens the workbench; the old UI stays reachable until removed.
+    let root = request("GET", "/", "text/html", Body::empty(), None).await;
+    assert_eq!(root.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(root.headers()["location"], "/wb/");
     for path in [
-        "/",
+        "/index.html",
         "/app.js",
         "/api.js",
         "/views.js",

@@ -461,6 +461,19 @@ pub(crate) fn snapshot(
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});
+            if !stale && let Some(assessment) = native.get("workholding_adequacy") {
+                let mut assessment = assessment.clone();
+                if let Some(summary) = assessment["summary"].as_str() {
+                    assessment["summary"] = json!(labels.text(summary));
+                }
+                if let Some(name) = assessment["heaviestOperation"]["id"]
+                    .as_str()
+                    .and_then(|id| labels.operation(id))
+                {
+                    assessment["heaviestOperation"]["name"] = json!(name);
+                }
+                view["workholdingAdequacy"] = assessment;
+            }
             if let Some(context) = planned.and_then(|plan| SetupContext::find(plan, &setup.id)) {
                 context.add_snapshot_fields(&mut view);
             }
@@ -512,7 +525,11 @@ pub(crate) fn snapshot(
                     .filter(|blocker| {
                         matches!(
                             blocker["kind"].as_str(),
-                            Some("missing_predecessor_stock" | "flip_workholding_refused")
+                            Some(
+                                "missing_predecessor_stock"
+                                    | "flip_workholding_refused"
+                                    | "workholding_adequacy_refused"
+                            )
                         )
                     })
                     .cloned(),
@@ -649,6 +666,7 @@ pub(crate) fn snapshot(
                                 "coolant_fallback"
                                     | "flip_needed"
                                     | "flip_workholding_refused"
+                                    | "workholding_adequacy_warning"
                                     | "chip_evacuation"
                                     | "rubbing"
                             )
@@ -720,6 +738,11 @@ pub(crate) fn snapshot(
         }
     }
 
+    let program_empty = !working && planned.is_some_and(|plan| !plan.has_toolpaths());
+    if program_empty {
+        blockers.insert(0, issue("noToolpaths", NO_TOOLPATHS, json!({})));
+    }
+
     let unavailable_operations = blockers
         .iter()
         .filter(|blocker| blocker["target"]["problem"].is_null())
@@ -737,6 +760,7 @@ pub(crate) fn snapshot(
                 | "limit"
                 | "missing_predecessor_stock"
                 | "flip_workholding_refused"
+                | "workholding_adequacy_refused"
                 | "flip_leftover"
         );
         let problem_id = &blocker["target"]["problem"];
@@ -753,15 +777,17 @@ pub(crate) fn snapshot(
         blocker["safetyCritical"] = json!(critical);
         blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
     }
+    for finding in blockers.iter_mut().chain(&mut notes).filter(|finding| {
+        matches!(
+            finding["kind"].as_str(),
+            Some("workholding_adequacy_refused" | "workholding_adequacy_warning")
+        )
+    }) {
+        if let Some(message) = finding["text"].as_str() {
+            finding["text"] = json!(labels.text(message));
+        }
+    }
 
-    let program_empty = !working && planned.is_some_and(|plan| !plan.has_toolpaths());
-    let state = if working || (verification.is_none() && error.is_none() && !program_empty) {
-        "working"
-    } else if blockers.is_empty() {
-        "ready"
-    } else {
-        "blocked"
-    };
     let size = part.map(|part| {
         std::array::from_fn::<_, 3, _>(|i| rounded(part.bbox.max[i] - part.bbox.min[i], 100.))
     });
@@ -822,6 +848,89 @@ pub(crate) fn snapshot(
             )))
         },
     );
+    let notes = group_notes(notes);
+    let (mut switched_off, mut material_left, mut vise_stopped, mut features_without_cut) =
+        (0, 0, 0, 0);
+    for note in &notes {
+        if matches!(note["status"].as_str(), Some("pass" | "fail" | "info")) {
+            continue;
+        }
+        let count = note["count"].as_u64().expect("grouped note count");
+        let kind = note["kind"].as_str().unwrap_or_default();
+        match kind {
+            "switchedOff" => switched_off += count,
+            "left" => material_left += count,
+            "vise" => vise_stopped += count,
+            _ => {
+                // The primary edge-strategy name marks chamfers left for hand work.
+                let hand_work = spec::spec_for_client(kind).is_some_and(|strategy| {
+                    strategy
+                        .client_kinds
+                        .first()
+                        .is_some_and(|client| client.id == kind)
+                        && strategy
+                            .ui_kinds
+                            .iter()
+                            .any(|ui| ui.group == spec::Group::Edges)
+                });
+                if !hand_work
+                    && rows(&note["targets"]).any(|target| {
+                        let feature = &target["feature"];
+                        feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
+                    })
+                {
+                    features_without_cut += count;
+                }
+            }
+        }
+    }
+    let material_left = leftover_count.as_u64().unwrap_or(material_left);
+    let phrase = |count, one, many| format!("{count} {}", if count == 1 { one } else { many });
+    let off_summary = phrase(
+        switched_off,
+        "operation switched off",
+        "operations switched off",
+    );
+    let left_summary = phrase(
+        material_left,
+        "place with material left",
+        "places with material left",
+    );
+    let vise_summary = phrase(
+        vise_stopped,
+        "operation stopped above the vise",
+        "operations stopped above the vise",
+    );
+    let feature_summary = phrase(
+        features_without_cut,
+        "feature without its own cut",
+        "features without their own cut",
+    );
+    let unfinished: Vec<_> = [
+        (switched_off, &off_summary),
+        (material_left, &left_summary),
+        (vise_stopped, &vise_summary),
+        (features_without_cut, &feature_summary),
+    ]
+    .into_iter()
+    .filter_map(|(count, text)| (count > 0).then_some(text))
+    .collect();
+    let blocked_coverage: Vec<_> = [
+        (switched_off > 0).then(|| format!("{off_summary}.")),
+        (material_left > 0 || !leftover_count.is_null()).then(|| format!("{left_summary}.")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let state = if !blockers.is_empty() {
+        "blocked"
+    } else if working || planned.is_none() || verification.is_none() {
+        "checking"
+    } else if !unfinished.is_empty() {
+        "incomplete"
+    } else {
+        "ready"
+    };
     json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
         "programMessage":program_empty.then_some(NO_TOOLPATHS),
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
@@ -829,8 +938,10 @@ pub(crate) fn snapshot(
             "featureCount":part.map(geometry::feature_count)},
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
-        "readiness":{"state":state, "blockers":blockers, "notes":group_notes(notes),
-            "leftoverCount":leftover_count}})
+        "readiness":{"state":state, "blockers":blockers, "notes":notes,
+            "leftoverCount":leftover_count, "unfinished":unfinished, "blockedCoverage":blocked_coverage,
+            "coverage":{"switchedOff":switched_off, "materialLeft":material_left,
+                "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}})
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
@@ -847,11 +958,14 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
                 name.to_owned(),
             )
         });
-        let cavity_op = (kind == "chip_evacuation")
-            .then(|| note["target"]["op"].as_str().map(str::to_owned))
-            .flatten();
+        let scope = match kind.as_str() {
+            "chip_evacuation" => note["target"]["op"].as_str(),
+            "workholding_adequacy_warning" => note["target"]["setup"].as_str(),
+            _ => None,
+        }
+        .map(str::to_owned);
         groups
-            .entry((kind, region, fixture, wall, cavity_op))
+            .entry((kind, region, fixture, wall, scope))
             .or_default()
             .push(note);
     }

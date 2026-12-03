@@ -32,6 +32,9 @@ pub(super) fn router() -> Router<Arc<App>> {
         .route("/api/jobs/{id}/commands", post(commands))
         .route("/api/jobs/{id}/issues", get(issues::issues))
         .merge(shop::router())
+        // The workbench is the app. The old UI stays at /index.html until it
+        // is removed.
+        .route("/", get(|| async { Redirect::temporary("/wb/") }))
         .route("/wb", get(|| async { Redirect::permanent("/wb/") }))
         .route("/wb/", get(|| async { asset("index.html") }))
         .route(
@@ -242,6 +245,8 @@ fn entity_kinds() -> Value {
                     json!({"library":"machines","scope":"job"})),
                 with(field("post","Post","choice","post",settings("post")), json!({"library":"posts","scope":"job"})),
                 with(field("coolant","Coolant","choice","coolant",settings("coolant")), json!({"scope":"job",
+                    // Modes the job's post or machine cannot drive, with why.
+                    "unsupported":"coolantStatus.unsupported",
                     "choices":choices(&[("auto","Auto"),("flood","Flood (M8)"),("mist","Mist (M7)"),("air","Air blast"),("off","Off")])})),
                 with(field("wcs","First work offset","choice","wcs",settings("wcs")), json!({"scope":"job",
                     "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59")])})),

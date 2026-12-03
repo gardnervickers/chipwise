@@ -15,6 +15,7 @@ pub(crate) struct DiagramInput<'a> {
     pub wcs: &'a str,
     pub origin_xy: &'a str,
     pub origin_z: &'a str,
+    pub flip_touch_off: Option<&'a str>,
     pub fixtures: Vec<Fixture<'a>>,
     pub features: Vec<Feature>,
     pub lowest_side_cut: Option<f64>,
@@ -439,12 +440,12 @@ fn draw_top(input: &DiagramInput<'_>, scene: &Scene<'_>) -> String {
         write!(aria, " {kind} {}.", item.id).unwrap();
     }
     if input.origin_known {
-        write!(
-            aria,
-            " {} X0 Y0 at {}. X positive points right and Y positive points back.",
-            input.wcs, input.origin_xy
-        )
-        .unwrap();
+        if let Some(touch_off) = input.flip_touch_off {
+            write!(aria, " {} {touch_off}.", input.wcs).unwrap();
+        } else {
+            write!(aria, " {} X0 Y0 at {}.", input.wcs, input.origin_xy).unwrap();
+        }
+        aria.push_str(" X positive points right and Y positive points back.");
     }
     aria.push_str(" The operator side is at the front.");
     let mut svg = open_svg(270, &aria);

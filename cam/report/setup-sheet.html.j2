@@ -127,6 +127,9 @@
       <section class="box" aria-labelledby="t-s{{ setup.n }}-hold">
         <h2 id="t-s{{ setup.n }}-hold">Holding and origin</h2>
         <dl class="kv">
+          {%- if setup.workholding_adequacy %}
+          <dt>WORKHOLDING</dt><dd><strong>{{ setup.workholding_adequacy.classification }}</strong> · {{ setup.workholding_adequacy.summary }}</dd>
+          {%- endif %}
           {% for fact in setup.hold %}
           <dt>{{ fact.label }}</dt><dd{% if fact.label == "Touch off" %} class="touch"{% elif fact.value in ["None", "—"] %} class="faint"{% endif %}>{% if fact.label == "Work offset" %}<span class="big">{{ fact.value }}</span>{% else %}{{ fact.value }}{% endif %}{% if fact.detail %}<br>{{ fact.detail }}{% endif %}</dd>
           {% endfor %}
