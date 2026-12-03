@@ -17,6 +17,7 @@ steps=(
     "-p chipwise-cam --lib engine::tests::rest"
     "-p chipwise-cam --lib engine::holes::tests"
     "-p chipwise-cam --lib engine::tests::stock_timing::mold_rest_ --ignored"
+    "-p chipwise-cam --test bracket_plan_budget --ignored"
     "-p chipwise-cam --lib engine::roughing::tests::roughing_sample_manifold --ignored"
     "-p chipwise-contact --test clearance_access_map plan_budget"
     "-p chipwise-gate --test plan swarf"
