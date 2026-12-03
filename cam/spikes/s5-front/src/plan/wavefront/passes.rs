@@ -101,6 +101,12 @@ pub(super) fn certify_with_join(
     finishing: bool,
     join: Join,
 ) -> Result<Trial, Block> {
+    if chain.len() < 2 {
+        return Err(Block {
+            at: chain.first().copied().unwrap_or(planner.field.origin),
+            reason: "wavefront has no usable chord",
+        });
+    }
     // The same chord guard owns geometry, climb and engagement. The old
     // paths only inform the link planner when the chosen trial is committed.
     let history = std::mem::take(&mut planner.cut_chords);
@@ -136,11 +142,9 @@ pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
     let mut material = planner.material.clone();
     for (chord, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
         let [a, b] = [chord[0], chord[1]];
-        if *clear && !material.clear_capsule(a, b, radius) {
-            // The original chord certificate already established zero
-            // contact at the normal limit. Feed this boundary chord.
-            *clear = false;
-        }
+        // Test against committed stock plus earlier chords of this pass.
+        // A cleared chord is travel even when the whole contour is a lap.
+        *clear = material.clear_capsule(a, b, radius);
         if !*clear {
             let samples = (distance(a, b) / material.pitch).ceil().max(1.0) as usize;
             material.stamp(a);
@@ -152,7 +156,7 @@ pub(super) fn certify_travel(planner: &Planner<'_>, trial: &mut Trial) {
     trial.material = material;
 }
 
-fn travel_radius(planner: &Planner<'_>) -> f64 {
+pub(super) fn travel_radius(planner: &Planner<'_>) -> f64 {
     planner.radius + LINK_MARGIN + planner.material.pitch * std::f64::consts::SQRT_2
 }
 
@@ -256,16 +260,19 @@ fn prepare_open(
     wall: bool,
     allow_lift: bool,
 ) -> Result<Candidate, Block> {
-    let Some(mut resampled) = contour.resample(planner.spacing, super::super::MAX_VERTICES) else {
-        return Err(Block {
-            at: centroid(&contour.points),
-            reason: "front did not resolve to a usable chain",
-        });
-    };
-    if !wall {
+    let points = if wall {
+        contour.points.clone()
+    } else {
+        let Some(mut resampled) = contour.resample(planner.spacing, super::super::MAX_VERTICES)
+        else {
+            return Err(Block {
+                at: centroid(&contour.points),
+                reason: "front did not resolve to a usable chain",
+            });
+        };
         resampled.smooth(1);
-    }
-    let points = resampled.points;
+        resampled.points
+    };
     let mut failure = Block {
         at: centroid(&points),
         reason: "front has no certified approach from cleared stock",
@@ -637,23 +644,33 @@ fn closed(
             planner.aim -= 0.5 / 1.10;
             let safe_approach = certify_with_join(planner, approach.clone(), false, Join::Continue);
             planner.aim = aim;
-            if safe_approach.is_err() {
+            if let Err(block) = safe_approach {
+                failure = block;
                 continue;
             }
             approach.extend(lap.points.iter().skip(1).copied());
-            if let Ok(mut trial) = certify_with_join(planner, approach, finishing, Join::Continue)
-                && (!finishing || planner.finish_budget(&trial))
-                && trial.finish.iter().all(|stretch| {
-                    !trial.chain[..=first_wall_chord.min(trial.chain.len() - 1)]
-                        .windows(2)
-                        .any(|pair| pair == [stretch.from, stretch.to])
-                })
-            {
-                trial.wall_contour_start = Some(first_wall_chord);
-                return Ok(Candidate {
-                    trial,
-                    endings: None,
-                });
+            match certify_with_join(planner, approach, finishing, Join::Continue) {
+                Ok(mut trial)
+                    if (!finishing || planner.finish_budget(&trial))
+                        && trial.finish.iter().all(|stretch| {
+                            !trial.chain[..=first_wall_chord.min(trial.chain.len() - 1)]
+                                .windows(2)
+                                .any(|pair| pair == [stretch.from, stretch.to])
+                        }) =>
+                {
+                    trial.wall_contour_start = Some(first_wall_chord);
+                    return Ok(Candidate {
+                        trial,
+                        endings: None,
+                    });
+                }
+                Ok(_) => {
+                    failure = Block {
+                        at,
+                        reason: "continuous wall lap exceeds the finishing allowance",
+                    };
+                }
+                Err(block) => failure = block,
             }
             continue;
         }

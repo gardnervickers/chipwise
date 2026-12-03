@@ -9,7 +9,7 @@ use super::super::{
     contour::Contour,
     geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
 };
-use super::contour_edges;
+use super::{contour_edges, passes};
 
 pub(super) fn dump_tolerance(radius: f64) -> f64 {
     radius * 2e-4
@@ -115,6 +115,92 @@ pub(super) fn certified_offset(planner: &Planner<'_>, contour: Contour) -> Optio
         };
         legal(&corrected).then_some(corrected)
     })
+}
+
+pub(super) fn covers(planner: &Planner<'_>, wall: &Contour, active: &[Point]) -> bool {
+    // Screen a proposed wall substitution using just the wall sweep. Lead
+    // geometry cannot rescue a tip that the exact wall itself cannot reach.
+    let mut material = planner.material.clone();
+    for (a, b) in contour_edges(wall) {
+        let samples = (distance(a, b) / material.pitch).ceil().max(1.0) as usize;
+        for i in 0..=samples {
+            material.stamp(lerp(a, b, i as f64 / samples as f64));
+        }
+    }
+    active
+        .iter()
+        .all(|&p| material.clear_capsule(p, p, planner.radius))
+}
+
+pub(super) fn subdivide(wall: &mut Contour, spacing: f64) {
+    // The dump can encode a whole face as one chord. Subdivide along
+    // that exact chord so the stock replay can separate loaded and
+    // cleared stretches without rounding the corners of the offset.
+    let points = contour_edges(wall).flat_map(|(a, b)| {
+        let count = (distance(a, b) / (2.0 * spacing)).ceil().max(1.0) as usize;
+        (0..count).map(move |i| lerp(a, b, i as f64 / count as f64))
+    });
+    wall.points = points
+        .chain(wall.points.last().copied().filter(|_| !wall.closed))
+        .collect();
+}
+
+pub(super) fn loaded_spans(
+    planner: &Planner<'_>,
+    wall: Contour,
+    adjacent: impl Fn(Point, Point) -> bool,
+) -> Vec<Contour> {
+    let edges: Vec<_> = contour_edges(&wall).collect();
+    let clear: Vec<_> = edges
+        .iter()
+        .map(|&(a, b)| {
+            !adjacent(a, b)
+                || planner
+                    .material
+                    .clear_capsule(a, b, passes::travel_radius(planner))
+        })
+        .collect();
+    let first_clear = clear.iter().position(|&gap| gap);
+    if first_clear.is_none() {
+        return vec![wall];
+    }
+    // Starting in a cleared chord linearizes the closed contour without
+    // choosing a seam in any of its loaded spans.
+    let start = if wall.closed {
+        first_clear.unwrap_or(0)
+    } else {
+        0
+    };
+    let mut spans = Vec::new();
+    let mut chain = Vec::new();
+    for (&(a, b), &gap) in edges
+        .iter()
+        .zip(&clear)
+        .cycle()
+        .skip(start)
+        .take(edges.len())
+    {
+        if gap {
+            if !chain.is_empty() {
+                spans.push(Contour {
+                    points: std::mem::take(&mut chain),
+                    closed: false,
+                });
+            }
+        } else {
+            if chain.is_empty() {
+                chain.push(a);
+            }
+            chain.push(b);
+        }
+    }
+    if !chain.is_empty() {
+        spans.push(Contour {
+            points: chain,
+            closed: false,
+        });
+    }
+    spans
 }
 
 pub(super) fn record_finishing_runs(trial: &mut Trial, spacing: f64) {
