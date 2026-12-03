@@ -1,0 +1,9 @@
+case,level,wall_coverage_deficit_pp,wall_slivers,auto_coverage_deficit_pp,auto_extra_slivers,auto_extra_passes,coverage_best_pure_arm,auto_tracked_wall,auto_tracked_poisson,reference_arm,auto_reference_coverage_deficit_pp,auto_reference_added_slivers,auto_reference_added_passes,auto_reference_pass
+bracket,0,0.0419145446264082,0,-0.0419145446264082,0,11,wall,26,2,wall,-0.0419145446264082,0,4,False
+bracket,1,0.0,5,0.0,2,28,wall,27,4,wall,0.0,0,2,False
+bracket,2,0.0,2,0.0,2,11,wall,28,5,wall,0.0,0,2,False
+bracket,3,0.0,0,0.0,0,-4,wall,9,1,wall,0.0,0,-4,True
+bracket,4,0.0,0,0.0,0,-4,wall,9,1,wall,0.0,0,-4,True
+bracket,5,0.0,0,0.0,0,-1,both,9,1,wall,0.0,0,-1,True
+bracket,6,0.0,0,0.0,0,26,wall,8,15,wall,0.0,0,-9,True
+mold,11,0.455256976468263,64,-0.455256976468263,-5,423,wall,307,3,wall,-0.455256976468263,-5,9,False

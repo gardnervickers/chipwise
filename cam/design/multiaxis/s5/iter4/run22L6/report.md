@@ -130,3 +130,19 @@ Each arm planned its own chronological stock history. The tables use independent
 | Bracket L5 | 100.000 / 0 / 13 | 100.000 / 0 / 25 | 100.000 / 0 / 12 | 9 / 1 | 9 / 1 |
 | Bracket L6 | 100.000 / 0 / 41 | 99.945 / 5 / 6 | 100.000 / 0 / 32 | 8 / 18 | 8 / 15 |
 | Mold L11 | 89.916 / 64 / 508 | 87.592 / 68 / 94 | 90.372 / 59 / 517 | 372 / 34 | 307 / 3 |
+
+## Coupon gate
+
+Auto **failed** the held-out gate. The timed comparison completed 503 of 504 arm/variant rows across 21 coupons and eight variants each. Of the 167 complete three-arm comparisons, **115 passed and 52 failed**. The four original coupons a, b, l and n passed all 32 variants. The held-out subset had 83 passes, 52 failures and one unresolved comparison. The unresolved case is pure Wall on the dumped island funnel (p). Its first repeat exceeded the 300 s measurement timeout. Auto and Poisson both completed all three repeats for that variant.
+
+For each case the reference is the pure arm with higher coverage, then fewer final slivers, then fewer tagged passes. Auto must stay within 0.1 percentage points and one pass of that same arm and add zero slivers. Coverage exceeded the allowed deficit on 47 cases, slivers increased on 16, and pass count exceeded the allowance on 16. These counts overlap.
+
+| Worst measured miss | Variant | Auto penalty against the reference pure arm |
+| --- | --- | ---: |
+| Coverage | 30° wall wedge, wall-minus | 34.681 percentage points |
+| Sliver count | 60° wall wedge, base | 38 additional slivers |
+| Tagged passes | Two bosses, wall-plus | 230 additional passes |
+
+Only 91 of the 167 complete coupon comparisons satisfied the separate pure-Wall replacement criterion. Bracket and Mold sample coverage supported continuing the matrix. The coupon failures leave Auto unqualified as a general selection rule with the requested safeguards.
+
+[Coupon metrics](coupons/comparison.csv) · [Coupon gate results](coupons/comparison-gates.csv) · [Every coupon decision](coupons/family-decisions.csv) · [Timed failure](coupons/comparison-errors.csv)

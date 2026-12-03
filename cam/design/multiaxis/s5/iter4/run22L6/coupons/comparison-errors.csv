@@ -1,0 +1,2 @@
+case,family,error
+p-island-funnel/dump,wall,"Command '[PosixPath('/tmp/s5-22l6-candidate/s5'), 'plan', PosixPath('/tmp/s5-run20w/final-twins/p-island-funnel/dump'), PosixPath('/tmp/s5-22l6-comparison-candidate/plans/wall/p-island-funnel/dump/1'), '--fronts', 'wavefront']' timed out after 299.99998625396984 seconds"
