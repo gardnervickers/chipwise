@@ -6,7 +6,7 @@
  }
 +
 +mod run21_probe;
- 
+
  fn plan_directory(
      input: &Path,
 @@ -216,6 +218,7 @@
@@ -45,7 +45,7 @@
 +++ b/src/plan/material.rs
 @@ -141,6 +141,7 @@
      }
- 
+
      pub(super) fn clear_capsule(&self, a: Point, b: Point, radius: f64) -> bool {
 +        let _run21 = crate::run21_probe::span("travel_capsule");
          let [dx, dy] = sub(b, a);
@@ -53,7 +53,7 @@
          let extent = (radius * radius).sqrt();
 @@ -248,6 +249,7 @@
      }
- 
+
      fn stamp_disc(&mut self, p: Point, changes: &mut Option<&mut Vec<(usize, u64)>>) {
 +        let _run21 = crate::run21_probe::span("stock_stamp");
          let r = self.radius;
@@ -234,7 +234,7 @@
 @@ -188,7 +189,7 @@
          trial.return_link.clear();
      }
- 
+
 -    let mut material = planner.material.clone();
 +    let mut material = crate::run21_probe::measure("stock_clone", || planner.material.clone());
      let mut after_lead = None;
@@ -269,7 +269,7 @@
 +        eprintln!("run21-solve-failed {} {}", self.cells.len(), ids.len());
          false
      }
- 
+
 --- a/src/plan/wavefront/retessellate.rs
 +++ b/src/plan/wavefront/retessellate.rs
 @@ -79,7 +79,7 @@
