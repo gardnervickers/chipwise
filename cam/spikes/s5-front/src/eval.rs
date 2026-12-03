@@ -6,6 +6,7 @@ mod grid;
 mod leads;
 mod motion;
 pub(crate) mod orderliness;
+pub(super) mod residue;
 #[cfg(test)]
 mod run14c;
 #[cfg(test)]
@@ -143,7 +144,6 @@ pub(crate) struct Stroke {
     pub to: Point,
     pub kind: MoveKind,
     pub engagement_deg: Option<f64>,
-    #[cfg(test)]
     chord_index: usize,
 }
 
@@ -659,7 +659,6 @@ fn unscored_stroke(result: &mut Evaluation, motion: &Motion, start: f64, end: f6
             from: motion.point(start),
             to: motion.point(end),
             engagement_deg: None,
-            #[cfg(test)]
             chord_index: motion.chord_index,
             kind,
         });
@@ -745,7 +744,7 @@ fn replay(
     let spike = verifier.is_some();
     let radius = level.tool_radius;
     let aim = level.max_engagement_rad.to_degrees();
-    let pitch = radius / 64.0;
+    let pitch = radius / grid::CELLS_PER_RADIUS;
     let inset = radius * ARC_INSET_FRACTION;
     let cell_area = pitch * pitch;
     let section = &level.section;
@@ -1018,7 +1017,6 @@ fn replay(
                         to: point,
                         kind: motion.kind,
                         engagement_deg: Some(angle),
-                        #[cfg(test)]
                         chord_index: motion.chord_index,
                     });
                 }

@@ -19,6 +19,7 @@ const WALL_VALUE: f64 = 1.0;
 
 pub(super) struct Grid {
     pub(super) frame: Frame,
+    pub(super) enclosed: bool,
     points: Vec<Point>,
     width: usize,
     height: usize,
@@ -46,6 +47,22 @@ pub(super) struct Component {
 
 impl Grid {
     pub(super) fn new(planner: &Planner<'_>) -> Option<Self> {
+        let coarse = Self::at_pitch(planner, planner.radius * super::FIELD_PITCH_RADIUS)?;
+        if coarse.enclosed {
+            // A closed lap returns to its own cleared bank. Sample the normal
+            // advance finely enough that the last annulus still has a stencil
+            // between the cleared bank and the fixed wall value.
+            let pitch = (planner.step / 3.0).max(4.0 * planner.material.pitch);
+            if pitch < coarse.pitch
+                && let Some(fine) = Self::at_pitch(planner, pitch)
+            {
+                return Some(fine);
+            }
+        }
+        Some(coarse)
+    }
+
+    fn at_pitch(planner: &Planner<'_>, pitch: f64) -> Option<Self> {
         let rings = &planner.level.section.centre_domain_polylines;
         let edges = segments(rings);
         let perimeter: f64 = edges.clone().map(|(a, b)| distance(a, b)).sum();
@@ -57,7 +74,6 @@ impl Grid {
         let centre = edges.clone().fold([0.0; 2], |mean, (a, b)| {
             add(mean, scale(lerp(a, b, 0.5), distance(a, b) / perimeter))
         });
-        let pitch = planner.radius * super::FIELD_PITCH_RADIUS;
         let [difference, product] = edges.clone().fold([0.0; 2], |sum, (a, b)| {
             let weight = distance(a, b) / perimeter;
             let sample = |p| {
@@ -139,6 +155,10 @@ impl Grid {
                 }
             })
             .collect();
+        let enclosed = cells
+            .iter()
+            .zip(&points)
+            .all(|(cell, &point)| *cell == Cell::Wall || planner.field.enclosed_at(point));
         let mut wall_faces = vec![[None; 4]; size];
         let fraction_floor = planner.material.pitch / pitch;
         for (i, row) in neighbors.iter_mut().enumerate() {
@@ -160,6 +180,7 @@ impl Grid {
         }
         let mut grid = Self {
             frame: Frame::canonical(&planner.level.section, centre, axes, planner.radius),
+            enclosed,
             points,
             width,
             height,
@@ -345,6 +366,26 @@ impl Grid {
         let mut peak = 0.0_f64;
         for &i in &component.indices {
             peak = peak.max(self.values[i]);
+            if self.enclosed && self.clear_faces[i].iter().any(Option::is_some) {
+                let slope = |side: usize| {
+                    if let Some(fraction) = self.clear_faces[i][side] {
+                        Some(-self.values[i] / fraction)
+                    } else if let Some((_, fraction)) = self.wall_faces[i][side] {
+                        Some((WALL_VALUE - self.values[i]) / fraction)
+                    } else {
+                        self.neighbors[i][side].map(|j| self.values[j] - self.values[i])
+                    }
+                };
+                let derivative = |negative, positive| match (slope(negative), slope(positive)) {
+                    (Some(a), Some(b)) => (b - a) * 0.5,
+                    (Some(a), None) => -a,
+                    (None, Some(b)) => b,
+                    (None, None) => 0.0,
+                };
+                let magnitude = derivative(0, 1).hypot(derivative(2, 3)) / self.pitch;
+                gradient = gradient.min(magnitude);
+                continue;
+            }
             for fraction in self.clear_faces[i].into_iter().flatten() {
                 let edge_gradient = self.values[i] / (self.pitch * fraction);
                 gradient = gradient.min(edge_gradient);
@@ -382,6 +423,15 @@ impl Grid {
         }
         for (value, ghost) in values.iter_mut().zip(wall_values) {
             *value += ghost;
+        }
+        if self.enclosed {
+            // The illegal side of an enclosing wall stays on the high side
+            // even between raster samples that do not share a stencil arm.
+            for (value, cell) in values.iter_mut().zip(&self.cells) {
+                if *cell == Cell::Wall {
+                    *value = value.max(WALL_VALUE);
+                }
+            }
         }
         // At a bilinear saddle, classify the stationary value with the
         // high region. An isovalue just below the tie joins the high pair

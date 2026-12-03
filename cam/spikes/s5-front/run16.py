@@ -22,6 +22,9 @@ REPORT = ROOT / "cam/design/multiaxis/s5/iter4/run16"
 RUN15 = REPORT.with_name("run15d")
 SAMPLES = {"bracket-l4": 4, "manifold-l5": 5, "mold-l11": 11}
 TWINS = ("rotate", "shift", "mirror", "double")
+# Construction twins, synthetic coupons only: wall 1 um outside / inside R,
+# and built at production dump tolerances.
+COUPON_TWINS = TWINS + ("wall-plus", "wall-minus", "dump")
 REPEATS = ((1, 1), (1, 2), (1, 3), (4, 1), (4, 2), (4, 3))
 
 
@@ -55,47 +58,58 @@ def setups(include_real):
             source = ROOT / "target/s5" / sample / f"level-{level}.json"
             shutil.copyfile(source, dest / source.name)
             cases.append((name, level, dest))
-    if len(cases) != 13 + (len(SAMPLES) if include_real else 0):
-        raise RuntimeError("Expected thirteen coupon fixtures")
+    if len(cases) != 18 + (len(SAMPLES) if include_real else 0):
+        raise RuntimeError("Expected eighteen coupon fixtures")
     return cases
 
 
-def plan(source, out, workers, model=None, probes=None):
+def plan(source, out, workers, model=None, probes=None, fronts="harmonic-trial"):
     out.mkdir(parents=True, exist_ok=True)
     log = out / "run.log"
     log.write_text("")
-    spike(["plan", source, out, "--fronts", "harmonic-trial"], workers, log, model, probes)
+    options = [] if fronts == "default" else ["--fronts", fronts]
+    spike(["plan", source, out, *options], workers, log, model, probes)
 
 
-def audit(task, probes=None):
+def audit(task, probes=None, fronts="harmonic-trial"):
     name, level, variant, source = task
     out = OUT / "corpus" / name / variant
     image = f"machinist-level-{level}.png"
     state = {"plan": "pass", "tagged_replay": "pass"}
     log = out / "run.log"
     try:
-        plan(source, out, 1, probes=probes)
+        plan(source, out, 1, probes=probes, fronts=fronts)
     except RuntimeError:
         state = {"plan": "fail", "tagged_replay": "unavailable",
                  "diagnostics": log.read_text().strip()}
-        spike(["coupons", "render-input", source, out], log=log)
+        try:
+            spike(["coupons", "render-input", source, out], log=log)
+        except RuntimeError as error:
+            state["render_gap"] = str(error)
     else:
         replay = ["compare", source, out, "--levels", str(level)]
         try:
             spike(replay, log=log)
-        except RuntimeError:
-            diagnostics = log.read_text().strip().splitlines()[-1]
+        except RuntimeError as error:
+            lines = log.read_text().strip().splitlines()
+            diagnostics = lines[-1] if lines else str(error)
         else:
-            receipt = next(row for row in read(out / "metrics.json")["levels"] if row["level"] == level)
-            gap = receipt["after"].get("evaluation_gap") or receipt["before"].get("evaluation_gap")
-            diagnostics = gap["reason"] if gap else None
+            try:
+                receipt = next(
+                    (row for row in read(out / "metrics.json")["levels"] if row["level"] == level),
+                    None,
+                )
+                if receipt is None:
+                    diagnostics = f"missing comparison receipt for level {level}"
+                else:
+                    gap = receipt["after"].get("evaluation_gap") or receipt["before"].get("evaluation_gap")
+                    diagnostics = gap["reason"] if gap else None
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                diagnostics = f"unreadable comparison receipt: {error}"
         if diagnostics:
             state["tagged_replay"] = "fail"
             state["diagnostics"] = diagnostics
-            if "lead tag must cover only in-plane" not in diagnostics:
-                (out / "state.json").write_text(json.dumps(state, indent=2) + "\n")
-                print(f"{name} {variant}: {state['plan']}/{state['tagged_replay']}", flush=True)
-                return
+        if diagnostics and "lead tag must cover only in-plane" in diagnostics:
             # Keep the original path and failed metadata. Measure the emitted
             # geometry on a copy with lead tags removed, labelled separately.
             fallback = out / "without-lead-tags"
@@ -105,13 +119,22 @@ def audit(task, probes=None):
             state["malformed_lead_chords"] = malformed_leads(artifact, read(source / f"level-{level}.json")["depth"])
             artifact["lead_tags"] = []
             (fallback / filename).write_text(json.dumps(artifact))
-            spike(["compare", source, fallback, "--levels", str(level)], log=log)
-            shutil.copyfile(fallback / image, out / image)
-        spike(["coupons", "reach", source, out], log=log)
+            try:
+                spike(["compare", source, fallback, "--levels", str(level)], log=log)
+            except RuntimeError as error:
+                state["render_gap"] = str(error)
+            else:
+                if (fallback / image).is_file():
+                    shutil.copyfile(fallback / image, out / image)
+        try:
+            spike(["coupons", "reach", source, out], log=log)
+        except RuntimeError as error:
+            state["reach_gap"] = str(error)
     (out / "state.json").write_text(json.dumps(state, indent=2) + "\n")
-    pictures = REPORT / name
-    pictures.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(out / image, pictures / f"{variant}.png")
+    if (out / image).is_file():
+        pictures = REPORT / name
+        pictures.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out / image, pictures / f"{variant}.png")
     print(f"{name} {variant}: {state['plan']}/{state['tagged_replay']}", flush=True)
 
 
@@ -150,15 +173,26 @@ def audit_corpus(include_twins):
         list(workers.map(audit, tasks))
 
 
-def coupon_twins():
-    """Run all five variants of each synthetic coupon with one process at a time."""
+def coupon_twins(cases, fronts):
+    """Run all eight variants of each synthetic coupon with one process at a time."""
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, level, source in setups(False):
+    for name, level, source in cases:
         dest = OUT / "inputs" / name
-        spike(["coupons", "twins", source, dest], log=OUT / "twins-input.log")
-        audit((name, level, "base", source))
-        for variant in TWINS:
-            audit((name, level, variant, dest / variant))
+        transform_log = OUT / "twins-input.log"
+        audit((name, level, "base", source), fronts=fronts)
+        try:
+            spike(["coupons", "twins", source, dest], log=transform_log)
+        except RuntimeError as error:
+            for variant in COUPON_TWINS:
+                out = OUT / "corpus" / name / variant
+                out.mkdir(parents=True, exist_ok=True)
+                state = {"plan": "unavailable", "tagged_replay": "unavailable",
+                         "diagnostics": str(error)}
+                (out / "state.json").write_text(json.dumps(state, indent=2) + "\n")
+            print(f"{name}: twin construction gap ({transform_log})", flush=True)
+            continue
+        for variant in COUPON_TWINS:
+            audit((name, level, variant, dest / variant), fronts=fronts)
 
 
 def read(path):
@@ -232,16 +266,40 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("baseline", "twins", "coupon-twins", "determinism", "scheduled-determinism"))
     parser.add_argument("--out", type=Path, help="receipt directory for coupon-twins")
+    parser.add_argument("--coupon-dir", type=Path, help="input corpus for coupon-twins")
+    parser.add_argument("--coupon", action="append", help="coupon directory name to run, repeatable")
+    parser.add_argument("--fronts", choices=("default", "harmonic-trial", "wavefront"),
+                        help="planner mode for coupon-twins (historical default: harmonic-trial)")
     parser.add_argument("--bin", type=Path, default=BIN)
     args = parser.parse_args()
     phase = args.phase
     BIN = args.bin.resolve()
-    if args.out and phase != "coupon-twins":
-        parser.error("--out requires coupon-twins")
+    if phase != "coupon-twins" and any((args.out, args.coupon_dir, args.coupon, args.fronts)):
+        parser.error("--out, --coupon-dir, --coupon and --fronts require coupon-twins")
     if phase == "coupon-twins":
         OUT = (args.out or SPIKE / "out/run18-coupons").resolve()
         REPORT = OUT / "pictures"
-        coupon_twins()
+        if args.coupon_dir or args.coupon:
+            source = (args.coupon_dir or COUPONS).resolve()
+            if not source.is_dir():
+                parser.error(f"coupon directory does not exist: {source}")
+            available = {path.name: path for path in source.iterdir() if path.is_dir()}
+            selected = sorted(set(args.coupon or available))
+            if not selected:
+                parser.error(f"no coupon fixtures in {source}")
+            if missing := set(selected) - available.keys():
+                parser.error(f"unknown coupons: {', '.join(sorted(missing))}")
+            cases = []
+            for name in selected:
+                fixture = available[name]
+                levels = sorted(fixture.glob("level-*.json"))
+                if len(levels) != 1 or not levels[0].stem.removeprefix("level-").isdigit():
+                    parser.error(f"expected one level dump in {fixture}")
+                level = int(levels[0].stem.removeprefix("level-"))
+                cases.append((name, level, fixture))
+        else:
+            cases = setups(False)
+        coupon_twins(cases, args.fronts or "harmonic-trial")
         return
     if phase == "baseline":
         audit_corpus(False)

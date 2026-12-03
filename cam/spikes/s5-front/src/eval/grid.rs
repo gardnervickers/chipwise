@@ -2,6 +2,8 @@
 
 use crate::section::{Point, segments};
 
+pub(super) const CELLS_PER_RADIUS: f64 = 64.0;
+
 #[derive(Clone, Copy)]
 pub(super) struct Lattice {
     origin: Point,
@@ -13,7 +15,7 @@ pub(super) struct Lattice {
 
 impl Lattice {
     pub(super) fn new(low: Point, high: Point, radius: f64) -> Result<Self, String> {
-        let pitch = radius / 64.0;
+        let pitch = radius / CELLS_PER_RADIUS;
         let cols = (((high[0] - low[0]) + 4.0 * radius) / pitch).ceil() as usize;
         let rows = (((high[1] - low[1]) + 4.0 * radius) / pitch).ceil() as usize;
         if cols == 0 || rows == 0 || cols.saturating_mul(rows) > 100_000_000 {

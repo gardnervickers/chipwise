@@ -596,19 +596,33 @@ fn closed(
         );
         lap.push(at);
         lap.dedup_by(|a, b| distance(*a, *b) <= tolerance);
+        let periodic = !wall && planner.field.enclosed_at(at);
+        if periodic {
+            lap.pop();
+        }
         let lap = Contour {
             points: lap,
-            closed: false,
+            closed: periodic,
         };
-        let lap = if wall {
+        let mut lap = if wall {
             lap
         } else {
             let Some(mut lap) = lap.resample(planner.spacing, super::super::MAX_VERTICES) else {
                 continue;
             };
-            lap.smooth(1);
+            if periodic {
+                smooth_cycle(&mut lap.points);
+            } else {
+                lap.smooth(1);
+            }
             lap
         };
+        let Some(&at) = lap.points.first() else {
+            continue;
+        };
+        if periodic {
+            lap.points.push(at);
+        }
         let Some(first) = lap.points.get(1) else {
             continue;
         };
@@ -636,9 +650,6 @@ fn closed(
                 })
             {
                 trial.wall_contour_start = Some(first_wall_chord);
-                if let Some(wall_chords) = trial.clear_chords.get_mut(first_wall_chord..) {
-                    wall_chords.fill(false);
-                }
                 return Ok(Candidate {
                     trial,
                     endings: None,
@@ -677,9 +688,6 @@ fn closed(
                     if wall {
                         let first_wall_chord = start.len() - 1;
                         trial.wall_contour_start = Some(first_wall_chord);
-                        if let Some(wall_chords) = trial.clear_chords.get_mut(first_wall_chord..) {
-                            wall_chords.fill(false);
-                        }
                     }
                     return Ok(Candidate {
                         trial,
@@ -701,6 +709,23 @@ fn closed(
         }
     }
     Err(failure)
+}
+
+fn smooth_cycle(points: &mut [Point]) {
+    // Paired Laplacian steps damp cell-scale oscillation while preserving
+    // the curvature of a well resolved loop. Treat the seam as any other
+    // station so the lap has the same tangent on both sides of it.
+    let n = points.len();
+    let mut prior = points.to_vec();
+    for _ in 0..4 {
+        for weight in [0.5, -0.52] {
+            prior.copy_from_slice(points);
+            for (i, point) in points.iter_mut().enumerate() {
+                let mean = lerp(prior[(i + n - 1) % n], prior[(i + 1) % n], 0.5);
+                *point = lerp(prior[i], mean, weight);
+            }
+        }
+    }
 }
 
 fn blend_lap(planner: &Planner<'_>, points: &[Point]) -> Option<Vec<Point>> {
@@ -750,11 +775,11 @@ fn pass_heading(planner: &Planner<'_>) -> Option<Point> {
     })
 }
 
-pub(super) fn merge_tip(planner: &mut Planner<'_>, tip: Candidate) -> Option<Candidate> {
+pub(super) fn merge_tip(planner: &mut Planner<'_>, tip: &Candidate) -> Option<Candidate> {
     let start = *tip.trial.chain.first()?;
     let outgoing = unit(sub(*tip.trial.chain.get(1)?, start));
     let mut chain = forward_runup(planner, start, outgoing)?;
-    chain.extend(tip.trial.chain.into_iter().skip(1));
+    chain.extend(tip.trial.chain.iter().copied().skip(1));
     let trial = certify_with_join(planner, chain, false, Join::Continue).ok()?;
     Some(Candidate {
         trial,
@@ -766,7 +791,13 @@ fn forward_runup(planner: &Planner<'_>, start: Point, outgoing: Point) -> Option
     let current = planner.current()?;
     let incoming = pass_heading(planner)?;
     let shift = distance(current, start);
-    if shift > 2.0 * planner.radius || !planner.pocket_link_clear(current, current) {
+    if shift > 2.0 * planner.radius
+        || !(planner.pocket_link_clear(current, current)
+            || (planner.field.enclosed_at(current)
+                && planner
+                    .material
+                    .clear_capsule(current, current, planner.radius)))
+    {
         return None;
     }
     if shift <= planner.radius * 1e-8 {

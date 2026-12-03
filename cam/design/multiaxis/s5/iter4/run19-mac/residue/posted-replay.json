@@ -1,0 +1,386 @@
+{
+  "Bracket": {
+    "posted-default": {
+      "cutting_quality": {
+        "air_cut_distance_mm": 719.821375281847,
+        "air_cut_time_s": 70.19524870415077,
+        "balanced_engagement_mm": 138.8055073918201,
+        "cut_distance_mm": 10077.154707123364,
+        "cut_time_s": 376.2014260849293,
+        "engaged_cut_moves": 5824,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 82.486794457748,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "cycle_s": 472.05657740786774,
+      "cycles": {
+        "cutting_s": 376.20142608492944,
+        "entry_s": 0.0,
+        "fed_links_s": 43.0065322271615,
+        "other_s": 0.0,
+        "rapid_s": 52.848619095776804
+      },
+      "entry_s": 0.0,
+      "gates": {
+        "entry_violations": 0,
+        "fed_link_contacts": 0,
+        "floor_cut_missing": 0,
+        "missing_levels": 0,
+        "omitted_cut": 0,
+        "omitted_entry": 0,
+        "omitted_exported_cut": 0,
+        "rapid_collisions": 0,
+        "wrong_direction": 0
+      },
+      "kernel_cutting_quality": {
+        "air_cut_distance_mm": 677.4718013253981,
+        "air_cut_time_s": 49.5988877748949,
+        "balanced_engagement_mm": 194.67174495854732,
+        "cut_distance_mm": 13251.270903408542,
+        "cut_time_s": 716.805090126072,
+        "engaged_cut_moves": 12134,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 1.9476829595445362,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "kernel_cycle_s": 1342.2994425038507,
+      "kernel_cycles": {
+        "cutting_s": 718.4691054527445,
+        "entry_s": 1.2133448263155373,
+        "fed_links_s": 478.3220890405273,
+        "other_s": 2.55351295663786e-14,
+        "rapid_s": 144.29490318426332
+      },
+      "kernel_entry_s": 1.2133448263155373,
+      "kernel_non_cutting_s": 622.6169922247907,
+      "non_cutting_s": 95.8551513229383
+    },
+    "scheduled": {
+      "cutting_quality": {
+        "air_cut_distance_mm": 719.821375281847,
+        "air_cut_time_s": 70.19524870415077,
+        "balanced_engagement_mm": 138.8055073918201,
+        "cut_distance_mm": 10077.154707123364,
+        "cut_time_s": 376.2014260849293,
+        "engaged_cut_moves": 5824,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 82.486794457748,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "cycle_s": 472.05657740786774,
+      "cycles": {
+        "cutting_s": 376.20142608492944,
+        "entry_s": 0.0,
+        "fed_links_s": 43.0065322271615,
+        "other_s": 0.0,
+        "rapid_s": 52.848619095776804
+      },
+      "entry_s": 0.0,
+      "gates": {
+        "entry_violations": 0,
+        "fed_link_contacts": 0,
+        "floor_cut_missing": 0,
+        "missing_levels": 0,
+        "omitted_cut": 0,
+        "omitted_entry": 0,
+        "omitted_exported_cut": 0,
+        "rapid_collisions": 0,
+        "wrong_direction": 0
+      },
+      "kernel_cutting_quality": {
+        "air_cut_distance_mm": 677.4718013253981,
+        "air_cut_time_s": 49.5988877748949,
+        "balanced_engagement_mm": 194.67174495854732,
+        "cut_distance_mm": 13251.270903408542,
+        "cut_time_s": 716.805090126072,
+        "engaged_cut_moves": 12134,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 1.9476829595445362,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "kernel_cycle_s": 1342.2994425038507,
+      "kernel_cycles": {
+        "cutting_s": 718.4691054527445,
+        "entry_s": 1.2133448263155373,
+        "fed_links_s": 478.3220890405273,
+        "other_s": 2.55351295663786e-14,
+        "rapid_s": 144.29490318426332
+      },
+      "kernel_entry_s": 1.2133448263155373,
+      "kernel_non_cutting_s": 622.6169922247907,
+      "non_cutting_s": 95.8551513229383
+    }
+  },
+  "Manifold": {
+    "posted-default": {
+      "cutting_quality": {
+        "air_cut_distance_mm": 445.7542498978703,
+        "air_cut_time_s": 23.246487070356633,
+        "balanced_engagement_mm": 144.94255366206957,
+        "cut_distance_mm": 20859.791322436628,
+        "cut_time_s": 1383.100385508939,
+        "engaged_cut_moves": 31388,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 0.0,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "cycle_s": 1843.6056322937743,
+      "cycles": {
+        "cutting_s": 1383.100385508939,
+        "entry_s": 143.42624254568233,
+        "fed_links_s": 225.72711849647902,
+        "other_s": 0.0,
+        "rapid_s": 91.35188574267389
+      },
+      "entry_s": 143.42624254568233,
+      "gates": {
+        "entry_violations": 0,
+        "fed_link_contacts": 0,
+        "floor_cut_missing": 0,
+        "missing_levels": 0,
+        "omitted_cut": 27,
+        "omitted_entry": 0,
+        "omitted_exported_cut": 0,
+        "rapid_collisions": 0,
+        "wrong_direction": 0
+      },
+      "kernel_cutting_quality": {
+        "air_cut_distance_mm": 1959.9688403219363,
+        "air_cut_time_s": 118.27217870684126,
+        "balanced_engagement_mm": 286.00768701549697,
+        "cut_distance_mm": 20580.831421535353,
+        "cut_time_s": 1332.3074787536834,
+        "engaged_cut_moves": 29703,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 1.3767629131032149,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "kernel_cycle_s": 2601.595550465495,
+      "kernel_cycles": {
+        "cutting_s": 1339.3541743588248,
+        "entry_s": 417.400581980993,
+        "fed_links_s": 748.0866788348343,
+        "other_s": 0.0,
+        "rapid_s": 96.75411529084275
+      },
+      "kernel_entry_s": 417.400581980993,
+      "kernel_non_cutting_s": 844.840794125677,
+      "non_cutting_s": 317.07900423915294
+    },
+    "scheduled": {
+      "cutting_quality": {
+        "air_cut_distance_mm": 382.486027914367,
+        "air_cut_time_s": 19.460275972305855,
+        "balanced_engagement_mm": 37.19091337267364,
+        "cut_distance_mm": 19999.21848740965,
+        "cut_time_s": 1700.834817717512,
+        "engaged_cut_moves": 45545,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 0.0,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "cycle_s": 1984.5443531540984,
+      "cycles": {
+        "cutting_s": 1700.834817717512,
+        "entry_s": 143.4262425456829,
+        "fed_links_s": 67.26049924012035,
+        "other_s": 0.0,
+        "rapid_s": 73.02279365078327
+      },
+      "entry_s": 143.4262425456829,
+      "gates": {
+        "entry_violations": 0,
+        "fed_link_contacts": 0,
+        "floor_cut_missing": 0,
+        "missing_levels": 0,
+        "omitted_cut": 0,
+        "omitted_entry": 0,
+        "omitted_exported_cut": 0,
+        "rapid_collisions": 0,
+        "wrong_direction": 0
+      },
+      "kernel_cutting_quality": {
+        "air_cut_distance_mm": 1959.9688403219363,
+        "air_cut_time_s": 118.27217870684126,
+        "balanced_engagement_mm": 286.00768701549697,
+        "cut_distance_mm": 20580.831421535353,
+        "cut_time_s": 1332.3074787536834,
+        "engaged_cut_moves": 29703,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 1.3767629131032149,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "kernel_cycle_s": 2601.595550465495,
+      "kernel_cycles": {
+        "cutting_s": 1339.3541743588248,
+        "entry_s": 417.400581980993,
+        "fed_links_s": 748.0866788348343,
+        "other_s": 0.0,
+        "rapid_s": 96.75411529084275
+      },
+      "kernel_entry_s": 417.400581980993,
+      "kernel_non_cutting_s": 844.840794125677,
+      "non_cutting_s": 140.28329289090362
+    }
+  },
+  "Mold": {
+    "posted-default": {
+      "cutting_quality": {
+        "air_cut_distance_mm": 594.9213833189857,
+        "air_cut_time_s": 39.35882212300329,
+        "balanced_engagement_mm": 204.61872546712556,
+        "cut_distance_mm": 30755.699251448754,
+        "cut_time_s": 2160.2585842852,
+        "engaged_cut_moves": 54392,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 0.0,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "cycle_s": 2591.0228443070314,
+      "cycles": {
+        "cutting_s": 2160.2585842852,
+        "entry_s": 82.14527724985844,
+        "fed_links_s": 269.8660561367156,
+        "other_s": 2.1316282072803006e-13,
+        "rapid_s": 78.75292663525718
+      },
+      "entry_s": 82.14527724985844,
+      "gates": {
+        "entry_violations": 0,
+        "fed_link_contacts": 0,
+        "floor_cut_missing": 0,
+        "missing_levels": 0,
+        "omitted_cut": 0,
+        "omitted_entry": 0,
+        "omitted_exported_cut": 0,
+        "rapid_collisions": 0,
+        "wrong_direction": 0
+      },
+      "kernel_cutting_quality": {
+        "air_cut_distance_mm": 767.7227482659774,
+        "air_cut_time_s": 56.470371492900156,
+        "balanced_engagement_mm": 178.46747617777163,
+        "cut_distance_mm": 16624.24513213219,
+        "cut_time_s": 918.9212269341843,
+        "engaged_cut_moves": 16353,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 0.23273319001476434,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "kernel_cycle_s": 1720.4494971421223,
+      "kernel_cycles": {
+        "cutting_s": 922.7097940211802,
+        "entry_s": 255.08914270937527,
+        "fed_links_s": 424.0365796614922,
+        "other_s": 5.684341886080802e-14,
+        "rapid_s": 118.61398075007453
+      },
+      "kernel_entry_s": 255.08914270937527,
+      "kernel_non_cutting_s": 542.6505604115667,
+      "non_cutting_s": 348.6189827719728
+    },
+    "scheduled": {
+      "cutting_quality": {
+        "air_cut_distance_mm": 359.34992373477274,
+        "air_cut_time_s": 26.734371093831893,
+        "balanced_engagement_mm": 74.76821330236284,
+        "cut_distance_mm": 18652.051590238676,
+        "cut_time_s": 1101.333834542886,
+        "engaged_cut_moves": 25068,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 0.0,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "cycle_s": 1407.018281706531,
+      "cycles": {
+        "cutting_s": 1101.333834542886,
+        "entry_s": 82.145277249857,
+        "fed_links_s": 125.16539017325795,
+        "other_s": 0.0,
+        "rapid_s": 98.3737797405301
+      },
+      "entry_s": 82.145277249857,
+      "gates": {
+        "entry_violations": 0,
+        "fed_link_contacts": 0,
+        "floor_cut_missing": 0,
+        "missing_levels": 0,
+        "omitted_cut": 0,
+        "omitted_entry": 0,
+        "omitted_exported_cut": 0,
+        "rapid_collisions": 0,
+        "wrong_direction": 0
+      },
+      "kernel_cutting_quality": {
+        "air_cut_distance_mm": 767.7227482659774,
+        "air_cut_time_s": 56.470371492900156,
+        "balanced_engagement_mm": 178.46747617777163,
+        "cut_distance_mm": 16624.24513213219,
+        "cut_time_s": 918.9212269341843,
+        "engaged_cut_moves": 16353,
+        "engaged_link_location": null,
+        "engaged_link_mm": 0.0,
+        "engaged_link_moves": 0,
+        "substantially_balanced_engagement_mm": 0.23273319001476434,
+        "wrong_direction_location": null,
+        "wrong_direction_mm": 0.0,
+        "wrong_direction_moves": 0
+      },
+      "kernel_cycle_s": 1720.4494971421223,
+      "kernel_cycles": {
+        "cutting_s": 922.7097940211802,
+        "entry_s": 255.08914270937527,
+        "fed_links_s": 424.0365796614922,
+        "other_s": 5.684341886080802e-14,
+        "rapid_s": 118.61398075007453
+      },
+      "kernel_entry_s": 255.08914270937527,
+      "kernel_non_cutting_s": 542.6505604115667,
+      "non_cutting_s": 223.53916991378804
+    }
+  }
+}
