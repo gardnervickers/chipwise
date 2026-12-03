@@ -113,3 +113,20 @@ The counts follow the remaining sites after components split. The final 22- and 
 The first four counts are Wall-offer refusals from the pre-bridge trace. The last four are bridge outcomes from the final Wall-only replay. A bridge retry tests the straight connector first and the exact contour span second. It uses the same eight-radius cap and exact-stop feed-versus-lift cost as the tracker bridge. It replays cuts in order, checks the intrinsic section and scheduled stock, and stamps only the chords emitted as cuts. The 36 L6 bridge refusals include candidates that subsequently found a different certified wall recovery. The bridge rule did not resolve the L6 transfers on this replay. [Refusal ledger](wall-refusals.csv)
 
 The focused wavefront tests passed, with 10 passed and one ignored fixture. The independent wall-skin tolerance test also passed.
+
+## Three-arm sample comparison
+
+Pure Wall fails the replacement gate. It left slivers on Bracket L1, L2 and Mold L11. On Mold, Auto improved coverage over Wall by 0.455 percentage points and reduced final slivers from 64 to 59. It added nine tagged passes over Wall and 423 over Poisson. Auto matched or improved the stock results of the higher-coverage pure arm at every sample level. Bracket L1 and L2 expose a separate tradeoff. Poisson left fewer slivers there and had lower coverage. The sample stock comparison ranks coverage first and uses slivers to break coverage ties. It retains both numbers so the tradeoff is visible.
+
+Each arm planned its own chronological stock history. The tables use independent section replay and tagged planner passes. The Auto counts include all logged scalar decisions, including approaches that did not produce tracked cuts. Passes from exact-wall finishing and the bite handoff are included in the tagged totals. Auto recomputes the strict width test at each visit. The decision ledger records its seed, paired widths, advance, family and tracked-pass outcome. [Sample metrics](samples/comparison.csv) · [Every sample decision](samples/family-decisions.csv)
+
+| Sample | Wall coverage % / slivers / passes | Poisson coverage % / slivers / passes | Auto coverage % / slivers / passes | Auto attempts Wall / Poisson | Auto removing tracked passes Wall / Poisson |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bracket L0 | 99.436 / 0 / 41 | 99.069 / 6 / 34 | 99.478 / 0 / 45 | 26 / 4 | 26 / 2 |
+| Bracket L1 | 99.721 / 5 / 56 | 99.148 / 3 / 30 | 99.721 / 5 / 58 | 29 / 8 | 27 / 4 |
+| Bracket L2 | 99.169 / 2 / 56 | 98.610 / 0 / 47 | 99.169 / 2 / 58 | 30 / 7 | 28 / 5 |
+| Bracket L3 | 100.000 / 0 / 16 | 99.900 / 18 / 20 | 100.000 / 0 / 12 | 9 / 1 | 9 / 1 |
+| Bracket L4 | 100.000 / 0 / 16 | 99.904 / 16 / 21 | 100.000 / 0 / 12 | 9 / 2 | 9 / 1 |
+| Bracket L5 | 100.000 / 0 / 13 | 100.000 / 0 / 25 | 100.000 / 0 / 12 | 9 / 1 | 9 / 1 |
+| Bracket L6 | 100.000 / 0 / 41 | 99.945 / 5 / 6 | 100.000 / 0 / 32 | 8 / 18 | 8 / 15 |
+| Mold L11 | 89.916 / 64 / 508 | 87.592 / 68 / 94 | 90.372 / 59 / 517 | 372 / 34 | 307 / 3 |
