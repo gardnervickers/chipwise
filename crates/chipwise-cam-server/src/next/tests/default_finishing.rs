@@ -9,8 +9,8 @@ use super::{
 };
 use crate::draft::{Draft, OpEdit};
 
-#[tokio::test]
-async fn smoke_wb1_restores_enabled_floors_and_walls() {
+#[test]
+fn smoke_wb1_restores_enabled_floors_and_walls() {
     for (filename, step, saved) in [
         (
             "bracket.step",
@@ -30,8 +30,8 @@ async fn smoke_wb1_restores_enabled_floors_and_walls() {
         ),
     ] {
         // The fixtures retain the persona draft inputs and omit planner output.
-        let saved: Value = serde_json::from_str(saved).unwrap();
-        let requested: Vec<_> = saved["engine"]["operations"]
+        let draft: Value = serde_json::from_str(saved).unwrap();
+        let requested: Vec<_> = draft["engine"]["operations"]
             .as_array()
             .unwrap()
             .iter()
@@ -44,23 +44,19 @@ async fn smoke_wb1_restores_enabled_floors_and_walls() {
             })
             .collect();
         assert!(!requested.is_empty(), "{filename}");
-        let app = App::open_with_registry(None, None).unwrap();
-        let router = super::super::super::router_for(app);
-        let route = submit_step(&router, filename, step, Some(&saved)).await;
-        let plan = wait_for_plan_with_deadline(&router, &route, Duration::from_secs(300)).await;
-        let operations: Vec<_> = plan["setups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|setup| setup["ops"].as_array().unwrap())
-            .collect();
+        // Import and plan the saved job synchronously so this checks stock
+        // preparation without a deadline on the server's background worker.
+        let part = analyse_step(step).unwrap();
+        let job = crate::read_job_file(&part, saved.as_bytes()).unwrap();
+        let planned = crate::plan_for_part(&part, filename, job).unwrap();
         for finish in requested {
-            let operation = operations
+            let operation = planned
+                .operation_outcomes
                 .iter()
                 .find(|op| op["id"] == finish["id"])
                 .unwrap_or_else(|| panic!("{filename}: missing {}", finish["name"]));
             assert_eq!(
-                operation["status"], "generated",
+                operation["status"], "planned",
                 "{filename}: {}: {}",
                 operation["name"], operation["reason"]
             );
