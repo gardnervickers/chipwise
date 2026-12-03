@@ -1,0 +1,273 @@
+case,variant,category,reason,count,recorded_gap_area_mm2
+a-straight-band,base,uncut_stock,stepper found no reachable station with a certified removing step,1,0.439453125
+a-straight-band,base,station_refusals,no_removal,74,
+a-straight-band,base,pass_ends,geometry,3,
+a-straight-band,base,pass_ends,no_removal,48,
+a-straight-band,base,retired,station,1,
+a-straight-band,rotate,uncut_stock,stepper found no reachable station with a certified removing step,1,0.84375
+a-straight-band,rotate,station_refusals,no_removal,83,
+a-straight-band,rotate,pass_ends,geometry,7,
+a-straight-band,rotate,pass_ends,no_removal,52,
+a-straight-band,rotate,retired,station,1,
+a-straight-band,shift,uncut_stock,stepper found no reachable station with a certified removing step,1,0.439453125
+a-straight-band,shift,station_refusals,no_removal,74,
+a-straight-band,shift,pass_ends,geometry,3,
+a-straight-band,shift,pass_ends,no_removal,48,
+a-straight-band,shift,retired,station,1,
+a-straight-band,mirror,uncut_stock,stepper found no reachable station with a certified removing step,1,0.439453125
+a-straight-band,mirror,station_refusals,no_removal,74,
+a-straight-band,mirror,pass_ends,geometry,3,
+a-straight-band,mirror,pass_ends,no_removal,48,
+a-straight-band,mirror,retired,station,1,
+a-straight-band,double,uncut_stock,stepper found no reachable station with a certified removing step,1,1.7578125
+a-straight-band,double,station_refusals,no_removal,74,
+a-straight-band,double,pass_ends,geometry,3,
+a-straight-band,double,pass_ends,no_removal,48,
+a-straight-band,double,retired,station,1,
+a-straight-band,wall-plus,uncut_stock,stepper found no reachable station with a certified removing step,1,1.2744140625
+a-straight-band,wall-plus,station_refusals,no_removal,103,
+a-straight-band,wall-plus,pass_ends,geometry,6,
+a-straight-band,wall-plus,pass_ends,no_removal,56,
+a-straight-band,wall-plus,retired,station,1,
+a-straight-band,wall-minus,uncut_stock,stepper found no reachable station with a certified removing step,1,1.2216796875
+a-straight-band,wall-minus,station_refusals,no_removal,88,
+a-straight-band,wall-minus,pass_ends,geometry,5,
+a-straight-band,wall-minus,pass_ends,no_removal,52,
+a-straight-band,wall-minus,retired,station,1,
+a-straight-band,dump,uncut_stock,stepper found no reachable station with a certified removing step,1,1.0986328125
+a-straight-band,dump,station_refusals,no_removal,60,
+a-straight-band,dump,pass_ends,geometry,4,
+a-straight-band,dump,pass_ends,no_removal,41,
+a-straight-band,dump,retired,station,1,
+b-convex-band,base,uncut_stock,stepper found no reachable station with a certified removing step,11,6.345703125
+b-convex-band,base,below_planning_raster_resolution,fine replay found residue between occupied planning samples,122,1.37109375
+b-convex-band,base,uncut_stock,the checked passes did not sweep this reachable stock,6,0.45703125
+b-convex-band,base,unreachable_stock,no legal centre can reach this stock with the cutter footprint,4,0.03515625
+b-convex-band,base,station_refusals,load,1,
+b-convex-band,base,station_refusals,no_removal,104,
+b-convex-band,base,pass_ends,geometry,16,
+b-convex-band,base,pass_ends,load,4,
+b-convex-band,base,pass_ends,no_removal,84,
+b-convex-band,base,retired,station,8,
+b-convex-band,rotate,uncut_stock,stepper found no reachable station with a certified removing step,17,4.7548828125
+b-convex-band,rotate,below_planning_raster_resolution,fine replay found residue between occupied planning samples,113,1.3271484375
+b-convex-band,rotate,unreachable_stock,no legal centre can reach this stock with the cutter footprint,4,0.03515625
+b-convex-band,rotate,uncut_stock,the checked passes did not sweep this reachable stock,4,1.08984375
+b-convex-band,rotate,station_refusals,no_removal,87,
+b-convex-band,rotate,pass_ends,geometry,15,
+b-convex-band,rotate,pass_ends,no_removal,83,
+b-convex-band,rotate,retired,station,4,
+b-convex-band,shift,uncut_stock,stepper found no reachable station with a certified removing step,11,6.345703125
+b-convex-band,shift,below_planning_raster_resolution,fine replay found residue between occupied planning samples,122,1.37109375
+b-convex-band,shift,uncut_stock,the checked passes did not sweep this reachable stock,6,0.45703125
+b-convex-band,shift,unreachable_stock,no legal centre can reach this stock with the cutter footprint,4,0.03515625
+b-convex-band,shift,station_refusals,load,1,
+b-convex-band,shift,station_refusals,no_removal,104,
+b-convex-band,shift,pass_ends,geometry,16,
+b-convex-band,shift,pass_ends,load,4,
+b-convex-band,shift,pass_ends,no_removal,84,
+b-convex-band,shift,retired,station,8,
+b-convex-band,mirror,below_planning_raster_resolution,fine replay found residue between occupied planning samples,100,1.177734375
+b-convex-band,mirror,uncut_stock,stepper found no reachable station with a certified removing step,21,6.85546875
+b-convex-band,mirror,uncut_stock,the checked passes did not sweep this reachable stock,6,0.369140625
+b-convex-band,mirror,unreachable_stock,no legal centre can reach this stock with the cutter footprint,4,0.03515625
+b-convex-band,mirror,station_refusals,no_removal,87,
+b-convex-band,mirror,pass_ends,geometry,11,
+b-convex-band,mirror,pass_ends,load,4,
+b-convex-band,mirror,pass_ends,no_removal,74,
+b-convex-band,mirror,retired,station,8,
+b-convex-band,double,uncut_stock,stepper found no reachable station with a certified removing step,11,25.3828125
+b-convex-band,double,below_planning_raster_resolution,fine replay found residue between occupied planning samples,122,5.484375
+b-convex-band,double,uncut_stock,the checked passes did not sweep this reachable stock,6,1.828125
+b-convex-band,double,unreachable_stock,no legal centre can reach this stock with the cutter footprint,4,0.140625
+b-convex-band,double,station_refusals,load,1,
+b-convex-band,double,station_refusals,no_removal,104,
+b-convex-band,double,pass_ends,geometry,16,
+b-convex-band,double,pass_ends,load,4,
+b-convex-band,double,pass_ends,no_removal,84,
+b-convex-band,double,retired,station,8,
+b-convex-band,wall-plus,uncut_stock,stepper found no reachable station with a certified removing step,13,7.6376953125
+b-convex-band,wall-plus,below_planning_raster_resolution,fine replay found residue between occupied planning samples,102,1.0810546875
+b-convex-band,wall-plus,uncut_stock,the checked passes did not sweep this reachable stock,2,0.0966796875
+b-convex-band,wall-plus,unreachable_stock,no legal centre can reach this stock with the cutter footprint,8,0.0703125
+b-convex-band,wall-plus,station_refusals,load,1,
+b-convex-band,wall-plus,station_refusals,no_removal,96,
+b-convex-band,wall-plus,pass_ends,geometry,18,
+b-convex-band,wall-plus,pass_ends,load,5,
+b-convex-band,wall-plus,pass_ends,no_removal,79,
+b-convex-band,wall-plus,retired,station,10,
+b-convex-band,wall-minus,uncut_stock,stepper found no reachable station with a certified removing step,16,11.4609375
+b-convex-band,wall-minus,below_planning_raster_resolution,fine replay found residue between occupied planning samples,126,1.5908203125
+b-convex-band,wall-minus,uncut_stock,the checked passes did not sweep this reachable stock,3,0.123046875
+b-convex-band,wall-minus,station_refusals,load,2,
+b-convex-band,wall-minus,station_refusals,no_removal,99,
+b-convex-band,wall-minus,pass_ends,geometry,22,
+b-convex-band,wall-minus,pass_ends,load,4,
+b-convex-band,wall-minus,pass_ends,no_removal,80,
+b-convex-band,wall-minus,retired,station,8,
+b-convex-band,dump,below_planning_raster_resolution,fine replay found residue between occupied planning samples,59,0.580078125
+b-convex-band,dump,uncut_stock,stepper found no reachable station with a certified removing step,4,4.7900390625
+b-convex-band,dump,uncut_stock,the checked passes did not sweep this reachable stock,2,0.017578125
+b-convex-band,dump,unreachable_stock,no legal centre can reach this stock with the cutter footprint,1,0.0087890625
+b-convex-band,dump,station_refusals,no_removal,89,
+b-convex-band,dump,pass_ends,geometry,18,
+b-convex-band,dump,pass_ends,no_removal,78,
+b-convex-band,dump,retired,station,5,
+n-short-side-band,base,uncut_stock,the checked passes did not sweep this reachable stock,1,4.376953125
+n-short-side-band,base,uncut_stock,stepper reached its pass limit,5,373.8779296875
+n-short-side-band,base,below_planning_raster_resolution,fine replay found residue between occupied planning samples,8,0.3427734375
+n-short-side-band,base,station_refusals,load,1,
+n-short-side-band,base,station_refusals,no_removal,115,
+n-short-side-band,base,pass_ends,geometry,3,
+n-short-side-band,base,pass_ends,load,1,
+n-short-side-band,base,pass_ends,no_removal,116,
+n-short-side-band,base,retired,pass_limit,7,
+n-short-side-band,rotate,uncut_stock,stepper found no reachable station with a certified removing step,14,6.5654296875
+n-short-side-band,rotate,below_planning_raster_resolution,fine replay found residue between occupied planning samples,9,0.3427734375
+n-short-side-band,rotate,uncut_stock,the checked passes did not sweep this reachable stock,1,0.0703125
+n-short-side-band,rotate,station_refusals,no_removal,56,
+n-short-side-band,rotate,pass_ends,geometry,9,
+n-short-side-band,rotate,pass_ends,direction,1,
+n-short-side-band,rotate,pass_ends,no_removal,60,
+n-short-side-band,rotate,retired,station,5,
+n-short-side-band,shift,uncut_stock,the checked passes did not sweep this reachable stock,1,4.376953125
+n-short-side-band,shift,uncut_stock,stepper reached its pass limit,5,373.8779296875
+n-short-side-band,shift,below_planning_raster_resolution,fine replay found residue between occupied planning samples,8,0.3427734375
+n-short-side-band,shift,station_refusals,load,1,
+n-short-side-band,shift,station_refusals,no_removal,115,
+n-short-side-band,shift,pass_ends,geometry,3,
+n-short-side-band,shift,pass_ends,load,1,
+n-short-side-band,shift,pass_ends,no_removal,116,
+n-short-side-band,shift,retired,pass_limit,7,
+n-short-side-band,mirror,uncut_stock,stepper found no reachable station with a certified removing step,5,172.0107421875
+n-short-side-band,mirror,below_planning_raster_resolution,fine replay found residue between occupied planning samples,23,0.3076171875
+n-short-side-band,mirror,uncut_stock,the checked passes did not sweep this reachable stock,6,0.5185546875
+n-short-side-band,mirror,station_refusals,no_removal,96,
+n-short-side-band,mirror,pass_ends,geometry,7,
+n-short-side-band,mirror,pass_ends,load,2,
+n-short-side-band,mirror,pass_ends,no_removal,87,
+n-short-side-band,mirror,retired,station,2,
+n-short-side-band,double,uncut_stock,the checked passes did not sweep this reachable stock,1,17.5078125
+n-short-side-band,double,uncut_stock,stepper reached its pass limit,5,1495.51171875
+n-short-side-band,double,below_planning_raster_resolution,fine replay found residue between occupied planning samples,8,1.37109375
+n-short-side-band,double,station_refusals,load,1,
+n-short-side-band,double,station_refusals,no_removal,115,
+n-short-side-band,double,pass_ends,geometry,3,
+n-short-side-band,double,pass_ends,load,1,
+n-short-side-band,double,pass_ends,no_removal,116,
+n-short-side-band,double,retired,pass_limit,7,
+n-short-side-band,wall-plus,uncut_stock,the checked passes did not sweep this reachable stock,1,4.2978515625
+n-short-side-band,wall-plus,uncut_stock,stepper found no reachable station with a certified removing step,9,9.421875
+n-short-side-band,wall-plus,below_planning_raster_resolution,fine replay found residue between occupied planning samples,14,0.5537109375
+n-short-side-band,wall-plus,station_refusals,no_removal,64,
+n-short-side-band,wall-plus,pass_ends,geometry,9,
+n-short-side-band,wall-plus,pass_ends,load,1,
+n-short-side-band,wall-plus,pass_ends,no_removal,54,
+n-short-side-band,wall-plus,retired,station,8,
+n-short-side-band,wall-minus,uncut_stock,the checked passes did not sweep this reachable stock,1,1.2216796875
+n-short-side-band,wall-minus,uncut_stock,stepper reached its pass limit,5,337.130859375
+n-short-side-band,wall-minus,below_planning_raster_resolution,fine replay found residue between occupied planning samples,5,0.0439453125
+n-short-side-band,wall-minus,station_refusals,no_removal,51,
+n-short-side-band,wall-minus,pass_ends,geometry,7,
+n-short-side-band,wall-minus,pass_ends,load,1,
+n-short-side-band,wall-minus,pass_ends,no_removal,112,
+n-short-side-band,wall-minus,retired,pass_limit,8,
+n-short-side-band,dump,below_planning_raster_resolution,fine replay found residue between occupied planning samples,23,1.72265625
+n-short-side-band,dump,uncut_stock,stepper found no reachable station with a certified removing step,14,2.8916015625
+n-short-side-band,dump,uncut_stock,the checked passes did not sweep this reachable stock,1,0.0087890625
+n-short-side-band,dump,station_refusals,no_removal,73,
+n-short-side-band,dump,pass_ends,geometry,9,
+n-short-side-band,dump,pass_ends,no_removal,57,
+n-short-side-band,dump,retired,station,6,
+l-asymmetric-skin,base,uncut_stock,stepper found no reachable station with a certified removing step,17,1.458984375
+l-asymmetric-skin,base,below_planning_raster_resolution,fine replay found residue between occupied planning samples,113,1.3974609375
+l-asymmetric-skin,base,unreachable_stock,no legal centre can reach this stock with the cutter footprint,6,0.052734375
+l-asymmetric-skin,base,uncut_stock,the checked passes did not sweep this reachable stock,7,0.2109375
+l-asymmetric-skin,base,station_refusals,no_removal,53,
+l-asymmetric-skin,base,pass_ends,geometry,7,
+l-asymmetric-skin,base,pass_ends,no_removal,58,
+l-asymmetric-skin,base,retired,station,10,
+l-asymmetric-skin,rotate,uncut_stock,stepper found no reachable station with a certified removing step,21,3.779296875
+l-asymmetric-skin,rotate,below_planning_raster_resolution,fine replay found residue between occupied planning samples,104,1.2216796875
+l-asymmetric-skin,rotate,unreachable_stock,no legal centre can reach this stock with the cutter footprint,6,0.052734375
+l-asymmetric-skin,rotate,uncut_stock,the checked passes did not sweep this reachable stock,5,0.2197265625
+l-asymmetric-skin,rotate,station_refusals,load,1,
+l-asymmetric-skin,rotate,station_refusals,no_removal,55,
+l-asymmetric-skin,rotate,pass_ends,geometry,7,
+l-asymmetric-skin,rotate,pass_ends,no_removal,57,
+l-asymmetric-skin,rotate,retired,station,11,
+l-asymmetric-skin,shift,uncut_stock,stepper found no reachable station with a certified removing step,17,1.458984375
+l-asymmetric-skin,shift,below_planning_raster_resolution,fine replay found residue between occupied planning samples,113,1.3974609375
+l-asymmetric-skin,shift,unreachable_stock,no legal centre can reach this stock with the cutter footprint,6,0.052734375
+l-asymmetric-skin,shift,uncut_stock,the checked passes did not sweep this reachable stock,7,0.2109375
+l-asymmetric-skin,shift,station_refusals,no_removal,53,
+l-asymmetric-skin,shift,pass_ends,geometry,7,
+l-asymmetric-skin,shift,pass_ends,no_removal,58,
+l-asymmetric-skin,shift,retired,station,10,
+l-asymmetric-skin,mirror,below_planning_raster_resolution,fine replay found residue between occupied planning samples,66,0.826171875
+l-asymmetric-skin,mirror,unreachable_stock,no legal centre can reach this stock with the cutter footprint,6,0.052734375
+l-asymmetric-skin,mirror,uncut_stock,stepper found no reachable station with a certified removing step,8,4.32421875
+l-asymmetric-skin,mirror,station_refusals,geometry,1,
+l-asymmetric-skin,mirror,station_refusals,no_removal,56,
+l-asymmetric-skin,mirror,pass_ends,geometry,9,
+l-asymmetric-skin,mirror,pass_ends,no_removal,55,
+l-asymmetric-skin,mirror,retired,station,9,
+l-asymmetric-skin,double,uncut_stock,stepper found no reachable station with a certified removing step,17,5.8359375
+l-asymmetric-skin,double,below_planning_raster_resolution,fine replay found residue between occupied planning samples,113,5.58984375
+l-asymmetric-skin,double,unreachable_stock,no legal centre can reach this stock with the cutter footprint,6,0.2109375
+l-asymmetric-skin,double,uncut_stock,the checked passes did not sweep this reachable stock,7,0.84375
+l-asymmetric-skin,double,station_refusals,no_removal,53,
+l-asymmetric-skin,double,pass_ends,geometry,7,
+l-asymmetric-skin,double,pass_ends,no_removal,58,
+l-asymmetric-skin,double,retired,station,10,
+l-asymmetric-skin,wall-plus,below_planning_raster_resolution,fine replay found residue between occupied planning samples,109,1.2568359375
+l-asymmetric-skin,wall-plus,unreachable_stock,no legal centre can reach this stock with the cutter footprint,16,0.140625
+l-asymmetric-skin,wall-plus,uncut_stock,stepper found no reachable station with a certified removing step,9,3.5595703125
+l-asymmetric-skin,wall-plus,uncut_stock,the checked passes did not sweep this reachable stock,11,0.333984375
+l-asymmetric-skin,wall-plus,station_refusals,no_removal,52,
+l-asymmetric-skin,wall-plus,pass_ends,geometry,10,
+l-asymmetric-skin,wall-plus,pass_ends,no_removal,52,
+l-asymmetric-skin,wall-plus,retired,station,6,
+l-asymmetric-skin,wall-minus,uncut_stock,stepper found no reachable station with a certified removing step,14,4.9833984375
+l-asymmetric-skin,wall-minus,below_planning_raster_resolution,fine replay found residue between occupied planning samples,100,1.142578125
+l-asymmetric-skin,wall-minus,uncut_stock,the checked passes did not sweep this reachable stock,4,0.228515625
+l-asymmetric-skin,wall-minus,station_refusals,no_removal,53,
+l-asymmetric-skin,wall-minus,pass_ends,geometry,14,
+l-asymmetric-skin,wall-minus,pass_ends,load,1,
+l-asymmetric-skin,wall-minus,pass_ends,no_removal,47,
+l-asymmetric-skin,wall-minus,retired,station,7,
+l-asymmetric-skin,dump,below_planning_raster_resolution,fine replay found residue between occupied planning samples,18,0.24609375
+l-asymmetric-skin,dump,unreachable_stock,no legal centre can reach this stock with the cutter footprint,1,0.0087890625
+l-asymmetric-skin,dump,uncut_stock,stepper found no reachable station with a certified removing step,2,5.5283203125
+l-asymmetric-skin,dump,station_refusals,no_removal,28,
+l-asymmetric-skin,dump,pass_ends,geometry,5,
+l-asymmetric-skin,dump,pass_ends,no_removal,23,
+l-asymmetric-skin,dump,retired,station,8,
+bracket-l3,base,uncut_stock,stepper found no reachable station with a certified removing step,3,12.8583984375
+bracket-l3,base,below_planning_raster_resolution,fine replay found residue between occupied planning samples,6,0.1142578125
+bracket-l3,base,unreachable_stock,no legal centre can reach this stock with the cutter footprint,2,0.017578125
+bracket-l3,base,uncut_stock,the checked passes did not sweep this reachable stock,1,0.0791015625
+bracket-l3,base,station_refusals,no_removal,68,
+bracket-l3,base,pass_ends,geometry,10,
+bracket-l3,base,pass_ends,scheduled_load,1,
+bracket-l3,base,pass_ends,no_removal,57,
+bracket-l3,base,retired,station,7,
+bracket-l5,base,uncut_stock,stepper found no reachable station with a certified removing step,1,688.833984375
+bracket-l5,base,retired,station,1,
+mold-l11,base,uncut_stock,wall recovery has no arrival on scheduled stock,1,0.03515625
+mold-l11,base,uncut_stock,the checked passes did not sweep this reachable stock,4,0.5185546875
+mold-l11,base,uncut_stock,stepper reached its pass limit,1,1492.259765625
+mold-l11,base,below_planning_raster_resolution,fine replay found residue between occupied planning samples,159,3.796875
+mold-l11,base,unreachable_stock,no legal centre can reach this stock with the cutter footprint,48,24.7763671875
+mold-l11,base,uncut_stock,no certified pocket front from the live bank,2,0.03515625
+mold-l11,base,uncut_stock,wedge wall run has no cleared start on its climb side,21,0.228515625
+mold-l11,base,uncut_stock,stepper found no reachable station with a certified removing step,5,0.0791015625
+mold-l11,base,uncut_stock,material intercepted on the left,1,55.93359375
+mold-l11,base,station_refusals,geometry,1,
+mold-l11,base,station_refusals,no_removal,139,
+mold-l11,base,pass_ends,geometry,32,
+mold-l11,base,pass_ends,scheduled_direction,1,
+mold-l11,base,pass_ends,scheduled_load,6,
+mold-l11,base,pass_ends,no_removal,81,
+mold-l11,base,retired,station,4,
+mold-l11,base,retired,pass_limit,1,

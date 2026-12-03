@@ -1,0 +1,85 @@
+{
+  "rayon_threads": 4,
+  "bracket": {
+    "3": [
+      {
+        "plan_s": 0.625321639,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 2324,
+        "fresh_pose_count": 2324,
+        "dump_command_s": 16.01208456995664
+      },
+      {
+        "plan_s": 0.607781646,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 2324,
+        "fresh_pose_count": 2324,
+        "dump_command_s": 15.865800753992517
+      },
+      {
+        "plan_s": 0.593755852,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 2324,
+        "fresh_pose_count": 2324,
+        "dump_command_s": 15.854525694972835
+      }
+    ],
+    "5": [
+      {
+        "plan_s": 0.602384602,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 2087,
+        "fresh_pose_count": 2087,
+        "dump_command_s": 16.02384727494791
+      },
+      {
+        "plan_s": 0.628587509,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 2087,
+        "fresh_pose_count": 2087,
+        "dump_command_s": 15.876956670021173
+      },
+      {
+        "plan_s": 0.607227859,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 2087,
+        "fresh_pose_count": 2087,
+        "dump_command_s": 15.865171807003208
+      }
+    ]
+  },
+  "mold": {
+    "11": [
+      {
+        "plan_s": 1.11442995,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 8925,
+        "fresh_pose_count": 8925,
+        "dump_command_s": 37.1494724410004
+      },
+      {
+        "plan_s": 1.123821979,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 8925,
+        "fresh_pose_count": 8925,
+        "dump_command_s": 36.78284293302568
+      },
+      {
+        "plan_s": 1.073985834,
+        "maximum_position_delta_mm": 0.0,
+        "frozen_path_exact": true,
+        "frozen_pose_count": 8925,
+        "fresh_pose_count": 8925,
+        "dump_command_s": 36.18371814402053
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+# Field-guided open-region stepper
+
+Run with `S5_STEPPER=1 s5 plan <dump-dir> <out-dir> --fronts wavefront`. The flag is off by default. The experimental dispatch is in [wavefront/mod.rs](../../../../../spikes/s5-front/src/plan/wavefront/mod.rs), and the chord rule is in [wavefront/stepper.rs](../../../../../spikes/s5-front/src/plan/wavefront/stepper.rs). The dispatch covers components with exterior access. Closed components still enter the existing planner.
+
+## Chord and station rules
+
+A solved live-stock field supplies the climb tangent at the tool. A step proposes an R/8 chord in that direction with the turn from the incoming heading bounded. It probes endpoint engagement for that offer and up to two angular corrections. Load below target turns the next offer toward stock, and load above target or on the left turns it away. Candidate scoring penalizes left-side load and load above the applicable ceiling. On boundary contact the bite probe's bisection and tangent projection supply a candidate within the shared band. The connector and the change into the boundary tangent must also satisfy the turn and geometry checks.
+
+Only a selected, removing chord reaches certification. The bite probe's stock checks are adapted to the NixOS tree's stock types. The section certificate samples the complete chord in the original section chart. The scheduled certificate samples the full chord against the posted columns present at that point in the schedule, starting with the actual prior levels. Both require climb sense and the applicable engagement ceiling. A refusal rolls back tentative section samples. Success advances the two stock representations and the emitted path in order. Synthetic coupons have section stock only. The run uses the established 1% length budget for recorded stretches that exceed 1.10 times aim and stay at or below 1.25 times aim.
+
+Candidate stations come from clear faces of the active lattice and the preceding pass. The start search orders reachable candidates by travel distance from the incoming pose. It can reverse the preceding pass's exact chords at cut depth, cross a certified clear capsule, or approach from a station whose axial descent and short floor approach are clear. At the end of removal it tests the incoming tangent for a removal-free run-out. The field is re-solved before the next pass. Caps on stations, passes and chords bound the work and make exhaustion visible in the receipts.
+
+## Boundary lookahead
+
+At each station a ray goes into the bank along the stock-side normal, from a tangential lead equal to the straight-bank contact distance. Fine stock samples find the first bank and its far edge. The ray limits the reachable extent using legal cutter-centre depth plus the tool radius. For aim stepover `s = R(1 - cos(aim))`, the unblended target is the whole bank for `w <= 1.25s`, half for `1.25s < w < 2s`, and the aim otherwise. The R/4 test also requests a split when aiming would leave a thinner remainder. The previous target decays exponentially over one tool diameter of travel. A terminal target can use the recorded allowance when the length budget permits it.
+
+This samples width on one forward normal. In a taper, several proposed headings can see different remaining geometry from that sampled ray. The chronological certificates bound load and protection. Connected remainder, wide-to-narrow ordering and cleanup still depend on how the field and local steering trace the taper. The independent evaluator records the resulting thin pieces and cleanup passes. The equal-split and minimum-remainder conditions can also compete. With `s = 0.30R` and `w = 0.40R`, an equal split leaves `0.20R`, while taking the whole bank would exceed the `0.375R` width cap.
+
+## Scratch comparisons
+
+The measured version gives the field half of the permissible per-chord turn, with the full bound available to the engagement correction. A gentler field turn of about 3.6 degrees per chord dropped base n residue from 369.527 to 7.998 mm² and kept Bracket L3 above the coverage threshold. It failed b wall-minus at 73.465% coverage against 100% for the current planner. The measured version cleared 99.169% on that variant and passed the coverage test on all a and b variants and Bracket L3.
+
+A separate scratch run capped the equal-split target so that the sampled bank would retain at least R/4. With the gentler field turn, that cap drove base a to 120 passes and left 233.112 mm². These runs expose sensitivity to turn gain and to the conversion from normal width to a local heading. The stricter cap and gentler field turn were discarded.
