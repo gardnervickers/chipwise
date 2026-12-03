@@ -454,3 +454,187 @@ The two authoritative cached production camchecks ran in sequence. Manifold reta
 [Manifold L2 machinist view](finisher/manifold-l2-kernel-finisher.png) · [Mold L11 machinist view](finisher/mold-l11-kernel-finisher.png)
 
 Verification found zero fixture literals, fixture labels, coordinate pairs or numeric level/depth predicates in the added scratch planner code. The cached production camcheck checksum matches the earlier gate receipts. `git diff --check` passed.
+
+## Kernel strokes vs legal boundary
+
+None of the 180 contributing kernel strokes ran from one legal boundary band across the patch to another. Both Manifold bridges have zero in-band cutting length. The sole Mold interval is an oblique endpoint contact, followed by a retrace.
+
+A stroke is the run 27 inferred cut-pass range that first removed at least one R/64 cell of the fixed patch. Chronological replay reproduced the original 43, 47 and 90 counts and cleared every cell in those masks. Every selected range consists of planar `Cut` chords, with separate floor `Link` chords immediately before and after. The length denominator is the full selected cut stroke. Adjacent links are checked separately.
+
+The spike uses the frozen `centre_domain_polylines` for its legal domain. The band is `tolerance::band(section, cutter_radius)`, using the declared protected and wall chord errors plus the largest declared coordinate quantum. Each cut chord was clipped to the union of exact segment capsules of that radius. Merging the intervals before measuring avoids counting overlapping edge capsules twice. An independent check using the analytic domain with arc tessellation at 0.001 µm chord sagitta agreed with the reported band lengths. [Band definition](../../../../../spikes/s5-front/src/tolerance.rs#L5)
+
+Lead-in and lead-out columns show contiguous in-band length at the first and last endpoint of the cut stroke. Any positive-length interval counts as a raw endpoint contact, including the Mold sliver. The p50 includes zero lengths for strokes without contact. Patch occupancy determines the first and last target-removing stations on each stroke. The chronological clearance check uses the whole nominal cutter disc at the floor, before stamping the stroke. Both the full incoming-section stock mask and the removable-stock mask agreed. The final reachable masks matched the frozen receipts cell for cell. [Replay and geometry checks](/private/tmp/s5-run28/boundary)
+
+### Manifold L2 bridge 1 at (46.574, 23.036) mm
+
+26.183 mm² patch. Band 3.340 µm. In-band cutting **0.000000000 / 57.596924 mm** (0.000000000%). Clear cut starts **43/43**. Clear starts of the immediately preceding floor link chains **43/43**.
+
+| Cut endpoint contact | Strokes | Full cut length mm | In-band length mm | Lead-in p50 / max mm | Lead-out p50 / max mm | Clear cut starts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Both | 0 | 0.000000 | 0.000000000 | — | — | 0/0 |
+| Lead-in only | 0 | 0.000000 | 0.000000000 | — | — | 0/0 |
+| Lead-out only | 0 | 0.000000 | 0.000000000 | — | — | 0/0 |
+| Neither | 43 | 57.596924 | 0.000000000 | 0.000000 / 0.000000 | 0.000000 / 0.000000 | 43/43 |
+| All strokes | 43 | 57.596924 | 0.000000000 | 0.000000 / 0.000000 | 0.000000 / 0.000000 | 43/43 |
+
+Median distance to the boundary was 0.609 mm at the cut start and 0.282 mm at the cut end. [Machinist view](finisher/manifold-l2-1-legal-boundary.png)
+
+### Manifold L2 bridge 2 at (45.603, 50.909) mm
+
+21.533 mm² patch. Band 3.340 µm. In-band cutting **0.000000000 / 59.799273 mm** (0.000000000%). Clear cut starts **47/47**. Clear starts of the immediately preceding floor link chains **47/47**.
+
+| Cut endpoint contact | Strokes | Full cut length mm | In-band length mm | Lead-in p50 / max mm | Lead-out p50 / max mm | Clear cut starts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Both | 0 | 0.000000 | 0.000000000 | — | — | 0/0 |
+| Lead-in only | 0 | 0.000000 | 0.000000000 | — | — | 0/0 |
+| Lead-out only | 0 | 0.000000 | 0.000000000 | — | — | 0/0 |
+| Neither | 47 | 59.799273 | 0.000000000 | 0.000000 / 0.000000 | 0.000000 / 0.000000 | 47/47 |
+| All strokes | 47 | 59.799273 | 0.000000000 | 0.000000 / 0.000000 | 0.000000 / 0.000000 | 47/47 |
+
+Median distance to the boundary was 0.531 mm at the cut start and 0.274 mm at the cut end. [Machinist view](finisher/manifold-l2-2-legal-boundary.png)
+
+### Mold L11 pinch 1 at (51.044, 32.563) mm
+
+83.259 mm² patch. Band 2.402 µm. In-band cutting **0.000109682 / 127.040727 mm** (0.000086336%). Clear cut starts **90/90**. Clear starts of the immediately preceding floor link chains **90/90**.
+
+| Cut endpoint contact | Strokes | Full cut length mm | In-band length mm | Lead-in p50 / max mm | Lead-out p50 / max mm | Clear cut starts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Both | 0 | 0.000000 | 0.000000000 | — | — | 0/0 |
+| Lead-in only | 0 | 0.000000 | 0.000000000 | — | — | 0/0 |
+| Lead-out only | 1 | 0.558545 | 0.000109682 | 0.000000 / 0.000000 | 0.000110 / 0.000110 | 1/1 |
+| Neither | 89 | 126.482182 | 0.000000000 | 0.000000 / 0.000000 | 0.000000 / 0.000000 | 89/89 |
+| All strokes | 90 | 127.040727 | 0.000109682 | 0.000000 / 0.000000 | 0.000000 / 0.000110 | 90/90 |
+
+Median distance to the boundary was 1.055 mm at the cut start and 0.900 mm at the cut end. [Machinist view](finisher/mold-l11-1-legal-boundary.png)
+
+Mold stroke `5010–5012` ends inside the legal domain, 2.344 µm from the boundary. Its final chord approaches 31.99° off the tangent. The last target cell is removed at the endpoint, after the 0.110 µm band entry, so the band hit occurs during the cut. Link `5013` immediately retraces that same chord. Checking the full adjoining floor-link chains found no other band contact. In all three patches, the p50 and maximum in-band lengths strictly before the first or after the last patch-removal station are 0.000000 mm at six decimal places. There is no measured boundary-following run-out after the cross sweep. [Per-stroke measurements](finisher/kernel-stroke-boundary.csv)
+
+## Link refusals at pass ends
+
+### Three 28b terminal-pose cases
+
+The 28b append test requires the inflated capsule and uses stay-down only. `Connections::choose_connection` tests centre/protected geometry, chronological 3D stock and then independent section stock on each proposed direct chord. On failure `Router::search` rechecks the source disk before searching the lattice. The source disk belongs to every outgoing capsule and is enough to refute every departure under these strict checks. The first complete direct chord and the source-disk failure are distinct measurements. [Connection checks](../../../../../spikes/s5-front/src/plan/motion.rs#L1323) · [Router source-disk check](../../../../../spikes/s5-front/src/plan/stock_route.rs#L116)
+
+| 28b case | Refused connections | First full direct chord | First refusal at the departure pose | Section disk at the departure pose | Stay-down route outcome |
+| --- | ---: | --- | --- | --- | --- |
+| Manifold L2 bridge 1 | 13 | Centre-domain gate on 13/13. First 22.511 mm offer has a centre witness 5.150 mm outside. Its protected capsule also overlaps along the chord. | Inflated chronological 3D stock. Nearest live column centre is 5.849 mm away, or 0.378 mm inside the effective radius. Highest column is 1.600 mm above floor. | 10 inflated hits, zero at nominal radius. Nearest is 6.000075 mm from the centre, or 0.049925 mm inside the section radius. | Blocked at source on 13/13. Zero lattice expansions or first route legs. |
+| Manifold L2 bridge 2 | 7 | Inflated chronological 3D stock on 7/7 after centre/protected legality passes. First offer is 1.185 mm. | Same source as bridge 1, hence the same 0.378 mm radial overlap and 1.600 mm height deficit. | Same source as bridge 1. | Blocked at source on 7/7. Zero lattice expansions or first route legs. |
+| Mold L11 pinch | 33 | Centre-domain gate on 33/33. First 24.566 mm offer has a centre witness 0.048 mm outside. Its protected capsule also overlaps along the chord. | Inflated chronological 3D stock. Nearest live column centre is 5.834 mm away, or 0.393 mm inside the effective radius. Highest column is 2.600 mm above floor. | Three inflated hits, zero at nominal radius. Nearest is 6.001579 mm from the centre, or 0.048421 mm inside the section radius. | Blocked at source on 33/33. Zero lattice expansions or first route legs. |
+
+The Manifold centre is 0.254590 mm inside the domain and 6.254191 mm from protected stock. The Mold centre is within the geometry tolerance of the domain edge, 0.000000557 mm away, and is 6.000007 mm from protected stock. Both source geometry gates pass. Both nearest blocking 3D column centres lie on the live side outside the protected geometry. Both nominal axial tests return `Clear`.
+
+The chronological proof radius is 6.226877 mm, including the 0.050 mm requested margin, 0.176777 mm cell pad and 0.000100 mm posting pad. At the two source disks it intersects 48 Manifold and 17 Mold live columns respectively. With just the requested 0.050 mm removed, the conservative proof still intersects 38 and 17 columns. The independent section uses a separate 6.050 mm radius over live removable cells on the R/64 plane. Its hits appear only in the extra margin. These are raster-certificate deficits. The chronological column test reserves entire cells.
+
+For each source the preceding cut affords one exact reverse chord, 0.100395 mm on Manifold and 0.714558 mm on Mold. Both are legal and `retraces_cut` recognizes them. They still fail the strict 3D and section checks. The connector has no cut-crossing or engagement gate for a clearance-classified Link. The first strict failure is a stock certificate, with the section predicate independently failing at the same source. The measured route-search budget was unused.
+
+The scratch diagnostics reproduced all 53 refusals, all 30 full level artifacts byte for byte, and the 28b decision receipts apart from elapsed time. [Route and clearance receipts](/private/tmp/s5-run28/diag28d/cases)
+
+### Whole-schedule pass ends and immediate rises
+
+A pass end is the terminal chord of an exported B+A pass tag. The 28b strict diagnostic replays the original `09d1fdeb` paths into the chronological `ClearedColumns` live stock and `SectionTravelStock` removal mask. At each pass end it applies centre legality, protected-stock capsule clearance, the inflated chronological capsule and independent section clearance, in that order. Failure on the degenerate source capsule also fails every capsule leaving that source. The first-refusal counts use that necessary test. A passing endpoint is separately tested for a real nonzero first chord, with no claim that a route to the intended target exists. Neither crossing nor engagement is a guard in this fully clear travel predicate, and route search follows the local gates.
+
+A counted lift begins with the first nonzero emitted chord rising from the end pose. The cost covers the contiguous non-cutting motion to the next cut, lead or entry. In-level and terminal prices use cached production camcheck link-tag times. Inter-level groups can include timed local blocks. Untagged transfer motion uses the posted exact-stop block model from the S5 linker. Transfer prices are charged to the departure level, replacing the terminal retract trimmed by the assembler. Terminal parks are listed separately. All 37 input after-path JSON files retained their SHA-256 hashes. The scratch command reads those files and writes only the diagnostic receipt. [Schedule replay and per-end receipts](/private/tmp/s5-run28/diag28d/schedule)
+
+| Sample | Pass ends | Strict-blocked ends | Centre | Protected | Live margin | Section margin | Same-level lifts / s | Inter-level climbs / s | Terminal parks / s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bracket | 172 | 171 | 0 | 11 | 160 | 0 | 104 / 99.621 | 6 / 6.641 | 1 / 0.346 |
+| Mold | 445 | 431 | 0 | 4 | 427 | 0 | 324 / 206.784 | 15 / 10.706 | 1 / 0.309 |
+| Manifold | 1,761 | 1,740 | 5 | 4 | 1,731 | 0 | 1,684 / 958.331 | 11 / 12.773 | 1 / 0.422 |
+
+The section predicate independently fails at 75 Bracket, 140 Mold and 1,530 Manifold ends. Every section failure coincides with an inflated chronological stock failure, which is tested first.
+
+#### Bracket by level
+
+| Level | Pass ends | Strict-blocked ends | Centre | Protected | Live margin | Section margin | Same-level lifts / s | Inter-level climbs / s | Terminal parks / s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 48 | 48 | 0 | 3 | 45 | 0 | 29 / 19.405 | 1 / 1.052 | 0 / 0.000 |
+| 1 | 48 | 48 | 0 | 4 | 44 | 0 | 30 / 30.106 | 1 / 1.309 | 0 / 0.000 |
+| 2 | 36 | 35 | 0 | 3 | 32 | 0 | 22 / 21.582 | 1 / 1.080 | 0 / 0.000 |
+| 3 | 13 | 13 | 0 | 1 | 12 | 0 | 8 / 9.511 | 1 / 0.971 | 0 / 0.000 |
+| 4 | 13 | 13 | 0 | 0 | 13 | 0 | 7 / 9.173 | 1 / 1.088 | 0 / 0.000 |
+| 5 | 12 | 12 | 0 | 0 | 12 | 0 | 8 / 9.844 | 1 / 1.141 | 0 / 0.000 |
+| 6 | 2 | 2 | 0 | 0 | 2 | 0 | 0 / 0.000 | 0 / 0.000 | 1 / 0.346 |
+
+#### Mold by level
+
+| Level | Pass ends | Strict-blocked ends | Centre | Protected | Live margin | Section margin | Same-level lifts / s | Inter-level climbs / s | Terminal parks / s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 19 | 19 | 0 | 0 | 19 | 0 | 6 / 1.538 | 1 / 0.647 | 0 / 0.000 |
+| 1 | 32 | 32 | 0 | 0 | 32 | 0 | 10 / 2.255 | 1 / 0.645 | 0 / 0.000 |
+| 2 | 5 | 5 | 0 | 0 | 5 | 0 | 0 / 0.000 | 1 / 0.798 | 0 / 0.000 |
+| 3 | 67 | 56 | 0 | 0 | 56 | 0 | 50 / 32.894 | 1 / 0.898 | 0 / 0.000 |
+| 4 | 5 | 5 | 0 | 0 | 5 | 0 | 4 / 0.700 | 1 / 0.549 | 0 / 0.000 |
+| 5 | 6 | 6 | 0 | 0 | 6 | 0 | 5 / 1.029 | 1 / 0.748 | 0 / 0.000 |
+| 6 | 46 | 46 | 0 | 0 | 46 | 0 | 24 / 26.332 | 0 / 0.000 | 0 / 0.000 |
+| 7 | 1 | 1 | 0 | 0 | 1 | 0 | 0 / 0.000 | 1 / 0.600 | 0 / 0.000 |
+| 8 | 2 | 2 | 0 | 0 | 2 | 0 | 0 / 0.000 | 1 / 0.655 | 0 / 0.000 |
+| 9 | 1 | 1 | 0 | 1 | 0 | 0 | 0 / 0.000 | 1 / 0.429 | 0 / 0.000 |
+| 10 | 1 | 1 | 0 | 0 | 1 | 0 | 0 / 0.000 | 1 / 0.663 | 0 / 0.000 |
+| 11 | 126 | 123 | 0 | 0 | 123 | 0 | 118 / 68.837 | 1 / 1.037 | 0 / 0.000 |
+| 12 | 115 | 115 | 0 | 3 | 112 | 0 | 92 / 62.689 | 1 / 0.907 | 0 / 0.000 |
+| 13 | 4 | 4 | 0 | 0 | 4 | 0 | 3 / 2.030 | 1 / 0.633 | 0 / 0.000 |
+| 14 | 3 | 3 | 0 | 0 | 3 | 0 | 2 / 1.257 | 1 / 0.638 | 0 / 0.000 |
+| 15 | 3 | 3 | 0 | 0 | 3 | 0 | 2 / 1.170 | 1 / 0.858 | 0 / 0.000 |
+| 16 | 0 | 0 | 0 | 0 | 0 | 0 | 0 / 0.000 | 0 / 0.000 | 0 / 0.000 |
+| 17 | 9 | 9 | 0 | 0 | 9 | 0 | 8 / 6.053 | 0 / 0.000 | 1 / 0.309 |
+
+#### Manifold by level
+
+| Level | Pass ends | Strict-blocked ends | Centre | Protected | Live margin | Section margin | Same-level lifts / s | Inter-level climbs / s | Terminal parks / s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 140 | 138 | 0 | 0 | 138 | 0 | 125 / 63.695 | 1 / 0.934 | 0 / 0.000 |
+| 1 | 126 | 123 | 0 | 0 | 123 | 0 | 110 / 62.863 | 1 / 0.851 | 0 / 0.000 |
+| 2 | 290 | 288 | 0 | 0 | 288 | 0 | 283 / 111.083 | 1 / 0.730 | 0 / 0.000 |
+| 3 | 283 | 280 | 0 | 0 | 280 | 0 | 275 / 135.276 | 1 / 0.829 | 0 / 0.000 |
+| 4 | 9 | 8 | 0 | 0 | 8 | 0 | 7 / 4.637 | 1 / 1.284 | 0 / 0.000 |
+| 5 | 292 | 289 | 0 | 1 | 288 | 0 | 284 / 170.212 | 1 / 1.153 | 0 / 0.000 |
+| 6 | 286 | 281 | 0 | 1 | 280 | 0 | 276 / 180.787 | 1 / 1.271 | 0 / 0.000 |
+| 7 | 292 | 290 | 5 | 2 | 283 | 0 | 285 / 192.177 | 1 / 1.032 | 0 / 0.000 |
+| 8 | 10 | 10 | 0 | 0 | 10 | 0 | 9 / 9.384 | 1 / 1.472 | 0 / 0.000 |
+| 9 | 11 | 11 | 0 | 0 | 11 | 0 | 10 / 9.528 | 1 / 1.546 | 0 / 0.000 |
+| 10 | 11 | 11 | 0 | 0 | 11 | 0 | 10 / 9.753 | 1 / 1.672 | 0 / 0.000 |
+| 11 | 11 | 11 | 0 | 0 | 11 | 0 | 10 / 8.936 | 0 / 0.000 | 1 / 0.422 |
+
+Every end that passed the strict endpoint test also had a certified nonzero first chord. The following-move breakdown keeps source blockage separate from what the B+A scheduler actually emitted.
+
+| Sample | Strict-blocked, direct next Cut | Strict-blocked, observed floor travel | Strict-pass, immediate lift | First direct-chord refusal for strict-pass lift |
+| --- | ---: | ---: | ---: | --- |
+| Bracket | 32 | 28 | 0 | — |
+| Mold | 52 | 39 | 1 | inflated live stock 1 |
+| Manifold | 44 | 0 | 8 | centre legality 1, inflated live stock 7 |
+
+All 67 floor-travel exceptions after strict-blocked ends are exported `stay_down_fed` chords tagged `committed_swept_strip_exact_retrace_or_exterior_face`. Their first strict refusal is inflated live stock. Those certificates are different from 28b’s requirement to clear the inflated capsule. A direct next cut also does not require a clear-travel departure certificate.
+
+| Sample | All immediate lifts from strict-blocked ends | Total non-cutting s | Posted-tag s | Modeled transfer s |
+| --- | ---: | ---: | ---: | ---: |
+| Bracket | 111 | 106.607 | 100.454 | 6.153 |
+| Mold | 340 | 217.800 | 210.921 | 6.879 |
+| Manifold | 1,696 | 971.526 | 962.232 | 9.295 |
+
+## Kernel engagement in the patches
+
+### Allowance on the 28b proposed cuts
+
+The normal ceiling is **50.13029559911373°** and the finishing ceiling is **56.96624499899287°**, from `level.max_engagement_rad.to_degrees()` × 1.10 or × 1.25. The scratch trace preserved the 28b first-refusal order and measured the remaining substeps of each refused chord. Whole-chord qualification requires every substep to clear the cap and have zero wrong-side engagement. These are hypothetical finishing annotations on the B+A stock at the 28b attempt state.
+
+| 28b proposal | Over-normal refusals | First witness ≤ cap | Whole chord ≤ cap and climb | Qualifying chord length mm | Existing level cut mm | Existing finishing mm | Added share of cut | Total share with existing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Manifold L2 bridge 1 | 14 | 9 | 8 | 2.565818 | 2,223.470415 | 8.313393 | 0.115397% | 0.489290% |
+| Manifold L2 bridge 2 | 1 | 0 | 0 | 0.000000 | 2,223.470415 | 8.313393 | 0.000000% | 0.373893% |
+| Mold L11 pinch | 93 | 19 | 11 | 3.285818 | 4,981.884603 | 0.649996 | 0.065955% | 0.079003% |
+
+The verifier charges each complete recorded lateral chord against `lateral_cut_mm`, so the table uses full qualifying chord lengths and the existing level denominator. Including the hypothetical additional cutting in that denominator gives cumulative shares of 0.488726%, 0.373893% and 0.078950%. Manifold bridge 1 offered one 0.436364 mm directed chord twice. Counting it once reduces its added share to 0.095772% and its cumulative share to 0.469664%. None of the qualifying proposals exactly matches an existing finishing stretch. This measurement rechecked engagement and climb. The 28b link and emission decisions stand. The scratch certificate reproduced all 30 level artifacts byte for byte and matched the decision receipts apart from elapsed time. [Verifier budget](../../../../../spikes/s5-front/src/eval/verify.rs#L227) · [Proposal trace and whole-chord weights](/private/tmp/s5-run28/diag28d/allowance/summary.json)
+
+### Frozen kernel on its own stock
+
+The original incoming section and kernel paths were replayed by the B+A evaluator in a scratch copy. Samples use the evaluator's forward arc and the verifier's existing near-limit refinement. The first-removal R/64 replay recovered the same 43, 47 and 90 contributing strokes as run 27 and matched the original masks. Length-weighted percentiles are reported for the full contributing cut strokes and for the sample intervals whose endpoint first removed a live patch cell. The full-stroke rows include all selected cut chords. Level denominators are the frozen kernel’s `lateral_cut_mm`, 2,833.120090 mm on Manifold L2 and 3,669.912945 mm on Mold L11. [Engagement and refinement](../../../../../spikes/s5-front/src/eval.rs#L963) · [Weighted replay and trace](/private/tmp/s5-run28/diag28d/kernel)
+
+| Frozen kernel patch | Strokes | Full stroke mm | Full p95 / max | Patch-removing mm | Patch-removing p95 / max | Over 50.1303° mm (% strokes / % level) | Over 56.9662° mm (% strokes / % level) | Class on engagement and climb |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Manifold L2 bridge 1 | 43 | 57.596924 | 42.5° / 49.500° | 38.989844 | 44.5° / 49.500° | 0 (0% / 0%) | 0 (0% / 0%) | **(a)** |
+| Manifold L2 bridge 2 | 47 | 59.799273 | 45.0° / 50.082° | 28.108364 | 46.5° / 50.082° | 0 (0% / 0%) | 0 (0% / 0%) | **(a)** |
+| Mold L11 pinch | 90 | 127.040727 | 45.5° / 49.980° | 100.411318 | 45.5° / 49.980° | 0 (0% / 0%) | 0 (0% / 0%) | **(c), wrong-side engagement** |
+
+Neither angular ceiling was exceeded within the measured patch-removing portion either. On angular load and the 1% finishing budget alone, all three qualify as (a) and require zero allowance. The recorded Mold path has a separate climb violation. Five stations on chords `4924`, `4925` and `4931` have **0.318545 mm** of wrong-side cutting length and first remove **107** patch cells (**0.940430 mm²**). Our ordinary certificate rejects those stations regardless of total angle. The two Manifold stroke sets have zero measured wrong-side length. The classification describes these frozen motions under the measured engagement and climb checks. The scoped replay makes no claim about other possible paths or about scheduled link legality. [Verifier climb and angle gates](../../../../../spikes/s5-front/src/eval/verify.rs#L203)
+
+All 30 after-path artifacts and all 30 evaluator residue receipts for these two complete schedules match B+A byte for byte. The near-ceiling trace writes measurements only. The scratch kernel hook remains outside the tree.

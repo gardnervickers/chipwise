@@ -132,7 +132,7 @@ pub(super) fn next(
             .collect();
         let current = planner.current();
         contours.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
-        if i == 0 {
+        if SPLIT_ENABLED && i == 0 {
             match split_contours(planner, &contours, advance, frame, remaining, stats) {
                 Ok(sweeps) => return Some(Ok(Next::Runs(sweeps))),
                 Err(Some(block)) => failure = block,
@@ -176,6 +176,11 @@ pub(super) fn next(
     }
     Some(Err(failure))
 }
+
+/// `split.rs` stays held at this call site until it shows a gain (run 28:
+/// zero strokes on the scored windows, Manifold +6.8 mm²). Off by default so
+/// the default schedule is the verified B+A schedule.
+const SPLIT_ENABLED: bool = false;
 
 fn split_contours(
     planner: &mut Planner<'_>,
