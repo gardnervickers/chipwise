@@ -293,6 +293,9 @@ mod tests {
             max_engagement_rad: 0.8,
             section: Section {
                 orientation: Orientation::CcwOuterCwHoles,
+                protected_geometry: None,
+                wall_geometry: None,
+                domain_geometry: None,
                 removable_polylines: vec![stock.clone()],
                 stock_polylines: vec![stock],
                 centre_domain_polylines: vec![rectangle([-4.0, 34.0], [-4.0, 24.0])],

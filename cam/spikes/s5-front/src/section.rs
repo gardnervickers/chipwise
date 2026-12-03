@@ -114,6 +114,19 @@ pub struct Edge {
     pub points: Vec<Point>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Approximation {
+    pub chord_error_mm: f64,
+    pub quantization_grid_mm: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct RegionApproximation {
+    #[serde(default)]
+    pub approximation: Approximation,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Section {
     pub orientation: Orientation,
@@ -122,6 +135,20 @@ pub struct Section {
     pub centre_domain_polylines: Polylines,
     pub wall_offset_polylines: Polylines,
     pub protected_polylines: Polylines,
+    #[serde(rename = "protected", default, skip_serializing_if = "Option::is_none")]
+    pub protected_geometry: Option<RegionApproximation>,
+    #[serde(
+        rename = "wall_offset",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub wall_geometry: Option<RegionApproximation>,
+    #[serde(
+        rename = "centre_domain",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub domain_geometry: Option<RegionApproximation>,
     /// Additional taper cuts use only the recorded centre domain and its
     /// cutter-reachable stock as their material-removal target.
     #[serde(default)]
@@ -129,6 +156,22 @@ pub struct Section {
     #[serde(default)]
     pub approach_stock_polylines: Option<Polylines>,
     pub edges: Vec<Edge>,
+}
+
+impl Section {
+    pub(crate) fn scale_approximation(&mut self, factor: f64) {
+        for region in [
+            &mut self.protected_geometry,
+            &mut self.wall_geometry,
+            &mut self.domain_geometry,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            region.approximation.chord_error_mm *= factor;
+            region.approximation.quantization_grid_mm *= factor;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

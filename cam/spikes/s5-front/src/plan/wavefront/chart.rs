@@ -147,7 +147,7 @@ impl Chart {
             normalize_winding(&mut mapped);
             mapped
         };
-        Level {
+        let mut mapped = Level {
             level: level.level,
             top: level.top / self.units,
             depth: level.depth / self.units,
@@ -156,6 +156,9 @@ impl Chart {
             max_engagement_rad: level.max_engagement_rad,
             section: Section {
                 orientation: Orientation::CcwOuterCwHoles,
+                protected_geometry: s.protected_geometry,
+                wall_geometry: s.wall_geometry,
+                domain_geometry: s.domain_geometry,
                 stock_polylines: filled(&s.stock_polylines),
                 removable_polylines: filled(&s.removable_polylines),
                 centre_domain_polylines: filled(&s.centre_domain_polylines),
@@ -185,7 +188,9 @@ impl Chart {
                     p
                 })
                 .collect(),
-        }
+        };
+        mapped.section.scale_approximation(self.units.recip());
+        mapped
     }
 }
 

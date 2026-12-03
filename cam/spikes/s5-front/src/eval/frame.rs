@@ -158,6 +158,7 @@ impl Frame {
     ) -> Result<(Level, Vec<PathPoint>), String> {
         let mut local = level.clone();
         let section = &mut local.section;
+        section.scale_approximation(self.mm_per_unit.recip());
         for rings in [
             &mut section.stock_polylines,
             &mut section.removable_polylines,

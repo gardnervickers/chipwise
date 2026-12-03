@@ -33,7 +33,6 @@ use super::{
 };
 
 pub(super) use chart::plan_in_chart;
-pub(super) use wall::dump_tolerance;
 
 #[derive(Default, Serialize)]
 pub(super) struct Stats {

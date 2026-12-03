@@ -16,7 +16,7 @@ fn circle(radius: f64) -> Vec<Point> {
 #[test]
 fn exact_fit_slot_refuses_both_signs_of_clearance() {
     let base = crate::coupons::exact_width_fixture();
-    let band = exact_fit::EXACT_FIT_BAND * base.tool_radius;
+    let band = crate::tolerance::band(&base.section, base.tool_radius);
     let narrower = slot_with_clearance(base.clone(), -0.5 * band);
     let wider = slot_with_clearance(base.clone(), 0.5 * band);
     let cuttable = slot_with_clearance(base.clone(), 3.0 * band);
@@ -119,6 +119,9 @@ fn open_island() -> Level {
         before_path: Vec::new(),
         section: Section {
             orientation: Orientation::CcwOuterCwHoles,
+            protected_geometry: None,
+            wall_geometry: None,
+            domain_geometry: None,
             stock_polylines: vec![stock.clone()],
             approach_stock_polylines: None,
             local_refinement: false,
@@ -255,6 +258,9 @@ fn partial_wall_offsets_use_checked_returns_and_finish_at_the_wall() {
     wall.reverse();
     level.section = Section {
         orientation: Orientation::CcwOuterCwHoles,
+        protected_geometry: None,
+        wall_geometry: None,
+        domain_geometry: None,
         stock_polylines: vec![blank.clone()],
         approach_stock_polylines: None,
         local_refinement: false,

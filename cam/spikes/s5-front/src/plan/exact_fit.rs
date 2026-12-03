@@ -2,12 +2,13 @@
 
 use clipper2_rust::{EndType, JoinType, PointD, inflate_paths_d};
 
-use crate::section::{Point, Polylines};
+use crate::{
+    section::{Point, Section},
+    tolerance::band,
+};
 
 use super::{field::Polygon, fronts_pde::area, geometry::sub, pocket::contains};
 
-/// Half the full clearance band, expressed as a fraction of cutter radius.
-pub(super) const EXACT_FIT_BAND: f64 = 2e-4;
 const OFFSET_PRECISION: i32 = 8;
 
 pub(super) struct ExactFit {
@@ -15,8 +16,10 @@ pub(super) struct ExactFit {
     pub(super) clearance_in_radii: f64,
 }
 
-pub(super) fn enclosed_cavities(protected: &Polylines, radius: f64) -> Vec<ExactFit> {
-    let (holes, islands): (Vec<_>, Vec<_>) = protected
+pub(super) fn enclosed_cavities(section: &Section, radius: f64) -> Vec<ExactFit> {
+    let band_in_radii = band(section, radius) / radius;
+    let (holes, islands): (Vec<_>, Vec<_>) = section
+        .protected_polylines
         .iter()
         .filter_map(|ring| {
             let signed_area = area(ring);
@@ -39,7 +42,7 @@ pub(super) fn enclosed_cavities(protected: &Polylines, radius: f64) -> Vec<Exact
     cavities
         .into_iter()
         .filter_map(|rings| {
-            let clearance_in_radii = clearance(&rings, radius)?;
+            let clearance_in_radii = clearance(&rings, radius, band_in_radii)?;
             let rings: Vec<_> = rings.into_iter().cloned().collect();
             Some(ExactFit {
                 cavity: Polygon::new(&rings),
@@ -49,7 +52,7 @@ pub(super) fn enclosed_cavities(protected: &Polylines, radius: f64) -> Vec<Exact
         .collect()
 }
 
-fn clearance(rings: &[&Vec<Point>], radius: f64) -> Option<f64> {
+fn clearance(rings: &[&Vec<Point>], radius: f64, band_in_radii: f64) -> Option<f64> {
     let anchor = rings[0][0];
     // Reverse the protected winding to make the cavity the solid being
     // eroded. In cutter-radius units the erosion limits are 1 ± band.
@@ -73,12 +76,12 @@ fn clearance(rings: &[&Vec<Point>], radius: f64) -> Option<f64> {
             EndType::Polygon,
             2.0,
             OFFSET_PRECISION,
-            EXACT_FIT_BAND / 256.0,
+            band_in_radii / 256.0,
         )
         .is_empty()
     };
-    let mut low = 1.0 - EXACT_FIT_BAND;
-    let mut high = 1.0 + EXACT_FIT_BAND;
+    let mut low = (1.0 - band_in_radii).max(0.0);
+    let mut high = 1.0 + band_in_radii;
     // An inset that collapses to a line has no output polygon. Probe two
     // grid units inside each limit so a collapsed inset at the band edge
     // is treated as outside the strict band.

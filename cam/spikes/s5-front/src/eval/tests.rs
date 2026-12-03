@@ -16,6 +16,9 @@ fn level(removable: Vec<Point>) -> Level {
         max_engagement_rad: 90.0_f64.to_radians(),
         section: Section {
             orientation: Orientation::CcwOuterCwHoles,
+            protected_geometry: None,
+            wall_geometry: None,
+            domain_geometry: None,
             stock_polylines: vec![stock.clone()],
             removable_polylines: vec![removable],
             centre_domain_polylines: vec![stock],
@@ -240,6 +243,48 @@ fn independent_replay_flags_a_link_inside_the_clearance_margin() {
     ];
     let (_, checks) = evaluate_after(&level, &path, &[], 0.0).unwrap();
     assert_eq!(checks.uncleared_link_chords, 1);
+    assert_eq!(checks.illegal_centre_chords, 0);
+    assert_eq!(checks.protected_overlap_chords, 0);
+}
+
+#[test]
+fn replay_admits_only_the_dumped_wall_within_the_declared_band() {
+    let mut level = level(rectangle([-8.0, 8.0], [-2.0, 0.0]));
+    let section = &mut level.section;
+    section.protected_polylines = vec![rectangle([-5.0, 5.0], [0.998, 2.0])];
+    section.wall_offset_polylines = vec![rectangle([-5.0, 5.0], [0.0, 2.0])];
+    section.centre_domain_polylines = vec![rectangle([-8.0, 8.0], [-2.0, -0.0004])];
+    section.protected_geometry = Some(crate::section::RegionApproximation {
+        approximation: crate::section::Approximation {
+            chord_error_mm: 0.0014,
+            quantization_grid_mm: 0.001,
+        },
+    });
+    section.wall_geometry = Some(crate::section::RegionApproximation {
+        approximation: crate::section::Approximation {
+            chord_error_mm: 0.0009,
+            quantization_grid_mm: 0.001,
+        },
+    });
+
+    for (y, expected) in [(0.0, 0), (0.0002, 1)] {
+        let mut path = [
+            point(-2.0, 0.0, MoveKind::WallContour),
+            point(2.0, 0.0, MoveKind::WallContour),
+        ];
+        path.iter_mut().for_each(|p| p.y = y);
+        let (_, checks) = evaluate_after(&level, &path, &[], 0.0).unwrap();
+        assert_eq!(checks.illegal_centre_chords, expected);
+        assert_eq!(checks.protected_overlap_chords, expected);
+    }
+
+    level.section.centre_domain_polylines = vec![rectangle([-8.0, 8.0], [-2.0, 0.0])];
+    let mut approach = [
+        point(-2.0, 0.0, MoveKind::Cut),
+        point(2.0, 0.0, MoveKind::Cut),
+    ];
+    approach[0].y = -0.01;
+    let (_, checks) = evaluate_after(&level, &approach, &[], 0.0).unwrap();
     assert_eq!(checks.illegal_centre_chords, 0);
     assert_eq!(checks.protected_overlap_chords, 0);
 }

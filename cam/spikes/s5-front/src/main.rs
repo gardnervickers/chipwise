@@ -6,6 +6,7 @@ mod eval;
 mod plan;
 mod render;
 mod section;
+mod tolerance;
 
 use std::{
     env,

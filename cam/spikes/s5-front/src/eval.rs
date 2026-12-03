@@ -712,7 +712,8 @@ pub(crate) fn evaluate_tagged_after(
             length_mm: stretch.length_mm / frame.mm_per_unit,
         })
         .collect();
-    let mut verifier = verify::Verifier::new(&level.section, &finish, level.depth);
+    let mut verifier =
+        verify::Verifier::new(&level.section, &finish, level.depth, level.tool_radius);
     let mut evaluation = replay(
         &level,
         &path,

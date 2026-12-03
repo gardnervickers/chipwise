@@ -15,10 +15,6 @@ use super::{
     passes::{self, Candidate, Ending},
 };
 
-pub(in crate::plan) fn dump_tolerance(radius: f64) -> f64 {
-    radius * 2e-4
-}
-
 pub(super) fn interior_boundary(planner: &Planner<'_>) -> Polylines {
     let domain = &planner.level.section.centre_domain_polylines;
     let clearance = planner.step * 0.01;
@@ -56,7 +52,7 @@ pub(super) fn contours_at_spacing(planner: &Planner<'_>, spacing: f64) -> Vec<Co
                     closed: true,
                 },
                 &section.centre_domain_polylines,
-                dump_tolerance(planner.radius),
+                crate::tolerance::band(section, planner.radius),
                 |a, b| planner.legal(a, b),
             )
         })
@@ -170,7 +166,7 @@ pub(super) fn coalesce_trial(
     let Some(start) = trial.wall_contour_start else {
         return;
     };
-    let tolerance = dump_tolerance(planner.radius) / 8.0;
+    let tolerance = planner.spacing / 2048.0;
     let mut chain = trial.chain.clone();
     loop {
         let remove = (start + 1..chain.len().saturating_sub(1))
