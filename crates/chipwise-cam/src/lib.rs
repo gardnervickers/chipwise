@@ -762,7 +762,7 @@ fn plan_with_assemblies(
         // The fit is about the machine, so report it once for the job.
         if !blockers
             .iter()
-            .any(|blocker| blocker["kind"] == "machine_fit")
+            .any(|blocker: &Value| blocker["kind"] == "machine_fit")
             && let Some(blocker) = machine_fit_blocker(&kinematics, &job.machine, &setup_id, setup)?
         {
             blocking_reasons.push(blocker["text"].as_str().expect("fit text").to_owned());
