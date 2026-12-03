@@ -2,6 +2,7 @@
 
 #![deny(missing_docs)]
 
+mod assign;
 mod candidates;
 mod sample;
 
@@ -14,12 +15,12 @@ use chipwise_contact::{
 };
 use chipwise_cutter::Assembly;
 use chipwise_geom::{FaceId, Point3, TriMesh, Unit3};
-use chipwise_kinematics::{MachineModel, Setup};
+use chipwise_kinematics::{Joints, MachineModel, Setup};
 use serde::{Serialize, Serializer};
 
 use crate::indexed::{Index, IndexError, Orientation};
-use candidates::{Candidate, choose_indexes};
-use sample::{MAX_SURFACE_SAMPLES, sample_selected};
+use candidates::{Candidate, Coverage, choose_indexes, rotary_travel};
+use sample::{MAX_SURFACE_SAMPLES, SelectedSurface, sample_selected};
 
 /// Search density, angular limits and stopping conditions for a suggestion.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +40,13 @@ pub struct AutoIndexOptions {
     pub additional_index_penalty_fraction: f64,
     /// Contact query tolerance, in millimetres.
     pub tolerance_mm: f64,
+    /// Test each orientation with the cutter posed tangent to the surface at
+    /// the sample, instead of with its tip on the sample. With the tip on
+    /// the sample a tilted cutter cuts into the surface, so only faces
+    /// nearly normal to an orientation are ever covered. Tangent contact
+    /// covers sloped and curved surfaces at the cost of one clearance query
+    /// per sample and orientation inside the allowed angle.
+    pub tangent_contact: bool,
 }
 
 impl Default for AutoIndexOptions {
@@ -51,6 +59,7 @@ impl Default for AutoIndexOptions {
             angular_resolution_rad: 12.0_f64.to_radians(),
             additional_index_penalty_fraction: 0.01,
             tolerance_mm: 0.003,
+            tangent_contact: false,
         }
     }
 }
@@ -322,6 +331,29 @@ pub fn suggest(
     selection: &Selection,
     options: &AutoIndexOptions,
 ) -> Result<AutoIndexReport, AutoIndexError> {
+    evaluate(part, scene, assembly, machine, setup, selection, options)
+        .map(|evaluation| evaluation.report)
+}
+
+/// A suggestion together with the evidence the assignment stage reuses.
+struct Evaluation {
+    report: AutoIndexReport,
+    surface: SelectedSurface,
+    candidates: Vec<Candidate>,
+    coverage: Coverage,
+    /// Candidate behind each suggestion.
+    chosen: Vec<usize>,
+}
+
+fn evaluate(
+    part: &TriMesh,
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    machine: &MachineModel,
+    setup: &Setup,
+    selection: &Selection,
+    options: &AutoIndexOptions,
+) -> Result<Evaluation, AutoIndexError> {
     let start = Instant::now();
     options.validate()?;
     let kinematics = machine
@@ -345,11 +377,17 @@ pub fn suggest(
     };
     let begin_maps = Instant::now();
     let points: Vec<_> = surface.samples.iter().map(|sample| sample.access).collect();
-    let maps = accessibility_map(scene, assembly, &points, &map_options)
-        .map_err(AutoIndexError::Contact)?;
+    // Tip-on-sample maps certify almost nothing off the normal, so tangent
+    // contact skips them and certifies candidates as the cover asks for them.
+    let maps = if options.tangent_contact {
+        Vec::new()
+    } else {
+        accessibility_map(scene, assembly, &points, &map_options)
+            .map_err(AutoIndexError::Contact)?
+    };
     let map_ms = begin_maps.elapsed().as_secs_f64() * 1_000.0;
     let mut work = AutoIndexWork {
-        surface_samples: maps.len(),
+        surface_samples: surface.samples.len(),
         ..AutoIndexWork::default()
     };
     for map in &maps {
@@ -366,25 +404,72 @@ pub fn suggest(
     )?;
     let (candidates, admission) = Candidate::build(machine, setup, home, &surface, &maps, options)?;
     work.candidates = candidates.len();
-    let (covered, exact_queries) = candidates::certify(
-        scene,
-        assembly,
-        &surface,
-        &maps,
-        &candidates,
-        &admission,
-        options,
-    )?;
-    work.exact_queries = exact_queries;
-    let outcome = choose_indexes(
-        machine,
-        setup,
-        &surface,
-        &candidates,
-        &admission,
-        &covered,
-        options,
-    )?;
+    let choose = |coverage: &Coverage| {
+        choose_indexes(
+            machine,
+            setup,
+            &surface,
+            &candidates,
+            &admission,
+            coverage,
+            options,
+        )
+    };
+    let (covered, outcome) = if options.tangent_contact {
+        // Lazy greedy cover. Untested candidates count every sample inside
+        // their allowed angle, which can only overstate them. A candidate
+        // that wins against those bounds is tested and the cover repeated,
+        // until every chosen candidate is tested. The result is the greedy
+        // cover on true certificates, with few candidates ever tested.
+        let mut coverage = candidates::potential(&surface, &candidates, options);
+        let mut tested = vec![false; candidates.len()];
+        loop {
+            let outcome = choose(&coverage)?;
+            let pending: Vec<usize> = outcome
+                .chosen
+                .iter()
+                .copied()
+                .filter(|&candidate| !tested[candidate])
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+            for candidate in pending {
+                let samples: Vec<usize> = coverage[candidate].iter().map(|&(s, _)| s).collect();
+                work.exact_queries += samples.len();
+                coverage[candidate] = candidates::certify_tangent(
+                    scene,
+                    assembly,
+                    &surface,
+                    &candidates[candidate],
+                    &samples,
+                    options,
+                )?;
+                tested[candidate] = true;
+            }
+        }
+        // Report only tested certificates.
+        for (entries, tested) in coverage.iter_mut().zip(&tested) {
+            if !tested {
+                entries.clear();
+            }
+        }
+        let outcome = choose(&coverage)?;
+        (coverage, outcome)
+    } else {
+        let (covered, exact_queries) = candidates::certify(
+            scene,
+            assembly,
+            &surface,
+            &maps,
+            &candidates,
+            &admission,
+            options,
+        )?;
+        work.exact_queries = exact_queries;
+        let outcome = choose(&covered)?;
+        (covered, outcome)
+    };
 
     let mut per_face = BTreeMap::<FaceId, BTreeMap<UncoveredReason, UncoveredArea>>::new();
     for (sample, reason) in surface.samples.iter().zip(outcome.uncovered) {
@@ -418,7 +503,7 @@ pub fn suggest(
         .iter()
         .map(|suggestion| suggestion.covered_area_mm2)
         .sum();
-    Ok(AutoIndexReport {
+    let report = AutoIndexReport {
         suggestions: outcome.suggestions,
         sampled_area_mm2: surface.area,
         covered_area_mm2,
@@ -430,6 +515,365 @@ pub fn suggest(
             map_ms,
             total_ms: start.elapsed().as_secs_f64() * 1_000.0,
         },
+    };
+    Ok(Evaluation {
+        report,
+        surface,
+        candidates,
+        coverage: covered,
+        chosen: outcome.chosen,
+    })
+}
+
+/// Recentring passes after each change to the set of orientations.
+const REFINE_ROUNDS: usize = 3;
+
+/// How the surface is divided once orientations are chosen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartitionOptions {
+    /// Weight of keeping neighbouring surface on the same orientation,
+    /// against choosing the best-aligned orientation point by point. Zero
+    /// assigns every point independently.
+    pub contiguity: f64,
+    /// A face goes wholly to one orientation when that orientation can reach
+    /// all of it and already holds at least this fraction of its area.
+    pub whole_face_fraction: f64,
+    /// Physical rotary position before the first visit, in degrees.
+    pub start_joints: Joints,
+}
+
+impl Default for PartitionOptions {
+    fn default() -> Self {
+        Self {
+            contiguity: 0.6,
+            whole_face_fraction: 0.7,
+            start_joints: [0.0; 6],
+        }
+    }
+}
+
+/// Part of a face assigned to one orientation while other visits take the rest.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceShare {
+    /// Source part face.
+    pub face: FaceId,
+    /// Estimated area of the face assigned to this orientation, in square millimetres.
+    pub area_mm2: f64,
+}
+
+/// One fixed orientation and the surface it is responsible for.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexVisit {
+    /// Fixed orientation in the part frame, accepted by [crate::indexed::resolve].
+    pub orientation: Orientation,
+    /// Chart and unwrapped rotary joints, resolved from the previous visit.
+    #[serde(serialize_with = "serialize_index")]
+    pub index: Index,
+    /// Faces whose covered area is assigned wholly to this orientation, sorted.
+    pub faces: Vec<FaceId>,
+    /// Faces this orientation shares with other visits, sorted by face.
+    pub shared_faces: Vec<FaceShare>,
+    /// Estimated assigned area in square millimetres.
+    pub area_mm2: f64,
+    /// Area-weighted mean angle between the tool axis and the surface normal, in radians.
+    pub mean_normal_angle_rad: f64,
+}
+
+/// Chosen orientations in visiting order, each with its own share of the surface.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexPartition {
+    /// Visits in the order that needs the least rotary travel from the start.
+    pub visits: Vec<IndexVisit>,
+    /// Total rotary travel between visits, including from the start, in degrees.
+    pub rotary_travel_deg: f64,
+    /// Weighted share of neighbouring sample pairs on different orientations.
+    /// Lower means fewer, larger pieces.
+    pub boundary_fraction: f64,
+    /// The suggestion the partition was derived from.
+    pub report: AutoIndexReport,
+}
+
+/// Choose fixed orientations for a selected surface and divide the surface
+/// among them.
+///
+/// Orientations start from [suggest]. Every sample is then assigned to one
+/// orientation that holds a clearance certificate for it, preferring good
+/// alignment with the surface normal and agreement with neighbouring
+/// samples, so that each orientation works a few contiguous regions. With
+/// tangent contact the orientations are then balanced: each moves to the
+/// middle of its surface, and an orientation is removed whenever the others
+/// still reach everything the cover reached. Visits are ordered for the
+/// least rotary travel. Surface that the starting cover could not reach is
+/// listed as uncovered in the report.
+///
+/// The partition is a proposal. Each operation planned at a visit is still
+/// certified by the ordinary planning, linking and lowering checks.
+#[allow(clippy::too_many_arguments)]
+pub fn partition(
+    part: &TriMesh,
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    machine: &MachineModel,
+    setup: &Setup,
+    selection: &Selection,
+    options: &AutoIndexOptions,
+    partition: &PartitionOptions,
+) -> Result<IndexPartition, AutoIndexError> {
+    if !(partition.contiguity.is_finite() && partition.contiguity >= 0.0) {
+        return Err(AutoIndexError::InvalidOption("contiguity"));
+    }
+    if !(0.0..=1.0).contains(&partition.whole_face_fraction) {
+        return Err(AutoIndexError::InvalidOption("whole_face_fraction"));
+    }
+    if !partition.start_joints.iter().all(|value| value.is_finite()) {
+        return Err(AutoIndexError::InvalidOption("start_joints"));
+    }
+    let Evaluation {
+        report,
+        surface,
+        candidates,
+        coverage,
+        chosen,
+    } = evaluate(part, scene, assembly, machine, setup, selection, options)?;
+    let mut current: Vec<Candidate> = chosen.iter().map(|&c| candidates[c].clone()).collect();
+    let mut cover: Vec<Vec<(usize, f64)>> = chosen.iter().map(|&c| coverage[c].clone()).collect();
+    let allowed = options.allowed_normal_angle_rad.max(f64::MIN_POSITIVE);
+    let build_sites = |current: &[Candidate], cover: &[Vec<(usize, f64)>]| {
+        let mut sites: Vec<assign::Site> = surface
+            .samples
+            .iter()
+            .map(|sample| assign::Site {
+                point: sample.access.point,
+                normal: sample.access.normal,
+                area: sample.area,
+                choices: Vec::new(),
+            })
+            .collect();
+        for (label, entries) in cover.iter().enumerate() {
+            for &(sample, _) in entries {
+                let angle = sites[sample].normal.angle_to(&current[label].index.axis);
+                sites[sample]
+                    .choices
+                    .push((label, (angle / allowed).min(1.0)));
+            }
+        }
+        sites
+    };
+    let mut sites = build_sites(&current, &cover);
+    let links = assign::neighbours(&sites, options.sample_spacing_mm);
+    let mut labels = assign::label(&sites, &links, partition.contiguity);
+    let covered_area = |sites: &[assign::Site], labels: &[Option<usize>]| -> f64 {
+        sites
+            .iter()
+            .zip(labels)
+            .filter(|(_, label)| label.is_some())
+            .map(|(site, _)| site.area)
+            .sum()
+    };
+
+    if options.tangent_contact {
+        // Balance the cover. Move each orientation to the middle of the
+        // surface it was given and certify it there, then try to do without
+        // the orientation holding the least surface. A step is kept only if
+        // no covered surface is lost, so the greedy cover's reach is a floor.
+        let recentre =
+            |current: &[Candidate],
+             labels: &[Option<usize>],
+             sites: &[assign::Site]|
+             -> Result<(Vec<Candidate>, Vec<Vec<(usize, f64)>>), AutoIndexError> {
+                let mut moved = Vec::with_capacity(current.len());
+                for (label, candidate) in current.iter().enumerate() {
+                    let mean = sites
+                        .iter()
+                        .zip(labels)
+                        .filter(|&(_, &theirs)| theirs == Some(label))
+                        .fold(Point3::ZERO, |sum, (site, _)| {
+                            sum + site.normal.get() * site.area
+                        });
+                    let target = match Unit3::new(mean) {
+                        Some(mean) => Candidate::near(machine, setup, mean)?,
+                        None => None,
+                    };
+                    moved.push(target.unwrap_or_else(|| candidate.clone()));
+                }
+                let potential = candidates::potential(&surface, &moved, options);
+                let mut cover = Vec::with_capacity(moved.len());
+                for (candidate, potential) in moved.iter().zip(potential) {
+                    let samples: Vec<usize> = potential.iter().map(|&(sample, _)| sample).collect();
+                    cover.push(candidates::certify_tangent(
+                        scene, assembly, &surface, candidate, &samples, options,
+                    )?);
+                }
+                Ok((moved, cover))
+            };
+        let floor = covered_area(&sites, &labels) * (1.0 - 1e-9);
+        loop {
+            // A trial drops the smallest holder, if any can go, then recentres.
+            let mut trial = current.clone();
+            let mut trial_labels = labels.clone();
+            let mut trial_sites = build_sites(&trial, &cover);
+            let mut trial_cover = cover.clone();
+            let mut held = vec![0.0; trial.len()];
+            for (site, label) in sites.iter().zip(&labels) {
+                if let &Some(label) = label {
+                    held[label] += site.area;
+                }
+            }
+            let smallest = (0..trial.len()).min_by(|&a, &b| held[a].total_cmp(&held[b]));
+            let dropped = trial.len() > 1 && smallest.is_some();
+            if let Some(smallest) = smallest.filter(|_| dropped) {
+                trial.remove(smallest);
+                trial_cover.remove(smallest);
+                trial_sites = build_sites(&trial, &trial_cover);
+                trial_labels = assign::label(&trial_sites, &links, partition.contiguity);
+            }
+            for _ in 0..REFINE_ROUNDS {
+                let (moved, moved_cover) = recentre(&trial, &trial_labels, &trial_sites)?;
+                let moved_sites = build_sites(&moved, &moved_cover);
+                let moved_labels = assign::label(&moved_sites, &links, partition.contiguity);
+                (trial, trial_cover, trial_sites, trial_labels) =
+                    (moved, moved_cover, moved_sites, moved_labels);
+            }
+            if covered_area(&trial_sites, &trial_labels) >= floor {
+                (current, cover, sites, labels) = (trial, trial_cover, trial_sites, trial_labels);
+                if !dropped {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    let axes: Vec<Unit3> = current
+        .iter()
+        .map(|candidate| candidate.index.axis)
+        .collect();
+
+    // Strategies take faces, so prefer whole faces where one orientation can
+    // reach all of a face and already holds most of it.
+    let mut by_face = BTreeMap::<FaceId, Vec<usize>>::new();
+    for (index, sample) in surface.samples.iter().enumerate() {
+        by_face.entry(sample.face).or_default().push(index);
+    }
+    for members in by_face.values() {
+        let mut held = BTreeMap::<usize, f64>::new();
+        for &site in members {
+            if let Some(label) = labels[site] {
+                *held.entry(label).or_default() += sites[site].area;
+            }
+        }
+        let total: f64 = members.iter().map(|&site| sites[site].area).sum();
+        let owner = held
+            .iter()
+            .filter(|&(&label, &area)| {
+                area >= partition.whole_face_fraction * total
+                    && members
+                        .iter()
+                        .all(|&site| sites[site].choices.iter().any(|&(l, _)| l == label))
+            })
+            .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+            .map(|(&label, _)| label);
+        if let Some(owner) = owner {
+            for &site in members {
+                labels[site] = Some(owner);
+            }
+        }
+    }
+
+    let boundary_fraction = assign::boundary_fraction(&links, &labels);
+    struct Share {
+        area: f64,
+        angle_area: f64,
+        faces: BTreeMap<FaceId, f64>,
+    }
+    let mut shares: Vec<Share> = axes
+        .iter()
+        .map(|_| Share {
+            area: 0.0,
+            angle_area: 0.0,
+            faces: BTreeMap::new(),
+        })
+        .collect();
+    for (site, label) in sites.iter().zip(&labels) {
+        if let &Some(label) = label {
+            let share = &mut shares[label];
+            share.area += site.area;
+            share.angle_area += site.area * site.normal.angle_to(&axes[label]);
+        }
+    }
+    for (index, sample) in surface.samples.iter().enumerate() {
+        if let Some(label) = labels[index] {
+            *shares[label].faces.entry(sample.face).or_default() += sample.area;
+        }
+    }
+    // Area of each face that some visit received. Uncovered area is in the report.
+    let mut face_area = BTreeMap::<FaceId, f64>::new();
+    for share in &shares {
+        for (&face, &area) in &share.faces {
+            *face_area.entry(face).or_default() += area;
+        }
+    }
+
+    // Order the visits that received surface for the least rotary travel.
+    let used: Vec<usize> = (0..axes.len()).filter(|&k| shares[k].area > 0.0).collect();
+    let from = |near: Joints, label: usize| {
+        current[label]
+            .resolve_from(machine, setup, near)
+            .map(|index| index.joints)
+    };
+    let mut from_start = Vec::with_capacity(used.len());
+    let mut homes = Vec::with_capacity(used.len());
+    for &label in &used {
+        let joints = from(partition.start_joints, label)?;
+        from_start.push(rotary_travel(machine, partition.start_joints, joints));
+        homes.push(joints);
+    }
+    let mut between = vec![vec![0.0; used.len()]; used.len()];
+    for (a, &home) in homes.iter().enumerate() {
+        for (b, &label) in used.iter().enumerate() {
+            if a != b {
+                between[a][b] = rotary_travel(machine, home, from(home, label)?);
+            }
+        }
+    }
+    let mut visits = Vec::with_capacity(used.len());
+    let mut near = partition.start_joints;
+    let mut rotary_travel_deg = 0.0;
+    for position in assign::shortest_order(&from_start, &between) {
+        let label = used[position];
+        let candidate = &current[label];
+        let index = candidate.resolve_from(machine, setup, near)?;
+        rotary_travel_deg += rotary_travel(machine, near, index.joints);
+        near = index.joints;
+        let share = &shares[label];
+        let (mut faces, mut shared_faces) = (Vec::new(), Vec::new());
+        for (&face, &area) in &share.faces {
+            if area >= face_area[&face] * (1.0 - 1e-9) {
+                faces.push(face);
+            } else {
+                shared_faces.push(FaceShare {
+                    face,
+                    area_mm2: area,
+                });
+            }
+        }
+        visits.push(IndexVisit {
+            orientation: candidate.orientation,
+            index,
+            faces,
+            shared_faces,
+            area_mm2: share.area,
+            mean_normal_angle_rad: share.angle_area / share.area,
+        });
+    }
+    Ok(IndexPartition {
+        visits,
+        rotary_travel_deg,
+        boundary_fraction,
+        report,
     })
 }
 
