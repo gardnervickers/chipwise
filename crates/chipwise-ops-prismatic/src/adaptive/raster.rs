@@ -939,9 +939,60 @@ impl<'a> Raster<'a> {
         {
             *offset = point;
         }
+        let trace = xplat::near(from);
+        if trace {
+            eprintln!(
+                "xplat    chord to {} heading {:016x},{:016x} length {:016x} intervals {intervals}",
+                xplat::point(to),
+                heading.x.to_bits(),
+                heading.y.to_bits(),
+                length.to_bits()
+            );
+            for (i, (angle, offset)) in self.verify_angles.iter().zip(&offsets).enumerate() {
+                eprintln!(
+                    "xplat     verify {i} angle {:016x},{:016x} offset {:016x},{:016x}",
+                    angle.x.to_bits(),
+                    angle.y.to_bits(),
+                    offset.x.to_bits(),
+                    offset.y.to_bits()
+                );
+            }
+        }
         for (index, t) in positions.enumerate() {
+            if trace {
+                let at = from.lerp(to, t);
+                eprintln!("xplat     t {:016x} at {}", t.to_bits(), xplat::point(at));
+                for (i, offset) in offsets.iter().enumerate() {
+                    let point = at + *offset;
+                    let (approximate, sign) = self.sample_with_sign::<true>(point);
+                    let near_band = approximate.abs() <= self.cell_radius;
+                    let detail = if near_band {
+                        format!(
+                            " present {} exact {:016x} section {:016x}",
+                            self.material_present(point),
+                            self.exact_material(point).to_bits(),
+                            self.section.stock_clearance(self.wrap(point)).to_bits()
+                        )
+                    } else {
+                        String::new()
+                    };
+                    eprintln!(
+                        "xplat      {i} point {} sample {:016x} sign {}{detail}",
+                        xplat::point(point),
+                        approximate.to_bits(),
+                        sign.map_or("none".into(), |s| format!("{:016x}", s.to_bits()))
+                    );
+                }
+            }
             let (load, right) = self
                 .arc_load::<{ VERIFY_ANGLES + 1 }, true>(from.lerp(to, t), offsets.iter().copied());
+            if trace {
+                eprintln!(
+                    "xplat     load {:016x} right {:016x}",
+                    load.to_bits(),
+                    right.to_bits()
+                );
+            }
             if verify_direction && self.direction_balance(load, right) < -DIRECTION_TOLERANCE {
                 return None;
             }

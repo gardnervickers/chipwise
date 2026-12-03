@@ -69,3 +69,31 @@ differs.
   `limit`) in `Raster::new`.
 
 Built and run on x86_64 with `rustc 1.98.1 (48a229cea 2026-09-01)`.
+
+## Chord-load detail (second commit)
+
+The arm64 dump at 72e8f8f3 matched x86 bit for bit up to the
+factor-0.2 +75° candidate's chord-load peak: π/64 on x86, 0 on arm64.
+`Raster::chord_load` now also prints, for steps traced by
+`CHIPWISE_XPLAT_NEAR`, all as f64 bits:
+- once per call: the chord end, heading, length and interval count, and
+  each verify angle and offset;
+- per position t: the sample point, then per offset the bilinear sample
+  and sign, and, inside the refinement band, `material_present`,
+  `exact_material` and the section's `stock_clearance`;
+- the resulting arc load.
+
+x86 output: `x86/bracket-roughing-chord.txt` (the same command, about
+5,000 lines).
+
+    git fetch origin claude/xplat-roughing-diag && git checkout --detach origin/claude/xplat-roughing-diag
+    nix develop -c cargo build --locked --profile ci -p chipwise-cam-server --bin chipwise-cam
+    CHIPWISE_XPLAT_NEAR="-4.36875,65.673196,0.0005" \
+      target/ci/chipwise-cam plan cam/samples/bracket.step --out /tmp/b.json 2> /tmp/xplat.err
+    grep xplat /tmp/xplat.err > arm64-chord.txt
+    diff xplat/x86/bracket-roughing-chord.txt arm64-chord.txt | head -40
+
+The first differing line names the value: a verify offset (trig in
+`Raster::new`), a sample point (lerp), a bilinear sample (stock raster
+contents), `present`/`exact` (swept-capsule distances), or `section`
+(Region2 stock clearance, which may use libm for arcs).
