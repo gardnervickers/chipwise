@@ -202,8 +202,8 @@ impl NextPlanner for Planner {
         } else {
             Ordering::ByDepth
         };
-        let mut tabs = tabs(params::TABS.get(&settings).unwrap_or(&Value::Null))
-            .map_err(tab_error)?;
+        let mut tabs =
+            tabs(params::TABS.get(&settings).unwrap_or(&Value::Null)).map_err(tab_error)?;
         if let Some(tabs) = &mut tabs {
             let flip = input.resolved_setup["automatic_flip"].is_object()
                 && input.geometry["required_flip_cut"] == true
