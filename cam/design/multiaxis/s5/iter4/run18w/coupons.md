@@ -29,6 +29,35 @@ Every variant emits three one-way offsets and one wall pass, with zero reachable
 | a-straight-band / wall-minus | 3 | 0.170 | 0.057 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
 | a-straight-band / dump | 3 | 0.130 | 0.043 | 1 / 3 / 0 / 0 | 1 / 3 / 0 / 0 |
 
+### b-convex-band
+
+All eight variants emit six closed offsets, two one-way offsets and one wall lap. The independent reach raster leaves 0.070–0.141 mm² at nominal scale, and every same-family crossing count is zero. The dump differs from the base by at most 1.183 mm by fed pass family after a half turn about the coupon centre, within the 1.5 mm field pitch. The two reflected open crescents have P95 point-to-opposite-path distance of 0.80 mm on the base and 1.01 mm on the dump. Their endpoint maxima are 1.36 and 1.58 mm.
+
+On the dump wall, the independent replay measured 0.950 mm above the normal limit between adjoining planning samples already marked for finishing. The wall certificate had admitted the entire lap under the finishing ceiling. The planner now records contiguous finishing runs across intervening loaded chords within one contour station and reapplies the existing 1% budget. The dump records 5.780 mm, 0.41% of cut length. Independent replay reports zero unrecorded over-limit cutting and zero finishing-limit violations.
+
+| Coupon / mode | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| b-convex-band / wavefront base | Pass | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1417.96 | 2.883 | [base](b-convex-band-run19w-base.png) |
+| b-convex-band / wavefront rotate | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1417.96 | 2.403 | [rotate](b-convex-band-run19w-rotate.png) |
+| b-convex-band / wavefront shift | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1417.96 | 3.388 | [shift](b-convex-band-run19w-shift.png) |
+| b-convex-band / wavefront mirror | Match | P P P P — P P P P P | 42.5/53.0 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1424.02 | 5.843 | [mirror](b-convex-band-run19w-mirror.png) |
+| b-convex-band / wavefront double | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.105/1277.736 | 1417.96 | 4.420 | [double](b-convex-band-run19w-double.png) |
+| b-convex-band / wavefront wall-plus | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.070/1277.701 | 1417.96 | 3.578 | [wall-plus](b-convex-band-run19w-wall-plus.png) |
+| b-convex-band / wavefront wall-minus | Match | P P P P — P P P P P | 42.0/50.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/1277.771 | 1417.96 | 3.714 | [wall-minus](b-convex-band-run19w-wall-minus.png) |
+| b-convex-band / wavefront dump | Match | P P P P — P P P P P | 42.5/54.0 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.132/1277.446 | 1422.68 | 5.368 | [dump](b-convex-band-run19w-dump.png) |
+| b-convex-band / harmonic-trial base | Pass | P P P P — P P P P P | 40.0/47.0 | 0.000 / 0 | 0 / 0 | 0/14 | 6.1% | 1.195/1277.736 | 1255.39 | 0.572 | [harmonic](b-convex-band-run19w-harmonic.png) |
+
+| Wavefront replay | Solves | Total solve ms | Mean solve ms | Open starts C / tangent / arc / lift | Open ends C / tangent / arc / lift |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| b-convex-band / base | 11 | 1.894 | 0.172 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / rotate | 11 | 1.739 | 0.158 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / shift | 11 | 2.186 | 0.199 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / mirror | 11 | 2.122 | 0.193 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / double | 11 | 2.127 | 0.193 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / wall-plus | 11 | 2.049 | 0.186 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / wall-minus | 11 | 2.104 | 0.191 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+| b-convex-band / dump | 12 | 2.212 | 0.184 | 0 / 2 / 0 / 0 | 0 / 2 / 0 / 0 |
+
 ## Dump-wall tolerance
 
 ### a-straight-band

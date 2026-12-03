@@ -463,7 +463,11 @@ impl Planner<'_> {
                             })) =>
                 {
                     candidate.trial.wall_contour_start.get_or_insert(0);
-                    return Some(Ok(candidate));
+                    wall::record_finishing_runs(&mut candidate.trial, self.spacing);
+                    if self.finish_budget(&candidate.trial) {
+                        return Some(Ok(candidate));
+                    }
+                    failure.reason = "exact wall finishing run exceeds the length allowance";
                 }
                 Ok(_) => {}
                 Err(block) => {

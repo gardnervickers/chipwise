@@ -5,9 +5,9 @@ use clipper2_rust::{EndType, FillRule, JoinType, PathsD, PointD, difference_d, i
 use crate::section::{Point, Polylines, Section, segments};
 
 use super::super::{
-    Planner,
+    Finish, Planner, Trial,
     contour::Contour,
-    geometry::{add, dot, left, lerp, scale, segment_distance, sub, unit},
+    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
 };
 use super::contour_edges;
 
@@ -115,4 +115,47 @@ pub(super) fn certified_offset(planner: &Planner<'_>, contour: Contour) -> Optio
         };
         legal(&corrected).then_some(corrected)
     })
+}
+
+pub(super) fn record_finishing_runs(trial: &mut Trial, spacing: f64) {
+    let Some(wall_start) = trial.wall_contour_start else {
+        return;
+    };
+    if trial.finish.len() < 2 {
+        return;
+    }
+    let stations: Vec<_> = trial
+        .chain
+        .windows(2)
+        .enumerate()
+        .skip(wall_start)
+        .filter_map(|(i, chord)| {
+            trial
+                .finish
+                .iter()
+                .any(|stretch| chord == [stretch.from, stretch.to])
+                .then_some(i)
+        })
+        .collect();
+    for pair in stations.windows(2) {
+        let gap = pair[0] + 1..pair[1];
+        if gap.is_empty() || trial.clear_chords[gap.clone()].iter().any(|&clear| clear) {
+            continue;
+        }
+        let chords = trial.chain[gap.start..=gap.end].windows(2);
+        let length: f64 = chords
+            .clone()
+            .map(|chord| distance(chord[0], chord[1]))
+            .sum();
+        // A wall can have several short dump chords per contour station.
+        // Keep a measured finishing run contiguous across one station so
+        // the allowance covers sub-station variation in the stock samples.
+        if length <= spacing {
+            trial.finish.extend(chords.map(|chord| Finish {
+                from: chord[0],
+                to: chord[1],
+                length_mm: distance(chord[0], chord[1]),
+            }));
+        }
+    }
 }
