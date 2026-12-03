@@ -11,5 +11,5 @@
     {"id": "resim", "status": "pass", "text": "Posted code re-simulated: matches toolpaths."},
     {"id": "clamps", "status": "pass", "text": "No collisions with either toe clamp or the datum pad."}
   ],
-  "export": {"eligible": true, "blockedReasons": [], "limitations": []}
+  "export": {"state": "incomplete", "eligible": true, "blockedReasons": [], "limitations": []}
 }

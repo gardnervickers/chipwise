@@ -1,0 +1,67 @@
+{
+  "job": {
+    "readiness": {
+      "state": "blocked",
+      "coverage": {
+        "switchedOff": 6,
+        "materialLeft": 16,
+        "viseStopped": 0,
+        "featuresWithoutCut": 9
+      },
+      "unfinished": [
+        "6 operations switched off",
+        "16 places with material left",
+        "9 features without their own cut"
+      ],
+      "blockers": [
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        },
+        {
+          "kind": "unsupported_coolant",
+          "accepted": false
+        }
+      ],
+      "blockerGroups": []
+    },
+    "planFailed": false,
+    "verification": {
+      "current": true,
+      "error": false
+    }
+  },
+  "verification": {
+    "current": true,
+    "verified": true,
+    "stockReviewChanged": false
+  },
+  "post": {
+    "state": "blocked",
+    "blockedReasonCount": 7
+  },
+  "sheet": {
+    "statusLabel": "NOT READY — DO NOT RUN",
+    "unfinished": ""
+  }
+}

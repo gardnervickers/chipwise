@@ -4,6 +4,7 @@ mod diagram;
 mod format;
 pub mod input;
 mod model;
+pub mod program_facts;
 mod render;
 mod text;
 

@@ -39,6 +39,22 @@ export async function withWorkbench(run) {
   try { await run(workbench); } finally { await workbench.close(); }
 }
 
+export function waitForSettledReadiness(page, options = {}) {
+  return page.waitForFunction(async () => {
+    const state = document.querySelector('#readiness')?.dataset.state;
+    if (state === 'ready' || state === 'incomplete') return true;
+    if (state !== 'blocked') return false;
+    // A current blocker can appear before verification settles.
+    const {jobId} = JSON.parse(sessionStorage.getItem('chipwise.cam.open-job.v1') || '{}');
+    if (!jobId) return false;
+    const response = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+    if (!response.ok) return false;
+    const job = await response.json();
+    return !job.planning && (job.programEmpty || job.verification?.current ||
+      job.verification?.error || job.planRevision === null);
+  },undefined,{polling:100,...options});
+}
+
 export async function viewportMenu(page,id) {
   const menu = page.locator('#view-'+id);
   if (!await menu.evaluate((details) => details.open)) await menu.locator('summary').click();

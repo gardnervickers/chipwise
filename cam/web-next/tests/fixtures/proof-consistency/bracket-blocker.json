@@ -1,0 +1,51 @@
+{
+  "job": {
+    "readiness": {
+      "state": "blocked",
+      "coverage": {
+        "switchedOff": 5,
+        "materialLeft": 2,
+        "viseStopped": 0,
+        "featuresWithoutCut": 6
+      },
+      "unfinished": [
+        "5 operations switched off",
+        "2 places with material left",
+        "6 features without their own cut"
+      ],
+      "blockers": [
+        {
+          "kind": "flip_workholding_refused",
+          "accepted": false
+        },
+        {
+          "kind": "operation",
+          "accepted": false
+        },
+        {
+          "kind": "operation",
+          "accepted": false
+        }
+      ],
+      "blockerGroups": []
+    },
+    "planFailed": false,
+    "verification": {
+      "current": true,
+      "error": false
+    }
+  },
+  "verification": {
+    "current": true,
+    "verified": true,
+    "stockReviewChanged": false
+  },
+  "post": {
+    "state": "blocked",
+    "blockedReasonCount": 5
+  },
+  "sheet": {
+    "statusLabel": "NOT READY — DO NOT RUN",
+    "unfinished": ""
+  }
+}

@@ -17,7 +17,9 @@ fn missing_timestamp_uses_the_local_minute() {
 
 fn ready() -> Value {
     json!({
-        "job": { "file": {"name":"work.step"}, "rev": 14, "readiness": { "state": "ready" } },
+        "job": { "file": {"name":"work.step"}, "rev": 14, "readiness": {
+            "state": "ready", "unfinished": []
+        } },
         "post": { "rev": 14, "export": { "eligible": true } }
     })
 }
@@ -31,13 +33,14 @@ fn manifold() -> Value {
 
 #[test]
 fn real_operation_fields_fill_the_cutting_and_tool_rows() {
-    let sheet = build(json!({"job":{"setups":[{"ops":[{
-        "toolId":"endmill", "toolNumber":24, "toolDescription":"10 mm flat end mill",
+    let sheet = build(json!({"job":{"rev":1,"setups":[{"id":"top","ops":[{
+        "id":"cut", "toolId":"endmill", "toolNumber":24, "toolDescription":"10 mm flat end mill",
         "params":{
             "stepdown":{"value":1.2}, "stepover":0.6, "leaveFloors":0.2,
             "leaveWalls":0.3, "strategy":"adaptive", "plunge":321, "stickout":29
         }
-    }]}]}}));
+    }]}]}, "post":{"rev":1,"files":[{"name":"part.ngc","setup":"top"}],
+        "sections":[{"op":"cut","setup":"top","toolNumbers":[24]}]}}));
     let row = &sheet.setups[0].ops[0];
     assert_eq!(row.ap.text, "1.2");
     assert_eq!(row.ae.text, "0.6");
@@ -76,7 +79,7 @@ fn setup_sheet_shows_breakthrough_and_required_gap_from_posted_depth() {
     value["post"]["sections"] = json!([
         {"op":"drill","setup":"top","file":"bracket.ngc","startLine":2,"endLine":2}
     ]);
-    value["programs"] = json!({"bracket.ngc":"G90 G21\nG83 X32 Y17 Z-30.7039 R1 Q9\nG80\n"});
+    value["programs"] = json!({"bracket.ngc":"G90 G21\nG83 X32 Y17 Z-30.7039 R1 Q9 F100\nG80\n"});
     let sheet = build(value);
     let notes = &sheet.setups[0].ops[0].notes;
     assert!(notes.iter().any(|note| note.text.contains(
@@ -88,25 +91,26 @@ fn setup_sheet_shows_breakthrough_and_required_gap_from_posted_depth() {
 fn current_post_sections_supply_absolute_z_in_their_own_files() {
     let mut value = ready();
     value["job"]["setups"] = json!([
-        {"id":"top","ops":[{"id":"rough","kind":"drill","name":"Drill coupon","params":{"depth":12,"clearance":99,"retract":98}}, {"id":"finish","params":{"zMin":-2}}]},
+        {"id":"top","ops":[{"id":"rough","kind":"drill","name":"Drill coupon","params":{"depth":12,"clearance":99,"retract":{"value":98,"source":"override"}}}, {"id":"finish","params":{"zMin":-2}}]},
         {"id":"bottom","ops":[{"id":"rough"}]}
     ]);
     value["post"]["files"] = json!([
         {"name":"top.ngc","setup":"top"}, {"name":"bottom.ngc","setup":"bottom"}
     ]);
     value["post"]["sections"] = json!([
-        {"op":"rough","setup":"top","file":"top.ngc","startLine":4,"endLine":14,
+        {"op":"rough","setup":"top","file":"top.ngc","startLine":4,"endLine":13,
             "heights":{"safe_z_after_tool_change_mm":25.25,"clearance_z_mm":7,"retract_z_mm":3.1279}},
         {"op":"finish","setup":"top","file":"top.ngc","startLine":15,"endLine":15},
         {"op":"rough","setup":"bottom","startLine":2,"endLine":2}
     ]);
     value["programs"] = json!({
         "top.ngc": concat!(
-            "G90 G0\n", "Z999\n", "T2 M6\n", "n40g00z25.25 (Z999) ; Z998\n", "Z7\n",
-            "G43 H2 Z100\n", "G28 Z-100\n", "G53 G0 Z-200\n", "G91 Z200\n",
-            "G90 G1 Z-1.5\n", "Z-3.512345678\n", "Z3.1279\n", "G92 Z-999\n", "G90.1 (Z-999)\n", "Z-8\n"
+            "G90 G0\n", "(OP 1: Drill coupon)\n", "T2 M6\n",
+            "n40g00z25.25 (Z999) ; Z998\n", "X1 Y2\n", "Z7\n",
+            "G43 H2\n", "G28 Z-100\n", "G53 G0 Z-200\n", "G90 G0 Z7\n",
+            "G1 Z-1.5 F100\n", "Z-3.512345678\n", "Z3.1279\n", "(OP 2: Finish)\n", "Z-8\n"
         ),
-        "bottom.ngc":"G90 G1\nZ-6\n"
+        "bottom.ngc":"G90 G1 F100\nZ-6\n"
     });
     let sheet = build(value.clone());
     assert_eq!(sheet.setups[0].ops[0].z.text, "−3.512345678");
@@ -119,12 +123,20 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
     assert_eq!(heights.safe_z_after_tool_change_mm, Some(25.25));
     assert_eq!(heights.clearance_z_mm, Some(7.0));
     assert_eq!(heights.retract_z_mm, Some(3.1279));
+    assert_eq!(heights.highest_rapid_z_mm, Some(25.25));
+    assert_eq!(sheet.setups[0].approach_z_mm, Some(25.25));
+    assert_eq!(sheet.setups[1].approach_z_mm, None);
+    assert!(sheet.setups[0].ops[0].notes.iter().any(|note| {
+        note.tag == "Override" && note.text.starts_with("planned retract set to 98")
+    }));
     let html = crate::render_html(&sheet);
     let text = crate::render_text(&sheet);
     for expected in [
         "Safe Z after tool change 25.25 mm",
         "Highest clearance Z 7 mm",
         "Highest retract Z 3.1279 mm",
+        "Highest rapid Z (program) 25.25 mm",
+        "First positioning traverse after the tool change.",
     ] {
         assert!(html.contains(expected));
         assert!(text.contains(expected));
@@ -135,6 +147,100 @@ fn current_post_sections_supply_absolute_z_in_their_own_files() {
     assert_eq!(draft.setups[0].ops[0].z.text, MISSING);
     assert_eq!(draft.setups[0].ops[1].z.text, "−2.0");
     assert_eq!(draft.setups[0].ops[0].heights.clearance_z_mm, None);
+}
+
+#[test]
+fn uses_only_posted_t_words_for_each_setup_and_displays_missing_program_reason() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([
+        {"id":"top","ops":[{"id":"rough","toolNumber":99}]},
+        {"id":"bottom","ops":[{"id":"finish","toolNumber":8}]},
+        {"id":"side","ops":[{"id":"drill","toolNumber":90}]},
+    ]);
+    value["post"]["files"] = json!([
+        {"name":"top.ngc","setup":"top"}, {"name":"bottom.ngc","setup":"bottom"},
+    ]);
+    value["post"]["skippedSetups"] = json!({"side":"The side clamp blocks the drill"});
+    value["post"]["setupTools"] = json!([
+        {"setup":"side","assignments":[{"number":90,"lengthRegister":90,"changesTool":true}]},
+    ]);
+    value["post"]["sections"] = json!([
+        {"setup":"top","op":"rough","toolNumbers":[7,99],"heights":{"safe_z_after_tool_change_mm":18}},
+        {"setup":"bottom","op":"finish","toolNumbers":[8]},
+    ]);
+    value["programs"] = json!({
+        "top.ngc":"(T99)\nN20t7m6 ; T90\nG90 G0 Z12\nG0 X1 Y2\nT7 M6\nG0 Z18\nG0 X3 Y4\nM30\n",
+        "bottom.ngc":"T8 M6\nT12 M6\nM30\n",
+    });
+    let sheet = build(value);
+    assert_eq!(sheet.setups[0].tools, BTreeSet::from([7]));
+    assert_eq!(sheet.setups[0].approach_z_mm, Some(12.0));
+    assert_eq!(sheet.setups[1].tools, BTreeSet::from([8, 12]));
+    assert!(sheet.setups[2].tools.is_empty());
+    assert_eq!(sheet.setups[0].ops[0].tool, "T7");
+    assert_eq!(sheet.setups[2].ops[0].tool, MISSING);
+    let listed: Vec<_> = sheet.tools.iter().map(|row| row.tool.as_str()).collect();
+    assert_eq!(listed, ["T7", "T8", "T12"]);
+    for rendered in [crate::render_html(&sheet), crate::render_text(&sheet)] {
+        assert!(rendered.contains("Load T8 T12"));
+        assert!(rendered.contains("Not posted: The side clamp blocks the drill."));
+    }
+}
+
+#[test]
+fn blocked_sheet_shows_material_left_with_the_blocker() {
+    let mut value = ready();
+    value["job"]["readiness"] = json!({
+        "state":"blocked", "blockers":["Fix the clamp"],
+        "blockedCoverage":["0 places with material left."],
+        "notes":[{"kind":"left","count":1,"text":"Left material on one feature"}],
+    });
+    let sheet = build(value.clone());
+    assert_eq!(
+        sheet.status.sentences,
+        ["Fix the clamp.", "0 places with material left."]
+    );
+    value["job"]["readiness"]["blockedCoverage"] = json!(["3 places with material left."]);
+    let sheet = build(value.clone());
+    assert_eq!(sheet.status.label, "NOT READY — DO NOT RUN");
+    assert_eq!(sheet.status.sentences[1], "3 places with material left.");
+    assert!(crate::render_html(&sheet).contains("3 places with material left."));
+    assert!(crate::render_text(&sheet).contains("3 places with material left."));
+    value["job"]["readiness"]["blockedCoverage"] = json!(["1 place with material left."]);
+    assert_eq!(
+        build(value).status.sentences[1],
+        "1 place with material left."
+    );
+}
+
+#[test]
+fn blocked_sheet_shows_switched_off_count_with_the_blocker() {
+    let mut value = ready();
+    value["job"]["readiness"] = json!({
+        "state":"blocked", "blockers":["Fix the clamp"],
+        "blockedCoverage":["6 operations switched off.", "0 places with material left."],
+        "notes":[
+            {"kind":"switchedOff","count":4,"text":"Finish floor switched off"},
+            {"kind":"switchedOff","count":2,"text":"Finish wall switched off"},
+        ],
+    });
+    let sheet = build(value.clone());
+    assert_eq!(sheet.status.label, "NOT READY — DO NOT RUN");
+    assert_eq!(
+        sheet.status.sentences,
+        [
+            "Fix the clamp.",
+            "6 operations switched off.",
+            "0 places with material left."
+        ]
+    );
+    assert!(crate::render_html(&sheet).contains("6 operations switched off."));
+    assert!(crate::render_text(&sheet).contains("6 operations switched off."));
+    value["job"]["readiness"]["blockedCoverage"][0] = "1 operation switched off.".into();
+    assert_eq!(
+        build(value).status.sentences[1],
+        "1 operation switched off."
+    );
 }
 
 #[test]
@@ -291,9 +397,15 @@ fn status_gates_on_readiness_post_and_verification() {
     value["verify"] = json!({"rev":13, "current":true});
     assert_eq!(build(value.clone()).status.class, "bad");
     value["verify"] = Value::Null;
-    value["job"]["readiness"]["state"] = "working".into();
+    value["job"]["readiness"]["state"] = "".into();
     assert_eq!(build(value.clone()).status.class, "bad");
     value["job"]["readiness"]["state"] = "ready".into();
+    value["job"]["readiness"]["unfinished"] = Value::Null;
+    assert_eq!(
+        build(value.clone()).status.sentences,
+        ["The job has no machining coverage for this revision."]
+    );
+    value["job"]["readiness"]["unfinished"] = json!([]);
     value["post"]["rev"] = 15.into();
     assert_eq!(build(value.clone()).status.class, "bad");
     value["post"]["rev"] = 13.into();
@@ -304,6 +416,81 @@ fn status_gates_on_readiness_post_and_verification() {
     let model = build(value);
     assert_eq!(model.status.class, "bad");
     assert_eq!(model.status.sentences, ["Fix the feed."]);
+}
+
+#[test]
+fn pending_snapshots_keep_the_sheet_in_draft_even_with_a_same_revision_post() {
+    let mut value = ready();
+    value["job"]["readiness"] = json!({
+        "state":"checking", "unfinished":["1 place with material left"]
+    });
+    value["job"]["setups"] = json!([{"id":"top"}]);
+    value["verify"] = json!({"rev":14,"current":true});
+    value["post"]["files"] = json!([{"setup":"top","name":"work.ngc","program":"O14"}]);
+    value["post"]["export"]["state"] = "ready".into();
+    for (planning, plan_revision, reason) in [
+        (true, Value::Null, "Planning is still pending."),
+        (false, json!(14), "Verification is still pending."),
+    ] {
+        value["job"]["planning"] = planning.into();
+        value["job"]["planRevision"] = plan_revision;
+        value["job"]["verification"] = json!({"current":false});
+        let model = build(value.clone());
+        assert_eq!(model.status.label, "DRAFT — NOT POSTED");
+        assert_eq!(model.status.sentences, [reason]);
+        assert!(!model.status.runs());
+        assert_ne!(model.setups[0].file, "work.ngc");
+    }
+
+    value["job"]["verification"]["current"] = true.into();
+    assert_eq!(
+        build(value.clone()).status.sentences,
+        ["Verification is still pending."]
+    );
+    value["job"]["readiness"]["state"] = "incomplete".into();
+    value["post"]["export"]["state"] = "checking".into();
+    let model = build(value.clone());
+    assert_eq!(model.status.label, "DRAFT — NOT POSTED");
+    assert_eq!(model.status.sentences, ["Verification is still pending."]);
+    assert_ne!(model.setups[0].file, "work.ngc");
+
+    value["post"]["export"]["state"] = "incomplete".into();
+    assert_eq!(build(value).status.label, "POSTED — PART INCOMPLETE");
+}
+
+#[test]
+fn known_blockers_take_precedence_over_pending_checks() {
+    let mut value = ready();
+    value["job"]["verification"] = json!({"current":false});
+    value["job"]["readiness"] = json!({
+        "state":"blocked", "blockers":[{"text":"Fix the feed"}], "unfinished":[]
+    });
+    for planning in [true, false] {
+        value["job"]["planning"] = planning.into();
+        let model = build(value.clone());
+        assert_eq!(model.status.label, "NOT READY — DO NOT RUN");
+        assert_eq!(model.status.sentences, ["Fix the feed."]);
+    }
+}
+
+#[test]
+fn failed_planning_or_verification_keeps_the_sheet_blocked() {
+    let mut value = ready();
+    value["post"]["export"]["state"] = "ready".into();
+    value["job"]["planning"] = false.into();
+    value["job"]["readiness"] = json!({
+        "state":"blocked", "unfinished":[], "blockers":["Check failed"]
+    });
+    for (plan_revision, verification) in [
+        (Value::Null, json!({"current":false})),
+        (json!(14), json!({"current":false,"error":"Check failed"})),
+    ] {
+        value["job"]["planRevision"] = plan_revision;
+        value["job"]["verification"] = verification;
+        let model = build(value.clone());
+        assert_eq!(model.status.label, "NOT READY — DO NOT RUN");
+        assert_eq!(model.status.sentences, ["Check failed."]);
+    }
 }
 
 #[test]
@@ -338,41 +525,28 @@ fn status_lists_failed_checks_ineligible_export_and_error_problems() {
 }
 
 #[test]
-fn a_posted_program_that_leaves_work_undone_is_not_ready_to_run() {
+fn current_post_state_and_unfinished_phrases_determine_the_sheet_status() {
     let mut value = ready();
-    for note in [
-        json!({"kind":"chamfer", "text":"left sharp", "target":{"feature":"chamfers:1"}}),
-        json!({"kind":"operation", "text":"Long reach", "target":{"op":"o1"}}),
-    ] {
-        value["job"]["readiness"]["notes"] = json!([note]);
-        assert_eq!(build(value.clone()).status.label, "READY TO RUN");
-    }
-    for (note, reason) in [
-        (
-            json!({"kind":"switchedOff", "text":"2 operations switched off", "count":2}),
-            "2 operations switched off",
-        ),
-        (
-            json!({"kind":"left", "text":"Material left", "target":{"problem":1}}),
-            "1 place with material left",
-        ),
-        (
-            json!({"kind":"vise", "text":"depth limited by vise", "target":{"op":"o1"}}),
-            "1 operation stopped above the vise",
-        ),
-        (
-            json!({"kind":"pocket", "text":"Pocket 1", "target":{"feature":"pockets:1"}}),
-            "1 feature without its own cut",
-        ),
-    ] {
-        value["job"]["readiness"]["notes"] = json!([note]);
-        let model = build(value.clone());
-        assert_eq!(model.status.label, "POSTED — PART INCOMPLETE");
-        assert!(model.status.sentences[0].contains(reason), "{reason}");
-        assert!(model.footer.contains("PART INCOMPLETE"));
-        assert!(model.status.runs(), "the program itself can run");
-    }
-    value["job"]["readiness"]["state"] = "blocked".into();
+    value["post"]["export"]["state"] = "ready".into();
+    value["job"]["readiness"]["notes"] = json!([{"kind":"left","text":"Material left","count":99}]);
+    assert_eq!(build(value.clone()).status.label, "READY TO RUN");
+    value["post"]["export"]["state"] = "incomplete".into();
+    value["job"]["readiness"]["unfinished"] = json!([
+        "2 operations switched off",
+        "1 place with material left",
+        "1 operation stopped above the vise",
+        "1 feature without its own cut"
+    ]);
+    let model = build(value.clone());
+    assert_eq!(model.status.label, "POSTED — PART INCOMPLETE");
+    assert_eq!(
+        model.status.sentences[0],
+        "The program leaves part of the job undone: 2 operations switched off, 1 place with material left, 1 operation stopped above the vise, 1 feature without its own cut. Current posted program is eligible for export."
+    );
+    assert!(model.footer.contains("PART INCOMPLETE"));
+    assert!(model.status.runs(), "the program itself can run");
+    // A confirmed override can make the NC file downloadable while blocked.
+    value["post"]["export"]["state"] = "blocked".into();
     assert_eq!(build(value).status.class, "bad");
 }
 
@@ -477,13 +651,15 @@ fn flip_steps_cover_both_vise_axes_and_side_faces() {
 fn tools_take_per_op_maximum_and_ignore_disabled_ops() {
     let model = build(json!({
         "tools":[{"number":2,"kind":"flat","dia":5,"stickout":40},{"number":10,"dia":8,"stickout":30}],
-        "job":{"setups":[{"ops":[
+        "job":{"rev":1,"setups":[{"id":"top","ops":[
             {"id":"op1","n":4,"toolId":"T10","params":{"stickout":{"value":20}}},
             {"id":"op2","n":6,"toolId":"T2","params":{"stickout":24},"readouts":{"feedReductionPct":20}},
             {"id":"op3","n":7,"toolId":"T99","enabled":false,"status":"noTool","params":{"feed":{"value":-1,"valid":false}}}
-        ]},{"ops":[{"toolId":2},{"toolId":"T10","params":{"stickout":23}}]}]}
+        ]},{"id":"bottom","ops":[{"id":"op4","toolId":2},{"id":"op5","toolId":"T10","params":{"stickout":23}}]}]},
+        "post":{"rev":1,"files":[{"name":"top.ngc","setup":"top"},{"name":"bottom.ngc","setup":"bottom"}],
+            "sections":[{"op":"op1","toolNumbers":[10]},{"op":"op2","toolNumbers":[2]},
+                {"op":"op4","toolNumbers":[2]},{"op":"op5","toolNumbers":[10]}]},
     }));
-    assert_eq!(model.status.class, "draft");
     assert_eq!(model.tools.len(), 2);
     let t2 = &model.tools[0];
     assert_eq!(t2.tool, "T2");
@@ -499,6 +675,9 @@ fn tools_take_per_op_maximum_and_ignore_disabled_ops() {
 fn long_reach_notes_apply_only_to_milling_tools() {
     let mut value = manifold();
     value["job"]["setups"][1]["ops"][4]["readouts"]["feedReductionPct"] = 20.into();
+    value["post"] =
+        serde_json::from_str(include_str!("../../tests/fixtures/manifold/post.json")).unwrap();
+    value["programs"] = json!({"manifold_setup1.ngc":"T2 M6\n", "manifold_setup2.ngc":"T7 M6\n"});
     let model = build(value);
     let flagged_tools: Vec<_> = model
         .tools
@@ -593,8 +772,10 @@ fn single_program_is_shared_and_op_hints_are_derived() {
     let model = build(value);
     assert_eq!(model.programs, "O1234");
     assert_eq!(model.setups[1].file, "combined.ngc");
-    assert_eq!(model.setups[0].ops[0].hint,
-        "zigzag 45°, stay down, climb, 10 % engagement, Ra 1.6 µm, peck Q2 (G83), to grip limit, 4 tabs 3.0 × 1.0 mm");
+    assert_eq!(
+        model.setups[0].ops[0].hint,
+        "zigzag 45°, stay down, climb, 10 % engagement, Ra 1.6 µm, peck Q2 (G83), to grip limit, 4 tabs 3.0 × 1.0 mm"
+    );
 }
 
 #[test]

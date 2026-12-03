@@ -52,22 +52,11 @@
     },
     {
       "label": "Tools",
-      "value": "1 tool",
-      "detail": "T6"
+      "value": "0 tools",
+      "detail": ""
     }
   ],
-  "tools": [
-    {
-      "tool": "T6",
-      "description": "Ø5.5 carbide drill",
-      "diameter": "5.5",
-      "flute_length": "16.0",
-      "stickout": "20.0",
-      "holder": "ER20 collet",
-      "used_in": "1: 6",
-      "note": ""
-    }
-  ],
+  "tools": [],
   "checks": [
     {
       "class": "ok",
@@ -89,9 +78,9 @@
       "bytes": "—",
       "time": "1:42",
       "changes": 1,
+      "tools": [],
       "steps_title": "Before you start",
       "steps": [
-        "Load T6 at the stickouts on page 1.",
         "Clamp the blank top up, bottom 3 mm in the jaws, on parallels.",
         "Set G56: X0 right face of stock, Y0 back face of stock, Z0 bottom of stock.",
         "Mist coolant on. Run O1020 with single block for the first tool."
@@ -141,7 +130,7 @@
           "n": 6,
           "name": "Drill pilots",
           "hint": "",
-          "tool": "T6",
+          "tool": "—",
           "rpm": {
             "text": "4000",
             "overridden": false,

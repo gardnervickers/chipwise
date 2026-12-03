@@ -4,10 +4,9 @@
 
 use chipwise_gcode::{
     contract::{
-        Arc, CutterCompensation, EventKind, Interpolation, InterpretedProgram, Segment, Severity,
-        SpindleDirection,
+        Arc, CutterCompensation, EventKind, Interpolation, Segment, Severity, SpindleDirection,
     },
-    linuxcnc::{interpret_with_tcp_kinematics, source_lines},
+    linuxcnc::{TracedProgram, interpret_with_tcp_block_trace, source_lines},
 };
 use chipwise_kinematics::{LoweredItem, Pose, add, cross, dot, norm, rotate, scale, sub};
 use chipwise_toolpath::{CompensationChange, MoveKind, RepositionReason};
@@ -35,6 +34,7 @@ pub(super) struct Evidence {
     pub mapping: Vec<DecodedMove>,
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
     pub operation_heights: Vec<OperationHeights>,
+    pub decoded: TracedProgram,
 }
 
 fn record_heights(heights: &mut OperationHeights, segment: &Segment, local_retract: bool) {
@@ -50,14 +50,14 @@ fn record_heights(heights: &mut OperationHeights, segment: &Segment, local_retra
     }
 }
 
-pub(super) fn decode(plan: &Plan<'_>, text: &str) -> InterpretedProgram {
+pub(super) fn decode(plan: &Plan<'_>, text: &str) -> TracedProgram {
     let config = &plan.posted.machine_config;
     let gauge = |tool: Option<u32>| {
         tool.and_then(|t| plan.posted.gauge_lengths.get(&t))
             .copied()
             .unwrap_or_default()
     };
-    interpret_with_tcp_kinematics(
+    interpret_with_tcp_block_trace(
         text,
         config,
         |point, angles, entering, tool| {
@@ -95,7 +95,8 @@ pub(super) fn verify(
     plan: &Plan<'_>,
     text: &str,
 ) -> Result<Evidence, Error> {
-    let decoded = decode(plan, text);
+    let readback = decode(plan, text);
+    let decoded = &readback.program;
     let fail = |line, message: String| located(request, plan, line, ErrorKind::Readback, message);
     // The modeled tool change already arrives at the clearance target.
     // Zero-length blocks are omitted from decoded motion, so check both
@@ -265,6 +266,7 @@ pub(super) fn verify(
         mapping,
         spindle_speeds_rpm,
         operation_heights,
+        decoded: readback,
     })
 }
 

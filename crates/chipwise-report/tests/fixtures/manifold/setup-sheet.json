@@ -52,82 +52,11 @@
     },
     {
       "label": "Tools",
-      "value": "7 tools",
-      "detail": "T1 T2 T5 T6 T7 T8 T9"
+      "value": "0 tools",
+      "detail": ""
     }
   ],
-  "tools": [
-    {
-      "tool": "T1",
-      "description": "3FL flat endmill, carbide",
-      "diameter": "10.0",
-      "flute_length": "22.0",
-      "stickout": "40.0",
-      "holder": "ER20 collet",
-      "used_in": "1: 1 2 5 9 · 2: 1 2 3",
-      "note": ""
-    },
-    {
-      "tool": "T2",
-      "description": "3FL flat endmill, carbide",
-      "diameter": "4.0",
-      "flute_length": "12.0",
-      "stickout": "26.0",
-      "holder": "ER20 collet",
-      "used_in": "1: 3 4",
-      "note": "Long reach, L/D 6.5. Feeds reduced 20 %."
-    },
-    {
-      "tool": "T5",
-      "description": "Spot drill 90°",
-      "diameter": "6.0",
-      "flute_length": "—",
-      "stickout": "20.0",
-      "holder": "ER20 collet",
-      "used_in": "1: 6 · 2: 4",
-      "note": ""
-    },
-    {
-      "tool": "T6",
-      "description": "Twist drill HSS-Co (M5 tap drill)",
-      "diameter": "4.2",
-      "flute_length": "43.0",
-      "stickout": "20.0",
-      "holder": "Drill chuck",
-      "used_in": "1: 7",
-      "note": ""
-    },
-    {
-      "tool": "T7",
-      "description": "Twist drill HSS-Co",
-      "diameter": "5.5",
-      "flute_length": "57.0",
-      "stickout": "24.0",
-      "holder": "Drill chuck",
-      "used_in": "2: 5",
-      "note": ""
-    },
-    {
-      "tool": "T8",
-      "description": "Tap M5 × 0.8, spiral point",
-      "diameter": "5.0",
-      "flute_length": "—",
-      "stickout": "22.0",
-      "holder": "Tap holder, rigid",
-      "used_in": "1: 8",
-      "note": ""
-    },
-    {
-      "tool": "T9",
-      "description": "Chamfer mill 90°",
-      "diameter": "6.0",
-      "flute_length": "—",
-      "stickout": "18.0",
-      "holder": "ER20 collet",
-      "used_in": "1: 10 · 2: 6",
-      "note": ""
-    }
-  ],
+  "tools": [],
   "checks": [
     {
       "class": "ok",
@@ -174,9 +103,9 @@
       "bytes": "—",
       "time": "15:34",
       "changes": 8,
+      "tools": [],
       "steps_title": "Before you start",
       "steps": [
-        "Load T1 T2 T5 T6 T8 T9 at the stickouts on page 1.",
         "Clamp the blank top up, bottom 6 mm in the jaws, on parallels.",
         "Set G54: X0 left face of stock, Y0 front face of stock, Z0 top of stock.",
         "Flood coolant on. Run O1001 with single block for the first tool."
@@ -226,7 +155,7 @@
           "n": 1,
           "name": "Facing",
           "hint": "zigzag 0°, climb",
-          "tool": "T1",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -260,7 +189,7 @@
           "n": 2,
           "name": "Adaptive roughing: deep pocket",
           "hint": "10 % engagement",
-          "tool": "T1",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -305,7 +234,7 @@
           "n": 3,
           "name": "Rest roughing: pocket corners",
           "hint": "",
-          "tool": "T2",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -337,7 +266,7 @@
             {
               "class": "note",
               "tag": "Note",
-              "text": "Long reach T2 (L/D 6.5), feeds reduced 20 %."
+              "text": "feeds reduced 20 %."
             }
           ]
         },
@@ -345,7 +274,7 @@
           "n": 4,
           "name": "Wall finish: pocket and island",
           "hint": "climb, 1 pass",
-          "tool": "T2",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -385,7 +314,7 @@
           "n": 5,
           "name": "Floor finish: pocket",
           "hint": "offset, Ra 1.6 µm",
-          "tool": "T1",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -419,7 +348,7 @@
           "n": 6,
           "name": "Spot drill × 6",
           "hint": "",
-          "tool": "T5",
+          "tool": "—",
           "rpm": {
             "text": "5000",
             "overridden": false,
@@ -453,7 +382,7 @@
           "n": 7,
           "name": "Drill Ø4.2 × 6",
           "hint": "peck Q2 (G83)",
-          "tool": "T6",
+          "tool": "—",
           "rpm": {
             "text": "4500",
             "overridden": false,
@@ -487,7 +416,7 @@
           "n": 8,
           "name": "Tap M5 × 0.8 × 6",
           "hint": "rigid (G33.1)",
-          "tool": "T8",
+          "tool": "—",
           "rpm": {
             "text": "500",
             "overridden": false,
@@ -521,7 +450,7 @@
           "n": 9,
           "name": "Contour: outside",
           "hint": "to grip limit, 3 passes",
-          "tool": "T1",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -555,7 +484,7 @@
           "n": 10,
           "name": "Chamfer 0.5 × 45°: top edges and holes",
           "hint": "",
-          "tool": "T9",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -602,6 +531,7 @@
       "bytes": "—",
       "time": "5:24",
       "changes": 4,
+      "tools": [],
       "steps_title": "Flip from setup 1",
       "steps": [
         "Remove the part and deburr. The finished top face goes down.",
@@ -655,7 +585,7 @@
           "n": 1,
           "name": "Facing to thickness 40.0",
           "hint": "zigzag 0°",
-          "tool": "T1",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -689,7 +619,7 @@
           "n": 2,
           "name": "Adaptive roughing: bottom pocket",
           "hint": "",
-          "tool": "T1",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -723,7 +653,7 @@
           "n": 3,
           "name": "Contour: outside, lower band",
           "hint": "",
-          "tool": "T1",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,
@@ -763,7 +693,7 @@
           "n": 4,
           "name": "Spot drill × 2",
           "hint": "",
-          "tool": "T5",
+          "tool": "—",
           "rpm": {
             "text": "5000",
             "overridden": false,
@@ -797,7 +727,7 @@
           "n": 5,
           "name": "Drill Ø5.5 × 2 thru",
           "hint": "peck Q2 (G83)",
-          "tool": "T7",
+          "tool": "—",
           "rpm": {
             "text": "4000",
             "overridden": false,
@@ -831,7 +761,7 @@
           "n": 6,
           "name": "Chamfer 0.5 × 45°: bottom edges and holes",
           "hint": "",
-          "tool": "T9",
+          "tool": "—",
           "rpm": {
             "text": "10000",
             "overridden": false,

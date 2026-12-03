@@ -106,7 +106,7 @@ async function makeJob(id, data) {
     {id:'setup-2',name:'Bottom (vise)',side:'bottom',time:0,ops:[makeOp(10)]},
   ];
   const record = {
-    job:{jobId:id,rev:1,planRevision:1,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:{state:'working',blockers:[],notes:[]}},
+    job:{jobId:id,rev:1,planRevision:null,planning:true,file,settings,fixtures:{vise:{gripDepth:6,jawWidth:150,axis:'X'},items:[]},setups,readiness:pendingReadiness()},
     operationInputs:new Map(),clients:new Set(),undo:[],redo:[],programs:new Map(),postSerial:0,phases:[],accepted:new Set(),sample,simFixture,
     verification:{rev:1,current:false,problems:[]}, serial:10,
   };
@@ -304,11 +304,33 @@ function pathPoint({from,xyz,arc}, fraction) {
     from[2]+(xyz[2]-from[2])*fraction];
 }
 
+const emptyCoverage = {switchedOff:0,materialLeft:0,viseStopped:0,featuresWithoutCut:0};
+const noToolpaths = 'no toolpaths yet: no strategies are available';
+const pendingReadiness = (blockers = []) => ({
+  state:blockers.length ? 'blocked' : 'checking',coverage:emptyCoverage,unfinished:[],blockers,notes:[],
+});
+
+function planBlockers(job) {
+  const blockers = [];
+  if (job.programEmpty) blockers.push({kind:'noToolpaths',text:noToolpaths,target:{},postDisposition:'resolve',safetyCritical:false});
+  for (const op of ops(job).filter((entry) => entry.enabled)) {
+    if (op.params.feed.valid === false) blockers.push({kind:'fix',text:`Op ${op.n} Feed: ${op.params.feed.message}`,target:{op:op.id,field:'feed'}});
+    if (op.status === 'noTool') blockers.push({kind:'check',text:`Op ${op.n}: ${op.reason}`,target:{op:op.id}});
+  }
+  return blockers;
+}
+
 function recalculate(record, delay = 150) {
   const {job} = record;
   const rev = job.rev;
+  job.planRevision ??= rev;
+  job.planning = false;
+  calculate(job);
   record.verification = {...record.verification,rev,current:false};
-  job.readiness = {state:'working',blockers:[],notes:[]};
+  record.post = null;
+  job.programEmpty = !ops(job).some((op) => op.enabled && op.status !== 'noTool');
+  job.programMessage = job.programEmpty ? noToolpaths : null;
+  job.readiness = pendingReadiness(planBlockers(job));
   emit(record,{type:'rev', rev,state:'planning'});
   const tick = (pct) => {
     if (record.job.rev === rev) emit(record,{type:'verify',rev,pct});
@@ -316,7 +338,6 @@ function recalculate(record, delay = 150) {
   setTimeout(() => tick(45), Math.floor(delay/2));
   setTimeout(() => {
     if (record.job.rev !== rev) return;
-    calculate(job);
     const operationInputs = new Map();
     for (const op of ops(job)) {
       if (!op.enabled) {
@@ -329,7 +350,7 @@ function recalculate(record, delay = 150) {
       op.planning = {source:reused ? 'reused' : 'planned',timeMs:reused ? 0 : 12.4};
     }
     record.operationInputs = operationInputs;
-    const blockers = [], problems = [];
+    const blockers = planBlockers(job), problems = [];
     const problemGroups = [];
     const notes = [];
     const rows = recordsFor(record);
@@ -347,8 +368,6 @@ function recalculate(record, delay = 150) {
       problemGroups.push({id:ids[0],kind:members[0].kind,severity,count:members.length,locations});
     }
     for (const op of ops(job).filter((entry) => entry.enabled)) {
-      if (op.params.feed.valid === false) blockers.push({kind:'fix',text:`Op ${op.n} Feed: ${op.params.feed.message}`,target:{op:op.id,field:'feed'}});
-      if (op.status === 'noTool') blockers.push({kind:'check',text:`Op ${op.n}: ${op.reason}`,target:{op:op.id}});
       if (op.kind === 'tap' && !job.settings.machine.rigidTap) notes.push({kind:'note',text:`Op ${op.n}: floating tap holder assumed.`,target:{op:op.id}});
     }
     const contour = ops(job).find((op) => op.kind === 'contour' && op.enabled);
@@ -388,8 +407,12 @@ function recalculate(record, delay = 150) {
         if (!record.accepted.has(13)) notes.push({kind:'fixture',text:title,target:{problem:13}});
       }
     }
-    job.readiness = {state:blockers.length ? 'blocked' : 'ready',blockers,notes};
+    const materialLeft = problems.filter((problem) => problem.kind === 'left' && !problem.accepted).length;
+    const unfinished = materialLeft ? [`${materialLeft} place${materialLeft === 1 ? '' : 's'} with material left`] : [];
+    job.readiness = {state:blockers.length ? 'blocked' : materialLeft ? 'incomplete' : 'ready',
+      coverage:{...emptyCoverage,materialLeft},unfinished,blockers,notes};
     record.verification = {rev,current:true,problems,problemGroups,deviationMesh:`/api/jobs/${job.jobId}/verify/stock`};
+    record.post = null;
     tick(100);
     emit(record,{type:'rev',rev,state:'ready'});
   },delay);
@@ -403,7 +426,6 @@ function remember(record,label) {
 function changed(record,{reusePlan = false} = {}) {
   record.job.rev++;
   if (!reusePlan) record.job.planRevision = record.job.rev;
-  calculate(record.job);
   recalculate(record);
   return record.job.rev;
 }
@@ -414,9 +436,15 @@ function summary(record) {
   const material = materials.find(({id}) => id === settings.material);
   const machine = machines.find(({id}) => id === settings.machine.profileId);
   const post = posts.find(({id}) => id === settings.post);
+  const state = record.post?.export.state ?? job.readiness.state;
+  const status = state === 'blocked' ?
+    'NOT READY - DO NOT RUN' : state === 'checking' || !record.post ? 'DRAFT - NOT POSTED' :
+      state === 'incomplete' ? 'POSTED - PART INCOMPLETE' : 'READY TO RUN';
   const line = [
     `JOB ${job.file.name} — ${job.file.size.join(' × ')} mm — ${material?.name} — ${machine?.name} (${settings.machine.powerKw} kW, ${settings.machine.rpmMin}–${settings.machine.rpmMax} rpm) — post ${post?.name} — ${settings.wcs} origin ${JSON.stringify(settings.origin)} — coolant ${settings.coolant}`,
-    `STATUS: ${job.readiness.state === 'ready' ? 'READY TO POST' : job.readiness.state === 'working' ? 'VERIFYING' : 'NOT READY — '+job.readiness.blockers.map((b) => b.text).join(' · ')}`,
+    `STATUS: ${status}`,
+    ...(state === 'checking' ? [`  - ${job.planning ? 'Planning' : 'Verification'} is still pending.`] : []),
+    ...job.readiness.blockers.map(({text}) => `  - ${text}`),
     `FIXTURES: ${[fixtures.vise && `V1 vise grip ${fixtures.vise.gripDepth} jaws ${fixtures.vise.jawWidth} ${fixtures.vise.axis}`,...fixtures.items.map((item) => {
       const location = item.corner ?? (item.center ? `ctr(${item.center.join(',')})` : `${item.min.join(',')}–${item.max.join(',')}`);
       return `${item.id} ${item.kind === 'keepout' ? 'keep-out' : item.kind} ${location} ${item.size?.join('×') || ''}`;
@@ -481,7 +509,10 @@ function postJob(record, input) {
     record.programs.set(url,text);
     files.push({name,program,setup:setup.id || '',lines:lines.length,url});
   }
-  const eligible = record.verification.current && job.readiness.state === 'ready';
+  const {state,blockers} = job.readiness;
+  const eligible = record.verification.current && (state === 'ready' || state === 'incomplete') && files.length > 0;
+  const blockedReasons = blockers.map(({text}) => text);
+  if (!record.verification.current) blockedReasons.push('Run verification for the current job revision');
   const checks = [
     {id:'fixture',status:'info',text:'Canned mock output for UI verification.'},
     {id:'verify',status:eligible ? 'pass' : 'fail',text:eligible ? 'Simulation current. Verification checks passed.' : 'Current verification has blockers or is pending.'},
@@ -491,7 +522,7 @@ function postJob(record, input) {
   const numbers = [...toolNumbers].sort((a,b) => a-b);
   const programTools = numbers.map((number) => ({number,description:tools.find((tool) => tool.number === number)?.description}));
   return {rev:job.rev,files,sections,checks,toolNumbers:numbers,programTools,
-    export:{eligible,blockedReasons:job.readiness.blockers.map((b) => b.text),limitations:[]}};
+    export:{state,eligible,blockedReasons,limitations:[]}};
 }
 
 export function mockServer() {
@@ -548,7 +579,9 @@ export function mockServer() {
       if (setupId && !selectedSetup && ['features','mesh','sim','toolpaths','verify'].includes(resource)) {
         return fail(res,404,'Unknown display setup.');
       }
-      if (!resource && method === 'GET') return send(res,job);
+      if (!resource && method === 'GET') {
+        return send(res,{...job,verification:{current:record.verification.current}});
+      }
       if (resource === 'events') {
         res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
         res.write(': chipwise mock events\n\n');
@@ -748,7 +781,12 @@ export function mockServer() {
         }
         return send(res,manifest);
       }
-      if (resource === 'post' && method === 'POST') return send(res,postJob(record,await body(req)));
+      if (resource === 'post' && method === 'POST') {
+        if (job.planning) return fail(res,425,'Planning is in progress');
+        if (job.programEmpty) return fail(res,422,noToolpaths);
+        record.post = postJob(record,await body(req));
+        return send(res,record.post);
+      }
       if (resource === 'programs' && record.programs.has(path)) return send(res,record.programs.get(path),200,'text/plain; charset=utf-8');
       return fail(res,404,'Unknown API route.');
     } catch (error) {

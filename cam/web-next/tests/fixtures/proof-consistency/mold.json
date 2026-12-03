@@ -1,0 +1,38 @@
+{
+  "job": {
+    "readiness": {
+      "state": "incomplete",
+      "coverage": {
+        "switchedOff": 6,
+        "materialLeft": 17,
+        "viseStopped": 0,
+        "featuresWithoutCut": 9
+      },
+      "unfinished": [
+        "6 operations switched off",
+        "17 places with material left",
+        "9 features without their own cut"
+      ],
+      "blockers": [],
+      "blockerGroups": []
+    },
+    "planFailed": false,
+    "verification": {
+      "current": true,
+      "error": false
+    }
+  },
+  "verification": {
+    "current": true,
+    "verified": true,
+    "stockReviewChanged": false
+  },
+  "post": {
+    "state": "incomplete",
+    "blockedReasonCount": 0
+  },
+  "sheet": {
+    "statusLabel": "POSTED — PART INCOMPLETE",
+    "unfinished": "6 operations switched off, 17 places with material left, 9 features without their own cut"
+  }
+}

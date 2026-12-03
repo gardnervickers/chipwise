@@ -16,6 +16,9 @@
   },
   "readiness": {
     "state": "blocked",
+    "coverage": {"switchedOff": 0, "materialLeft": 0, "viseStopped": 0, "featuresWithoutCut": 0},
+    "unfinished": [],
+    "blockedCoverage": [],
     "blockers": [
       {"kind": "invalid", "text": "Op 1 feed exceeds the machine maximum.", "target": {"op": "op-1", "field": "feed"}},
       {"kind": "noTool", "text": "Op 2 needs a Ø12 counterbore tool.", "target": {"op": "op-2"}}
