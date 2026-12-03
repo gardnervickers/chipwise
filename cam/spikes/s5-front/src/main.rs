@@ -1,6 +1,7 @@
 #[path = "plan/entry/clearance.rs"]
 mod clearance;
 mod compare;
+mod coupons;
 mod eval;
 mod plan;
 mod render;
@@ -68,6 +69,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
     match args.as_slice() {
+        [command, options @ ..] if command == Path::new("coupons") => coupons::run(options),
         [command, input] if command == Path::new("eval") => {
             let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("out");
             evaluate_directory(input, &out)

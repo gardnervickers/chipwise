@@ -1,5 +1,6 @@
 //! Independent replay of a planar roughing level, shared by both planners.
 
+pub(crate) mod coupon_reach;
 mod grid;
 mod leads;
 mod motion;
