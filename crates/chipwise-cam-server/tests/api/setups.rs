@@ -727,3 +727,214 @@ async fn setup_settings_round_trip_the_snapshot_origin() {
     }
     assert_eq!(initial["setups"][1]["origin"]["reference"], "part");
 }
+
+fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
+    let blockers = plan["readiness"]["blockers"].as_array().unwrap();
+    let kinds = blockers
+        .iter()
+        .map(|blocker| blocker["kind"].clone())
+        .collect();
+    (plan["readiness"]["state"].clone(), blockers.len(), kinds)
+}
+
+/// The automatic flip takes its own origin and work offset; it stays held in
+/// the vise, so a fixture choice for it is refused.
+#[tokio::test]
+async fn automatic_flip_takes_its_own_origin_and_offset() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let flip = &initial["setups"][1];
+    assert_eq!(flip["id"], "bottom");
+    let origin = json!({"x":"center","y":"min","z":"bottom","ref":"part"});
+    let planned = setup_settings(&job, "bottom", json!({"origin": origin, "wcs":"G57"}), 1).await;
+    let moved = &planned["setups"][1];
+    assert_eq!(moved["wcs"], "G57");
+    assert_eq!(
+        moved["origin"],
+        json!({"reference":"part","x":"center","y":"min","z":"bottom"})
+    );
+    assert_ne!(moved["frame"]["originModel"], flip["frame"]["originModel"]);
+    assert_eq!(moved["frame"]["rotation"], flip["frame"]["rotation"]);
+    assert_eq!(moved["setupSettings"]["wcs"], "G57");
+    assert_eq!(readiness(&planned), readiness(&initial));
+    assert_eq!(planned["setups"][0]["frame"], initial["setups"][0]["frame"]);
+
+    let refused =
+        refused_setup_settings(&job, "bottom", json!({"fixture":"plate"}), rev(&planned)).await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("held in the vise"),
+        "{refused}"
+    );
+}
+
+/// A centered first-setup origin keeps the automatic flip, and a fixture box
+/// placed in the new work frame inside the stock is a named blocker that
+/// leaves the flip in place.
+#[tokio::test]
+async fn centered_origin_keeps_the_flip_and_names_an_overlapping_fixture() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let centered = setup_settings(
+        &job,
+        "top",
+        json!({"origin":{"x":"center","y":"center","z":"stockTop","ref":"stock"},"wcs":"G56"}),
+        1,
+    )
+    .await;
+    assert_eq!(centered["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(readiness(&centered), readiness(&initial));
+
+    let clamp = |setup: Value| {
+        json!({"items":[{"id":"k1","kind":"box","center":[-15,42],"size":[20,30],
+            "zMin":-27,"zMax":10,"appliesTo":"all","setup":setup}]})
+    };
+    let scoped = job
+        .edit("PUT", "/fixtures", clamp(json!("top")), rev(&centered))
+        .await;
+    let scoped = job.plan(rev(&scoped)).await;
+    assert_eq!(
+        scoped["setups"].as_array().unwrap().len(),
+        2,
+        "{}",
+        scoped["readiness"]
+    );
+    let blockers = scoped["readiness"]["blockers"].as_array().unwrap();
+    assert!(
+        blockers
+            .iter()
+            .any(|blocker| blocker["text"] == "Fixture k1 overlaps the stock in setup top."),
+        "{blockers:?}"
+    );
+
+    // An item that also applies to the flip side keeps the flip from its vise
+    // model; the readiness warning names it.
+    let everywhere = job
+        .edit("PUT", "/fixtures", clamp(Value::Null), rev(&scoped))
+        .await;
+    let everywhere = job.plan(rev(&everywhere)).await;
+    assert_eq!(everywhere["setups"].as_array().unwrap().len(), 1);
+    let notes = everywhere["readiness"]["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note["kind"] == "flip_workholding_refused"
+                && note["text"].as_str().unwrap().contains("and k1 changes it")),
+        "{notes:?}"
+    );
+}
+
+/// A work-frame box converted to model coordinates with the snapshot frame
+/// (model = Rᵀ·work + originModel) resolves back to the same work box, and
+/// stays fixed to the part when the setup origin moves.
+#[tokio::test]
+async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let to_model = |setup: &Value, work: [f64; 3]| -> [f64; 3] {
+        let rotation = &setup["frame"]["rotation"];
+        let origin = &setup["frame"]["originModel"];
+        std::array::from_fn(|i| {
+            (0..3)
+                .map(|j| rotation[j][i].as_f64().unwrap() * work[j])
+                .sum::<f64>()
+                + origin[i].as_f64().unwrap()
+        })
+    };
+    let model_box = |setup: &Value, lo: [f64; 3], hi: [f64; 3]| {
+        let [a, b] = [to_model(setup, lo), to_model(setup, hi)];
+        let [min, max]: [[f64; 3]; 2] = [
+            std::array::from_fn(|i| a[i].min(b[i])),
+            std::array::from_fn(|i| a[i].max(b[i])),
+        ];
+        json!({"center":[(min[0]+max[0])/2.,(min[1]+max[1])/2.],"size":[max[0]-min[0],max[1]-min[1]],
+            "zMin":min[2],"zMax":max[2]})
+    };
+    let resolved = |plan: &Value, index: usize, id: &str| {
+        plan["setups"][index]["fixtures"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} in setup {index}"))
+    };
+    let close = |a: &Value, b: &Value| {
+        let numbers = |v: &Value| {
+            [
+                &v["center"][0],
+                &v["center"][1],
+                &v["size"][0],
+                &v["size"][1],
+                &v["zMin"],
+                &v["zMax"],
+            ]
+            .map(|n| n.as_f64().unwrap())
+        };
+        numbers(a)
+            .iter()
+            .zip(numbers(b))
+            .all(|(a, b)| (a - b).abs() < 1e-6)
+    };
+    // A small keep-out beside the stock in each setup's work frame.
+    let mut items = Vec::new();
+    let mut expected = Vec::new();
+    for (index, id) in [(0, "a"), (1, "b")] {
+        let setup = &initial["setups"][index];
+        let stock = &setup["stockBounds"];
+        let x = stock["max"][0].as_f64().unwrap() + 10.;
+        let y = stock["min"][1].as_f64().unwrap();
+        let (lo, hi) = ([x, y, -5.0], [x + 6.0, y + 4.0, 3.0]);
+        let mut item = model_box(setup, lo, hi);
+        item["id"] = json!(id);
+        item["kind"] = json!("keepout");
+        item["frame"] = json!("model");
+        item["setup"] = setup["id"].clone();
+        items.push(item);
+        expected.push(json!({"center":[x + 3.0, y + 2.0],"size":[6.0,4.0],"zMin":-5.0,"zMax":3.0}));
+    }
+    let edit = job
+        .edit("PUT", "/fixtures", json!({"items": items}), 1)
+        .await;
+    let planned = job.plan(rev(&edit)).await;
+    for (index, id) in [(0, "a"), (1, "b")] {
+        let actual = resolved(&planned, index, id);
+        assert!(
+            close(&actual, &expected[index]),
+            "{actual} vs {}",
+            expected[index]
+        );
+    }
+    let bad = json!({"items":[{"id":"c","kind":"keepout","frame":"model","center":[0,0],"size":[1,1],"height":3}]});
+    json_request(
+        "PUT",
+        &job.path("/fixtures"),
+        bad,
+        Some(rev(&planned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    // Moving the first setup's origin moves the work box, not the part box.
+    let moved = setup_settings(
+        &job,
+        "top",
+        json!({"origin":{"x":"center","y":"center","z":"stockTop"}}),
+        rev(&planned),
+    )
+    .await;
+    let (before, after) = (resolved(&planned, 0, "a"), resolved(&moved, 0, "a"));
+    let corner = |plan: &Value, item: &Value| {
+        let work = [
+            item["center"][0].as_f64().unwrap() - item["size"][0].as_f64().unwrap() / 2.,
+            item["center"][1].as_f64().unwrap() - item["size"][1].as_f64().unwrap() / 2.,
+            item["zMin"].as_f64().unwrap(),
+        ];
+        to_model(&plan["setups"][0], work)
+    };
+    let (a, b) = (corner(&planned, &before), corner(&moved, &after));
+    assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-6), "{a:?} vs {b:?}");
+    assert_ne!(before["center"], after["center"]);
+}

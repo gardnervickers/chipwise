@@ -49,9 +49,22 @@ impl Fixtures {
             && items.is_empty()
     }
 
-    pub(crate) fn supports_automatic_flip_vise(&self) -> bool {
-        let (legacy, vise, items) = self.parts();
-        legacy.is_empty() && vise.is_none() && items.is_empty()
+    /// The default vise model holds the automatic flip only when nothing
+    /// authored stands in its way: no vise configuration or legacy boxes, no
+    /// item for every setup, and no clamp outside the primary setup.
+    /// Keep-outs and boxes scoped to named setups apply on the flip too.
+    pub(crate) fn supports_automatic_flip_vise(&self, primary: &str) -> bool {
+        let (legacy, vise, _) = self.parts();
+        legacy.is_empty() && vise.is_none() && self.against_flip(primary).next().is_none()
+    }
+
+    fn against_flip<'a>(&'a self, primary: &'a str) -> impl Iterator<Item = &'a FixtureItem> {
+        self.parts().2.iter().filter(move |item| match &item.setup {
+            None => true,
+            Some(scope) => {
+                item.kind == FixtureKind::Clamp && scope.ids().iter().any(|id| id != primary)
+            }
+        })
     }
 
     pub(crate) fn authored_workholding(&self) -> Option<Workholding> {
@@ -238,6 +251,24 @@ impl Default for AppliesTo {
     }
 }
 
+/// `Work` items are in each setup's work frame (height from stock top), so
+/// they move with the setup origin. `Model` items are an axis-aligned box in
+/// STEP model coordinates (`center`, `size`, `zMin`, `zMax`), fixed to the
+/// part: each setup sees the work-frame bounds of its transformed corners.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemFrame {
+    #[default]
+    Work,
+    Model,
+}
+
+impl ItemFrame {
+    fn is_work(&self) -> bool {
+        *self == Self::Work
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum SetupScope {
@@ -293,6 +324,9 @@ pub struct FixtureItem {
     /// The setups this item belongs to. Absent means every setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupScope>,
+    /// The coordinates the item is given in.
+    #[serde(default, skip_serializing_if = "ItemFrame::is_work")]
+    pub frame: ItemFrame,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -328,6 +362,7 @@ impl FixtureItem {
             kind: FixtureKind::Keepout,
             applies_to: AppliesTo::default(),
             setup: None,
+            frame: ItemFrame::Work,
             size: Some(size),
             corner: Some(corner),
             depth: Some(depth),
@@ -338,6 +373,44 @@ impl FixtureItem {
             z_min: None,
             z_max: None,
         }
+    }
+
+    /// Work-frame bounds of a model-frame item. A setup that only permutes
+    /// and reverses axes keeps the box exact; a tilted one gets the
+    /// conservative work-frame box around its corners.
+    fn model_bounds(&self, transform: impl Fn([f64; 3]) -> [f64; 3]) -> Result<Bounds, String> {
+        let (Some([x, y]), Some([sx, sy]), Some(z0), Some(z1), None, None, None, None, None) = (
+            self.center,
+            self.size,
+            self.z_min,
+            self.z_max,
+            self.min.as_ref(),
+            self.max.as_ref(),
+            self.height,
+            self.corner,
+            self.depth.as_ref(),
+        ) else {
+            return Err(format!(
+                "fixture {} in model coordinates needs center, size, zMin and zMax only",
+                self.id
+            ));
+        };
+        let corners = (0..8).map(|corner: usize| {
+            transform([
+                x + sx / 2. * if corner & 1 == 0 { -1. } else { 1. },
+                y + sy / 2. * if corner & 2 == 0 { -1. } else { 1. },
+                if corner & 4 == 0 { z0 } else { z1 },
+            ])
+        });
+        let mut bounds = Bounds {
+            min: [f64::INFINITY; 3],
+            max: [f64::NEG_INFINITY; 3],
+        };
+        for point in corners {
+            bounds.min = std::array::from_fn(|axis| bounds.min[axis].min(point[axis]));
+            bounds.max = std::array::from_fn(|axis| bounds.max[axis].max(point[axis]));
+        }
+        bounds.validate(&self.id)
     }
 
     fn bounds(&self, stock: Bounds, part: Bounds) -> Result<Bounds, String> {
@@ -435,6 +508,36 @@ fn resolved_box(
     })
 }
 
+/// The authored items that apply in this setup, in its work frame.
+fn authored_items(
+    setup: &Value,
+    items: &[FixtureItem],
+    stock: Bounds,
+    part: Bounds,
+    transform: impl Fn([f64; 3]) -> [f64; 3],
+) -> Result<Vec<Value>, String> {
+    let setup_id = setup["id"].as_str().unwrap_or_default();
+    let mut boxes = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if !item.in_setup(setup_id) {
+            continue;
+        }
+        let mut resolved = resolved_box(
+            &format!("item-{index}"),
+            item.name.as_deref().unwrap_or(&item.id),
+            item.kind,
+            match item.frame {
+                ItemFrame::Work => item.bounds(stock, part)?,
+                ItemFrame::Model => item.model_bounds(&transform)?,
+            },
+            &item.applies_to,
+        );
+        resolved["id"] = json!(item.id);
+        boxes.push(resolved);
+    }
+    Ok(boxes)
+}
+
 pub(crate) fn resolve(
     setup: &mut Value,
     fixtures: &Fixtures,
@@ -462,7 +565,15 @@ pub(crate) fn resolve(
     if let Some(holding) = setup.get("automatic_flip") {
         let holding = serde_json::from_value(holding.clone())
             .map_err(|error| format!("Automatic flip workholding: {error}"))?;
-        return resolve_flip_vise(setup, &holding, part, fixtures.vise_side_clearance());
+        resolve_flip_vise(setup, &holding, part, fixtures.vise_side_clearance())?;
+        // Keep-outs scoped to the flip apply in its work frame as well.
+        if let Ok(stock) = serde_json::from_value::<Bounds>(setup["stock"].clone()) {
+            let scoped = authored_items(setup, items, stock, part, &transform)?;
+            if let Some(boxes) = setup["fixtures"].as_array_mut() {
+                boxes.extend(scoped);
+            }
+        }
+        return Ok(());
     }
     if legacy.is_empty() && vise.is_none() && items.is_empty() {
         setup["fixtures"] = json!([]);
@@ -488,21 +599,7 @@ pub(crate) fn resolve(
             &all,
         ));
     }
-    let setup_id = setup["id"].as_str().unwrap_or_default().to_owned();
-    for (index, item) in items.iter().enumerate() {
-        if !item.in_setup(&setup_id) {
-            continue;
-        }
-        let mut resolved = resolved_box(
-            &format!("item-{index}"),
-            item.name.as_deref().unwrap_or(&item.id),
-            item.kind,
-            item.bounds(stock, part)?,
-            &item.applies_to,
-        );
-        resolved["id"] = json!(item.id);
-        boxes.push(resolved);
-    }
+    boxes.extend(authored_items(setup, items, stock, part, &transform)?);
     if let Some(vise) = vise {
         let depth = fixtures
             .effective_grip(fixture, stock.max[2] - stock.min[2])
@@ -1019,4 +1116,64 @@ pub(crate) fn limit_side_depth(
 
 pub(crate) fn lowest_side_depth(setup: &Value) -> Option<f64> {
     setup["vise_lowest_side_z"]["value"].as_f64()
+}
+
+/// Why authored fixtures keep the automatic flip from its vise model, naming
+/// each fixture, or None when the flip was not refused for its fixtures.
+pub(crate) fn flip_refusal_reason(geometry: &Value, fixtures: &Fixtures) -> Option<String> {
+    if geometry["flip_refusal"]["code"] != "flip_fixture_unsupported" {
+        return None;
+    }
+    let primary = geometry["flip_candidate"]["primary_setup"]
+        .as_str()
+        .unwrap_or("top");
+    let (legacy, vise, _) = fixtures.parts();
+    let mut names: Vec<String> = fixtures
+        .against_flip(primary)
+        .map(|item| item.name.clone().unwrap_or_else(|| item.id.clone()))
+        .collect();
+    names.extend(legacy.iter().map(|fixture| fixture.label.clone()));
+    if vise.is_some() {
+        names.push("the authored vise".into());
+    }
+    Some(format!(
+        "Automatic flip workholding requires the default vise model, and {} {} it. Scope a fixture to setup {primary} (a keep-out may also name the flip setup), or add the second setup yourself.",
+        names.join(", "),
+        if names.len() == 1 {
+            "changes"
+        } else {
+            "change"
+        },
+    ))
+}
+
+/// Readiness blockers for authored fixtures that overlap a setup's stock.
+pub(crate) fn plan_blockers(geometry: &Value) -> Vec<Value> {
+    let mut blockers = Vec::new();
+    for setup in geometry["setups"].as_array().into_iter().flatten() {
+        let Ok(stock) = serde_json::from_value::<Bounds>(setup["stock"].clone()) else {
+            continue;
+        };
+        for item in setup["fixtures"].as_array().into_iter().flatten() {
+            let (Ok(min), Ok(max)) = (
+                serde_json::from_value::<[f64; 3]>(item["min"].clone()),
+                serde_json::from_value::<[f64; 3]>(item["max"].clone()),
+            ) else {
+                continue;
+            };
+            // Touching the stock, as a clamp or parallel does, is not an overlap.
+            let inside = (0..3)
+                .all(|axis| min[axis].max(stock.min[axis]) + 1e-3 < max[axis].min(stock.max[axis]));
+            if item["source"] == "job" && item["kind"] != "vise" && inside {
+                let name = item["label"].as_str().unwrap_or("item");
+                let id = &setup["id"];
+                blockers.push(json!({
+                    "kind":"fixture", "severity":"error",
+                    "text":format!("Fixture {name} overlaps the stock in setup {}.", id.as_str().unwrap_or_default()),
+                    "target":{"setup":id, "fixture":item["id"]},
+                }));
+            }
+        }
+    }
+    blockers
 }
