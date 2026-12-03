@@ -1,5 +1,6 @@
 //! Certify the usable prefix of a directed wall run into a dead end.
 
+use super::inventory::mark;
 use crate::section::{PassFamily, Point};
 
 use super::super::{
@@ -14,6 +15,7 @@ use super::{arrival, closed, passes, remaining_after_pass, wall};
 /// Recover a narrow stock rim from the cleared exterior bank after the
 /// regular front stops. Start near the wall on the next unloaded side.
 pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame::Frame) -> bool {
+    mark("wedge.rim");
     let section = &planner.level.section;
     let stock = Polygon::new(&section.stock_polylines);
     if !arrival::has_schedule(planner)
@@ -27,11 +29,14 @@ pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame
     }
     let mut remaining = planner.material.residue_cells().count();
     let before = remaining;
+    mark("wedge.rim_eligible");
     let mut walls = wall::contours(planner);
     let current = planner.current();
     walls.sort_by(|a, b| super::compare_contours(a, b, current, planner.radius, frame));
     for wall in walls {
+        mark("wedge.rim_whole");
         if let Some((after, trial, _)) = rim_span(planner, &wall.points, remaining) {
+            mark("wedge.rim_whole_committed");
             planner.commit_as(trial, PassFamily::WallOffset);
             remaining = after;
         }
@@ -39,6 +44,7 @@ pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame
         // hide the already cleared start of the next wall piece.
         let mut i = 0;
         while i + 1 < wall.points.len() {
+            mark("wedge.rim_piece");
             let mut end = rim_span_end(&wall.points, i, planner.radius);
             if let Some((mut after, mut trial, offset)) =
                 rim_span(planner, &wall.points[i..=end], remaining)
@@ -65,6 +71,7 @@ pub(super) fn finish_exterior_rim(planner: &mut Planner<'_>, frame: super::frame
                         trial = joined;
                     }
                 }
+                mark("wedge.rim_piece_committed");
                 planner.commit_as(trial, PassFamily::WallOffset);
                 remaining = after;
             }
@@ -94,6 +101,7 @@ fn join_rim_span(
     offset: Point,
     remaining: usize,
 ) -> Option<(usize, Trial)> {
+    mark("wedge.rim_join");
     let mut chain = original.chain.clone();
     chain.extend(next.iter().map(|&p| add(p, offset)));
     let count = chain.len();
@@ -120,6 +128,7 @@ fn join_rim_span(
         return None;
     }
     let after = remaining_after_pass(remaining, &joined.material)?;
+    mark("wedge.rim_join_accepted");
     Some((after, joined))
 }
 
@@ -150,12 +159,14 @@ fn rim_span(
         points: span.to_vec(),
         closed: false,
     };
+    mark("wedge.rim_exact");
     if let Ok(run) = wall::recover_span(planner, &contour, remaining, 0.0) {
         let trial = run.cut.trial;
         if let Some(after) = remaining_after_pass(remaining, &trial.material)
             && rim_clear_of_prior(planner, &prior, &trial)
             && (run.scheduled || arrival::check_wall(planner, &trial).is_ok())
         {
+            mark("wedge.rim_exact_ranked");
             best = Some((after, trial, None));
         }
     }
@@ -180,6 +191,7 @@ fn rim_span(
                     distance(to, end) <= crate::tolerance::chart_roundoff(planner.radius)
                 })
                 .map(|((_, &end), &wall)| sub(end, wall));
+            mark("wedge.rim_inset_ranked");
             best = Some((after, trial, offset));
         }
     }
@@ -194,8 +206,12 @@ pub(super) fn recover_wall(
     remaining: usize,
     minimum_body: f64,
 ) -> Result<wall::Run, Block> {
+    mark("wedge.split_recovery");
     let failure = match wall::recover_span(planner, span, remaining, minimum_body) {
-        Ok(candidate) => return Ok(candidate),
+        Ok(candidate) => {
+            mark("wedge.split_exact_accepted");
+            return Ok(candidate);
+        }
         Err(failure) => failure,
     };
     if minimum_body > 0.0 {
@@ -225,6 +241,7 @@ pub(super) fn recover_wall(
     let current = planner.current();
     let mut left_at_allowance = None;
     for run in inset_runs(planner, &span.points) {
+        mark("wedge.split_inset");
         let outcome = certify_run(planner, &run, true, true);
         if trace {
             eprintln!(
@@ -269,6 +286,7 @@ pub(super) fn recover_wall(
         }
     }
     if let Some((_, trial)) = best {
+        mark("wedge.split_inset_accepted");
         let (ending, exit) = exit(planner, &trial);
         return Ok(wall::Run {
             cut: passes::Candidate {
@@ -280,6 +298,7 @@ pub(super) fn recover_wall(
         });
     }
     if let Some(gap) = left_at_allowance {
+        mark("wedge.split_allowance_gap");
         let stop = Block {
             at: gap.location,
             reason: gap.reason,
@@ -296,12 +315,18 @@ pub(super) fn scheduled_wall(
     remaining: usize,
     minimum_body: f64,
 ) -> Result<wall::Run, Block> {
+    mark("wedge.scheduled_wall");
     if candidate.scheduled || !arrival::wall_retry(planner) {
+        mark("wedge.scheduled_wall_already_certified");
         return Ok(candidate);
     }
     let trial = &candidate.cut.trial;
+    mark("wedge.scheduled_wall_check");
     let failure = match arrival::check_wall(planner, trial) {
-        Ok(()) => return Ok(candidate),
+        Ok(()) => {
+            mark("wedge.scheduled_wall_accepted");
+            return Ok(candidate);
+        }
         Err(failure) => failure,
     };
     planner.stops.push(failure);
@@ -320,6 +345,7 @@ pub(super) fn scheduled_wall(
         segments.push(tail);
     }
     for run in segments {
+        mark("wedge.scheduled_piece");
         let contour = Contour {
             points: run.to_vec(),
             closed: false,
@@ -327,6 +353,7 @@ pub(super) fn scheduled_wall(
         if let Ok(mut retry) = wall::recover_span(planner, &contour, remaining, minimum_body)
             && arrival::check_wall(planner, &retry.cut.trial).is_ok()
         {
+            mark("wedge.scheduled_piece_exact");
             retry.scheduled = true;
             return Ok(retry);
         }
@@ -337,6 +364,7 @@ pub(super) fn scheduled_wall(
         if let Some(retry) = outcome.trial
             && remaining_after_pass(remaining, &retry.material).is_some()
         {
+            mark("wedge.scheduled_piece_inset");
             let (ending, exit) = exit(planner, &retry);
             return Ok(wall::Run {
                 cut: passes::Candidate {
@@ -483,6 +511,7 @@ fn inset_runs(planner: &Planner<'_>, run: &[Point]) -> Vec<Vec<Point>> {
     };
     let normal = left(unit(sub(last, first)));
     for fraction in [1.0, 0.75, 0.5, 0.25, 0.125] {
+        mark("wedge.inset_offset");
         let inset = scale(normal, fraction * planner.step);
         runs.push(run.iter().map(|&point| add(point, inset)).collect());
     }
@@ -514,6 +543,11 @@ fn certify_run(
     search_leads: bool,
 ) -> Outcome {
     let clearance = passes::travel_radius(planner);
+    mark(if finishing {
+        "wedge.run_allowance"
+    } else {
+        "wedge.run_normal"
+    });
     let Some(&first) = run.first().filter(|_| run.len() >= 2) else {
         return Outcome {
             trial: None,
@@ -538,6 +572,9 @@ fn certify_run(
         at: first,
         reason: "wedge wall run has no cleared start on its climb side",
     };
+    if start.is_none() {
+        mark("wedge.run_no_swept_start");
+    }
     let mut checked = start.map_or(Err(failure), |i| {
         certify_chain(planner, points[i..].to_vec(), 0, finishing)
     });
@@ -551,6 +588,7 @@ fn certify_run(
                 lead.reverse();
                 let count = lead.len().saturating_sub(1);
                 lead.extend_from_slice(&points[i + 1..]);
+                mark("wedge.run_lead");
                 match certify_chain(planner, lead, count, finishing) {
                     Ok(candidate) => {
                         checked = Ok(candidate);
@@ -569,6 +607,7 @@ fn certify_run(
     }
     match checked {
         Ok(trial) => {
+            mark("wedge.run_accepted");
             let leftover = trial.blocked.map_or_else(
                 || {
                     measure(
@@ -652,6 +691,7 @@ fn certify_chain(
     lead: usize,
     finishing: bool,
 ) -> Result<Trial, Block> {
+    mark("wedge.chain");
     if chain.len() < 2 {
         return Err(Block {
             at: chain.first().copied().unwrap_or(planner.field.origin),
@@ -686,6 +726,7 @@ fn certify_chain(
         });
     }
     if !planner.finish_budget(&trial) {
+        mark("wedge.chain_budget_retry");
         let from = trial.finish.first().map(|stretch| stretch.from);
         trial = check(planner, chain, false)?;
         if let Some(at) = from {
@@ -700,6 +741,7 @@ fn certify_chain(
     trial.wall_front_lead = (lead > 0).then_some(lead);
     closed::certify_travel(planner, &mut trial, true);
     arrival::check_wall(planner, &trial)?;
+    mark("wedge.chain_accepted");
     Ok(trial)
 }
 

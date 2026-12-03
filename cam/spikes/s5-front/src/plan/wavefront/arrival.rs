@@ -1,5 +1,6 @@
 //! Verify recovery proposals against the stock the schedule can reach.
 
+use super::inventory::mark;
 use crate::{
     clearance::ClearedColumns,
     eval::{FinishStretch, SectionTravelStock},
@@ -227,6 +228,7 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
     let (Some(stock), Some(section)) = (&replay.stock, &replay.section) else {
         return Ok(());
     };
+    mark("arrival.posted_pass");
     let start = trial.lead.first().copied().unwrap_or(trial.chain[0]);
     let world = |[x, y]: Point| {
         replay.chart.world_pose(PathPoint {
@@ -241,6 +243,7 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
             p.xy() == start && (p.z_chart_depth - planner.level.depth).abs() <= EPS
         });
     if !continuous && !stock.clear_arrival(world(start).xy(), replay.depth) {
+        mark("arrival.posted_pass_no_arrival");
         return Err(Block {
             at: start,
             reason: "pass has no axial arrival on scheduled stock",
@@ -259,12 +262,14 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &Trial) -> Result<(), Bloc
             .iter()
             .any(|span| span.from == pair[0] && span.to == pair[1]);
         if section.sweep(a.xy(), b.xy(), true, finishing).is_err() {
+            mark("arrival.posted_pass_load_refused");
             return Err(Block {
                 at: pair[1],
                 reason: "pass exceeds climb or engagement in the posted section chart",
             });
         }
     }
+    mark("arrival.posted_pass_accepted");
     Ok(())
 }
 
@@ -284,9 +289,11 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
         return Ok(());
     };
     replay.sync(&planner.path);
-    let (Some(mut stock), Some(mut section)) = (replay.stock.clone(), replay.section.clone()) else {
+    let (Some(mut stock), Some(mut section)) = (replay.stock.clone(), replay.section.clone())
+    else {
         return Ok(());
     };
+    mark("arrival.wall_run");
     let world = |point| replay.chart.world(point);
     let depth = replay.depth;
     let current = planner
@@ -312,22 +319,26 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
         }
     };
     if !reachable {
+        mark("arrival.wall_run_no_arrival");
         return Err(Block {
             at: start,
             reason: "wall recovery has no arrival on scheduled stock",
         });
     }
-    let chords = trial
-        .lead
-        .windows(2)
-        .map(|chord| (chord, false))
-        .chain(trial.chain.windows(2).enumerate().map(|(i, chord)| {
-            (chord, air.iter().any(|&(first, last, _)| (first..last).contains(&i)))
-        }));
+    let chords = trial.lead.windows(2).map(|chord| (chord, false)).chain(
+        trial.chain.windows(2).enumerate().map(|(i, chord)| {
+            (
+                chord,
+                air.iter()
+                    .any(|&(first, last, _)| (first..last).contains(&i)),
+            )
+        }),
+    );
     for (chord, clear) in chords {
         let [a, b] = [world(chord[0]), world(chord[1])];
         if clear {
             if !stock.clear_link(a, b, depth) && !stock.clear_arrival(b, depth) {
+                mark("arrival.wall_run_no_transfer");
                 return Err(Block {
                     at: chord[1],
                     reason: "wall recovery air span has no transfer or axial arrival on scheduled stock",
@@ -344,6 +355,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
                 .committed_climb(&stock, a, b, depth, finishing)
                 .is_err()
             {
+                mark("arrival.wall_run_load_refused");
                 return Err(Block {
                     at: chord[1],
                     reason: "wall recovery exceeds climb or engagement on scheduled stock",
@@ -359,6 +371,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &Trial) -> Result<(),
         };
         stock.stamp(pose(a), pose(b));
     }
+    mark("arrival.wall_run_accepted");
     Ok(())
 }
 
@@ -386,6 +399,7 @@ pub(super) fn planar_load(planner: &Planner<'_>, trial: &Trial) -> Result<(), Bl
         return Ok(());
     };
     super::crossings::in_world(|level, chart| {
+        mark("arrival.planar_pass");
         let mut draft = planner.clone();
         draft.profile = Default::default();
         draft.commit_as(trial.clone(), PassFamily::CornerPeel);
@@ -423,6 +437,7 @@ pub(super) fn planar_load(planner: &Planner<'_>, trial: &Trial) -> Result<(), Bl
                 reason: "terminal peel exceeds its recorded allowance in the independent section chart",
             });
         }
+        mark("arrival.planar_pass_accepted");
         Ok(())
     })
     .unwrap_or(Ok(()))
