@@ -241,6 +241,7 @@ fn holes(probe: &Probe<'_>) -> Observation {
         radial_stock_mm: 0.0,
         retract_mm: 0.45,
         initial_clearance_mm: None,
+        r_plane: None,
     };
     probe.plan_with(
         &pattern,

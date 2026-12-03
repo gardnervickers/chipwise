@@ -1,0 +1,218 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+use crate::common::*;
+
+/// Line segments of one planned operation in its setup's work frame.
+async fn segments(job: &Job, setup: &Value, op: &Value) -> Vec<(String, [f64; 6])> {
+    let route = format!(
+        "/toolpaths?setup={}&ops={}",
+        setup["id"].as_str().unwrap(),
+        op["n"]
+    );
+    let paths = get(&job.path(&route)).await;
+    let path = &paths["ops"][0];
+    assert_eq!(path["id"], op["id"]);
+    let bytes = STANDARD.decode(path["segments"].as_str().unwrap()).unwrap();
+    let kinds = path["kinds"].as_array().unwrap();
+    assert_eq!(bytes.len(), kinds.len() * 24);
+    bytes
+        .chunks_exact(24)
+        .zip(kinds)
+        .map(|(segment, kind)| {
+            let coordinates = std::array::from_fn(|i| {
+                f64::from(f32::from_le_bytes(
+                    segment[4 * i..4 * i + 4].try_into().unwrap(),
+                ))
+            });
+            (kind.as_str().unwrap().to_owned(), coordinates)
+        })
+        .collect()
+}
+
+fn level(op: &Value, height: &str) -> f64 {
+    op["readouts"]["heights"][height]["z"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{height} readout: {}", op["readouts"]))
+}
+
+#[tokio::test]
+async fn bracket_heights_follow_each_setups_own_axis_through_the_flip() {
+    let (job, initial) = bracket().await;
+    let setups = initial["setups"].as_array().unwrap();
+    assert_eq!(setups.len(), 2, "the bracket sample flips");
+    let heights = json!({
+        "clearance": {"from": "stockTop", "offset": 20},
+        "retract": {"from": "stockTop", "offset": 4},
+        "feed": {"from": "stockTop", "offset": 2},
+        "retraction": "full",
+    });
+    let mut revision = rev(&initial);
+    let mut edited = Vec::new();
+    for setup in setups {
+        let candidates = setup["ops"].as_array().unwrap();
+        let Some(op) = ["rough3d", "adaptive", "pocket", "contour", "facing"]
+            .into_iter()
+            .find_map(|kind| {
+                candidates
+                    .iter()
+                    .find(|op| op["kind"] == kind && op["status"] == "generated")
+            })
+        else {
+            continue;
+        };
+        let id = op["id"].as_str().unwrap();
+        let result = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"params": {"heights": heights}}),
+                revision,
+            )
+            .await;
+        revision = rev(&result);
+        edited.push(id.to_owned());
+    }
+    assert_eq!(edited.len(), 2, "one milling operation in each setup");
+    let planned = job.plan(revision).await;
+
+    let mut world_clearance = Vec::new();
+    for (setup, id) in planned["setups"].as_array().unwrap().iter().zip(&edited) {
+        let op = op_by_id(&planned, id);
+        assert_eq!(op["status"], "generated", "{op}");
+        let (clearance, retract, feed) = (
+            level(op, "clearance"),
+            level(op, "retract"),
+            level(op, "feed"),
+        );
+        assert!((clearance - retract - 16.0).abs() < 1e-6, "{op}");
+        assert!((retract - feed - 2.0).abs() < 1e-6, "{op}");
+
+        let path = segments(&job, setup, op).await;
+        let deepest = path
+            .iter()
+            .filter(|(kind, _)| kind == "cut")
+            .map(|(_, s)| s[2].min(s[5]))
+            .fold(f64::INFINITY, f64::min);
+        assert!(feed > deepest, "feed {feed} above the cut floor {deepest}");
+        for (kind, s) in &path {
+            // Below the feed height the tool only rapids upward.
+            if kind == "rapid" && s[5] < feed - 0.01 {
+                assert!(s[5] > s[2] + 1e-4, "rapid below feed height: {s:?}");
+            }
+        }
+        // Full retraction carries every transfer up to the retract height.
+        assert!(
+            path.iter()
+                .any(|(kind, s)| kind == "rapid" && s[2].max(s[5]) >= retract - 0.01),
+            "no transfer at the retract height {retract}"
+        );
+
+        let origin = setup["frame"]["originModel"][2].as_f64().unwrap();
+        let up = setup["frame"]["rotation"][2][2].as_f64().unwrap();
+        world_clearance.push((origin + up * clearance, origin + up * deepest, up));
+    }
+    // Each clearance sits above its own setup's cut along that setup's axis,
+    // so in model Z the two clearances lie on opposite sides of the part.
+    let [
+        (top_clear, top_cut, top_up),
+        (flip_clear, flip_cut, flip_up),
+    ] = world_clearance.try_into().unwrap();
+    assert!(top_up > 0.0 && flip_up < 0.0);
+    assert!(top_clear > top_cut && flip_clear < flip_cut);
+    assert!(top_clear > flip_clear + 20.0);
+}
+
+#[tokio::test]
+async fn heights_a_strategy_cannot_honor_are_refused_with_a_reason() {
+    let (job, initial) = bracket().await;
+    let rough = ops(&initial)
+        .find(|op| op["kind"] == "rough3d" && op["status"] == "generated")
+        .expect("bracket roughing");
+    let drill = ops(&initial)
+        .find(|op| op["kind"] == "drill" && op["status"] == "generated")
+        .expect("bracket drilling");
+    let mut revision = rev(&initial);
+    for (op, heights, reason) in [
+        (
+            rough,
+            json!({"top": {"from": "stockTop"}}),
+            "Top height is not used by",
+        ),
+        (
+            drill,
+            json!({"clearance": {"from": "holeTop", "offset": 5}}),
+            "Clearance height must be one plane for all holes",
+        ),
+    ] {
+        let id = op["id"].as_str().unwrap();
+        let result = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"params": {"heights": heights}}),
+                revision,
+            )
+            .await;
+        revision = rev(&result);
+        let planned = job.plan(revision).await;
+        let refused = op_by_id(&planned, id);
+        assert_eq!(refused["status"], "refused", "{refused}");
+        assert!(
+            refused["reason"].as_str().unwrap().contains(reason),
+            "{refused}"
+        );
+        let reset = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"reset": ["heights"]}),
+                revision,
+            )
+            .await;
+        revision = rev(&reset);
+    }
+    let restored = job.plan(revision).await;
+    for op in [rough, drill] {
+        assert_eq!(
+            op_by_id(&restored, op["id"].as_str().unwrap())["status"],
+            "generated"
+        );
+    }
+}
+
+#[tokio::test]
+async fn drilling_takes_hole_relative_retract_and_tip_through_bottom() {
+    let (job, initial) = bracket().await;
+    // The Ø4.2 mm tap drills are blind, where tip-through is refused; the
+    // Ø6 mm holes go through the part.
+    let drill = ops(&initial)
+        .find(|op| {
+            op["kind"] == "drill"
+                && op["status"] == "generated"
+                && op["name"]
+                    .as_str()
+                    .is_some_and(|name| name.contains("Ø6 mm"))
+        })
+        .expect("bracket through-hole drilling");
+    let id = drill["id"].as_str().unwrap();
+    let result = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params": {"heights": {
+                "retract": {"from": "holeTop", "offset": 3},
+                "drillTipThroughBottom": true,
+                "breakThroughDepth": 0.5,
+            }}}),
+            rev(&initial),
+        )
+        .await;
+    let planned = job.plan(rev(&result)).await;
+    let op = op_by_id(&planned, id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(
+        op["readouts"]["heights"]["retract"],
+        json!({"hole": "top", "offset": 3.0}),
+        "{op}"
+    );
+}

@@ -7,6 +7,8 @@ mod common;
 mod coolant;
 #[path = "api/edits.rs"]
 mod edits;
+#[path = "api/heights.rs"]
+mod heights;
 #[path = "api/libraries.rs"]
 mod libraries;
 #[path = "api/post.rs"]

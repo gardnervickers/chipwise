@@ -18,7 +18,8 @@
       "pass_angle_deg",
       "linking",
       "cut_direction",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -39,7 +40,8 @@
       "strategy",
       "cut_direction",
       "chip_clearance",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -61,7 +63,8 @@
       "height",
       "slope_from_deg",
       "slope_to_deg",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -83,7 +86,8 @@
       "height",
       "slope_from_deg",
       "slope_to_deg",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -104,7 +108,8 @@
       "max_fanning_deg_per_mm",
       "max_tilt_deg",
       "near_ruled_tolerance_mm",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -126,7 +131,8 @@
       "height",
       "slope_from_deg",
       "slope_to_deg",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -149,7 +155,8 @@
       "boundary_cleanup",
       "cut_direction",
       "containment",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -180,7 +187,8 @@
       "lead_out_type",
       "lead_out_mm",
       "start_point",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -194,7 +202,8 @@
       "spot_diameter_mm",
       "dwell_s",
       "depth_z_mm",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -212,7 +221,8 @@
       "spring_passes",
       "thread_direction",
       "thread_hand",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -229,7 +239,8 @@
       "dwell_s",
       "depth_z_mm",
       "pilot_diameter_mm",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -243,7 +254,8 @@
       "cycle",
       "dwell_s",
       "floor_z_mm",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -265,7 +277,8 @@
       "bore_finish_allowance_mm",
       "radial_allowance_mm",
       "bottom_allowance_mm",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ],
     "parameter_condition": {
       "peck_mm": "drilling",
@@ -290,7 +303,8 @@
       "bottom_allowance_mm",
       "dwell_s",
       "floor_z_mm",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -308,7 +322,8 @@
       "bottom_allowance_mm",
       "floor_z_mm",
       "chip_clearance",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -324,7 +339,8 @@
       "spring_passes",
       "thread_direction",
       "thread_hand",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -343,7 +359,8 @@
       "cut_direction",
       "spring_passes",
       "surface_finish_ra",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -358,7 +375,8 @@
       "width_mm",
       "angle_deg",
       "cut_direction",
-      "clearance_z_mm"
+      "clearance_z_mm",
+      "heights"
     ]
   },
   {
@@ -373,6 +391,7 @@
       "stepover_mm",
       "floor_z_mm",
       "clearance_z_mm",
+      "heights",
       "slope_from_deg",
       "slope_to_deg",
       "rest_source",
@@ -404,6 +423,7 @@
       "stepover_mm",
       "floor_z_mm",
       "clearance_z_mm",
+      "heights",
       "slope_from_deg",
       "slope_to_deg",
       "rest_source",
@@ -432,6 +452,7 @@
       "stepover_mm",
       "floor_z_mm",
       "clearance_z_mm",
+      "heights",
       "slope_from_deg",
       "slope_to_deg",
       "rest_source",

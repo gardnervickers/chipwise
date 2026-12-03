@@ -119,6 +119,7 @@ pub fn settings(center: Point3, kind: HoleKind, diameter: f64, depth: f64) -> Ho
         radial_stock_mm: 0.0,
         retract_mm: 0.25,
         initial_clearance_mm: Some(INITIAL),
+        r_plane: None,
     }
 }
 

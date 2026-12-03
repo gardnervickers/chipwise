@@ -23,11 +23,12 @@ use chipwise_geom::{
     FaceId, Point2, Point3, RemovalCylinder, TriMesh, Unit3, Vec3, removal::RemovalVolumes,
 };
 use chipwise_ops_prismatic::holes::{
-    Hole, HoleKind, HoleNote, Holes, Thread, ThreadMill, ThreadMillForm,
+    Hole, HoleKind, HoleNote, Holes, RPlane, Thread, ThreadMill, ThreadMillForm,
 };
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
+use super::spec::heights::{self, HoleAnchor, Level, Resolved, Slot};
 use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 use crate::{Operation, fixtures::DrillBreakthrough, timing};
@@ -112,6 +113,17 @@ impl NextPlanner for Planner {
         let mut candidates = Vec::new();
         let mut tap_pilot = None;
         let breakthrough = number(&params::BREAKTHROUGH)?.unwrap_or(1.0);
+        let heights =
+            heights::resolve_for(&operation.kind, &operation.overrides, input.operation_setup)
+                .map_err(invalid)?;
+        let r_plane = match heights.as_ref().and_then(|h| h.get(Slot::Retract)) {
+            Some(Level::At(level)) => Some(RPlane::Level(level)),
+            Some(Level::Hole {
+                anchor: HoleAnchor::Top,
+                offset,
+            }) => Some(RPlane::AboveMouth(offset)),
+            _ => None,
+        };
         let axial_stock = axial_stock(operation).map_err(invalid)?;
         let radial_stock = number(&params::LEAVE_WALLS)?
             .or(number(&params::STOCK_TO_LEAVE)?)
@@ -129,6 +141,7 @@ impl NextPlanner for Planner {
                 tool_diameter,
                 point_angle,
                 breakthrough,
+                heights.as_ref(),
             )
             .map_err(invalid)?;
             if !dimensions
@@ -269,6 +282,7 @@ impl NextPlanner for Planner {
             radial_stock_mm: radial_stock,
             retract_mm: number(&params::RETRACT_DISTANCE)?.unwrap_or(retract),
             initial_clearance_mm: clearance,
+            r_plane,
         };
         let stock_top = input.operation_setup["stock"]["max"][2]
             .as_f64()
@@ -575,6 +589,7 @@ pub(crate) fn breakthroughs(
         .ok()?
         .unwrap_or(1.0);
     let axial_stock = axial_stock(operation).ok()?;
+    let heights = heights::resolve_for(&operation.kind, &operation.overrides, setup).ok()?;
     let drills = regions(geometry)
         .filter(|group| !group["refusal"].is_string())
         .filter_map(|group| {
@@ -587,6 +602,7 @@ pub(crate) fn breakthroughs(
                 diameter,
                 point_angle,
                 breakthrough,
+                heights.as_ref(),
             )
             .ok()?;
             let tip_z = dimensions.top - dimensions.tip_depth? + axial_stock;
@@ -770,6 +786,7 @@ impl Dimensions {
         tool_diameter: f64,
         point_angle: Option<f64>,
         breakthrough: f64,
+        heights: Option<&Resolved>,
     ) -> Result<Self, String> {
         let top = group["top_z"]
             .as_f64()
@@ -789,7 +806,19 @@ impl Dimensions {
         } else {
             top - floor.ok_or("Hole geometry needs a bottom level.")?
         };
-        let selected_floor = explicit_number(operation, &params::FLOOR_Z)?;
+        let selected_floor = match heights.and_then(|h| h.get(Slot::Bottom)) {
+            Some(Level::Hole { anchor, offset }) => {
+                let base = match anchor {
+                    HoleAnchor::Top => top,
+                    HoleAnchor::Bottom => floor.ok_or("Hole geometry needs a bottom level.")?,
+                };
+                if base + offset >= top - 1e-9 {
+                    return Err("The bottom height is at or above this hole's top.".into());
+                }
+                Some(base + offset)
+            }
+            _ => explicit_number(operation, &params::FLOOR_Z)?,
+        };
         let thread_pitch = group["pitch"].as_f64();
         let thread = if matches!(kind, HoleKind::Tapping | HoleKind::ThreadMill)
             && (group["thread_depth_mm"].is_number() || kind == HoleKind::ThreadMill)
@@ -863,6 +892,72 @@ impl Dimensions {
             } else if end > stock_bottom {
                 depth += end - stock_bottom;
             }
+        }
+        if let Some(Level::Chamfer {
+            diameter: by_diameter,
+            value,
+            offset,
+        }) = heights.and_then(|h| h.get(Slot::Bottom))
+        {
+            if point_angle.is_none() || !matches!(kind, HoleKind::SpotDrill | HoleKind::Drilling) {
+                return Err("A chamfer depth needs a pointed spot drill or drill.".into());
+            }
+            let wanted = if by_diameter {
+                value
+            } else {
+                diameter + 2.0 * value
+            };
+            if wanted > tool_diameter + 1e-9 {
+                return Err(format!(
+                    "The chamfer needs a {wanted:.3} mm diameter, wider than the {tool_diameter:.3} mm tool."
+                ));
+            }
+            if by_diameter && wanted <= diameter {
+                return Err(format!(
+                    "The chamfer diameter must be larger than the {diameter:.3} mm hole."
+                ));
+            }
+            // The point's length scales with diameter: reuse the full tool's tip length.
+            let tip = wanted * tip_length / tool_diameter - offset;
+            if tip <= 0.0 {
+                return Err("The chamfer depth offset lifts the tip above the hole top.".into());
+            }
+            tip_depth = Some(tip);
+        }
+        if let Some(tip_through) = heights
+            .and_then(|h| h.drill_tip_through_bottom)
+            .filter(|_| drill)
+        {
+            let extra = if tip_through {
+                tip_length
+                    + heights
+                        .and_then(|h| h.break_through_depth)
+                        .unwrap_or(breakthrough)
+            } else {
+                0.0
+            };
+            let tip = depth + extra;
+            let tip_z = top - tip;
+            if through {
+                let room = crate::cutting::through_drill_room(
+                    top - depth,
+                    group["exit_clear_mm"].as_f64(),
+                    stock_bottom,
+                    part_bottom,
+                );
+                if extra > room + 1e-9 {
+                    return Err(format!(
+                        "The drill tip needs {extra:.3} mm below the hole but only {room:.3} mm is clear."
+                    ));
+                }
+            } else if let Some(limit) = floor
+                && tip_z < limit - 1e-6
+            {
+                return Err(
+                    "Drill tip through bottom would cut below this blind hole's floor. Raise the bottom height.".into(),
+                );
+            }
+            tip_depth = Some(tip);
         }
         Ok(Self {
             top,

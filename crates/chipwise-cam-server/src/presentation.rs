@@ -294,6 +294,7 @@ fn operation_schema(choice: &Value) -> Value {
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
         "targets":strategy.targets,
+        "heights":spec::heights::HeightSupport::for_spec(strategy).describe(),
     })
 }
 
@@ -327,6 +328,7 @@ fn schema_value_kind(kind: spec::ValueKind) -> (&'static str, &'static str) {
         ValueKind::Containment => ("Containment", "compound"),
         ValueKind::ProfileStart => ("ProfileStart", "compound"),
         ValueKind::TabPositions => ("TabPositions", "compound"),
+        ValueKind::Heights => ("Heights", "compound"),
     }
 }
 
@@ -1320,7 +1322,13 @@ fn operation_view(
     let chip_load_unit = calculated_kind
         .and_then(spec::calculated_chip_load_unit)
         .unwrap_or(client_display.chip_load_unit);
-    let mut readouts = if invalid || op.readouts.is_null() {
+    let heights_readout = op.readouts.get(spec::heights::KEY).cloned();
+    // A heights readout alone does not replace the calculated readouts.
+    let only_heights = op
+        .readouts
+        .as_object()
+        .is_some_and(|values| values.keys().all(|key| key == spec::heights::KEY));
+    let mut readouts = if invalid || op.readouts.is_null() || only_heights {
         readouts(
             profile,
             &draft.settings,
@@ -1346,6 +1354,9 @@ fn operation_view(
     };
     if invalid && let Some(frame) = op.readouts.get("selectionFrame") {
         readouts["selectionFrame"] = frame.clone();
+    }
+    if let Some(heights) = heights_readout {
+        readouts[spec::heights::KEY] = heights;
     }
     if client_display.feed_from_pitch
         && params

@@ -23,6 +23,7 @@ pub(super) const COMMON: &[&Setting] = &[
     &STICKOUT,
     &CLEARANCE,
     &RETRACT,
+    &HEIGHTS,
     &LEAD,
     &COOLANT,
 ];
@@ -33,6 +34,7 @@ pub(super) const PROFILE_COMMON: &[&Setting] = &[
     &STICKOUT,
     &CLEARANCE,
     &RETRACT,
+    &HEIGHTS,
     &COOLANT,
 ];
 pub(super) const FACING_FIELDS: &[&Setting] = &[

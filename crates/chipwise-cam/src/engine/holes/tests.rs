@@ -72,6 +72,7 @@ fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
             4.,
             Some(120_f64.to_radians()),
             1.,
+            None,
         )
         .unwrap()
     };
@@ -95,6 +96,7 @@ fn through_drill_extends_from_the_exit_instead_of_the_stock_floor() {
             9.,
             Some(118_f64.to_radians()),
             1.,
+            None,
         )
         .unwrap()
         .tip_depth
