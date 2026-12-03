@@ -1516,10 +1516,12 @@ impl Session {
             Some(entry) => *entry = (built.operation.to_owned(), frame, path),
             None => ops.push((built.operation.to_owned(), frame, path)),
         }
-        self.event(
-            &mut state,
-            json!({"type":"built", "rev":rev, "op":built.operation, "pass":built.pass}),
-        );
+        // Live only: a client that joins later asks /built for all of them,
+        // so these never push earlier events out of the replay buffer.
+        drop(state);
+        let _ = self
+            .channel
+            .send(json!({"type":"built", "rev":rev, "op":built.operation, "pass":built.pass}));
     }
 
     pub fn deviation_url(&self, rev: u64) -> String {
@@ -1635,6 +1637,12 @@ mod tests {
             .filter(|event| event["phase"] == "planning" && event["op"].is_string())
             .collect();
         assert!(progress.len() > 1, "each planned operation is reported");
+        assert!(
+            events
+                .iter()
+                .any(|event| event["type"] == "built" && event["op"].is_string()),
+            "each toolpath is handed over as soon as it is made"
+        );
         assert!(progress.iter().all(|event| {
             event["pct"].as_u64().unwrap() < 100
                 && event["done"].as_u64().unwrap() < event["total"].as_u64().unwrap()

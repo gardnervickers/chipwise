@@ -6,7 +6,7 @@ import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { changeKind, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { accepts, aimAt, changeKind, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
@@ -14,11 +14,10 @@ import { adderHtml } from './ui/adder.js';
 import { itemsAfter } from './ui/items.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { Scrubber } from './ui/scrubber.js';
-import { Card, OPTION_ICON, optionButton } from './ui/card.js';
+import { selectionHtml } from './ui/options.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
 import { widgetOf } from './ui/fields.js';
-import { compound } from './ui/compound.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold']];
 const STORE = 'chipwise.workbench.job';
@@ -33,6 +32,8 @@ const S = {
   gen:null,     // the revision being planned: {rev, paths:Map(op → path), guess, scale}
   anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
   focus:null,   // the one setup being worked in, or null for the whole job
+  sel:null,     // features picked on the part with nothing open: {setup, ids, options}
+  pending:new Map(), // op → targets clicked on the part, not yet planned
 };
 
 const viewport = new Viewport($('#gl'), $('#cube'));
@@ -41,9 +42,8 @@ const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
   onSetup:showSetup,
   onAdd:openAdder,
   onFocus:(id) => setFocus(S.focus === id ? null : id)});
-const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => openFeature(featureById(id))});
-const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; closeCard(); viewport.undive(); seek(t); }, onPlay:togglePlay});
-const card = new Card($('#card'), viewport, {onPick:cardPick});
+const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => viewport.setHighlight(selectionFaces(), featureById(id)?.faces ?? [])});
+const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.undive(); seek(t); }, onPlay:togglePlay});
 setSheetUrl((job, params) => api.sheetUrl(job.jobId, 'html', params));
 
 // ---------- toast ----------
@@ -103,7 +103,8 @@ async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, anchor:null, focus:null, progress:null});
+    gen:null, anchor:null, focus:null, progress:null, sel:null});
+  S.pending.clear();
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
@@ -438,7 +439,6 @@ function togglePlay() {
   S.firstPlan = false;
   if (!S.playing && S.t >= tl.total-1e-6) seek(0);
   S.playing = !S.playing;
-  closeCard();
   viewport.undive();
   seek(S.t, S.t > tl.limit);
 }
@@ -463,9 +463,9 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
 // ---------- selection ----------
 
 function select(id) {
-  closeCard();
   S.adding = null;
-  if (S.picking !== id) S.picking = null;
+  S.sel?.abort.abort();
+  S.sel = null;
   S.selected = id;
   const op = S.doc.ops.get(id);
   const home = op ? S.doc.opSetup.get(id) : /^(setup|fixture):/.test(id ?? '') ? id.split(':')[1] : null;
@@ -478,8 +478,7 @@ function select(id) {
       const setup = S.doc.opSetup.get(id);
       if (setup !== viewport.active) viewport.activate(setup, true);
     }
-    const faces = targetFaces(op);
-    viewport.dive(faces);
+    viewport.dive(facesOf(S.doc.opSetup.get(op.id), targetsOf(op)));
   } else {
     viewport.undive();
     const entity = findEntity(S.doc, id);
@@ -490,12 +489,7 @@ function select(id) {
 }
 
 function targetFaces(op) {
-  const setup = S.doc.opSetup.get(op.id);
-  const features = S.features.get(setup) ?? [];
-  const byId = new Map(features.map((f) => [f.id, f]));
-  const faces = new Set(op.targets?.faces ?? []);
-  for (const id of op.targets?.features ?? []) for (const f of byId.get(id)?.faces ?? []) faces.add(f);
-  return [...faces];
+  return facesOf(S.doc.opSetup.get(op.id), op.targets ?? {});
 }
 
 function renderTree() {
@@ -509,7 +503,6 @@ function renderTree() {
 // ---------- adding a toolpath ----------
 
 function leaveAdding() {
-  if (S.picking) { S.picking = null; renderInspector(); return true; }
   if (!S.adding) return false;
   S.adding = null;
   S.selected = null;
@@ -523,9 +516,9 @@ function leaveAdding() {
 
 // "Add a toolpath" takes over the settings pane for one setup.
 function openAdder(setupId) {
-  closeCard();
   if (S.focus && setupId !== S.focus) setFocus(setupId);
-  S.picking = null;
+  S.sel?.abort.abort();
+  S.sel = null;
   S.adding = setupId;
   S.addFilter = '';
   S.selected = `add:${setupId}`;
@@ -546,16 +539,15 @@ function renderAdder() {
 }
 
 // Adds a toolpath to the setup: aimed at a feature, or empty, in which case
-// clicks on the part then add what it should cut.
+// it opens and clicks on the part add what it should cut.
 function addToSetup(setup, kind, feature) {
-  closeCard();
   S.adding = null;
   const body = {kind, setup};
   if (feature) body.targets = featureTargets(S.manifest, feature);
   enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
     const result = await api.commands(id, [{action:'add', body}]);
     const added = result?.op?.id;
-    if (added) { S.selected = added; S.fresh = added; S.picking = feature ? null : added; }
+    if (added) { S.selected = added; S.fresh = added; }
     return result;
   });
 }
@@ -637,11 +629,12 @@ $('#rbody').addEventListener('pointerover', (e) => {
 
 function renderInspector() {
   if (S.adding && S.doc) return renderAdder();
+  if (S.sel && S.doc && !S.selected) return renderSelection();
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
-    picking:S.picking === S.selected, focus:S.focus};
-  if (op) return inspector.showOp(ctx, op);
+    focus:S.focus};
+  if (op) return inspector.showOp(ctx, S.pending.has(op.id) ? {...op, targets:targetsOf(op)} : op);
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
   else inspector.close();
@@ -784,7 +777,6 @@ function action(target, name, data) {
   if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
   const op = target.op;
-  if (name === 'pick-done') { S.picking = null; renderInspector(); return; }
   if (name === 'change-kind') {
     if (!data.kind || data.kind === op.kind) return;
     const setup = S.doc.opSetup.get(op.id);
@@ -816,8 +808,7 @@ function action(target, name, data) {
     }
     enqueue('Change what it cuts', (id) => api.editOp(id, op.id, {targets}));
   } else if (name === 'shop-tool') {
-    closeCard();
-    shop?.update(S.job);
+      shop?.update(S.job);
     shop?.show(S.manifest.data.shop?.find((s) => s.rack)?.id, op.toolId);
   } else if (name === 'patch') {
     const patch = op.refusal?.actions?.[Number(data.index)]?.patch;
@@ -856,7 +847,12 @@ $('#rfold').addEventListener('click', () => {
   $('#rfold').setAttribute('aria-expanded', String(!folded));
 });
 
-// ---------- the part: hover, lens and the feature card ----------
+// ---------- the part: one live selection ----------
+//
+// What a click on the part means depends only on what is open, and the tag
+// at the cursor says it before the click. With a toolpath open, a click adds
+// a feature to what it cuts, or takes a picked one away. With nothing open,
+// clicks build a selection whose toolpath suggestions fill the settings pane.
 
 function featureAt(hit) {
   const features = S.features.get(viewport.active) ?? [];
@@ -875,162 +871,213 @@ function featureById(id) {
   return null;
 }
 
-viewport.addEventListener('hover', ({detail}) => {
+function setupOfFeature(feature) {
+  return [...S.features].find(([, list]) => list.includes(feature))?.[0] ?? viewport.active;
+}
+
+// The toolpath whose picks a click changes: the open one, on the setup in view.
+function openOp() {
+  const op = S.doc?.ops.get(S.selected);
+  return op && !S.adding && S.doc.opSetup.get(op.id) === viewport.active ? op : null;
+}
+
+// A toolpath's targets, including picks still on their way to the server.
+function targetsOf(op) { return S.pending.get(op.id)?.targets ?? op.targets ?? {}; }
+
+function facesOf(setup, targets) {
+  const byId = new Map((S.features.get(setup) ?? []).map((f) => [f.id, f]));
+  const faces = new Set(targets.faces ?? []);
+  for (const id of [...targets.features ?? [], ...targets.edges ?? []]) for (const f of byId.get(id)?.faces ?? []) faces.add(f);
+  return [...faces];
+}
+
+function selectionFaces() {
+  return S.sel ? S.sel.ids.flatMap((id) => featureById(id)?.faces ?? []) : [];
+}
+
+// The words at the cursor: what it is, and what a click will do.
+function tagFor(feature, shift) {
+  const {name, dims} = featureLabel(S.manifest, feature);
+  const what = dims ? `${name} ${dims}` : name;
+  const op = openOp();
+  if (op) {
+    if (cutsFeature(targetsOf(op), feature)) return {text:`${what} · Click to take it out of ${op.name}`, light:true};
+    if (!accepts(S.manifest, op.kind, feature)) return {text:`${what} · ${S.manifest.kindLabel(op.kind)} doesn't cut this`, light:false};
+    return {text:`${what} · Click to add to ${op.name}`, light:true};
+  }
+  const picked = S.sel?.ids.includes(feature.id);
+  if (shift) return {text:`${what} · ${picked ? 'Click to take it out' : 'Click to add to the selection'}`, light:true};
+  return {text:`${what} · ${S.sel ? 'Click to select · Shift-click to add' : 'Click for toolpaths that cut it'}`, light:true};
+}
+
+function showTag(detail, feature, hit) {
   const lens = $('#lens');
-  if (!detail || card.open) {
-    lens.hidden = true;
-    if (S.hover) { S.hover = null; viewport.setHighlight(S.card?.faces ?? []); }
+  const tag = feature && tagFor(feature, detail.shift);
+  const left = hit && viewport.layers.lens && viewport.layers.stock ? viewport.stockLeft(hit.point, hit.normal) : null;
+  if (!tag && left == null) { lens.hidden = true; return tag; }
+  const r = viewport.canvas.getBoundingClientRect();
+  lens.hidden = false;
+  lens.className = '';
+  lens.innerHTML = (tag ? `<div class="what${tag.light ? '' : ' no'}">${h(tag.text)}</div>` : '') +
+    (left == null ? '' : left > .05 ? `<div class="left"><b>${left.toFixed(1)} mm</b> of stock left</div>` : '<div>Finished surface</div>');
+  lens.style.left = `${detail.x - r.left + 16}px`;
+  lens.style.top = `${detail.y - r.top + 14}px`;
+  return tag;
+}
+
+// The chip of whatever is under the cursor lights up too, and the other way round.
+function lightChips(ids) {
+  for (const chip of $$('#rbody .chip[data-ids]')) chip.classList.toggle('lit', chip.dataset.ids.split(' ').some((id) => ids.includes(id)));
+}
+
+viewport.addEventListener('hover', ({detail}) => hover(detail));
+
+function hover(detail) {
+  if (!detail) {
+    $('#lens').hidden = true;
+    if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
   const hit = viewport.pick(detail.x, detail.y);
   const feature = featureAt(hit);
-  if (feature?.id !== S.hover?.id) {
-    S.hover = feature;
-    viewport.setHighlight(S.card?.faces ?? [], viewport.layers.lens ? [] : feature?.faces ?? []);
-    viewport.canvas.style.cursor = feature ? 'pointer' : 'grab';
+  const tag = showTag(detail, feature, hit);
+  const key = `${feature?.id}:${tag?.light}`;
+  if (key !== S.hover?.key) {
+    S.hover = feature ? {id:feature.id, key} : null;
+    viewport.setHighlight(selectionFaces(), tag?.light ? feature.faces ?? [] : []);
+    viewport.canvas.style.cursor = tag?.light ? 'pointer' : feature ? 'not-allowed' : 'grab';
+    lightChips(feature ? [feature.id] : []);
   }
-  const left = hit && viewport.layers.lens && viewport.layers.stock ? viewport.stockLeft(hit.point, hit.normal) : null;
-  if (left == null) { lens.hidden = true; return; }
-  const r = viewport.canvas.getBoundingClientRect();
-  lens.hidden = false;
-  lens.className = left > .05 ? 'left' : '';
-  lens.innerHTML = left > .05 ? `<b>${left.toFixed(1)} mm</b> of stock left` : 'Finished surface';
-  lens.style.left = `${detail.x - r.left + 16}px`;
-  lens.style.top = `${detail.y - r.top + 14}px`;
-});
+}
 
 viewport.addEventListener('click', ({detail}) => {
-  const hit = viewport.pick(detail.x, detail.y);
-  const feature = featureAt(hit);
-  const picking = S.picking && S.doc.ops.get(S.picking);
-  if (feature && picking) { aim(picking, feature); return; }
-  if (feature) openFeature(feature, hit.point);
-  else { closeCard(); viewport.undive(); }
+  click(detail);
+  // What a click does next has changed: say so without waiting for the mouse to move.
+  S.hover = null;
+  hover(detail);
 });
 
-// Pick mode: each feature clicked joins the new toolpath's targets.
-function aim(op, feature) {
-  const targets = withTarget(S.manifest, op.targets, feature);
-  if (JSON.stringify(targets) === JSON.stringify(op.targets ?? {})) return;
-  viewport.dive([...new Set([...targetFaces(op), ...feature.faces ?? []])]);
-  enqueue(`Add to ${op.name}`, (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets}}]));
-}
-
-function featureCentre(feature) {
-  const s = viewport.setups.get(viewport.active);
-  const box = {min:null, max:null};
-  for (const id of feature.faces ?? []) {
-    const m = viewport.faceMesh(s, id);
-    if (!m) continue;
-    m.geometry.computeBoundingBox();
-    const b = m.geometry.boundingBox;
-    box.min = box.min ? box.min.min(b.min.clone()) : b.min.clone();
-    box.max = box.max ? box.max.max(b.max.clone()) : b.max.clone();
+function click(detail) {
+  const hit = viewport.pick(detail.x, detail.y);
+  const feature = featureAt(hit);
+  const op = openOp();
+  if (op) {
+    if (!feature) return;
+    if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
+      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}. Press Esc to close it and see what does.`);
+      return;
+    }
+    togglePick(op, feature);
+    return;
   }
-  return box.min ? box.min.clone().add(box.max).multiplyScalar(.5) : null;
+  if (feature) pickFree(feature, detail.shift);
+  else if (S.sel && !detail.shift) setSelection(null);
+  viewport.undive();
 }
 
-function openFeature(feature, point) {
-  if (!feature) return;
-  const setupId = [...S.features].find(([, list]) => list.includes(feature))?.[0] ?? viewport.active;
-  if (setupId !== viewport.active) viewport.activate(setupId, true);
-  const anchor = point ?? featureCentre(feature);
-  if (!anchor) return;
-  // Local ranking draws the card at once; the server's proposals, which say
-  // which options actually fit this feature, replace it when they arrive.
-  const local = machineFeature(S.manifest, S.job, S.features.get(setupId) ?? [], feature, setupId);
-  S.card?.abort?.abort();
-  S.card = {feature, faces:feature.faces ?? [], options:[...local.suggested, ...local.others], setup:setupId,
-    anchor, checking:true, abort:new AbortController()};
-  renderCard();
-  viewport.setHighlight(S.card.faces);
-  $('#lens').hidden = true;
-  const current = S.card;
-  api.proposals(S.job.jobId, {setup:setupId, feature:feature.id, rev:S.job.rev}, current.abort.signal).then((result) => {
-    if (S.card !== current || !card.open) return;
-    current.options = result.proposals;
-    current.checking = false;
-    renderCard();
-  }).catch(() => {
-    if (S.card !== current || !card.open) return;
-    current.checking = false;
-    renderCard();
+// A click on the open toolpath: the feature joins what it cuts, or leaves.
+// Clicks made while an edit is waiting fold into it, so a run of clicks is
+// one plan, not one per click.
+function togglePick(op, feature) {
+  const before = targetsOf(op);
+  const next = (cutsFeature(before, feature) ? withoutTarget : withTarget)(S.manifest, before, feature);
+  const entry = S.pending.get(op.id);
+  if (entry && !entry.sent) { entry.targets = next; refreshPicks(op); return; }
+  const pending = {targets:next, sent:false};
+  S.pending.set(op.id, pending);
+  refreshPicks(op);
+  enqueue(`Change what ${op.name} cuts`, (id) => {
+    pending.sent = true;
+    return api.commands(id, [{action:'edit', target:op.id, body:{targets:pending.targets}}]);
+  }).then(() => {
+    if (S.pending.get(op.id) === pending) S.pending.delete(op.id);
+    const now = S.doc.ops.get(op.id);
+    if (now) refreshPicks(now);
   });
 }
 
-function renderCard() {
-  const {feature, options, checking} = S.card;
-  const {name, dims} = featureLabel(S.manifest, feature);
-  const by = machinedBy(S.job, feature);
-  let html = `<h3>${h(name)}</h3><div class="dim">${h(dims || ' ')}</div>`;
-  // The selected toolpath can take this feature on, or let it go.
-  const sel = S.doc.ops.get(S.selected);
-  if (sel && S.doc.opSetup.get(sel.id) === S.card.setup) {
-    const has = by.some(({op}) => op.id === sel.id);
-    html += `<button class="opt" data-pick="${has ? 'release' : 'extend'}" data-op="${h(sel.id)}">${OPTION_ICON}<span><b>${has ? 'Remove from' : 'Add to'} ${h(sel.name)}</b><small>${h(has ? 'It stops cutting this feature' : 'The selected toolpath cuts this too')}</small></span></button>`;
-    if (!has && avoidField(sel) && feature.faces?.length) {
-      html += `<button class="opt" data-pick="keep-away" data-op="${h(sel.id)}">${OPTION_ICON}<span><b>Keep ${h(sel.name)} away from this</b><small>Adds an avoid zone around its faces</small></span></button>`;
-    }
-  }
-  if (by.length) {
-    html += `<span class="label">Machined by</span>` + by.map(({op}) => `<button class="opt" data-pick="go" data-op="${h(op.id)}">
-      <span class="n">${h(op.n)}</span><span><b>${h(op.name)}</b><small>${h(op.toolDescription ?? '')}</small></span></button>`).join('');
-  } else html += `<div class="none">Not machined yet. Pick a way to cut it:</div>`;
-  const suggested = options.filter((o) => o.available && o.score > 0);
-  const fits = options.filter((o) => o.available && !(o.score > 0));
-  const unfit = options.filter((o) => !o.available);
-  if (suggested.length) html += (by.length ? '<span class="label">Add a toolpath</span>' : '') + suggested.map(optionButton).join('');
-  const open = suggested.length || by.length ? '' : ' open';
-  if (fits.length) html += `<details${open}><summary>${suggested.length ? 'Other toolpaths' : 'Choose a toolpath'}</summary>${fits.map(optionButton).join('')}</details>`;
-  if (unfit.length && !checking) html += `<details><summary>Won't fit this feature (${unfit.length})</summary>${unfit.map(optionButton).join('')}</details>`;
-  html += `<div class="foot">${checking ? 'Checking which toolpaths fit…' : 'Adding plans it right away. Undo takes it back.'}</div>`;
-  const keep = card.open ? [...card.el.querySelectorAll('details')].map((d) => d.open) : null;
-  card.show(S.card.anchor, html, {refresh:Boolean(keep)});
-  if (keep) card.el.querySelectorAll('details').forEach((d, k) => { if (keep[k] != null) d.open = keep[k]; });
+function refreshPicks(op) {
+  viewport.dive(facesOf(S.doc.opSetup.get(op.id), targetsOf(op)));
+  if (S.selected === op.id) renderInspector();
 }
 
-const avoidField = (op) => S.manifest.fields(op.kind).find((f) => widgetOf(f) === 'avoid' && f.editable);
-
-function closeCard() {
-  S.card?.abort?.abort();
-  const shut = card.close();
-  if (shut) { S.card = null; viewport.setHighlight([]); }
-  return shut;
+// The selection made with nothing open.
+function pickFree(feature, add) {
+  const setup = setupOfFeature(feature);
+  let ids = add && S.sel?.setup === setup ? [...S.sel.ids] : [];
+  if (add && ids.includes(feature.id)) ids = ids.filter((id) => id !== feature.id);
+  else if (!ids.includes(feature.id)) ids.push(feature.id);
+  if (setup !== viewport.active) viewport.activate(setup, true);
+  setSelection(setup, ids);
 }
 
-function cardPick(kind, data) {
-  if (kind === 'go') { closeCard(); select(data.op); return; }
-  if (kind === 'extend' || kind === 'release') {
-    const op = S.doc.ops.get(data.op);
-    const feature = S.card.feature;
-    if (!op) return;
-    const targets = (kind === 'extend' ? withTarget : withoutTarget)(S.manifest, op.targets, feature);
-    closeCard();
-    enqueue(kind === 'extend' ? `Add to ${op.name}` : `Remove from ${op.name}`,
-      (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets}}]));
+function setSelection(setup, ids = []) {
+  S.sel?.abort.abort();
+  if (!ids.length) {
+    S.sel = null;
+    viewport.setHighlight([]);
+    renderInspector();
     return;
   }
-  if (kind === 'keep-away') {
-    const op = S.doc.ops.get(data.op);
-    const field = op && avoidField(op);
-    if (!field) return;
-    const zones = compound.avoid.add(op.params?.[field.key], S.card.feature, featureLabel(S.manifest, S.card.feature).name);
-    closeCard();
-    enqueue(`Keep ${op.name} away`, (id) => api.editOp(id, op.id, {params:{[field.key]:zones}}));
-    return;
-  }
-  if (kind === 'add') {
-    const proposal = S.card.options.find((p) => p.id === data.id);
+  const lead = featureById(ids.at(-1));
+  const local = machineFeature(S.manifest, S.job, S.features.get(setup) ?? [], lead, setup);
+  const sel = S.sel = {setup, ids, lead:lead.id, options:[...local.suggested, ...local.others], checking:true, abort:new AbortController()};
+  S.selected = null;
+  S.adding = null;
+  viewport.setHighlight(selectionFaces());
+  renderTree();
+  renderInspector();
+  // The server knows which toolpaths really fit; its answer replaces the local guess.
+  api.proposals(S.job.jobId, {setup, feature:lead.id, rev:S.job.rev}, sel.abort.signal).then((result) => {
+    if (S.sel !== sel) return;
+    sel.options = result.proposals;
+    sel.checking = false;
+    renderInspector();
+  }).catch(() => {
+    if (S.sel !== sel) return;
+    sel.checking = false;
+    renderInspector();
+  });
+}
+
+function renderSelection() {
+  const picked = S.sel.ids.map(featureById).filter(Boolean);
+  const by = [...new Map(picked.flatMap((f) => machinedBy(S.job, f)).map(({op}) => [op.id, S.doc.ops.get(op.id) ?? op])).values()];
+  const names = picked.map((f) => featureLabel(S.manifest, f));
+  const first = names.at(-1);
+  inspector.target = {type:'selection', id:'selection'};
+  inspector.title(`${first ? `${first.name}${first.dims ? ` ${first.dims}` : ''}` : 'Selection'}${names.length > 1 ? ` + ${names.length - 1} more` : ''}`);
+  inspector.render(selectionHtml({picked:picked.map((f, k) => ({id:f.id, name:names[k].name})), by, options:S.sel.options, checking:S.sel.checking}));
+  inspector.open();
+}
+
+$('#rbody').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pick],[data-unpick]');
+  if (!b || b.disabled) return;
+  if (b.dataset.unpick) { setSelection(S.sel?.setup, S.sel?.ids.filter((id) => id !== b.dataset.unpick)); return; }
+  if (b.dataset.pick === 'go') { setSelection(null); select(b.dataset.op); return; }
+  if (b.dataset.pick === 'add' && S.sel) {
+    const proposal = S.sel.options.find((p) => p.id === b.dataset.id);
     if (!proposal) return;
-    closeCard();
+    const commands = aimAt(S.manifest, proposal, S.sel.ids.map(featureById).filter(Boolean));
+    setSelection(null);
     enqueue(`Add ${proposal.label}`, async (id) => {
-      const result = await api.commands(id, proposal.commands);
+      const result = await api.commands(id, commands);
       const added = result?.op?.id;
       if (added) { S.selected = added; S.fresh = added; }
       return result;
     });
   }
-}
+});
+
+// Pointing at a chip lights its features on the part.
+$('#rbody').addEventListener('pointerover', (e) => {
+  if (S.adding) return;
+  const chip = e.target.closest('.chip[data-ids]');
+  const faces = chip ? chip.dataset.ids.split(' ').flatMap((id) => featureById(id)?.faces ?? []) : [];
+  if (chip || S.chipLit) viewport.setHighlight(selectionFaces(), faces);
+  S.chipLit = Boolean(chip);
+});
 
 // ---------- layers, views, keys ----------
 
@@ -1072,9 +1119,13 @@ window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
   if (e.key === ']') { stepSpeed(1); return; }
   if (e.key === '[') { stepSpeed(-1); return; }
+  // Esc steps back one thing at a time: the add pane, a menu, the
+  // selection, the open toolpath, then working in one setup.
   if (e.key === 'Escape') {
-    if (closeCard() || leaveAdding()) return;
+    if (leaveAdding()) return;
     if (!$('#menu').hidden) closeMenu();
+    else if (S.sel) setSelection(null);
+    else if (S.doc?.ops.has(S.selected)) { S.selected = null; viewport.undive(); renderTree(); renderInspector(); }
     else if (S.focus) setFocus(null);
     return;
   }
@@ -1165,7 +1216,7 @@ async function loadShop() {
   try { shop?.setStore(await api.shop()); } catch { /* the shop store is optional */ }
 }
 
-$('#shopbtn').addEventListener('click', () => { closeMenu(); closeCard(); shop?.update(S.job); shop?.show(); loadShop(); });
+$('#shopbtn').addEventListener('click', () => { closeMenu(); shop?.update(S.job); shop?.show(); loadShop(); });
 
 // ---------- menus ----------
 
@@ -1276,5 +1327,5 @@ drop.addEventListener('drop', (e) => {
 $('#start').addEventListener('click', (e) => { if (e.target.id === 'start' && S.job) $('#start').hidden = true; });
 
 if (innerWidth < 760) { $('#left').classList.add('fold'); $('#lfold').setAttribute('aria-expanded','false'); }
-window.__workbench = {S, viewport, select, seek, openFeature, featureById};
+window.__workbench = {S, viewport, select, seek, pickFree, featureById};
 boot();

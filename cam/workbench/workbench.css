@@ -154,7 +154,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 .kindbtn{padding:6px 11px;border-radius:999px;border:1px solid var(--hair);background:var(--glass-2);font-size:13px}
 .kindbtn:hover:not(:disabled){border-color:var(--scribe);background:rgba(143,214,255,.14)}
 .kindbtn:disabled{opacity:.45;cursor:default}
-.sec.picking{border:1px solid rgba(255,181,71,.45);border-radius:12px;padding:10px 12px;background:rgba(255,181,71,.06)}
 #left.fold #addbtn{display:none}
 .ent{display:grid;grid-template-columns:30px 1fr;gap:10px;align-items:center;padding:5px 8px 5px 3px;border-radius:10px;text-align:left;width:100%}
 .ent:hover{background:var(--glass-2)} .ent.on{background:rgba(143,214,255,.12)}
@@ -236,26 +235,24 @@ details>.fields,details>.stack{margin-top:10px}
 .seg button[aria-pressed=true]{background:var(--scribe);color:#0b1d38}
 #navbtn{display:flex;gap:2px}
 
-/* feature card, tethered to the part */
-#tether{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-#tether line{stroke:var(--scribe);stroke-width:1.6;stroke-dasharray:2 4;stroke-linecap:round}
-#tether circle{fill:none;stroke:var(--scribe);stroke-width:1.4}
-#card{width:284px;max-height:min(460px,calc(100% - 220px));overflow:auto;padding:12px;border-radius:12px;transform-origin:0 100%;animation:bloom .28s var(--ease);z-index:5}
+/* toolpath options in the settings pane */
 @keyframes bloom{from{opacity:0;transform:scale(.86)}}
-#card h3{margin:0;font:600 15px var(--f-body)}
-#card .dim{color:var(--ink-2);font-size:12.5px;margin:2px 0 8px}
-#card .none{color:var(--amber-ink);font-size:13px;margin-bottom:8px}
 .opt{display:grid;grid-template-columns:34px 1fr;gap:10px;align-items:center;width:100%;text-align:left;padding:7px 8px;border-radius:9px}
 .opt:hover:not(:disabled),.opt:focus-visible{background:rgba(143,214,255,.13)}
 .opt svg{width:34px;height:34px;fill:none;stroke:var(--scribe);stroke-width:1.3}
 .opt b{font-weight:600;display:block}.opt small{color:var(--ink-2);font-size:12.5px;display:block}
 .opt em{font:600 10px var(--f-label);letter-spacing:.1em;font-style:normal;color:var(--cyan);margin-left:6px}
 .opt .n{width:26px;height:26px;border-radius:50%;border:1.5px solid var(--hair);display:grid;place-items:center;margin-left:4px;font:500 12px var(--f-num)}
-#card .foot{color:var(--ink-2);font-size:12px;margin:8px 4px 0}
 
 #lens{position:absolute;left:0;top:0;pointer-events:none;padding:4px 9px;border-radius:8px;font-size:12.5px;white-space:nowrap;background:var(--glass);border:1px solid var(--hair);color:var(--cyan)}
 #lens b{font-family:var(--f-num);font-weight:500}
-#lens.left{color:var(--amber-ink)}
+#lens .left{color:var(--amber-ink)}
+#lens .what{color:var(--ink)}
+#lens .what.no{color:var(--ink-2)}
+#lens .what + div{margin-top:2px}
+/* the live field: clicks on the part add to it */
+.sec.cuts.live{box-shadow:inset 2px 0 var(--cyan);padding-left:10px}
+.chip.lit{background:rgba(143,214,255,.22);border-color:var(--cyan)}
 
 /* bottom: stock burn-down scrubber */
 #bar{left:50%;transform:translateX(-50%);bottom:16px;width:min(820px,calc(100% - 32px));padding:10px 14px 10px 10px;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:center}

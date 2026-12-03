@@ -118,20 +118,15 @@ export class Inspector {
       out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
     }
     out += kindPicker(manifest, op);
+    // What it cuts is the live field: clicks on the part add to it or take
+    // away from it while this toolpath is open.
     const cuts = cutChips(manifest, features, op);
-    if (ctx.picking) {
-      out += `<div class="sec picking"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
-        <p class="note"><b>Click what it should cut on the part.</b> Each feature you click joins this toolpath.</p>
-        <div class="acts"><button class="btn" data-action="pick-done">Done</button></div></div>`;
-    } else if (cuts) out += `<div class="sec"><span class="label">Cuts</span><div class="chips">${cuts}</div></div>`;
-    else if (features && !Object.values(op.targets ?? {}).some((v) => Array.isArray(v) ? v.length : v)) {
-      // Nothing picked: say whether the kind needs picks, from its spec targets.
-      const t = kind?.schema?.targets;
-      const needs = t && (t.minCount > 0 || t.picksTargetFaces);
-      out += `<div class="sec"><span class="label">Cuts</span><p class="note${needs ? ' warn' : ''}">${needs
-        ? `Pick what it should cut: click ${t.faces?.length ? 'faces' : t.edges?.length ? 'edges' : 'features'} on the part, then choose “Add to ${h(op.name)}”.`
-        : 'Whatever the plan needs. To aim it, click a feature on the part and choose “Add to this toolpath”.'}</p></div>`;
-    }
+    const t = kind?.schema?.targets;
+    const needs = !cuts && t && (t.minCount > 0 || t.picksTargetFaces);
+    const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
+    out += `<div class="sec cuts live"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
+      <p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away.`
+        : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p></div>`;
     const lead = tiers(['panel']).filter((f) => widgetOf(f) === 'tool');
     if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
       <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
@@ -273,5 +268,5 @@ function cutChips(manifest, features, op) {
     seen.get(name).push(f.id);
   }
   return [...seen].slice(0, 12).map(([name, ids]) =>
-    `<span class="chip"><button data-feature="${h(ids[0])}">${h(name)}${ids.length > 1 ? ` ×${ids.length}` : ''}</button><button class="x" data-action="untarget" data-ids="${h(ids.join(' '))}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`).join('');
+    `<span class="chip" data-ids="${h(ids.join(' '))}"><button data-feature="${h(ids[0])}">${h(name)}${ids.length > 1 ? ` ×${ids.length}` : ''}</button><button class="x" data-action="untarget" data-ids="${h(ids.join(' '))}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`).join('');
 }

@@ -93,16 +93,16 @@ export function changeKind(manifest, setupId, op, kind, features = []) {
   const label = (key) => manifest.fields(op.kind).find((f) => f.key === key)?.label ?? key;
   const body = {kind, setup:setupId, after:op.id};
   const kept = [], reset = [], params = {}, left = new Map();
-  let targets = structuredClone(op.targets ?? {});
+  let aimed = structuredClone(op.targets ?? {});
   const spec = manifest.kind(kind);
   for (const feature of features) {
-    if (!spec || !machinedBy({setups:[{ops:[{targets}]}]}, feature).length || declares(manifest, spec, feature) !== false) continue;
-    targets = withoutTarget(manifest, targets, feature);
+    if (!spec || !cutsFeature(aimed, feature) || declares(manifest, spec, feature) !== false) continue;
+    aimed = withoutTarget(manifest, aimed, feature);
     const name = manifest.feature(feature.kind)?.label ?? feature.kind;
     left.set(name, (left.get(name) ?? 0) + 1);
   }
-  if (Object.values(targets).some((v) => Array.isArray(v) ? v.length : v)) {
-    body.targets = targets;
+  if (Object.values(aimed).some((v) => Array.isArray(v) ? v.length : v)) {
+    body.targets = aimed;
     kept.push(left.size ? 'what it can cut' : 'what it cuts');
   }
   if (op.toolSource === 'override' && op.toolId) {
@@ -116,4 +116,26 @@ export function changeKind(manifest, setupId, op, kind, features = []) {
   if (Object.keys(params).length) body.params = params;
   const dropped = [...left].map(([name, n]) => n > 1 ? `${name} ×${n}` : name);
   return {commands:[{action:'add', body}, {action:'delete', target:op.id}], kept, reset, dropped};
+}
+
+// Whether a toolpath of this kind can take the feature: only a spec that
+// leaves the feature out says no.
+export function accepts(manifest, kind, feature) {
+  const spec = manifest.kind(kind);
+  return !spec || declares(manifest, spec, feature) !== false;
+}
+
+// Whether these targets already cut the feature.
+export function cutsFeature(targetsOf, feature) {
+  return machinedBy({setups:[{ops:[{targets:targetsOf}]}]}, feature).length > 0;
+}
+
+// A proposal for one feature, aimed at every selected feature its kind takes.
+export function aimAt(manifest, proposal, features) {
+  return proposal.commands.map((command) => {
+    if (command.action !== 'add' || !features.length) return command;
+    let aimed = command.body.targets ?? {};
+    for (const f of features) if (accepts(manifest, command.body.kind, f)) aimed = withTarget(manifest, aimed, f);
+    return {...command, body:{...command.body, targets:aimed}};
+  });
 }

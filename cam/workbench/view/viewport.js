@@ -762,7 +762,7 @@ export class Viewport extends EventTarget {
     });
     c.addEventListener('pointermove',(e) => {
       if (!pointers.has(e.pointerId)) {
-        this.dispatchEvent(new CustomEvent('hover',{detail:{x:e.clientX,y:e.clientY}}));
+        this.dispatchEvent(new CustomEvent('hover',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey}}));
         return;
       }
       const old = pointers.get(e.pointerId), dx = e.clientX-old[0], dy = e.clientY-old[1];
@@ -779,7 +779,7 @@ export class Viewport extends EventTarget {
       if (!pointers.has(e.pointerId)) return;
       pointers.delete(e.pointerId);
       if (drag && drag.moved <= 4 && e.type === 'pointerup' && e.button === 0) {
-        this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY}}));
+        this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey}}));
       }
       if (drag) drag.d0 = 0;
     };
