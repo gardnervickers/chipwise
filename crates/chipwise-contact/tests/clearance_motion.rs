@@ -460,6 +460,24 @@ fn accessibility_slot_cone_open_face_and_contact_mask() {
     let toward_wall =
         angles.map(|theta| Unit3::new(Vec3::new(theta.sin(), 0.0, theta.cos())).unwrap());
     let tested = accessibility(&scene, &tool, Point3::ZERO, &toward_wall, options).unwrap();
+    // The posed batch prepares the assembly once and answers identically,
+    // including for poses at different points.
+    let offset = Vec3::new(0.0, 0.4, 0.0);
+    let poses: Vec<_> = toward_wall
+        .iter()
+        .flat_map(|&axis| {
+            [Point3::ZERO, Point3::ZERO + offset].map(|point| chipwise_contact::AccessPose {
+                point,
+                tip: point,
+                axis,
+            })
+        })
+        .collect();
+    let batched = chipwise_contact::accessibility_poses(&scene, &tool, &poses, TOL).unwrap();
+    for (pose, batched) in poses.iter().zip(&batched) {
+        let single = accessibility(&scene, &tool, pose.point, &[pose.axis], options).unwrap();
+        assert_eq!(batched, &single[0]);
+    }
     for (&theta, result) in angles.iter().zip(&tested) {
         assert_eq!(result.ok, theta.abs() < half_angle, "{theta}: {result:?}");
         if !result.ok {

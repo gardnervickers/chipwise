@@ -149,7 +149,10 @@ fn without_motion_pruning<T>(run: impl FnOnce() -> T) -> T {
     axial::without_pruning(run)
 }
 
-pub use access::{AccessibilityOptions, DirectionAccess, accessibility, hemisphere};
+pub use access::{
+    AccessPose, AccessibilityOptions, DirectionAccess, accessibility, accessibility_poses,
+    hemisphere,
+};
 pub use access_map::{
     AccessCell, AccessCellId, AccessMap, AccessPoint, AccessStatus, MapCounters, MapOptions,
     accessibility_map,
