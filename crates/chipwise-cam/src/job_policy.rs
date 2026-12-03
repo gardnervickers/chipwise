@@ -2,7 +2,7 @@
 use crate::{Operation, Planned, cutting, effective_tool_library, engine::NextPlanError};
 use chipwise_feeds::{ReachPlan, ReachRequest, reach_plan};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
 pub(crate) struct SetupAssemblies {
@@ -73,7 +73,8 @@ impl SetupAssemblies {
             .collect();
         let mut changed = false;
         for program in &planned.programs {
-            let mut users = HashMap::<&str, ToolUsers>::new();
+            // Tool order, so the error names the same tool every run.
+            let mut users = BTreeMap::<&str, ToolUsers>::new();
             for path in &program.toolpaths {
                 let tool = path.tool.0.as_str();
                 let operation = operations
@@ -162,7 +163,8 @@ impl ToolUsers {
 
 #[derive(Default)]
 pub(crate) struct ReachSelection {
-    needs: HashMap<String, (Value, f64, Option<f64>)>,
+    // Tool order, so a failure names the same tool every run.
+    needs: BTreeMap<String, (Value, f64, Option<f64>)>,
 }
 
 pub(crate) struct ReachChoice {
@@ -278,4 +280,36 @@ pub(crate) fn required_reach(operation: &Value, tool: &Value, stock_top: f64) ->
         _ => operation["floor_z_mm"].as_f64().unwrap_or(stock_top),
     };
     (stock_top - lowest).max(0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::ReachSelection;
+
+    /// With several tools that cannot be sized, the failure names the first by ID.
+    #[test]
+    fn reach_failures_name_tools_in_id_order() {
+        let library = crate::catalogs::default_library();
+        let tool = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == "em6")
+            .unwrap()
+            .clone();
+        for order in [["zeta", "alpha"], ["alpha", "zeta"]] {
+            let mut selection = ReachSelection::default();
+            for id in order {
+                let mut tool = tool.clone();
+                tool["id"] = json!(id);
+                // A material with no stiffness on record cannot be sized.
+                tool["tool_material"] = json!("ceramic");
+                selection.record(&tool, 10.0, None);
+            }
+            let error = selection.resolve(true, None).err().expect("no reach");
+            assert!(error.starts_with("tool alpha:"), "{error}");
+        }
+    }
 }

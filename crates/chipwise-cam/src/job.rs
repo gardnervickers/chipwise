@@ -704,10 +704,8 @@ fn floor_calculation_target(regions: &[Value]) -> Option<Value> {
     let eligible = regions
         .iter()
         .filter(|region| !region["refusal"].is_string());
-    let lowest = eligible.clone().min_by(|a, b| {
-        flat_level(a)
-            .unwrap_or(f64::INFINITY)
-            .total_cmp(&flat_level(b).unwrap_or(f64::INFINITY))
+    let lowest = crate::ties::first_min(eligible.clone(), |region| {
+        flat_level(region).unwrap_or(f64::INFINITY)
     })?;
     let mut combined = lowest.clone();
     if let Some(limit) = eligible
@@ -727,16 +725,13 @@ fn wall_calculation_target(regions: &[Value]) -> Option<Value> {
     let eligible = regions
         .iter()
         .filter(|region| !region["refusal"].is_string());
-    let mut combined = eligible
-        .clone()
-        .filter(|region| region["floor_z"].is_number())
-        .min_by(|a, b| {
-            a["floor_z"]
-                .as_f64()
-                .unwrap()
-                .total_cmp(&b["floor_z"].as_f64().unwrap())
-        })?
-        .clone();
+    let mut combined = crate::ties::first_min(
+        eligible
+            .clone()
+            .filter(|region| region["floor_z"].is_number()),
+        |region| region["floor_z"].as_f64().unwrap(),
+    )?
+    .clone();
     if let Some(top) = eligible
         .clone()
         .filter_map(|region| region["top_z"].as_f64())
@@ -905,9 +900,7 @@ fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value
     let eligible = regions
         .iter()
         .filter(|region| !region["refusal"].is_string());
-    let widest = eligible
-        .clone()
-        .max_by(|a, b| chamfer_width(a, wanted).total_cmp(&chamfer_width(b, wanted)))?;
+    let widest = crate::ties::last_max(eligible.clone(), |region| chamfer_width(region, wanted))?;
     let mut combined = widest.clone();
     if let Some(lowest) = eligible
         .filter_map(|region| region["top_z"].as_f64())
@@ -1628,6 +1621,41 @@ impl CutContext<'_> {
         values["effective"]["tool"] = tool["id"].clone();
         values["params"] = settings.report(&values, wanted);
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod calculation_target_ties {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Floors and walls pick the first of near-equal lowest regions, and a
+    /// chamfer the last of near-equal widest, as min_by and max_by do on
+    /// exact ties; a last-bit difference no longer changes the pick.
+    #[test]
+    fn near_ties_pick_by_region_order() {
+        let floors = [
+            json!({"id":"a","floor_z":-5.0}),
+            json!({"id":"b","floor_z":-5.0 - 1e-12}),
+            json!({"id":"c","floor_z":-4.0}),
+        ];
+        assert_eq!(floor_calculation_target(&floors).unwrap()["id"], "a");
+        assert_eq!(wall_calculation_target(&floors).unwrap()["id"], "a");
+        let exact = [
+            json!({"id":"a","floor_z":-5.0}),
+            json!({"id":"b","floor_z":-5.0}),
+        ];
+        assert_eq!(floor_calculation_target(&exact).unwrap()["id"], "a");
+        let chamfers = [
+            json!({"id":"a","modeled":true,"width":0.5}),
+            json!({"id":"b","modeled":true,"width":0.5 - 1e-12}),
+            json!({"id":"c","modeled":true,"width":0.2}),
+        ];
+        assert_eq!(
+            chamfer_calculation_target(&chamfers, &json!({})).unwrap()["id"],
+            "b"
+        );
     }
 }
 
