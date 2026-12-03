@@ -1,0 +1,145 @@
+diff --git a/cam/spikes/s5-front/src/plan/material.rs b/cam/spikes/s5-front/src/plan/material.rs
+index 3941faf4..3f5bd422 100644
+--- a/cam/spikes/s5-front/src/plan/material.rs
++++ b/cam/spikes/s5-front/src/plan/material.rs
+@@ -114,8 +114,15 @@ impl Material {
+         center: Point,
+         distance: f64,
+     ) -> impl Iterator<Item = Point> + '_ {
+-        let (first, end) = self.range(0, center[0] - distance, center[0] + distance, true);
+-        let (bottom, top) = self.range(1, center[1] - distance, center[1] + distance, true);
++        self.residue_in_box(
++            center.map(|coord| coord - distance),
++            center.map(|coord| coord + distance),
++        )
++    }
++
++    pub(super) fn residue_in_box(&self, lo: Point, hi: Point) -> impl Iterator<Item = Point> + '_ {
++        let (first, end) = self.range(0, lo[0], hi[0], true);
++        let (bottom, top) = self.range(1, lo[1], hi[1], true);
+         (bottom..top)
+             .flat_map(move |y| {
+                 row_masks(first, end).flat_map(move |(word, mask)| {
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/mod.rs b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+index 3c61844a..aa51378c 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -17,7 +17,10 @@ mod variable_front;
+ mod wall;
+ pub(super) mod wedge;
+
+-use std::{collections::HashSet, time::Instant};
++use std::{
++    collections::{HashMap, HashSet},
++    time::Instant,
++};
+
+ use serde::Serialize;
+
+@@ -128,6 +131,7 @@ impl Planner<'_> {
+         let mut wall_only_iterations = 0;
+         let mut wall_refused_at = None;
+         let mut deferred_tips = HashSet::new();
++        let mut attempted = HashMap::new();
+         let mut region_entries = closed_entry::Search::default();
+         let variable = variable_front::enabled();
+         let mut finishing_tips = false;
+@@ -194,7 +198,7 @@ impl Planner<'_> {
+             let visits = grid.visit(&component);
+             stats.iterations += 1;
+             stats.max_component_iterations = stats.max_component_iterations.max(visits);
+-            let mut levels = TrialLevels::default();
++            let mut scalar_trial = None;
+             if std::env::var_os("S5_TRACE_SOLVED_FIELD").is_some() {
+                 eprintln!(
+                     "wavefront component at {:?}: {} cells, iteration {visits}",
+@@ -245,14 +249,18 @@ impl Planner<'_> {
+                     };
+                     proposal
+                         .unwrap_or_else(|| {
+-                            self.next_wavefront(
++                            let stock = grid.stock_fingerprint(&component, &self.material);
++                            let mut levels = attempted.remove(&(key, stock)).unwrap_or_default();
++                            let result = self.next_wavefront(
+                                 &grid,
+                                 &component,
+                                 &interior,
+                                 &mut levels,
+                                 &mut stats,
+                                 remaining,
+-                            )
++                            );
++                            scalar_trial = Some((stock, levels));
++                            result
+                         })
+                         .and_then(|(candidate, family)| {
+                             if candidate.trial.length >= SHORT_FRONT_DIAMETERS * 2.0 * self.radius {
+@@ -332,6 +340,9 @@ impl Planner<'_> {
+                             reason: "neither a certified tangent run-out nor a roll-off reached cleared space",
+                         });
+                     }
++                    if let Some((stock, levels)) = scalar_trial {
++                        attempted.insert((key, stock), levels);
++                    }
+                     self.commit_as(trial, family);
+                     remaining = after;
+                     if lifted_end && let Some(end) = self.current() {
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/poisson.rs b/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
+index 991b0da0..354bdd8f 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
+@@ -8,6 +8,7 @@ use super::super::{
+     Planner,
+     contour::{Contour, marching_squares},
+     geometry::{add, distance, dot, left, lerp, scale, sub, unit},
++    material::Material,
+ };
+ use super::frame::Frame;
+
+@@ -255,6 +256,46 @@ impl Grid {
+         self.visits[component.indices[0]]
+     }
+
++    pub(super) fn stock_fingerprint(&self, component: &Component, material: &Material) -> usize {
++        let origin = self.points[0];
++        let axes = [
++            unit(sub(self.points[1], origin)),
++            unit(sub(self.points[self.width], origin)),
++        ];
++        let mut members = vec![false; self.cells.len()];
++        let mut lo = [f64::INFINITY; 2];
++        let mut hi = [f64::NEG_INFINITY; 2];
++        for (&i, &p) in component.indices.iter().zip(&component.points) {
++            members[i] = true;
++            for axis in 0..2 {
++                lo[axis] = lo[axis].min(p[axis]);
++                hi[axis] = hi[axis].max(p[axis]);
++            }
++        }
++        let padding = [material.radius; 2];
++        let reach = material.radius / self.pitch;
++        // For this fixed cutter footprint, live fine cells can only disappear.
++        // Their count identifies every distinct stock state without hash collisions.
++        material
++            .residue_in_box(sub(lo, padding), add(hi, padding))
++            .filter(|&p| {
++                let offset = sub(p, origin);
++                let [x, y] = axes.map(|axis| dot(offset, axis) / self.pitch);
++                let bottom = (y - reach).ceil().max(0.0) as usize;
++                let top = ((y + reach).floor() as usize).min(self.height - 1);
++                (bottom..=top).any(|row| {
++                    let dy = row as f64 - y;
++                    let dx = (reach * reach - dy * dy).max(0.0).sqrt();
++                    let left = (x - dx).ceil().max(0.0) as usize;
++                    let right = ((x + dx).floor() as usize).min(self.width - 1);
++                    left <= right
++                        && members[row * self.width + left..=row * self.width + right]
++                            .contains(&true)
++                })
++            })
++            .count()
++    }
++
+     pub(super) fn retire(&mut self, component: &Component) {
+         for &i in &component.indices {
+             self.cells[i] = Cell::Retired;
