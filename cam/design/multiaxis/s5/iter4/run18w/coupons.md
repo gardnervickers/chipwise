@@ -34,6 +34,22 @@ Every variant runs six closed offsets, two one-way offsets and one exact wall la
 | dump | Match | P P P P — P P P P P | 42.5/54.0 | 0.000 / 0 | 1 / 0 | 0/0 | 0.0% | 0.132/1277.446 | 1422.41 | 2.575 | 12 / 0.120 | [dump](b-convex-band-run19w-trim-dump.png) |
 | harmonic-trial | Fail | P P P P — P F P — P | 40.0/47.0 | 0.000 / 0 | 0 / 0 | 14/14 | 6.1% | 1.195/1277.736 | 1255.39 | 0.477 | — | [harmonic-trial](b-convex-band-run19w-trim-harmonic-trial.png) |
 
+### c-round-pocket
+
+All eight paths are continuous from the helix, with eleven analytic coils, five field laps and one exact wall lap. The dump uses a gradual tangential blend into the final wall when the direct continuation fails the normal engagement ceiling. After matching by family, its fed geometry is within 0.101 mm of the base. The refined field pitch is 0.600 mm.
+
+| Variant | Result | Gates E D C X O V T R M G | P95/max ° | Wrong / contact | Loaded cross / rev | Tiny | Fed air | Residue / ideal mm² | Cut mm | Plan s | Field solves / mean ms | View |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| base | Pass | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.356 | 5 / 0.220 | [base](c-round-pocket-run19w-trim-base.png) |
+| rotate | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.405 | 5 / 0.255 | — |
+| shift | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.409 | 5 / 0.282 | — |
+| mirror | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.341 | 5 / 0.239 | — |
+| double | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.141/907.453 | 579.73 | 0.338 | 5 / 0.214 | — |
+| wall-plus | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.000/907.312 | 579.73 | 0.404 | 5 / 0.238 | — |
+| wall-minus | Match | P P P P — P P P P P | 44.5/49.5 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.211/907.523 | 579.73 | 0.328 | 5 / 0.253 | — |
+| dump | Match | P P P P — P P P P P | 44.5/47.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 0.123/907.734 | 580.34 | 0.353 | 5 / 0.233 | [dump](c-round-pocket-run19w-trim-dump.png) |
+| harmonic-trial | Pass | P P P P — P P P — P | 43.0/49.0 | 0.000 / 0 | 0 / 0 | 0/0 | 0.0% | 2.531/907.453 | 712.81 | 0.244 | — | [harmonic-trial](c-round-pocket-run19w-trim-harmonic-trial.png) |
+
 
 ## Run 19w eight-variant gate
 
