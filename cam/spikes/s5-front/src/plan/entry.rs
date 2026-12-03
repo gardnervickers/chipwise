@@ -134,6 +134,10 @@ impl Planner<'_> {
         self.finish_entry_pocket(index);
     }
 
+    pub(super) fn replay_entry_only(&mut self, entry: &[PathPoint]) {
+        self.reuse_entry(entry, true);
+    }
+
     fn reuse_entry(&mut self, entry: &[PathPoint], unified: bool) -> Option<EntryFloor> {
         let profile = std::rc::Rc::clone(&self.profile);
         let _entries = profile.measure(super::Stage::Entries);

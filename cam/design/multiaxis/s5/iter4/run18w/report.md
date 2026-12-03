@@ -1,24 +1,62 @@
-# S5 run 18w stopped at the convex-band twin gate
+# S5 run 18w wavefront proof
 
-The straight band passes in base, rotate and mirror. The convex band passes in base. Its rotate and mirror twins clear all reachable stock and match the emitted pass families and cut length. The independent replay counts one loaded crossing on the rotation and two on the reflection, against zero on the base. This fails run 16 gate X and stops the proof before the round-pocket entry handoff. The run 17 same-family crossing count is zero in all three variants. [Coupon measurements](coupons.md) · [Orientation audit](orientation.md)
+## Round-pocket stop after the analytic spiral
+
+The straight and convex bands passed again in base, rotate and mirror. The proof stopped at **c-round-pocket**. The certified spiral resolved the entry footprint and handed off to the coarse field. The base's reachable residue fell from 744.539 to 144.070 mm² against a 4.537 mm² gate. All three variants had 20 in-cut reversal events and three same-family crossings. [Coupon measurements](coupons.md)
+
+![Round Pocket before and after. Green and blue lines show the entry spiral and subsequent field cuts. Red circles mark the evaluator's heading-change events. Orange shows the remaining annulus in the compare raster.](c-round-pocket-entry-spiral-base.png)
+
+I chose the analytic startup because the verified path supplies a measurable circular orbit and a tangent departure pose. It retains the R/4 Poisson lattice and avoids both the quadratic cell-count increase of a finer uniform grid and the mesh or reconstruction work of local refinement and sub-cell tracing. The wavefront fits the verified entry geometry and predicts radial advance by intersecting the cutter with the circular edge of the previous sweep. It takes at most two corrections after the prediction, using the unchanged live-stock chord certificate. Climb puts stock to the right of the outward spiral. [Startup code](../../../../../spikes/s5-front/src/plan/wavefront/entry_seed.rs)
+
+The first coil advances from radius 1.200 to 1.488 mm in 8.447 mm of cut at 44.5° peak engagement. Seven coils resolved a 6 mm diameter footprint, but the first candidate from the coarse grid was still too short to continue or finish under the tip rule. The retained handoff requires a cleared disk with radius at least two field pitches and circumference at least three tool diameters, or ends expansion within a stepover of the domain boundary. That makes the required feature about 7.64 field pitches across on this coupon. Eleven coils reach an endpoint radius of 6.723 mm. The first field lap then enters separately. Four of the later closed laps join continuously to their predecessors. The field leaves a scalloped strip near the wall after open-front trials fail the engagement, approach or short-tip checks. No exact wall lap certifies.
+
+The unchanged reversal evaluator compares the current cutting heading with cutting headings up to one tool diameter of travel behind it. On a circular arc, a 148° heading change takes less than the 12 mm window at radii below 4.65 mm. Replaying only the verified helix and first certified coil produces two reversal events, with a largest adjacent chord turn of 7.12°. The near-circular continuous startup therefore fails V before any field or wall transition. Finer global or local sampling would preserve the small radius that triggers this check. The later residue and same-family crossing failures are separate from V. [Reversal evaluator](../../../../../spikes/s5-front/src/eval.rs)
+
+The rotate twin matches every emitted pose within 1.5 × 10⁻¹⁴ mm after undoing the fixture rotation. The mirror matches within 2.5 × 10⁻⁷ mm after undoing the reflection and applying the coupon's own horizontal centreline symmetry. Both twins have identical motion kinds and pass-family counts. The rotate twin's independent reach area differs by 0.026 mm². Their relative geometry passes the twin tolerance while their absolute X, V, R and visual gates fail. [Rotate](c-round-pocket-entry-spiral-rotate.png) · [Mirror](c-round-pocket-entry-spiral-mirror.png)
+
+Five focused planner tests passed. Each of the nine wavefront cases repeated with byte-identical serialized paths and annotations under the run 16 determinism check. The six band paths also match the preceding candidate byte for byte. The entry-only wrapper in Mac-owned `plan/entry.rs` remains at its prior revision. The next coupon and real sample levels have no results in this continuation. [Orientation audit](orientation.md)
+
+## Previous round-pocket stop after entry replay
+
+The proof stopped at **c-round-pocket**. The wavefront replays the verified source helix and seeds the field, then records a gap because none of the three trial levels yields a certified lateral pass. The base leaves 744.539 of 907.453 mm² of reachable stock. The rotate and mirror twins stop at the same gate. The next coupon and the sample levels remain untested. [Coupon measurements](coupons.md)
+
+![Round pocket before and after wavefront planning. The source helix sweeps the centre on both sides of the picture. The orange annulus is the remaining reachable stock.](c-round-pocket-entry-replay.png)
+
+## Round-pocket diagnosis
+
+The only Mac-owned source edit in this continuation is `Planner::replay_entry_only` in `plan/entry.rs`. The wrapper calls the existing verified replay-and-stamp path in its entry-floor mode. The wavefront groups the source descent chords and uses the existing region order. All 432 source helix chords replay in each orientation. [Entry wrapper](../../../../../spikes/s5-front/src/plan/entry.rs)
+
+The helix clears a tool-centre footprint of about 1.2 mm radius. At the required 1.5 mm field pitch, that footprint has one cleared lattice sample. The solver converges and traces closed contours, but interpolating near that lone sample gives a four-sided innermost contour. Its diagonal spans run through the swept footprint.
+
+| Trial level | Observed result in base, rotate and mirror |
+| --- | --- |
+| 0.81370748 | No certified full lap with cleared leads |
+| 0.40685374 | A continuous transition from the helix exceeds the 50.13° normal ceiling |
+| 0.10171344 | No sustained climb cutting at the minimum level |
+
+I also tested a curvature-based level prediction, bracketing between the over-limit and unloaded contours, periodic smoothing at the closed seam, and a tangential blend guided by the incoming turn. Together they produced a continuous 7.25 mm lap in all three orientations. The base removed about 0.185 mm² beyond the entry sweep, then the second solve failed to yield another certified lap. This trial still had two replay reversals and one unexcepted tiny fed run. The retained candidate contains the verified entry handoff and reports the rejected continuous transition in the trace. [Wavefront transition code](../../../../../spikes/s5-front/src/plan/wavefront/passes.rs)
+
+## Verified band gates
+
+The straight and convex bands pass in base, rotate and mirror under the updated gate. Gate X uses the run 17 same-family crossing count, which is zero in all six replays. The run 16 loaded-crossing count remains a diagnostic. The independent replay counts one loaded crossing on the convex-band rotation and two on the reflection, against zero on the base. [Coupon measurements](coupons.md) · [Orientation audit](orientation.md)
 
 ![Mirrored convex band with six nested laps, two crescent cuts and the exact wall lap. Loaded crossings occur around the crescent and wall transitions.](b-convex-band-twin-gate-mirror.png)
 
 ## Convex-band diagnosis
 
-The rotated path has the same 2,781 poses and motion kinds as the base. Applying the coupon’s 37° rotation to the base puts every pose within 1.9 × 10⁻¹⁴ mm of its rotated counterpart. Both have four geometric crossing pairs. The native replay samples stock on the input axes and assigns load to one of those pairs only in the rotated chart. This shows that congruent planning output alone is insufficient for gate X.
+The rotated path has the same 2,781 poses and motion kinds as the base. Applying the coupon’s 37° rotation to the base puts every pose within 1.9 × 10⁻¹⁴ mm of its rotated counterpart. Both have four geometric crossing pairs. The native evaluator samples stock on the input axes and assigns load to one of those pairs only in the rotated chart. This evaluator issue remains visible in the diagnostic count.
 
 The reflected section also changes the second and later solves. At the first common level, the outer paths have the same shape with a transverse difference of about 0.022 mm at the starting side. The stock rasters are aligned to the same geometric axes but their boundary sample phases differ under the reflection. The subsequent mirrored crescent entrances and departures cross the last closed lap in a different place. The reflected convex band has five geometric crossing pairs.
 
+After undoing the fixture reflection and applying the convex band’s own centreline symmetry, the maximum bidirectional nearest-segment distances by fed pass family are 0.185 mm for the offset rings, 0.323 mm for the one-way offsets and 0.599 mm for the wall offset. Sampling every 0.025 mm bounds the continuous distance by 0.612 mm, within the 1.5 mm field pitch. The reflected cut is 0.289% shorter, and all three variants leave zero reachable residue. The straight-band cuts match to rounding after undoing the fixture transforms and taking the mirror modulo the band’s own symmetry.
+
 On the base, reflecting the two crescent paths about the blank centreline gives 0.30 mm median, 0.85 mm P95 and 1.40 mm maximum distance from a fed endpoint to the opposite polyline, over both directions. On the mirror it gives 0.27, 0.85 and 1.41 mm. These errors are within the 1.5 mm coarse field pitch. The exact wall is one fed lap in all three variants. Each variant has two tangent starts and two tangent ends, with no roll-offs or wall lifts.
 
-The retained candidate uses the unchanged certificate and evaluator. The wavefront attaches the planner’s rasters to the geometry, samples tangent routes at half the stock pitch, and checks shared stay-down routes with an additional cell-diagonal clearance margin. The finishing lap retains its continuous exact wall contour. Balancing the stock raster padding made the straight-band clearance check fail and left loaded crossings on the convex-band base. Approaching the finishing lap from a separate cleared-space lead improved the convex-band rotation and introduced a loaded crossing on the base. The retained continuous handoff passes the base and leaves the twin crossing failure visible.
+The wavefront attaches the planner’s rasters to the geometry, samples tangent routes at half the stock pitch, and checks stay-down routes with an additional cell-diagonal clearance margin. The finishing lap retains its continuous exact wall contour. Balancing the stock raster padding made the straight-band clearance check fail and left loaded crossings on the convex-band base. Approaching the finishing lap from a separate cleared-space lead reduced the rotation's loaded count and introduced a loaded crossing on the base.
 
-The round-pocket replay remains pending at this gate. The round-pocket report below describes the earlier checkpoint. The newly authorized entry-only exposure in `plan/entry.rs` is still pending.
+## Reproduce the coupon gates
 
-Five focused planner tests passed. A second replay reproduced the path and annotation bytes for all six base and twin plans using the run 16 determinism check.
-
-## Reproduce the twin gate
+Run these commands on the current branch to reproduce the entry-spiral candidate. To isolate gate V, retain the verified entry and the first tagged spiral through its `last_chord` in a scratch copy of the Round Pocket plan JSON, keep that tag alone, clear the lead and link tags, then repeat `s5 compare` on the copy.
 
 ```sh
 export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=1
@@ -28,18 +66,22 @@ nix develop ~/src/github.com/gardnervickers/chipwise -c bash -eu -c '
   cargo build -j 8 --offline --release --manifest-path "$spike/Cargo.toml"
   s5="$spike/target/release/s5"
   out=$(mktemp -d /tmp/s5-run18w.XXXXXX)
-  for coupon in a-straight-band b-convex-band; do
+  for coupon in a-straight-band b-convex-band c-round-pocket; do
     input="$spike/coupons/run16/$coupon"
     "$s5" coupons twins "$input" "$out/$coupon/twins"
     for variant in base rotate mirror; do
       fixture="$input"
       if [[ "$variant" != base ]]; then fixture="$out/$coupon/twins/$variant"; fi
       dir="$out/$coupon/$variant"
-      "$s5" plan "$fixture" "$dir" --fronts wavefront
+      S5_TRACE_SOLVED_FIELD=1 "$s5" plan "$fixture" "$dir" --fronts wavefront
       "$s5" compare "$fixture" "$dir" --levels 0
       "$s5" coupons reach "$fixture" "$dir"
     done
   done
+  fixture="$spike/coupons/run16/c-round-pocket"
+  "$s5" plan "$fixture" "$out/c-round-pocket/harmonic" --fronts harmonic-trial
+  "$s5" compare "$fixture" "$out/c-round-pocket/harmonic" --levels 0
+  "$s5" coupons reach "$fixture" "$out/c-round-pocket/harmonic"
   cargo test -j 8 --offline --release --manifest-path "$spike/Cargo.toml" plan::tests
   printf "%s\n" "$out"
 '
@@ -55,32 +97,4 @@ The fixed-wall wavefront mode passes the straight and convex bands. The convex b
 
 The circular centre domain has equal principal moments. The wavefront lattice now uses the actual operation start pose to orient the grid in that case. The lattice resolves the pocket and reports `active component has no cleared centre at its boundary`. The planner emits zero entry chords and takes zero Poisson solves. The independent reach raster measures 907.453 mm² of reachable residue. This is the full reachable area.
 
-The input contains a 432-chord source helix. The harmonic comparison replays all 432 chords with the existing entry checks and begins its lateral clearing from the resulting floor footprint. The shared `reuse_entries` method also invokes legacy pocket clearing. The replay-and-stamp method `reuse_entry` and its path verifier `entry_sweeps` are private to `plan/entry.rs`. The wavefront needs an entry-only call to that verified path before classifying the live raster. Exposing that call requires a change to the Mac-owned entry module, outside the permitted edit scope for this run. [Existing entry wrapper and verifier](../../../../../spikes/s5-front/src/plan/entry.rs) · [Harmonic replay](c-round-pocket-harmonic.png)
-
-The straight and convex bands produced byte-identical paths and tags after the lattice change. Five focused spike tests passed. The proof reached c. Later coupons, twins and real levels remain unverified.
-
-### Reproduce the earlier checkpoint
-
-Run from the worktree root. The independent reach command supplies the residue figures in the coupon table. The comparison image also shows the spike evaluator's own raster estimate.
-
-```sh
-export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=1
-unset S5_POST_MODEL
-nix develop ~/src/github.com/gardnervickers/chipwise -c bash -eu -c '
-  spike=cam/spikes/s5-front
-  cargo build -j 8 --offline --release --manifest-path "$spike/Cargo.toml"
-  s5="$spike/target/release/s5"
-  out=$(mktemp -d /tmp/s5-run18w.XXXXXX)
-  for coupon in a-straight-band b-convex-band c-round-pocket; do
-    input="$spike/coupons/run16/$coupon"
-    for mode in wavefront harmonic-trial; do
-      dir="$out/$coupon/$mode"
-      S5_TRACE_SOLVED_FIELD=1 "$s5" plan "$input" "$dir" --fronts "$mode"
-      "$s5" compare "$input" "$dir" --levels 0
-      "$s5" coupons reach "$input" "$dir"
-    done
-  done
-  cargo test -j 8 --offline --release --manifest-path "$spike/Cargo.toml" plan::tests
-  printf "%s\n" "$out"
-'
-```
+The input contains a 432-chord source helix. The harmonic comparison replays all 432 chords with the existing entry checks and begins lateral clearing from the swept floor footprint. This earlier checkpoint predated authorization to expose the entry-only call. [Entry wrapper and verifier](../../../../../spikes/s5-front/src/plan/entry.rs) · [Harmonic replay](c-round-pocket-harmonic.png)
