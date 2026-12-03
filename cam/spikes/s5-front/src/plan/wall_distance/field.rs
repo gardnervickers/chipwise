@@ -162,8 +162,13 @@ impl WallDistance {
     }
 
     pub(in crate::plan) fn nearest(&self, point: Point) -> (Point, f64) {
+        let (foot, gap, _) = self.nearest_edge(point);
+        (foot, gap)
+    }
+
+    pub(in crate::plan) fn nearest_edge(&self, point: Point) -> (Point, f64, Point) {
         self.tree
-            .nearest(&self.edges, point, (point, f64::INFINITY))
+            .nearest(&self.edges, point, (point, f64::INFINITY, [0.0; 2]))
     }
 }
 
@@ -217,7 +222,12 @@ impl WallTree {
         )
     }
 
-    fn nearest(&self, edges: &[WallEdge], p: Point, mut best: (Point, f64)) -> (Point, f64) {
+    fn nearest(
+        &self,
+        edges: &[WallEdge],
+        p: Point,
+        mut best: (Point, f64, Point),
+    ) -> (Point, f64, Point) {
         if self.bound(p) >= best.1 {
             return best;
         }
@@ -237,7 +247,11 @@ impl WallTree {
                     lerp(e.a, e.b, (dot(sub(p, e.a), edge) / squared).clamp(0.0, 1.0))
                 };
                 let gap = distance(p, closest);
-                if gap < best.1 { (closest, gap) } else { best }
+                if gap < best.1 {
+                    (closest, gap, edge)
+                } else {
+                    best
+                }
             })
         }
     }

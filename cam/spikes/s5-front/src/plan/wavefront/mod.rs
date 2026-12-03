@@ -372,22 +372,20 @@ impl Planner<'_> {
                 (&mut stepper, &mut stats.level_track, &mut stats.stepper)
             {
                 let time = Instant::now();
-                let family = tracker.family(&grid, &component);
+                let family = tracker.family(self, &grid, &component, track_counts);
                 let solved = component.touches_clear
-                    && match family {
-                        level_track::Family::Poisson => grid.solve(&component),
-                        level_track::Family::Harmonic => grid.solve_harmonic(&component),
-                        level_track::Family::Wall => true,
-                    };
+                    && (family == level_track::Family::Wall || grid.solve(&component));
                 stats.solves +=
                     usize::from(component.touches_clear && family != level_track::Family::Wall);
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 let mut stage = "bite handoff";
+                let mut outcome = "tracked";
                 let result = if solved && visits <= COMPONENT_ITERATION_LIMIT {
                     *track_counts.field_attempts.entry(family).or_default() += 1;
                     tracker
                         .pass(self, search, &grid, &component, family, track_counts)
                         .or_else(|_| {
+                            outcome = "bite";
                             if family != level_track::Family::Poisson {
                                 let time = Instant::now();
                                 let solved = grid.solve(&component);
@@ -417,6 +415,7 @@ impl Planner<'_> {
                     };
                     Err(stepper::Refusal::Field)
                 };
+                track_counts.finish_decision(if result.is_ok() { outcome } else { stage });
                 match result {
                     Ok(sweep) => {
                         remaining = self.material.residue_cells().count();

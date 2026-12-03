@@ -45,7 +45,25 @@ pub(super) enum Family {
     #[default]
     Poisson,
     Wall,
-    Harmonic,
+}
+
+#[derive(Clone, Copy)]
+enum Selection {
+    Pure(Family),
+    Auto,
+}
+
+#[derive(Serialize)]
+struct FamilyDecision {
+    seed: Point,
+    sites: usize,
+    family: Family,
+    advance_r: f64,
+    min_width_r: Option<f64>,
+    max_width_r: Option<f64>,
+    paired_stations: usize,
+    pass_log_index: Option<usize>,
+    outcome: &'static str,
 }
 
 #[derive(Default, Serialize)]
@@ -70,6 +88,8 @@ pub(super) struct Counts {
     leftover_stretches: usize,
     leftover_handoffs: usize,
     pass_log: Vec<PassLog>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    family_decisions: Vec<FamilyDecision>,
 }
 
 impl Counts {
@@ -78,12 +98,24 @@ impl Counts {
     }
 
     pub(super) fn map_trace(&mut self, map: impl Fn(Point) -> Point) {
+        for decision in &mut self.family_decisions {
+            decision.seed = map(decision.seed);
+        }
         for log in &mut self.pass_log {
             if let Some(trace) = &mut log.geometry {
                 trace.seed = map(trace.seed);
                 trace.start = trace.start.map(&map);
                 trace.end = log.end_point.map(&map);
             }
+        }
+    }
+
+    pub(super) fn finish_decision(&mut self, outcome: &'static str) {
+        if let Some(decision) = self.family_decisions.last_mut() {
+            if decision.pass_log_index == Some(self.pass_log.len()) {
+                decision.pass_log_index = None;
+            }
+            decision.outcome = outcome;
         }
     }
 }
@@ -221,7 +253,7 @@ struct Chord {
 }
 
 pub(super) struct Tracker {
-    family: Family,
+    selection: Selection,
     walls: Option<WallDistance>,
     bridges: bool,
     seam: Option<Seam>,
@@ -1145,25 +1177,73 @@ fn exterior_lead(
     None
 }
 
+/// Measure to the first live clear centre on the wall normal. A ray that
+/// leaves the legal centre domain before seeing the bank supplies no width.
+fn wall_bank_width(
+    planner: &Planner<'_>,
+    walls: &WallDistance,
+    contact: Point,
+    active: Point,
+    stride: f64,
+    limit: usize,
+) -> Option<f64> {
+    let (wall, _, edge) = walls.nearest_edge(contact);
+    let left_normal = left(unit(edge));
+    let projection = dot(sub(active, wall), left_normal);
+    if projection.abs() <= crate::tolerance::chart_roundoff(planner.radius) {
+        return None;
+    }
+    let normal = scale(left_normal, projection.signum());
+    let at = |width| add(wall, scale(normal, width));
+    let clear = |p| planner.material.clear_capsule(p, p, planner.radius);
+    if clear(wall) {
+        return None;
+    }
+    let mut before = 0.0;
+    let mut previous = active;
+    for i in 0..limit {
+        let width = (i as f64 + 0.5) * stride;
+        let p = at(width);
+        if !planner.field.legal(previous, p) {
+            return None;
+        }
+        if clear(p) {
+            let mut after = width;
+            for _ in 0..LEVEL_BISECTIONS {
+                let mid = (before + after) * 0.5;
+                if clear(at(mid)) {
+                    after = mid;
+                } else {
+                    before = mid;
+                }
+            }
+            return Some(after);
+        }
+        before = width;
+        previous = p;
+    }
+    None
+}
+
 impl Tracker {
     pub(super) fn new(planner: &Planner<'_>, grid: &mut Grid) -> Self {
-        let family = if enabled() {
+        let selection = if enabled() {
             match std::env::var("S5_LEVEL_FAMILY").as_deref() {
-                Ok("wall") => Family::Wall,
-                Ok("harmonic") => Family::Harmonic,
-                _ => Family::Poisson,
+                Ok("wall") => Selection::Pure(Family::Wall),
+                Ok("auto") => Selection::Auto,
+                _ => Selection::Pure(Family::Poisson),
             }
         } else {
-            Family::Poisson
+            Selection::Pure(Family::Poisson)
         };
-        let walls = (family != Family::Poisson)
+        let walls = (!matches!(selection, Selection::Pure(Family::Poisson)))
             .then(|| WallDistance::new(segments(&planner.level.section.wall_offset_polylines)))
             .flatten();
         if let Some(walls) = &walls {
-            grid.set_walls(planner, walls, family == Family::Wall);
+            grid.set_walls(planner, walls);
         }
         Self {
-            family,
+            selection,
             walls,
             bridges: bridges_enabled(),
             seam: None,
@@ -1171,12 +1251,64 @@ impl Tracker {
         }
     }
 
-    pub(super) fn family(&self, grid: &Grid, component: &Component) -> Family {
-        if grid.has_wall(component) {
-            self.family
-        } else {
-            Family::Poisson
+    pub(super) fn family(
+        &self,
+        planner: &Planner<'_>,
+        grid: &Grid,
+        component: &Component,
+        counts: &mut Counts,
+    ) -> Family {
+        match self.selection {
+            Selection::Pure(Family::Poisson) => return Family::Poisson,
+            Selection::Pure(Family::Wall) => {
+                return if grid.wall_contacts(component).next().is_some() {
+                    Family::Wall
+                } else {
+                    Family::Poisson
+                };
+            }
+            Selection::Auto => {}
         }
+        let advance = planner.step.min(Search::aim_advance(planner));
+        let mut decision = FamilyDecision {
+            seed: component.seed,
+            sites: component.points.len(),
+            family: Family::Poisson,
+            advance_r: advance / planner.radius,
+            min_width_r: None,
+            max_width_r: None,
+            paired_stations: 0,
+            pass_log_index: Some(counts.pass_log.len()),
+            outcome: "unresolved",
+        };
+        if component.touches_clear
+            && let Some(walls) = &self.walls
+        {
+            let stride = planner.material.pitch;
+            let limit = (grid.span() / stride).ceil() as usize;
+            let widths = grid
+                .wall_contacts(component)
+                .filter_map(|(contact, active)| {
+                    wall_bank_width(planner, walls, contact, active, stride, limit)
+                });
+            let mut min = f64::INFINITY;
+            let mut max: f64 = 0.0;
+            for width in widths {
+                min = min.min(width);
+                max = max.max(width);
+                decision.paired_stations += 1;
+            }
+            if decision.paired_stations > 0 {
+                decision.min_width_r = Some(min / planner.radius);
+                decision.max_width_r = Some(max / planner.radius);
+                if min < advance && advance < max {
+                    decision.family = Family::Wall;
+                }
+            }
+        }
+        let family = decision.family;
+        counts.family_decisions.push(decision);
+        family
     }
 
     pub(super) fn wall_strip(planner: &Planner<'_>, component: &Component, grid: &Grid) -> bool {
@@ -1248,12 +1380,7 @@ impl Tracker {
             (values, aim / radius, peak)
         } else {
             let (initial, peak) = grid.levels(component, aim);
-            let values = if family == Family::Harmonic {
-                grid.harmonic_values(component)
-            } else {
-                grid.trace_values(component)
-            };
-            (values, initial, peak)
+            (grid.trace_values(component), initial, peak)
         };
         let interpolated = grid.level_field(&values);
         let sample = |point| {
