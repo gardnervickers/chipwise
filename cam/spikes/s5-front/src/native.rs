@@ -2,6 +2,8 @@
 mod floor;
 mod inputs;
 mod poses;
+#[cfg(feature = "prepared-native")]
+mod prepared;
 
 use std::{
     error::Error,
@@ -81,15 +83,22 @@ impl NextPlanner for Adapter {
             .tool
             .and_then(|tool| tool["id"].as_str())
             .ok_or_else(|| invalid("Native adapter requires a resolved tool ID".into()))?;
-        let pattern = LivePattern {
-            recipe: &recipe,
-            planner: &Wavefront,
-            out: &self.out,
-        };
         let mut options = link_options();
         options.ordering = OrderingMode::AsPrepared;
         options.stock_linking = StockLinking::Rolling;
         options.allow_partial_coverage = false;
+        let clearance_margin = options.safe_distance + options.retract_distance;
+        let pattern = LivePattern {
+            recipe: &recipe,
+            planner: &Wavefront,
+            out: &self.out,
+            #[cfg(feature = "prepared-native")]
+            tool: ToolId(tool.into()),
+            #[cfg(feature = "prepared-native")]
+            op: OpId(op.id.clone()),
+            #[cfg(feature = "prepared-native")]
+            clearance_margin,
+        };
         let operation = OpInput {
             op: OpId(op.id.clone()),
             tool: ToolId(tool.into()),
@@ -111,7 +120,7 @@ impl NextPlanner for Adapter {
                 retract: recipe.cut_feed,
                 rapid: None,
             },
-            clearance_margin: options.safe_distance + options.retract_distance,
+            clearance_margin,
             parameters: Default::default(),
         };
         chain(&operation, options)
@@ -122,6 +131,12 @@ struct LivePattern<'a> {
     recipe: &'a inputs::Recipe<'a>,
     planner: &'a dyn LevelPlanner,
     out: &'a Path,
+    #[cfg(feature = "prepared-native")]
+    tool: ToolId,
+    #[cfg(feature = "prepared-native")]
+    op: OpId,
+    #[cfg(feature = "prepared-native")]
+    clearance_margin: f64,
 }
 
 impl Pattern for LivePattern<'_> {
@@ -135,12 +150,63 @@ impl Pattern for LivePattern<'_> {
                 message,
             )
         };
-        self.prepare(ctx).map_err(error)
+        self.prepare(
+            ctx,
+            #[cfg(feature = "prepared-native")]
+            None,
+        )
+        .map_err(error)
+    }
+
+    #[cfg(feature = "prepared-native")]
+    fn prepared_posted_step(&self) -> Option<f64> {
+        Some(crate::tolerance::POSTED_TOLERANCE_MM)
+    }
+
+    #[cfg(feature = "prepared-native")]
+    fn generate_prepared(
+        &self,
+        ctx: &PatternCtx<'_>,
+    ) -> Result<chipwise_camcore::link::PreparedStream, PlanError> {
+        let mut schedule =
+            prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
+        self.prepare(ctx, Some(&mut schedule))
+            .and_then(|_| save(self.out, "prepared-stream.json", &schedule.stream))
+            .map_err(|message| {
+                PlanError::new(
+                    ctx.op,
+                    Stage::Pattern,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    message,
+                )
+            })?;
+        Ok(schedule.stream)
+    }
+
+    #[cfg(feature = "prepared-native")]
+    fn record_prepared_audit(
+        &self,
+        report: &chipwise_camcore::link::PreparedAudit,
+    ) -> Result<(), PlanError> {
+        save(self.out, "prepared-audit.json", report).map_err(|message| {
+            PlanError::new(
+                &self.op,
+                Stage::Linking,
+                None,
+                PlanErrorKind::InvalidInput,
+                message,
+            )
+        })
     }
 }
 
 impl LivePattern<'_> {
-    fn prepare(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, String> {
+    fn prepare(
+        &self,
+        ctx: &PatternCtx<'_>,
+        #[cfg(feature = "prepared-native")] mut prepared: Option<&mut prepared::Schedule>,
+    ) -> Result<Vec<Pass>, String> {
         let schedule = self.recipe.schedule(ctx)?;
         let mut passes = Vec::new();
         let mut levels = Vec::new();
@@ -180,6 +246,17 @@ impl LivePattern<'_> {
                 .flatten();
             let mut plan = self.planner.plan(&level, stock)?;
             let planning_ms = plan.plan_wall_ms();
+            #[cfg(feature = "prepared-native")]
+            if let Some(prepared) = prepared.as_deref_mut() {
+                prepared.bridge(
+                    index,
+                    passes.len(),
+                    &plan.after_path,
+                    &self.recipe.frame,
+                    stock,
+                    self.clearance_margin,
+                )?;
+            }
             let posting_start = Instant::now();
             let checks = plan.certify_links_with_choice(&level, stock, Some(true))?;
             let link_ms = posting_start.elapsed().as_secs_f64() * 1e3;
@@ -204,6 +281,22 @@ impl LivePattern<'_> {
                 model,
                 &mut passes,
             )?;
+            #[cfg(feature = "prepared-native")]
+            if let Some(prepared) = prepared.as_deref_mut() {
+                if checks.omitted_cut_chords > 0
+                    || checks.omitted_entry_chords > 0
+                    || !checks.uncertified_chords.is_empty()
+                {
+                    return Err(format!("Level {index} is missing certified source motion"));
+                }
+                prepared.append(
+                    index,
+                    &plan.after_path,
+                    &transfer,
+                    &self.recipe.frame,
+                    model,
+                )?;
+            }
             levels.push(json!({
                 "level": index, "source": scheduled.source, "input_ms": input_ms,
                     "planning_ms": planning_ms, "link_ms": link_ms,
@@ -214,6 +307,12 @@ impl LivePattern<'_> {
             }));
         }
 
+        #[cfg(feature = "prepared-native")]
+        if let Some(prepared) = prepared {
+            if let Some(stock) = incoming.as_ref() {
+                prepared.retract(&self.recipe.frame, stock, self.clearance_margin)?;
+            }
+        }
         save(self.out, "schedule.json", &levels)?;
         save(self.out, "native-passes.json", &passes)?;
         if passes.is_empty() {
@@ -272,16 +371,21 @@ pub(crate) fn run(step: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
         }),
     )?;
     let path = registry.plan_operation(&planned, &id)?;
-    let passes: Vec<Pass> = crate::read_json(&out.join("native-passes.json"))?;
-    let coverage = poses::coverage(&passes, path);
-    write_json(&out.join("native-coverage.json"), &coverage)?;
-    if coverage.missing != 0 {
-        return Err(format!(
-            "Native linking did not preserve {} supplied chords",
-            coverage.missing
-        )
-        .into());
+    #[cfg(not(feature = "prepared-native"))]
+    {
+        let passes: Vec<Pass> = crate::read_json(&out.join("native-passes.json"))?;
+        let coverage = poses::coverage(&passes, path);
+        write_json(&out.join("native-coverage.json"), &coverage)?;
+        if coverage.missing != 0 {
+            return Err(format!(
+                "Native linking did not preserve {} supplied chords",
+                coverage.missing
+            )
+            .into());
+        }
     }
+    #[cfg(feature = "prepared-native")]
+    prepared::post(&part, &planned, path, &id, out)?;
     write_json(&out.join("toolpath.json"), path)?;
     Ok(())
 }

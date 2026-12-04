@@ -964,10 +964,12 @@ name = "s5"
 version = "0.1.0"
 dependencies = [
  "chipwise-cam",
+ "chipwise-camcheck",
  "chipwise-camcore",
  "chipwise-cutter",
  "chipwise-geom",
  "chipwise-ops-prismatic",
+ "chipwise-sim",
  "chipwise-stockview",
  "chipwise-toolpath",
  "clipper2-rust",

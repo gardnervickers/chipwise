@@ -25,6 +25,17 @@ pub(super) struct Mapping {
     fed_links: usize,
 }
 
+#[cfg(feature = "prepared-native")]
+impl Mapping {
+    pub(super) fn pass_for(&self, chord: usize) -> Option<u32> {
+        self.blocks
+            .iter()
+            .find(|block| chord <= block.last_chord)
+            .or_else(|| self.blocks.last())
+            .map(|block| block.pass)
+    }
+}
+
 #[derive(Serialize)]
 struct Transfer {
     source_chord: usize,

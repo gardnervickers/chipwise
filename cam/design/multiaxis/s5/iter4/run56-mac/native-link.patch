@@ -1,0 +1,1004 @@
+From c93d07d230c76b3ef7885125b9fa05be93b244b4 Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 09:54:11 -0500
+Subject: [PATCH] Prepared connectors for experimental wavefront roughing,
+ audited after assembly
+
+Opt-in for the experimental wavefront pattern only. The planner supplies a
+typed PreparedStream of its ordered, already-certified connector legs with
+feeds, source IDs and explicit removal/travel intent. The linker assembles
+continuity and provenance only; it makes no route choices for supplied legs.
+A production audit (promoted from tests/link/audit.rs) replays every move
+against independently updated chronological dexel stock, plus scene-clearance
+and gouge sweeps, at the caller's posted tolerance, and refuses the whole
+operation with a PlanError naming the move. Lowering and posting follow only a
+passing audit. The operation chain seeds replayable rolling dexel stock for it.
+Every other strategy is unchanged; adaptive and pocket outputs are
+byte-identical on the samples.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/chipwise-cam/src/engine.rs             |  11 +-
+ crates/chipwise-camcore/src/link/mod.rs       |   4 +
+ crates/chipwise-camcore/src/link/prepared.rs  | 239 +++++++++++++
+ crates/chipwise-camcore/src/pattern.rs        |  21 ++
+ crates/chipwise-camcore/src/pipeline/mod.rs   |  10 +
+ .../chipwise-camcore/src/pipeline/prepared.rs | 329 ++++++++++++++++++
+ .../chipwise-camcore/src/pipeline/resolve.rs  |   6 +
+ .../chipwise-camcore/tests/link/prepared.rs   | 228 ++++++++++++
+ crates/chipwise-camcore/tests/link_audit.rs   |   3 +
+ 9 files changed, 848 insertions(+), 3 deletions(-)
+ create mode 100644 crates/chipwise-camcore/src/link/prepared.rs
+ create mode 100644 crates/chipwise-camcore/src/pipeline/prepared.rs
+ create mode 100644 crates/chipwise-camcore/tests/link/prepared.rs
+
+diff --git a/crates/chipwise-cam/src/engine.rs b/crates/chipwise-cam/src/engine.rs
+index 52ba9ef5..07431ef6 100644
+--- a/crates/chipwise-cam/src/engine.rs
++++ b/crates/chipwise-cam/src/engine.rs
+@@ -564,6 +564,10 @@ pub(crate) fn run(
+                 .map_err(|message| input_error(operation, message))?;
+         }
+         let planned = operation_chain.with_input(op, link_options, |input| {
++            if op.pattern.prepared_posted_step().is_some() {
++                let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
++                return Ok(PlannedOperation::with_path(planned.path, op.allowance));
++            }
+             #[cfg(test)]
+             if tests::stock_timing::measure_rest(operation) {
+                 return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
+@@ -594,7 +598,7 @@ pub(crate) fn run(
+             }
+         });
+         match (planned, &milling_heights) {
+-            (Ok(mut planned), Some(heights)) => {
++            (Ok(mut planned), Some(heights)) if op.pattern.prepared_posted_step().is_none() => {
+                 if let Some(path) = &mut planned.path {
+                     heights.feed(path, op.feeds.plunge);
+                 }
+@@ -673,8 +677,9 @@ impl OperationChain<'_> {
+         let rolling_blank;
+         let stock: &dyn StockView = match self.stock {
+             Some(stock) => stock,
+-            None if self.seeds_rolling_stock
+-                && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
++            None if op.pattern.prepared_posted_step().is_some()
++                || (self.seeds_rolling_stock
++                    && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling) =>
+             {
+                 rolling_blank = self
+                     .job_stock
+diff --git a/crates/chipwise-camcore/src/link/mod.rs b/crates/chipwise-camcore/src/link/mod.rs
+index 1d62fbda..54bf6733 100644
+--- a/crates/chipwise-camcore/src/link/mod.rs
++++ b/crates/chipwise-camcore/src/link/mod.rs
+@@ -10,6 +10,7 @@ mod in_piece;
+ mod links;
+ mod options;
+ mod order;
++mod prepared;
+ mod stock;
+ 
+ pub use clearance::{ContactPoseClearance, lowering_clearance};
+@@ -18,6 +19,9 @@ pub use options::{
+     ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadSide, LeadStyle, LiftProfile,
+     LinkOptions, OrderingMode, StockLinking, WindingBalance,
+ };
++pub use prepared::{
++    DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
++};
+ 
+ use std::{
+     borrow::Cow,
+diff --git a/crates/chipwise-camcore/src/link/prepared.rs b/crates/chipwise-camcore/src/link/prepared.rs
+new file mode 100644
+index 00000000..b89708d7
+--- /dev/null
++++ b/crates/chipwise-camcore/src/link/prepared.rs
+@@ -0,0 +1,239 @@
++//! Ordered, fixed-axis motion supplied by a planner and assembled without routing.
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use chipwise_geom::{Curve3, Point3, Unit3};
++use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, OpId, Span, ToolId, Toolpath};
++use serde::{Deserialize, Serialize};
++
++use crate::pipeline::{PlanError, PlanErrorKind, Stage};
++
++/// Provenance of an arriving planner chord.
++#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
++pub struct PreparedSource {
++    /// Planner level in execution order.
++    pub level: u32,
++    /// Operation-local pass identity.
++    pub pass: u32,
++    /// Arriving chord identity within the planner level.
++    pub chord: u32,
++}
++
++/// Stock intent independent of the requested feed and motion label.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
++pub enum PreparedIntent {
++    /// The cutter may remove stock while making this move.
++    Remove,
++    /// The move must remove no stock.
++    Travel,
++}
++
++/// One straight tip chord at the stream's constant tool axis.
++#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
++pub struct PreparedLeg {
++    /// Start point in part-frame millimetres.
++    pub from: Point3,
++    /// End point in part-frame millimetres.
++    pub to: Point3,
++    /// Planner's move label.
++    pub kind: MoveKind,
++    /// Programmed feed.
++    pub feed: Feed,
++    /// Allowed stock interaction.
++    pub intent: PreparedIntent,
++    /// Identity used in diagnostics and posted coverage.
++    pub source: PreparedSource,
++}
++
++/// Complete part-frame program for one operation, in schedule order.
++#[derive(Debug, Clone, Deserialize, Serialize)]
++pub struct PreparedStream {
++    /// Owning operation.
++    pub op: OpId,
++    /// Tool used throughout the program.
++    pub tool: ToolId,
++    /// Constant part-frame spindle direction.
++    pub axis: Unit3,
++    /// Complete ordered motion with no implicit transitions.
++    pub legs: Vec<PreparedLeg>,
++}
++
++/// Audit counts for one supplied planner level.
++#[derive(Debug, Clone, Default, Serialize)]
++pub struct PreparedLevelAudit {
++    /// Moves attempted.
++    pub audited: usize,
++    /// Moves certified.
++    pub clear: usize,
++    /// Moves with a contact witness.
++    pub contacts: usize,
++    /// Moves whose clearance could not be proved.
++    pub unresolved: usize,
++}
++
++/// Independent audit results, including the attempted prefix on failure.
++#[derive(Debug, Clone, Default, Serialize)]
++pub struct PreparedAudit {
++    /// Attempted moves and verdicts by planner level.
++    pub levels: BTreeMap<u32, PreparedLevelAudit>,
++    /// Wall duration of the chronological audit in milliseconds.
++    pub audit_ms: f64,
++    /// Diagnostic for the first refusal, if any.
++    pub failure: Option<String>,
++}
++
++/// A decoded NC chord with its canonical span provenance, in part-frame mm.
++pub struct DecodedPreparedLeg {
++    /// Canonical span index reported by independent readback.
++    pub span: usize,
++    /// Decoded start point.
++    pub from: Point3,
++    /// Decoded end point.
++    pub to: Point3,
++}
++
++impl PreparedLeg {
++    pub(crate) fn error(
++        &self,
++        op: &OpId,
++        index: usize,
++        at: Point3,
++        kind: PlanErrorKind,
++        reason: impl std::fmt::Display,
++    ) -> PlanError {
++        let PreparedSource { level, pass, chord } = self.source;
++        PlanError::new(
++            op,
++            Stage::Linking,
++            Some(at),
++            kind,
++            format!(
++                "Prepared level {level} pass {pass}, source chord {chord}, move {index} ({:?}): {reason}",
++                self.kind
++            ),
++        )
++    }
++
++    fn canonical_kind(self) -> MoveKind {
++        if self.intent == PreparedIntent::Travel && self.kind == MoveKind::Plunge {
++            MoveKind::Link
++        } else {
++            self.kind
++        }
++    }
++}
++
++impl PreparedStream {
++    /// Assemble supplied moves exactly, retaining a one-to-one span/source mapping.
++    pub(crate) fn assemble(&self, op: &OpId, tool: &ToolId) -> Result<Toolpath, PlanError> {
++        if &self.op != op || &self.tool != tool || self.legs.is_empty() {
++            return Err(PlanError::new(
++                op,
++                Stage::Linking,
++                None,
++                PlanErrorKind::InvalidInput,
++                "The prepared stream must supply motion for this operation and tool.",
++            ));
++        }
++        let mut sources = BTreeSet::new();
++        let mut previous = None;
++        let mut spans = Vec::with_capacity(self.legs.len());
++        for (index, leg) in self.legs.iter().enumerate() {
++            let label = (leg.source.level, leg.source.pass, leg.source.chord);
++            let kind = leg.canonical_kind();
++            if kind.is_cutting() != (leg.intent == PreparedIntent::Remove)
++                || (leg.feed == Feed::Rapid && kind != MoveKind::Rapid)
++                || !sources.insert(label)
++                || previous.is_some_and(|tip| tip != leg.from)
++            {
++                return Err(leg.error(
++                    op,
++                    index,
++                    leg.from,
++                    PlanErrorKind::InvalidInput,
++                    "Invalid stock intent or feed, duplicate provenance, or discontinuous motion.",
++                ));
++            }
++            spans.push(Span::ConstantAxis {
++                axis: self.axis,
++                moves: vec![Move {
++                    curve: Curve3::Line {
++                        from: leg.from,
++                        to: leg.to,
++                    },
++                    kind,
++                    feed: leg.feed,
++                    tag: MoveTag {
++                        pass: Some(leg.source.pass),
++                        ..MoveTag::default()
++                    },
++                }],
++            });
++            previous = Some(leg.to);
++        }
++        Ok(Toolpath {
++            op: op.clone(),
++            tool: tool.clone(),
++            spans,
++            tolerance: Default::default(),
++        })
++    }
++
++    /// Refuse a posted result whose decoded, source-tagged segments omit any
++    /// supplied motion or depart from its straight chord by more than the post step.
++    pub fn verify_decoded_coverage(
++        &self,
++        decoded: &[DecodedPreparedLeg],
++        posted_step: f64,
++    ) -> Result<(), PlanError> {
++        let mut decoded = decoded.iter().peekable();
++        for (index, leg) in self.legs.iter().enumerate() {
++            let fail = || {
++                leg.error(
++                    &self.op,
++                    index,
++                    leg.from,
++                    PlanErrorKind::Validation,
++                    "Decoded NC does not cover the supplied source chord.",
++                )
++            };
++            let delta = leg.to - leg.from;
++            let length = delta.length();
++            if !(posted_step.is_finite() && posted_step > 0.0 && length.is_finite() && length > 0.0)
++            {
++                return Err(fail());
++            }
++            let direction = delta / length;
++            let near_chord = |p: Point3| {
++                let t = (p - leg.from).dot(direction).clamp(0.0, length);
++                p.distance(leg.from + direction * t) <= posted_step
++            };
++            let mut end = leg.from;
++            let mut found = false;
++            while let Some(piece) = decoded.next_if(|piece| piece.span == index) {
++                if !(piece.from.distance(end) <= posted_step
++                    && near_chord(piece.from)
++                    && near_chord(piece.to)
++                    && (piece.to - piece.from).dot(direction) > 0.0)
++                {
++                    return Err(fail());
++                }
++                end = piece.to;
++                found = true;
++            }
++            if !found || !(end.distance(leg.to) <= posted_step) {
++                return Err(fail());
++            }
++        }
++        if decoded.next().is_some() {
++            return Err(PlanError::new(
++                &self.op,
++                Stage::Validation,
++                None,
++                PlanErrorKind::Validation,
++                "Decoded NC has motion without a prepared source chord.",
++            ));
++        }
++        Ok(())
++    }
++}
+diff --git a/crates/chipwise-camcore/src/pattern.rs b/crates/chipwise-camcore/src/pattern.rs
+index 4da72112..3b724d91 100644
+--- a/crates/chipwise-camcore/src/pattern.rs
++++ b/crates/chipwise-camcore/src/pattern.rs
+@@ -183,6 +183,27 @@ pub trait Pattern: Send + Sync {
+     /// Generate the passes for the operation.
+     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
+ 
++    /// Opt into an ordered prepared stream and supply its linear posting step in mm.
++    fn prepared_posted_step(&self) -> Option<f64> {
++        None
++    }
++
++    /// Supply the complete part-frame motion, including its connectors.
++    fn generate_prepared(
++        &self,
++        ctx: &PatternCtx<'_>,
++    ) -> Result<crate::link::PreparedStream, PlanError> {
++        Err(ctx.error(
++            PlanErrorKind::InvalidInput,
++            "Prepared motion was not supplied.",
++        ))
++    }
++
++    /// Receive the chronological audit receipt, including on whole-operation refusal.
++    fn record_prepared_audit(&self, _report: &crate::link::PreparedAudit) -> Result<(), PlanError> {
++        Ok(())
++    }
++
+     /// Optionally generate passes using the part and tool assembly. The pattern
+     /// handles face selection itself for check-only guides. Explicit pose
+     /// passes can supply surface witnesses for the resolver's face filters.
+diff --git a/crates/chipwise-camcore/src/pipeline/mod.rs b/crates/chipwise-camcore/src/pipeline/mod.rs
+index d9137ca0..fc303bcd 100644
+--- a/crates/chipwise-camcore/src/pipeline/mod.rs
++++ b/crates/chipwise-camcore/src/pipeline/mod.rs
+@@ -12,6 +12,7 @@ mod orientation;
+ mod phong;
+ mod policy_normal;
+ mod precedence;
++mod prepared;
+ mod resolve;
+ mod selection;
+ mod smoothing;
+@@ -125,6 +126,9 @@ pub fn plan_with_fixture_leftovers(
+     linker: &dyn Linker,
+     options: &PlanOptions,
+ ) -> Result<(Toolpath, Vec<String>), PlanError> {
++    if let Some(posted_step) = job.pattern.prepared_posted_step() {
++        return prepared::finish(job, env, posted_step).map(|path| (path, Vec::new()));
++    }
+     stats::log_timings(&job.op, "pipeline", |mut stats| {
+         let resolved = resolve::resolve_inner(
+             job,
+@@ -164,6 +168,12 @@ pub fn plan_with_stats(
+     options: &PlanOptions,
+ ) -> Result<(Toolpath, PlanStats), PlanError> {
+     let mut stats = PlanStats::default();
++    if let Some(posted_step) = job.pattern.prepared_posted_step() {
++        let start = Instant::now();
++        let path = prepared::finish(job, env, posted_step)?;
++        stats.timings.linking_ms = start.elapsed().as_secs_f64() * 1_000.0;
++        return Ok((path, stats));
++    }
+     let resolved = resolve::resolve_inner(
+         job,
+         env,
+diff --git a/crates/chipwise-camcore/src/pipeline/prepared.rs b/crates/chipwise-camcore/src/pipeline/prepared.rs
+new file mode 100644
+index 00000000..ea81a145
+--- /dev/null
++++ b/crates/chipwise-camcore/src/pipeline/prepared.rs
+@@ -0,0 +1,329 @@
++//! Audit the assembled prepared path against the operation's chronological stock.
++
++use std::time::Instant;
++
++use chipwise_contact::{
++    ClearanceChecker, ClearanceScene, Contact, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
++};
++use chipwise_geom::Point3;
++use chipwise_stockview::{CommitOptions, StockView, ToolTable, swept_stock_clear};
++use chipwise_toolpath::{MoveKind, Span, Toolpath};
++
++use crate::link::{PreparedAudit, PreparedIntent, PreparedLeg, PreparedStream};
++use crate::pattern::PatternCtx;
++
++use super::{FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, Stage};
++
++pub(super) fn finish(
++    job: &OpInput<'_>,
++    env: &PlanEnv<'_>,
++    step: f64,
++) -> Result<Toolpath, PlanError> {
++    let invalid = |message| {
++        PlanError::new(
++            &job.op,
++            Stage::Pattern,
++            None,
++            PlanErrorKind::InvalidInput,
++            message,
++        )
++    };
++    if !matches!(job.projection, Projection::CheckOnly)
++        || job.region.is_some()
++        || job.selection().has_filters()
++        || !job.selection().avoid.is_empty()
++        || job.fit_located_arcs
++        || !(step.is_finite() && step > 0.0 && step <= env.tolerance.total())
++    {
++        return Err(invalid(
++            "Prepared motion needs check-only fixed-axis input, no clipping, and a valid posting step.",
++        ));
++    }
++    let incoming = env
++        .stock
++        .ok_or_else(|| invalid("Prepared motion needs replayable incoming stock."))?;
++    env.cancellation.check(&job.op, Stage::Pattern)?;
++    let stream = job.pattern.generate_prepared(&PatternCtx {
++        op: &job.op,
++        chart: job.chart,
++        region: None,
++        cutter: env.assembly.cutter(),
++        tolerance: &env.tolerance,
++        stock: env.stock,
++        depth: job.depth,
++        cancellation: &env.cancellation,
++    })?;
++    let path = stream.assemble(&job.op, &job.tool)?;
++    let validation = super::validation_options(env);
++    path.validate(&validation).map_err(|errors| {
++        let first = &errors[0];
++        PlanError::new(
++            &job.op,
++            Stage::Validation,
++            first.location,
++            PlanErrorKind::Validation,
++            first.to_string(),
++        )
++    })?;
++    if !env
++        .admissible
++        .contains(stream.axis, validation.axis_continuity)
++    {
++        return Err(invalid("The machine cannot reach the prepared tool axis."));
++    }
++    let mut report = PreparedAudit::default();
++    for leg in &stream.legs {
++        report.levels.entry(leg.source.level).or_default();
++    }
++    let start = Instant::now();
++    let verdict = audit(env, incoming, &path, &stream, step, &mut report);
++    report.audit_ms = start.elapsed().as_secs_f64() * 1_000.0;
++    report.failure = verdict.as_ref().err().map(ToString::to_string);
++    job.pattern.record_prepared_audit(&report)?;
++    verdict?;
++    Ok(path)
++}
++
++struct Witness {
++    at: Point3,
++    detail: String,
++    depth: Option<f64>,
++    contact: Option<Contact>,
++}
++
++impl Witness {
++    fn unknown(at: Point3, detail: impl ToString) -> Self {
++        Self {
++            at,
++            detail: detail.to_string(),
++            depth: None,
++            contact: None,
++        }
++    }
++
++    fn report<T>(
++        curve: &dyn PoseCurve,
++        label: &str,
++        status: SweepStatus<T>,
++        contact: impl FnOnce(T) -> (f64, Option<Contact>),
++    ) -> Result<(), Self> {
++        match status {
++            SweepStatus::Clear => Ok(()),
++            SweepStatus::Violation { s, report } => {
++                let (depth, contact) = contact(report);
++                Err(Self {
++                    at: curve.pose(s).tip,
++                    detail: label.into(),
++                    depth: Some(depth.max(0.0)),
++                    contact,
++                })
++            }
++            SweepStatus::Unknown { s_range } => Err(Self::unknown(
++                curve.pose(s_range[0].midpoint(s_range[1])).tip,
++                format!("{label} unresolved on {s_range:?}"),
++            )),
++        }
++    }
++}
++
++fn audit(
++    env: &PlanEnv<'_>,
++    incoming: &dyn StockView,
++    path: &Toolpath,
++    stream: &PreparedStream,
++    step: f64,
++    report: &mut PreparedAudit,
++) -> Result<(), PlanError> {
++    let init_error = |detail: &str| {
++        PlanError::new(
++            &path.op,
++            Stage::Linking,
++            None,
++            PlanErrorKind::InvalidInput,
++            detail,
++        )
++    };
++    let sweep = SweepOptions {
++        tolerance: step,
++        ..SweepOptions::default()
++    };
++    let checker = ClearanceChecker::new(env.scene, env.assembly, sweep)
++        .map_err(|e| init_error(&e.to_string()))?;
++    let mut tools = ToolTable::new();
++    tools.insert(path.tool.clone(), env.assembly.clone());
++    let commit = CommitOptions {
++        budget: env
++            .tolerance
++            .scaled_to(step)
++            .map_err(|e| init_error(&e.to_string()))?,
++        ..CommitOptions::default()
++    };
++    let mut successor = None;
++    for (index, (leg, span)) in stream.legs.iter().zip(&path.spans).enumerate() {
++        env.cancellation.check(&path.op, Stage::Linking)?;
++        let row = report.levels.entry(leg.source.level).or_default();
++        row.audited += 1;
++        let stock = successor.as_deref().unwrap_or(incoming);
++        let curve = FixedAxisCurve::new(
++            chipwise_geom::Curve3::Line {
++                from: leg.from,
++                to: leg.to,
++            },
++            stream.axis,
++        );
++        let result = (|| {
++            certify_scene(leg, &curve, &checker, sweep)?;
++            if let Some(hit) = env
++                .pose_obstacles
++                .and_then(|machine| machine.motion_hit(curve.pose(0.0), curve.pose(1.0)))
++            {
++                return Err(Witness::unknown(hit.location, hit));
++            }
++            let local_clear = swept_stock_clear(
++                stock,
++                &curve,
++                env.assembly,
++                leg.intent == PreparedIntent::Remove,
++                0.0,
++            );
++            if !local_clear {
++                let mut local = ClearanceScene::with_backend(env.scene.backend());
++                let source = stock
++                    .distance_source()
++                    .map_err(|e| Witness::unknown(leg.from, e))?;
++                let kind = if leg.kind == MoveKind::Rapid {
++                    ObstacleKind::Fixture
++                } else {
++                    ObstacleKind::Part
++                };
++                local
++                    .add_source("replayed stock", kind, source, 0.0, 0.0)
++                    .map_err(|e| Witness::unknown(leg.from, e))?;
++                let checker = ClearanceChecker::new(&local, env.assembly, sweep)
++                    .map_err(|e| Witness::unknown(leg.from, e))?;
++                certify_clearance(leg, &curve, &checker, sweep, "stock assembly contact")?;
++                if leg.intent == PreparedIntent::Travel && leg.kind != MoveKind::Rapid {
++                    certify_gouge(leg, &curve, &checker, sweep, "stock cutter contact")?;
++                }
++            }
++            let mut single = Toolpath {
++                spans: vec![span.clone()],
++                op: path.op.clone(),
++                tool: path.tool.clone(),
++                tolerance: path.tolerance,
++            };
++            let next = stock
++                .commit(&single, &tools, commit)
++                .map_err(|e| Witness::unknown(leg.from, e))?;
++            let actual = next
++                .last_commit()
++                .ok_or_else(|| Witness::unknown(leg.from, "Stock replay returned no record"))?;
++            if let Some(hit) = actual.collisions.first() {
++                return Err(Witness::unknown(
++                    Point3::from_array(hit.location),
++                    format!("stock replay collision {hit:?}"),
++                ));
++            }
++            if leg.intent == PreparedIntent::Travel {
++                if actual.removed_mm3 > 0.0 {
++                    return Err(Witness::unknown(
++                        leg.from,
++                        format!("travel removed {} mm³", actual.removed_mm3),
++                    ));
++                }
++                // Travel has removal disabled. Shadow its cutter against the
++                // same predecessor when the local full-body proof was inconclusive.
++                if !local_clear && leg.kind != MoveKind::Rapid {
++                    if let Span::ConstantAxis { moves, .. } = &mut single.spans[0] {
++                        moves[0].kind = MoveKind::Cut;
++                    }
++                    let shadow = stock
++                        .commit(&single, &tools, commit)
++                        .map_err(|e| Witness::unknown(leg.from, e))?;
++                    let removed = shadow
++                        .last_commit()
++                        .ok_or_else(|| {
++                            Witness::unknown(leg.from, "Shadow replay returned no record")
++                        })?
++                        .removed_mm3;
++                    if removed > 0.0 {
++                        return Err(Witness::unknown(
++                            leg.from,
++                            format!(
++                                "shadow cutter removed {removed} mm³ despite the continuous certificate"
++                            ),
++                        ));
++                    }
++                }
++            }
++            Ok((actual.removed_mm3, next))
++        })();
++        match result {
++            Ok((removed, next)) => {
++                row.clear += 1;
++                if removed > 0.0 {
++                    successor = Some(next);
++                }
++            }
++            Err(witness) => {
++                let depth = witness.depth.map_or_else(
++                    || "contact depth unavailable".into(),
++                    |depth| format!("contact depth {depth:.9} mm"),
++                );
++                if witness.depth.is_some() {
++                    row.contacts += 1;
++                } else {
++                    row.unresolved += 1;
++                }
++                let mut error = leg.error(
++                    &path.op,
++                    index,
++                    witness.at,
++                    PlanErrorKind::CollisionUnresolved,
++                    format!("{}, {depth}", witness.detail),
++                );
++                error.assembly_contact = witness.contact.map(Box::new);
++                return Err(error);
++            }
++        }
++    }
++    Ok(())
++}
++
++fn certify_clearance(
++    leg: &PreparedLeg,
++    curve: &dyn PoseCurve,
++    checker: &ClearanceChecker<'_>,
++    sweep: SweepOptions,
++    label: &str,
++) -> Result<(), Witness> {
++    let result = checker
++        .swept_clearance(curve, sweep)
++        .map_err(|e| Witness::unknown(leg.from, e))?;
++    Witness::report(curve, label, result.status, |report| {
++        (-report.min_margin, report.worst)
++    })
++}
++
++fn certify_gouge(
++    leg: &PreparedLeg,
++    curve: &dyn PoseCurve,
++    checker: &ClearanceChecker<'_>,
++    sweep: SweepOptions,
++    label: &str,
++) -> Result<(), Witness> {
++    let result = checker
++        .swept_gouge(curve, sweep)
++        .map_err(|e| Witness::unknown(leg.from, e))?;
++    Witness::report(curve, label, result.status, |report| (report.depth, None))
++}
++
++fn certify_scene(
++    leg: &PreparedLeg,
++    curve: &dyn PoseCurve,
++    checker: &ClearanceChecker<'_>,
++    sweep: SweepOptions,
++) -> Result<(), Witness> {
++    certify_clearance(leg, curve, checker, sweep, "fixed scene assembly contact")?;
++    certify_gouge(leg, curve, checker, sweep, "part gouge")
++}
+diff --git a/crates/chipwise-camcore/src/pipeline/resolve.rs b/crates/chipwise-camcore/src/pipeline/resolve.rs
+index 336701d1..d8882496 100644
+--- a/crates/chipwise-camcore/src/pipeline/resolve.rs
++++ b/crates/chipwise-camcore/src/pipeline/resolve.rs
+@@ -206,6 +206,12 @@ pub(super) fn resolve_inner(
+ ) -> Result<ResolvedOperation, PlanError> {
+     let error =
+         |stage, message| PlanError::new(&job.op, stage, None, PlanErrorKind::InvalidInput, message);
++    if job.pattern.prepared_posted_step().is_some() {
++        return Err(error(
++            Stage::Pattern,
++            "Prepared motion requires the assembled-path audit.",
++        ));
++    }
+     env.progress(0.0, Stage::Pattern);
+     env.cancellation.check(&job.op, Stage::Pattern)?;
+     if !std::ptr::eq(env.part, env.part_bvh.mesh()) || env.part.triangles().is_empty() {
+diff --git a/crates/chipwise-camcore/tests/link/prepared.rs b/crates/chipwise-camcore/tests/link/prepared.rs
+new file mode 100644
+index 00000000..cbd3c291
+--- /dev/null
++++ b/crates/chipwise-camcore/tests/link/prepared.rs
+@@ -0,0 +1,228 @@
++use std::sync::Mutex;
++
++use chipwise_camcore::{
++    link::{
++        DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource,
++        PreparedStream,
++    },
++    pipeline::{DirectRetractLinker, Projection, plan},
++};
++use chipwise_tools::{Holder, HolderSegment};
++
++use super::*;
++
++// One chosen output step for these synthetic audit tests.
++const STEP: f64 = 0.001;
++
++struct Prepared {
++    stream: PreparedStream,
++    report: Mutex<Option<PreparedAudit>>,
++}
++
++impl Pattern for Prepared {
++    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
++        panic!("prepared motions must not go through the default resolver")
++    }
++
++    fn prepared_posted_step(&self) -> Option<f64> {
++        Some(STEP)
++    }
++
++    fn generate_prepared(&self, _: &PatternCtx<'_>) -> Result<PreparedStream, PlanError> {
++        Ok(self.stream.clone())
++    }
++
++    fn record_prepared_audit(&self, report: &PreparedAudit) -> Result<(), PlanError> {
++        *self.report.lock().unwrap() = Some(report.clone());
++        Ok(())
++    }
++}
++
++fn pattern(legs: Vec<PreparedLeg>) -> Prepared {
++    Prepared {
++        stream: PreparedStream {
++            op: OpId("prepared".into()),
++            tool: ToolId("cutter".into()),
++            axis: Unit3::Z,
++            legs,
++        },
++        report: Mutex::new(None),
++    }
++}
++
++fn leg(
++    from: Point3,
++    to: Point3,
++    kind: MoveKind,
++    intent: PreparedIntent,
++    chord: u32,
++) -> PreparedLeg {
++    PreparedLeg {
++        from,
++        to,
++        kind,
++        intent,
++        source: PreparedSource {
++            level: 0,
++            pass: 0,
++            chord,
++        },
++        feed: Feed::PerMinute(100.0),
++    }
++}
++
++fn run(
++    pattern: &Prepared,
++    stock: &DexelStock,
++    tool: &Assembly,
++    fixture: Option<&TriMesh>,
++) -> Result<Toolpath, PlanError> {
++    let part = box_mesh(Point3::new(8.0, 8.0, -3.0), Point3::new(9.0, 9.0, -2.0));
++    let bvh = Bvh::new(&part);
++    let chart = plane(DQuat::IDENTITY);
++    let mut scene = part_scene(&part);
++    if let Some(mesh) = fixture {
++        scene
++            .add_mesh("test fixture", ObstacleKind::Fixture, mesh, 0.0)
++            .unwrap();
++    }
++    let mut env = env(&bvh, &scene, tool);
++    env.stock = Some(stock);
++    let mut job = job("prepared", &chart, pattern);
++    job.projection = Projection::CheckOnly;
++    plan(&job, &mut env, &DirectRetractLinker)
++}
++
++fn lane() -> (DexelStock, Point3, Point3) {
++    (
++        box_stock(Point3::new(-0.5, -0.15, 0.0), Point3::new(0.5, 0.15, 0.3)),
++        Point3::new(-2.0, 0.0, -0.25),
++        Point3::new(2.0, 0.0, -0.25),
++    )
++}
++
++#[test]
++fn prepared_audit_replays_enabling_cut_before_fed_travel() {
++    let (stock, left, right) = lane();
++    let cut = leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 1);
++    let back = leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2);
++    let path = run(&pattern(vec![cut, back]), &stock, &flat(1.0, 4.0), None).unwrap();
++    assert_eq!(path.spans.len(), 2);
++    let error = run(&pattern(vec![back]), &stock, &flat(1.0, 4.0), None).unwrap_err();
++    assert!(error.message.contains("stock cutter contact"), "{error}");
++    assert!(error.message.contains("source chord 2"), "{error}");
++}
++
++#[test]
++fn prepared_audit_refuses_whole_path_after_a_clear_prefix() {
++    let (stock, left, right) = lane();
++    let before = stock.remaining_mm3();
++    let air = leg(
++        right + Vec3::X,
++        right,
++        MoveKind::Link,
++        PreparedIntent::Travel,
++        1,
++    );
++    let blocked = leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2);
++    let pattern = pattern(vec![air, blocked]);
++    let error = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap_err();
++    assert!(
++        error.message.contains("source chord 2, move 1 (Link)"),
++        "{error}"
++    );
++    let report = pattern.report.lock().unwrap();
++    let report = report.as_ref().unwrap();
++    assert_eq!(report.levels[&0].clear, 1);
++    assert_eq!(report.levels[&0].contacts, 1);
++    assert_eq!(stock.remaining_mm3(), before);
++}
++
++#[test]
++fn prepared_assembly_refuses_corrupted_connector() {
++    let (stock, left, right) = lane();
++    let cut = leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 1);
++    let detached = leg(
++        right + Vec3::Y,
++        left,
++        MoveKind::Link,
++        PreparedIntent::Travel,
++        2,
++    );
++    let error = run(&pattern(vec![cut, detached]), &stock, &flat(1.0, 4.0), None).unwrap_err();
++    assert!(error.message.contains("discontinuous motion"), "{error}");
++}
++
++#[test]
++fn prepared_audit_sweeps_holder_and_fixture_between_clear_endpoints() {
++    let stock = box_stock(Point3::new(9., 9., 0.), Point3::new(10., 10., 1.));
++    let from = Point3::new(-4., 0., 0.);
++    let to = Point3::new(4., 0., 0.);
++    let leg = leg(from, to, MoveKind::Link, PreparedIntent::Travel, 1);
++    let fixture = box_mesh(Point3::new(-0.2, -0.2, 0.3), Point3::new(0.2, 0.2, 0.7));
++    let error = run(&pattern(vec![leg]), &stock, &flat(1., 4.), Some(&fixture)).unwrap_err();
++    assert!(
++        error.message.contains("fixed scene assembly contact"),
++        "{error}"
++    );
++    let holder = Holder {
++        segments: vec![HolderSegment {
++            height: 2.,
++            lower_diameter: 4.,
++            upper_diameter: 4.,
++        }],
++        ..Holder::default()
++    };
++    let tool = Assembly::new(
++        Cutter::new(CutterShape::Flat { diameter: 1. }, 4.).unwrap(),
++        AssemblyGeometry {
++            stickout: 7.,
++            shank_diameter: 1.,
++            neck: None,
++            gauge_length: None,
++            spindle_nose: None,
++        },
++        Some(&holder),
++    )
++    .unwrap();
++    let high_fixture = box_mesh(Point3::new(-0.2, 1.2, 7.4), Point3::new(0.2, 1.4, 8.));
++    let error = run(&pattern(vec![leg]), &stock, &tool, Some(&high_fixture)).unwrap_err();
++    let witness = error.assembly_contact.unwrap();
++    assert!(format!("{:?}", witness.tool_component).contains("Holder"));
++    assert!(witness.distance < 0.);
++}
++
++#[test]
++fn prepared_decoded_coverage_refuses_a_lost_source_chord() {
++    let a = Point3::ZERO;
++    let b = Point3::X;
++    let c = b + Point3::Y;
++    let pattern = pattern(vec![
++        leg(a, b, MoveKind::Ramp, PreparedIntent::Remove, 1),
++        leg(b, c, MoveKind::Cut, PreparedIntent::Remove, 2),
++    ]);
++    let first = DecodedPreparedLeg {
++        span: 0,
++        from: a,
++        to: b,
++    };
++    let second = DecodedPreparedLeg {
++        span: 1,
++        from: b,
++        to: c,
++    };
++    pattern
++        .stream
++        .verify_decoded_coverage(&[first, second], STEP)
++        .unwrap();
++    let second = DecodedPreparedLeg {
++        span: 1,
++        from: b,
++        to: c,
++    };
++    let error = pattern
++        .stream
++        .verify_decoded_coverage(&[second], STEP)
++        .unwrap_err();
++    assert!(error.message.contains("source chord 1"), "{error}");
++}
+diff --git a/crates/chipwise-camcore/tests/link_audit.rs b/crates/chipwise-camcore/tests/link_audit.rs
+index d2e4c51b..dbde1168 100644
+--- a/crates/chipwise-camcore/tests/link_audit.rs
++++ b/crates/chipwise-camcore/tests/link_audit.rs
+@@ -1193,3 +1193,6 @@ fn link_mold_window_timing() {
+         });
+     }
+ }
++
++#[path = "link/prepared.rs"]
++mod prepared;
+-- 
+2.56.0
+
