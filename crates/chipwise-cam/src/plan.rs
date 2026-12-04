@@ -307,6 +307,7 @@ impl Frame {
                 OriginZ::Bottom => lo[2],
                 OriginZ::StockTop => rotated(model_stock).1[2],
                 OriginZ::PartTop => rotated(part).1[2],
+                OriginZ::Center => (lo[2] + hi[2]) / 2.,
             };
             let reference = match origin.z {
                 OriginZ::StockTop => "stock",
@@ -316,6 +317,7 @@ impl Frame {
             };
             (reference, [xy[0], xy[1], z])
         };
+        let zero = origin.offset.map_or(zero, |offset| add(zero, offset));
         let shift = zero.map(|v| -v);
         let point = |p: V3| add(rotate(rows, p), shift);
         let stock = bounds(&box_corners(stock_box.min, stock_box.max).map(point));

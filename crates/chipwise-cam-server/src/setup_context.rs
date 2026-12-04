@@ -170,6 +170,7 @@ impl SetupContext {
             (Reference::Part, OriginZ::Top) | (_, OriginZ::PartTop) => "partTop",
             (_, OriginZ::Bottom) => "bottom",
             (_, OriginZ::Custom) => "custom",
+            (_, OriginZ::Center) => "center",
         };
         (axis(self.origin.x, x), axis(self.origin.y, y), z)
     }
@@ -178,6 +179,23 @@ impl SetupContext {
         if let Some(touch_off) = &self.flip_touch_off {
             return touch_off.clone();
         }
+        let at = self.touch_off_point();
+        match self.origin.offset.filter(|offset| offset.iter().any(|v| *v != 0.)) {
+            Some(offset) => {
+                let shift = offset
+                    .iter()
+                    .zip(["X", "Y", "Z"])
+                    .filter(|(v, _)| **v != 0.)
+                    .map(|(v, axis)| format!("{axis}{v:+}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{at}, then shifted {shift} mm")
+            }
+            None => at,
+        }
+    }
+
+    fn touch_off_point(&self) -> String {
         if let Some([x, y, z]) = self.origin.custom {
             return format!("Work zero at STEP model X{x} Y{y} Z{z} mm");
         }
@@ -197,6 +215,7 @@ impl SetupContext {
             "stockTop" => format!("{blank} top"),
             "partTop" => "part top".into(),
             "bottom" => format!("{reference} bottom"),
+            "center" => format!("{reference} middle"),
             _ => format!("{reference} top"),
         };
         let z = if let Some(stock) = self.stock
@@ -229,6 +248,9 @@ impl SetupContext {
         setup["origin"] = json!({"reference":self.reference(), "x":x, "y":y, "z":z});
         if let Some(custom) = self.origin.custom {
             setup["origin"]["custom"] = json!(custom);
+        }
+        if let Some(offset) = self.origin.offset {
+            setup["origin"]["offset"] = json!(offset);
         }
         setup["stockSize"] = json!(self.stock_size());
         setup["stockBounds"] = json!(self.stock);

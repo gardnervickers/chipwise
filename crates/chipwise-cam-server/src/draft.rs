@@ -1383,8 +1383,11 @@ fn native_origin(origin: &Value) -> Result<Origin, String> {
         _ => OriginXY::MinMin,
     };
     let z = optional_text(origin, "z")?.unwrap_or("stockTop");
-    if !["stockTop", "partTop", "bottom", "top"].contains(&z) {
-        return Err("origin Z must be stockTop, partTop, top or bottom".into());
+    if !["stockTop", "partTop", "bottom", "top", "center"].contains(&z) {
+        return Err("origin Z must be stockTop, partTop, top, center or bottom".into());
+    }
+    if let Some(offset) = origin.get("offset").filter(|value| !value.is_null()) {
+        array_numbers::<3>(offset, "origin.offset")?;
     }
     // X and Y measure from the stock box unless `ref` (or the snapshot's
     // `reference`) names the part. Z top and bottom follow the referenced box.
@@ -1395,6 +1398,7 @@ fn native_origin(origin: &Value) -> Result<Origin, String> {
     let (reference, z) = match (named, z) {
         (None, "partTop") => (Reference::Part, OriginZ::Top),
         (None, "bottom") => (Reference::Stock, OriginZ::Bottom),
+        (None, "center") => (Reference::Stock, OriginZ::Center),
         (None, _) => (Reference::Stock, OriginZ::Top),
         (Some(reference), z) => (
             match reference {
@@ -1406,6 +1410,7 @@ fn native_origin(origin: &Value) -> Result<Origin, String> {
                 "stockTop" => OriginZ::StockTop,
                 "partTop" => OriginZ::PartTop,
                 "bottom" => OriginZ::Bottom,
+                "center" => OriginZ::Center,
                 _ => OriginZ::Top,
             },
         ),

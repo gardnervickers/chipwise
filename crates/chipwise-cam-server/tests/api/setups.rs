@@ -653,6 +653,49 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
     assert_eq!(reset["setups"][1]["frame"], bottom["frame"]);
 }
 
+/// A zero picked on a box snap: an edge middle at mid-height, then shifted
+/// along the setup's axes. The snapshot echoes it back as written.
+#[tokio::test]
+async fn setup_zero_takes_a_middle_height_and_a_shift() {
+    let (job, initial) = two_setup_cube().await;
+    let top = &initial["setups"][0];
+    let top_id = top["id"].as_str().unwrap();
+    let prior = rev(&initial);
+    for body in [
+        json!({"origin":{"offset":[1, 2]}}),
+        json!({"origin":{"offset":"up"}}),
+        json!({"origin":{"offset":[1e9, 0, 0]}}),
+    ] {
+        refused_setup_settings(&job, top_id, body, prior).await;
+    }
+    let picked = setup_settings(
+        &job,
+        top_id,
+        json!({"origin":{"x":"center","y":"min","z":"center","ref":"stock","offset":[1, 2, -3]}}),
+        prior,
+    )
+    .await;
+    let setup = &picked["setups"][0];
+    assert_eq!(setup["origin"]["z"], "center", "{}", setup["origin"]);
+    assert_eq!(setup["origin"]["offset"], json!([1., 2., -3.]));
+    assert!(setup["touchOff"].as_str().unwrap().contains("shifted X+1 Y+2 Z-3"), "{}", setup["touchOff"]);
+    // The default zero is the stock's top front-left corner, so the stock
+    // box in work coordinates gives the move: half its width in X, half its
+    // height down in Z, then the shift.
+    let size: [f64; 3] = std::array::from_fn(|i| {
+        top["stockBounds"]["max"][i].as_f64().unwrap() - top["stockBounds"]["min"][i].as_f64().unwrap()
+    });
+    let want = [size[0] / 2. + 1., 2., -size[2] / 2. - 3.];
+    for axis in 0..3 {
+        let moved = setup["frame"]["originModel"][axis].as_f64().unwrap()
+            - top["frame"]["originModel"][axis].as_f64().unwrap();
+        assert!((moved - want[axis]).abs() < 1e-6, "axis {axis}: {moved} vs {}", want[axis]);
+    }
+    let reset = setup_settings(&job, top_id, json!({"origin":null}), rev(&picked)).await;
+    assert_eq!(reset["setups"][0]["frame"], top["frame"]);
+    assert!(reset["setups"][0]["origin"]["offset"].is_null());
+}
+
 #[tokio::test]
 async fn fixture_items_scoped_to_one_setup_leave_the_others_alone() {
     let (job, initial) = two_setup_cube().await;

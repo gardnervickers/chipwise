@@ -5,6 +5,7 @@
 import { get, h } from '../format.js';
 import { display } from '../contracts/document.js';
 import { renderFields, stateOf, widgetOf } from './fields.js';
+import { originWords, shiftWords } from './snaps.js';
 
 export const STAGES = [['setup', 'Setup'], ['toolpaths', 'Toolpaths'], ['check', 'Check'], ['post', 'Post']];
 
@@ -131,13 +132,13 @@ export function setupChips({manifest, doc, job, setupId}) {
 
 // The right card for one step: the fields it holds, each section routed to
 // the entity that owns it, plus what the step itself adds.
-export function stepCard({manifest, doc, job, setupId, step, items, picking = false}) {
+export function stepCard({manifest, doc, job, setupId, step, items, picking = false, zeroPicking = false, snapBox = 'stock'}) {
   const setup = doc.setups.find((s) => s.id === setupId);
   const route = routeOf(manifest, setup?.record);
   const at = route.findIndex((s) => s.id === step);
   const meta = route[at];
   const fields = [];
-  let body = '';
+  let body = meta?.gate && setup ? pickCard(setup, zeroPicking, snapBox) : '';
   for (const {entity, fields:list} of stepSections(manifest, doc, setupId, step)) {
     const values = {};
     const keyed = list.map((f) => ({...f, key:`${entity.id}|${f.key}`, base:f.key}));
@@ -191,6 +192,34 @@ function placementCard(setup) {
   const a = setup?.record.workholdingAdequacy;
   if (!a?.summary) return '';
   return `<div class="sec"><span class="label">Checks</span><p class="note${a.ok === false ? ' warn' : ''}">${h(a.summary)}</p></div>`;
+}
+
+// Where the zero is now, and the button that picks it in the view: a
+// corner, edge middle or centre of the stock or model box, or a point on
+// the part.
+const SNAP_FROM = [['stock', 'Stock box'], ['part', 'Model box'], ['point', 'Point on part']];
+const SNAP_HELP = {
+  stock:'Click a corner, edge middle or centre of the <span class="sw stock"></span>stock box.',
+  part:'Click a corner, edge middle or centre of the <span class="sw part"></span>model box.',
+  point:'Click anywhere on the part; the zero stays at that point of the model.',
+};
+
+function pickCard(setup, picking, snapBox) {
+  const record = setup.record;
+  const origin = record.origin;
+  const custom = Array.isArray(origin?.custom);
+  const shift = shiftWords(origin?.offset);
+  const ref = origin?.reference === 'part' ? 'model' : 'stock';
+  const how = [custom ? 'A fixed point on the model' : `Follows the ${ref} box`, shift ? `shifted ${shift}` : '']
+    .filter(Boolean).join(' · ');
+  const id = h(setup.id);
+  return `<div class="sec zpick${picking ? ' live' : ''}">
+    <div class="zcur"><span><b>${h(originWords(origin) || 'Default zero')}</b><small>${h(how)}</small></span>
+      <button class="btn${picking ? ' primary' : ''}" data-zero-pick="${id}" aria-pressed="${picking}">${picking ? 'Picking… (Esc)' : 'Pick in the view'}</button></div>
+    <div class="seg snapfrom" role="group" aria-label="Pick from">${SNAP_FROM.map(([value, label]) =>
+      `<button class="${picking && snapBox === value ? 'on' : ''}" data-snap-box="${value}" data-snap-setup="${id}" aria-pressed="${picking && snapBox === value}">${label}</button>`).join('')}</div>
+    ${picking ? `<p class="note">${SNAP_HELP[snapBox] ?? ''} Esc stops.</p>` : ''}
+  </div>`;
 }
 
 function zeroCard(manifest, setup) {

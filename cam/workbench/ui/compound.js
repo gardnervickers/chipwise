@@ -226,7 +226,7 @@ const heights = {
         <summary><i class="sw"></i><b>${h(slot.label)}</b><span class="num">${h(shown)}</span><small>${h(row.source)}</small></summary>
         <div class="fields">${select(`${slot.key}.from`, 'From', from, refs, !editable)}
         ${from ? input(`${slot.key}.offset`, 'Offset', p[`${slot.key}.offset`], {disabled:!editable, placeholder:0}) : ''}${extra}${pick}</div>
-        ${picking ? `<p class="note"><b>Click the part where the ${h(slot.label.toLowerCase())} should be.</b> The plane follows the cursor. Esc stops picking.</p>` : ''}</details>`;
+        ${picking ? `<p class="note"><b>Click the part where the ${h(slot.label.toLowerCase())} should be</b>, or a corner or centre of the stock or model box. The plane follows the cursor. Esc stops picking.</p>` : ''}</details>`;
     }).join('');
     let body = `<div class="hrows">${rows}</div>`;
     if (block.retraction) body += select('retraction', 'Moves between passes', p.retraction, RETRACTION, !editable);
@@ -282,6 +282,11 @@ const heights = {
     if (slot) parts = {...parts, [`${slot}.from`]:SELECTION};
     const keys = slot ? [slot] : this.slots(ctx).filter((s) => parts[`${s.key}.from`] === SELECTION).map((s) => s.key);
     return this.read(parts, state, {...ctx, picked:Object.fromEntries(keys.map((key) => [key, point]))});
+  },
+  // A height that now comes from a named reference (a snap on the stock or
+  // model box), keeping its offset.
+  pickFrom(parts, state, ctx, from, slot) {
+    return this.read({...parts, [`${slot}.from`]:from}, state, ctx);
   },
 };
 
