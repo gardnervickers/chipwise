@@ -11,7 +11,14 @@
 //! boxes are aligned to a fixed grid and each verdict depends only on its
 //! cell, so results do not depend on query or thread order.
 
-use std::{collections::HashMap, sync::RwLock};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use chipwise_contact::{
     ContactBackend,
@@ -76,6 +83,15 @@ impl std::fmt::Display for MachineHit {
 
 type CellKey = ([u64; 3], u8, [i64; 3]);
 
+static INSTANCES: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    // Consecutive samples usually share an axis and a certified cell. Each
+    // entry is tagged with its oracle, so a stale entry never answers.
+    static LAST_JOINTS: Cell<Option<(u64, [u64; 3], [u64; 6])>> = const { Cell::new(None) };
+    static LAST_CLEAR: Cell<Option<(u64, CellKey)>> = const { Cell::new(None) };
+}
+
 /// Travel and machine-body clearance for one tool in one setup.
 pub struct MachinePoseClearance<'a> {
     checker: MachineBodyChecker<'a>,
@@ -88,6 +104,7 @@ pub struct MachinePoseClearance<'a> {
     carriage_offset: Option<Vec3>,
     near: Joints,
     cells: RwLock<HashMap<CellKey, bool>>,
+    id: u64,
 }
 
 impl<'a> MachinePoseClearance<'a> {
@@ -130,6 +147,7 @@ impl<'a> MachinePoseClearance<'a> {
             carriage_offset,
             near,
             cells: RwLock::default(),
+            id: INSTANCES.fetch_add(1, Ordering::Relaxed),
         }))
     }
 
@@ -162,10 +180,11 @@ impl<'a> MachinePoseClearance<'a> {
             }
         }
         if !turning
-            && CELLS.iter().enumerate().any(|(level, &size)| {
-                let cell = cell_of(from.0, size);
-                cell == cell_of(to.0, size) && self.cell_clear(start, level, cell) == Some(true)
-            })
+            && (self.model.bodies().is_empty()
+                || CELLS.iter().enumerate().any(|(level, &size)| {
+                    let cell = cell_of(from.0, size);
+                    cell == cell_of(to.0, size) && self.cell_clear(start, level, cell) == Some(true)
+                }))
         {
             return None;
         }
@@ -184,6 +203,17 @@ impl<'a> MachinePoseClearance<'a> {
     }
 
     fn joints(&self, tip: Point3, axis: Unit3, near: Joints) -> Option<Joints> {
+        // The physical angles depend on the axis and the branch reference.
+        let seeded = near == self.near;
+        let direction = axis.get().to_array().map(f64::to_bits);
+        if seeded {
+            if let Some((_, _, joints)) = LAST_JOINTS
+                .get()
+                .filter(|&(id, cached, _)| id == self.id && cached == direction)
+            {
+                return Some(joints.map(f64::from_bits));
+            }
+        }
         let pose = Pose {
             tip: tip.to_array(),
             axis: axis.get().to_array(),
@@ -192,6 +222,9 @@ impl<'a> MachinePoseClearance<'a> {
         let mut joints = solved.best;
         // Only the physical angles are used. The tip is supplied separately.
         joints[..3].fill(0.0);
+        if seeded {
+            LAST_JOINTS.set(Some((self.id, direction, joints.map(f64::to_bits))));
+        }
         Some(joints)
     }
 
@@ -255,11 +288,20 @@ impl<'a> MachinePoseClearance<'a> {
     }
 
     fn cell_clear(&self, joints: Joints, level: usize, cell: [i64; 3]) -> Option<bool> {
-        self.cells
+        let key = key(joints, level, cell);
+        if LAST_CLEAR.get() == Some((self.id, key)) {
+            return Some(true);
+        }
+        let clear = self
+            .cells
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&key(joints, level, cell))
-            .copied()
+            .get(&key)
+            .copied();
+        if clear == Some(true) {
+            LAST_CLEAR.set(Some((self.id, key)));
+        }
+        clear
     }
 }
 
