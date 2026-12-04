@@ -4,8 +4,12 @@ use chipwise_camcore::{
     pattern::LineDirection,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
-use chipwise_ops_prismatic::facing::{CutDirection, Facing, FacingParams, link_options};
+use chipwise_geom::{Point3, PointIn};
+use chipwise_ops_prismatic::facing::{
+    CutDirection, Facing, FacingParams, KEEP_OUTS_COVER, link_options,
+};
 use chipwise_toolpath::{OpId, ToolId};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::spec::params::{
@@ -95,11 +99,20 @@ impl NextPlanner for Planner {
             finish_depth: None,
         };
         let part = input.part_mesh().map_err(invalid)?;
+        let assembly = input.assembly(tool_id).map_err(invalid)?;
+        let resolved_keep_outs =
+            super::environment::keep_out_meshes(input.resolved_setup, &op.id).map_err(invalid)?;
+        let keep_outs: Vec<_> = resolved_keep_outs
+            .iter()
+            .map(|keep_out| keep_out.mesh.clone())
+            .collect();
         let pattern = Facing {
             params,
             feed_mm_min: feed,
             part,
             blank: None,
+            keep_outs: &keep_outs,
+            assembly: Some(&assembly),
         };
         let mut links = link_options(direction);
         if input.resolved_setup["automatic_flip"].is_object()
@@ -112,7 +125,7 @@ impl NextPlanner for Planner {
             // boundary cannot be materialized.
             links.local_stock_clearance = true;
         }
-        let mut planned = chain(
+        let planned = chain(
             &OpInput {
                 op: OpId(op.id.clone()),
                 tool: ToolId(tool_id.into()),
@@ -138,7 +151,51 @@ impl NextPlanner for Planner {
                 parameters: Default::default(),
             },
             links,
-        )?;
+        );
+        let names = || {
+            resolved_keep_outs
+                .iter()
+                .map(|keep_out| keep_out.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut planned = planned.map_err(|mut error| {
+            if let NextPlanError::Pipeline {
+                source, message, ..
+            } = &mut error
+                && source.message == KEEP_OUTS_COVER
+            {
+                source.message = format!("Keep-outs {} cover the whole facing region.", names());
+                *message = source.to_string();
+            }
+            error
+        })?;
+        // Rows stop short of each keep-out the cutter could reach. Report the
+        // material left there, as a clipped pass would.
+        let reach = assembly
+            .bounding_cylinders()
+            .iter()
+            .map(|band| band.r_max)
+            .fold(0.0, f64::max);
+        let stock = crate::Bounds::deserialize(&input.operation_setup["stock"])
+            .map_err(|error| invalid(format!("Facing stock bounds: {error}")))?;
+        let to_chart = resolved.frame.inverse();
+        for keep_out in &resolved_keep_outs {
+            let mut low = Point3::splat(f64::INFINITY);
+            let mut high = Point3::splat(f64::NEG_INFINITY);
+            for &vertex in keep_out.mesh.vertices() {
+                let local = to_chart.apply_point(PointIn::new(vertex)).into_inner();
+                low = low.min(local);
+                high = high.max(local);
+            }
+            let near = (0..2).all(|i| {
+                low[i] - reach <= stock.max[i] + params.overhang
+                    && high[i] + reach >= stock.min[i] - params.overhang
+            });
+            if near && high.z > floor && !planned.fixture_leftovers.contains(&keep_out.name) {
+                planned.fixture_leftovers.push(keep_out.name.clone());
+            }
+        }
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }

@@ -239,6 +239,20 @@ pub fn fixture_meshes(setup: &Value, operations: &[&str]) -> Result<Vec<Resolved
     })
 }
 
+/// Workholding and blocks the user authored for the setup that apply to
+/// this operation, meshed in the part frame. Automatic vises and parallels
+/// are excluded: strategies plan with those through the clearance scene.
+pub(crate) fn keep_out_meshes(
+    setup: &Value,
+    operation: &str,
+) -> Result<Vec<ResolvedFixture>, String> {
+    collect_fixture_meshes(setup, |item| {
+        item["source"] == "job"
+            && item["kind"] != "vise"
+            && crate::fixtures::applies_to(item, operation)
+    })
+}
+
 pub(crate) fn collect_fixture_meshes(
     setup: &Value,
     include: impl Fn(&Value) -> bool,

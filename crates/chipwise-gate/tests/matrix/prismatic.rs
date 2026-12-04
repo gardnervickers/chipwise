@@ -62,6 +62,8 @@ fn facing(probe: &Probe<'_>) -> Observation {
         feed_mm_min: FEED,
         part: probe.part,
         blank: None,
+        keep_outs: &[],
+        assembly: None,
     };
     probe.plan(
         &pattern,

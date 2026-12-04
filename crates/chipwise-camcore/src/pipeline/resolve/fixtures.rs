@@ -30,6 +30,11 @@ pub(super) struct TrimResult {
     pub(super) leftovers: BTreeSet<String>,
 }
 
+/// Clearance in mm kept from a fixture along a pass that it clips, at most a
+/// quarter of the cutter radius. Facing and roughing plan to a closer keep-out
+/// clearance, so a clipped finishing pass meets the stock they leave.
+const TRIM_RELIEF_MM: f64 = 0.5;
+
 type Interval = [f64; 2];
 type ClippedChord = (usize, Curve3, Vec<Interval>);
 
@@ -158,17 +163,17 @@ impl<'a> TrimFixtures<'a> {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut clipped_chords = Vec::new();
-        for (index, curve, axis) in chords {
-            if curve.length() <= 0.0 {
-                continue;
-            }
-            context
-                .env
-                .cancellation
-                .check(&context.job.op, Stage::Clearance)?;
-            let mut intervals = vec![[0.0, 1.0]];
-            for (fixture, checker) in self.0.iter().zip(&checks) {
+        let chords: Vec<_> = chords
+            .filter(|(_, curve, _)| curve.length() > 0.0)
+            .collect();
+        let mut kept = vec![vec![[0.0, 1.0]]; chords.len()];
+        for (fixture, checker) in self.0.iter().zip(&checks) {
+            let mut blocked = false;
+            for (&(_, curve, axis), intervals) in chords.iter().zip(&mut kept) {
+                context
+                    .env
+                    .cancellation
+                    .check(&context.job.op, Stage::Clearance)?;
                 let clip = ClipChord {
                     context,
                     fixture,
@@ -186,19 +191,46 @@ impl<'a> TrimFixtures<'a> {
                         clip.subdivide(interval, options, 0, &mut clear)?;
                     }
                 }
-                if clear != intervals {
-                    leftovers.insert(fixture.name.to_owned());
-                }
-                intervals = clear;
-                if intervals.is_empty() {
-                    break;
-                }
+                blocked |= clear != *intervals;
+                *intervals = clear;
             }
-            if intervals.as_slice() != [[0.0, 1.0]] {
-                clipped_chords.push((index, curve, intervals));
+            if !blocked {
+                continue;
+            }
+            leftovers.insert(fixture.name.to_owned());
+            // A pass that grazes the fixture it was clipped by would keep
+            // slivers and ends with no room to enter or withdraw. Once a
+            // fixture blocks a pass, keep only motion with relief from it.
+            let relief = SweepOptions {
+                required_margin: options.required_margin
+                    + TRIM_RELIEF_MM
+                        .min(context.env.assembly.cutter().profile().max_radius() / 4.0),
+                ..options
+            };
+            for (&(_, curve, axis), intervals) in chords.iter().zip(&mut kept) {
+                context
+                    .env
+                    .cancellation
+                    .check(&context.job.op, Stage::Clearance)?;
+                let clip = ClipChord {
+                    context,
+                    fixture,
+                    curve,
+                    axis,
+                };
+                let mut clear = Vec::new();
+                for interval in intervals.iter().copied() {
+                    clip.subdivide(interval, relief, 0, &mut clear)?;
+                }
+                *intervals = clear;
             }
         }
-        Ok(clipped_chords)
+        Ok(chords
+            .into_iter()
+            .zip(kept)
+            .filter(|(_, intervals)| intervals.as_slice() != [[0.0, 1.0]])
+            .map(|((index, curve, _), intervals)| (index, curve, intervals))
+            .collect())
     }
 }
 
