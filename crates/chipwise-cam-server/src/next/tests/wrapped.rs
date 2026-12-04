@@ -7,6 +7,7 @@ use chipwise_cam::engine::environment::{assembly_for_machine, part_mesh, setup_m
 use chipwise_camcheck::{
     Case, Operation as OracleOperation, ToolDefinition, gate::standard_gates, posted::PostedCase,
 };
+use chipwise_geom::Vec3;
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, Span};
 
@@ -14,7 +15,7 @@ use super::*;
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
 use chipwise_cam::{
     rotary_plan::AxisSetting,
-    spec::targets::{ROTARY_FINISH, WRAPPED_POCKET},
+    spec::targets::{ROTARY_FINISH, WRAPPED_POCKET, WRAPPED_TRACE},
 };
 
 const SPACING_MM: f64 = 0.3;
@@ -553,6 +554,9 @@ async fn shaft_flat_finish_after_roughing_on_bar_stock() {
     assert!(!reason.contains("Could not verify"), "{finish}");
 }
 
+/// The shaft sample opens with a plan that turns the bar in its one setup:
+/// the pocket wrapped, the flat roughed at A180 and the cross hole drilled
+/// at A90, all generated.
 #[tokio::test]
 #[ignore = "STEP sample default plan"]
 async fn shaft_default_plan_turns_the_bar() {
@@ -583,5 +587,147 @@ async fn shaft_default_plan_turns_the_bar() {
     assert!(
         ops.iter()
             .any(|op| index(op).is_some_and(|a| (a.abs() - 90.).abs() < 1e-6))
+    );
+}
+
+/// A line drawn on the bar's cylinder is engraved wrapped around it: the
+/// tool stays radial and A turns a full circle. Like any trace it follows
+/// a cut in the model, here the groove, and never gouges the part.
+#[tokio::test]
+#[ignore = "STEP fixture engraving"]
+async fn groove_line_is_engraved_around_the_bar() {
+    const ENGRAVE: &str = "5e1f8a2c-6b3d-4c7e-9f01-2a3b4c5d6e7f";
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = upload(&app, "shaft-groove.step", SHAFT_GROOVE, None).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
+            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    wait_for_plan(&app, &job).await;
+    let file = format!("{job}/file");
+    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    // One turn at the 12 mm reference radius, in the middle of the groove,
+    // 1.4 mm down: inside the groove the wrapped pocket clears.
+    let turn = std::f64::consts::TAU * 12.;
+    draft["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":ENGRAVE,"name":"Engrave","setup":"top","kind":WRAPPED_TRACE,
+            "geometry":{"points":[[5.5, -0.5 * turn],[5.5, 0.5 * turn]],"depth_mm":1.4},
+            "overrides":{"tool":"em2"}
+        }));
+    call(&app, "PUT", &file, draft, StatusCode::OK).await;
+    let snapshot = timeout(Duration::from_secs(60), async {
+        loop {
+            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+            if snapshot["planning"] == false {
+                return snapshot;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for blocker in snapshot["readiness"]["blockers"].as_array().unwrap() {
+        assert_ne!(blocker["kind"], "plan", "{blocker}");
+    }
+    let engraving = snapshot["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == ENGRAVE)
+        .unwrap();
+    assert_eq!(engraving["status"], "generated", "{engraving}");
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == ENGRAVE)
+        .unwrap();
+    let cuts: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::Simultaneous { samples, .. } => Some(samples),
+            _ => None,
+        })
+        .flatten()
+        .filter(|sample| sample.kind == MoveKind::Cut)
+        .collect();
+    assert!(!cuts.is_empty());
+    // Octants around the axis, by the signs and sizes of Y and Z.
+    let mut seen = [false; 8];
+    for sample in &cuts {
+        let radial = Vec3::new(0., sample.tip.y, sample.tip.z);
+        assert!(sample.axis.get().x.abs() < 1e-9);
+        assert!((sample.tip.x - 5.5).abs() < 1e-6, "{}", sample.tip);
+        let (y, z) = (sample.tip.y, sample.tip.z);
+        let octant =
+            usize::from(y < 0.) * 4 + usize::from(z < 0.) * 2 + usize::from(z.abs() > y.abs());
+        seen[octant] = true;
+        // Every level down to 1.4 mm into the 12 mm bar.
+        assert!(radial.length() >= 12. - 1.4 - 1e-6, "{radial}");
+    }
+    assert!(seen.iter().all(|&hit| hit), "{seen:?}");
+}
+
+/// A picked edge on the bar's own surface has nothing modelled to follow:
+/// the engraving asks for a depth rather than cutting into the part.
+#[tokio::test]
+#[ignore = "STEP sample engraving"]
+async fn surface_edge_engraving_asks_for_a_depth() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    wait_for_plan(&app, &job).await;
+    // edge-0 is the bar's end circle, on its 12 mm surface.
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":WRAPPED_TRACE,"setup":"top","targets":{"edges":["edge-0"]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let op = added["op"]["id"].as_str().unwrap().to_owned();
+    let snapshot = timeout(Duration::from_secs(60), async {
+        loop {
+            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+            if snapshot["planning"] == false {
+                return snapshot;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let engraving = snapshot["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == op.as_str())
+        .unwrap();
+    assert!(
+        engraving["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("give a depth")),
+        "{engraving}"
     );
 }
