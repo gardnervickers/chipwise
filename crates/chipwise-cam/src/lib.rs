@@ -165,6 +165,16 @@ impl OperationOutcome {
             .filter_map(Value::as_str)
     }
 
+    /// Trimmed or lifted stretches of the published cutting path.
+    pub fn avoidance_leftovers(&self) -> impl Iterator<Item = &Value> {
+        self.value["avoidance"]
+            .as_array()
+            .into_iter()
+            .filter(move |_| self.value["status"] == "planned")
+            .flatten()
+            .filter(|entry| entry["action"] != "tilted")
+    }
+
     /// Named wall leftovers from the published cutting path.
     pub fn wall_leftovers(&self) -> impl Iterator<Item = &Value> {
         self.value["wall_leftovers"]
@@ -1334,6 +1344,12 @@ fn plan_with_assemblies(
                                 if !result.fixture_leftovers.is_empty() {
                                     outcome["fixture_leftovers"] = json!(result.fixture_leftovers);
                                 }
+                                if !result.avoidance.is_empty()
+                                    && let Ok(to_setup) = plan::setup_transform(setup)
+                                {
+                                    outcome["avoidance"] =
+                                        avoidance_json(&result.avoidance, &to_setup);
+                                }
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
                                 outcome["status"] = json!("skipped");
@@ -1886,7 +1902,12 @@ fn plan_with_assemblies(
                 "text":verification::fixture_leftover_message(fixture),
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
             })
-        }).chain(outcome.wall_leftovers().map(|leftover| {
+        }).chain(outcome.avoidance_leftovers().map(|entry| {
+            json!({
+                "kind":"left", "severity":"note", "text":entry["text"],
+                "target":{"op":outcome["id"], "setup":outcome["setup"], "avoidance":entry["at"]},
+            })
+        })).chain(outcome.wall_leftovers().map(|leftover| {
             json!({
                 "kind":"left", "severity":"note", "text":leftover["text"],
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "wallLeftover":leftover["name"]},
@@ -2939,4 +2960,104 @@ fn apply_workbench_targets(
         .unzip();
     geometry["features"] = json!(features);
     geometry["centers"] = json!(centers);
+}
+
+/// Avoidance stretches for an outcome, in the setup frame, with the sentence
+/// the readiness notes show for material a trim or lift left behind.
+fn avoidance_json(
+    entries: &[chipwise_camcore::pipeline::Avoidance],
+    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
+) -> Value {
+    use chipwise_camcore::{axis::ObstacleKind, pipeline::AvoidanceAction};
+    Value::Array(
+        entries
+            .iter()
+            .map(|entry| {
+                let [x, y, z] = to_setup(entry.start.to_array()).map(plan::r);
+                let what = match entry.obstacle {
+                    Some(ObstacleKind::Machine) => format!(
+                        "the {} would hit the {}",
+                        entry.machine_body, entry.obstacle_name
+                    ),
+                    Some(ObstacleKind::Fixture) => format!("fixture {}", entry.obstacle_name),
+                    Some(ObstacleKind::Stock) => "uncut stock".into(),
+                    Some(ObstacleKind::Avoid) => "an avoid zone".into(),
+                    Some(ObstacleKind::Part) | None => "the part".into(),
+                    Some(_) => "an obstacle".into(),
+                };
+                let text = match entry.action {
+                    AvoidanceAction::Trimmed => format!(
+                        "{:.1} mm of cut left near setup X{x}, Y{y}, Z{z}: {what} blocks it.",
+                        entry.length_mm
+                    ),
+                    AvoidanceAction::Lifted => format!(
+                        "Tool lifted {:.2} mm over {:.1} mm of cut near setup X{x}, Y{y}, Z{z} to clear {what}.",
+                        entry.max_lift_mm, entry.length_mm
+                    ),
+                    _ => format!(
+                        "Tool tilted up to {:.1}° near setup X{x}, Y{y}, Z{z} to clear {what}.",
+                        entry.max_tilt_rad.to_degrees()
+                    ),
+                };
+                let mut value = json!(entry);
+                value["at"] = json!({"frame":"setup", "xyz":[x, y, z]});
+                value["text"] = json!(text);
+                value
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod avoidance_tests {
+    use chipwise_camcore::{
+        axis::ObstacleKind,
+        pipeline::{Avoidance, AvoidanceAction},
+    };
+    use chipwise_geom::Point3;
+    use serde_json::{Value, json};
+
+    use super::{OperationOutcome, avoidance_json};
+
+    fn entry(action: AvoidanceAction, obstacle: Option<ObstacleKind>) -> Avoidance {
+        serde_json::from_value(json!({
+            "pass": 3, "action": action, "obstacle": obstacle, "obstacle_name": "clamp",
+            "machine_body": if obstacle == Some(ObstacleKind::Machine) { "Spindle housing" } else { "" },
+            "start": Point3::new(1.0, 2.0, 3.0), "end": Point3::new(4.0, 2.0, 3.0),
+            "samples": 4, "length_mm": 3.0, "max_lift_mm": 0.25, "max_tilt_rad": 0.1,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn trims_and_lifts_are_reported_as_material_left_in_the_setup_frame() {
+        let shift = |[x, y, z]: [f64; 3]| [x + 10.0, y, z - 26.0];
+        let entries = [
+            entry(AvoidanceAction::Trimmed, Some(ObstacleKind::Fixture)),
+            entry(AvoidanceAction::Lifted, Some(ObstacleKind::Machine)),
+            entry(AvoidanceAction::Tilted, Some(ObstacleKind::Part)),
+        ];
+        let published = avoidance_json(&entries, &shift);
+        assert_eq!(
+            published[0]["at"],
+            json!({"frame":"setup","xyz":[11.0, 2.0, -23.0]})
+        );
+        assert_eq!(
+            published[0]["text"],
+            "3.0 mm of cut left near setup X11, Y2, Z-23: fixture clamp blocks it."
+        );
+        assert!(
+            published[1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("the Spindle housing would hit the clamp")
+        );
+        let outcome: OperationOutcome = serde_json::from_value(json!({
+            "id":"op", "setup":"top", "status":"planned", "avoidance": published,
+        }))
+        .unwrap();
+        // Tilting cuts everything; only trims and lifts leave material.
+        let left: Vec<&Value> = outcome.avoidance_leftovers().collect();
+        assert_eq!(left.len(), 2);
+    }
 }

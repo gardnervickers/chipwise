@@ -222,6 +222,9 @@ pub struct PlannedOperation {
     pub(crate) chamfer_notes: Vec<chipwise_ops_prismatic::chamfer::SkipNote>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) fixture_leftovers: Vec<String>,
+    /// Stretches where a collision tilted, lifted or trimmed the path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) avoidance: Vec<chipwise_camcore::pipeline::Avoidance>,
     #[serde(
         default,
         skip_serializing_if = "chipwise_geom::removal::RemovalVolumes::is_empty"
@@ -567,10 +570,12 @@ pub(crate) fn run(
             match dispatch {
                 Chain::Custom(plan) => plan(op, input, inputs.contact_backend),
                 Chain::Finishing => {
-                    let (path, trimmed, fixture_leftovers) =
+                    let (path, resolved) =
                         chain::plan_finishing(op, input, inputs.contact_backend)?;
+                    let trimmed = resolved.trimmed;
                     let mut planned = PlannedOperation::with_path(path, op.allowance);
-                    planned.fixture_leftovers = fixture_leftovers;
+                    planned.fixture_leftovers = resolved.fixture_leftovers;
+                    planned.avoidance = resolved.avoidance;
                     planned.execution = Some(OperationExecution {
                         readouts: serde_json::json!({ "trimmed": trimmed }),
                         notes: Vec::new(),
