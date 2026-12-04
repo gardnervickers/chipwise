@@ -35,3 +35,8 @@ test('levels and planes follow the chart axis, so a flipped setup measures down 
   for (const c of corners) assert.equal(levelAt(flipped, c), 10);
   assert.ok(corners[1][0] > 50, 'planes reach past the stock');
 });
+
+test('a bottom the cuts do not reach says where they stop', () => {
+  const rows = heightLevels(block, {bottom:{from:'modelBottom', offset:-1}}, {bottom:{z:-24.5}, used:{bottom:{z:-22.95, how:'deepest cut'}}});
+  assert.match(rows.at(-1).source, /cuts stop at -22\.95$/);
+});
