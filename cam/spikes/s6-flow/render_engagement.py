@@ -61,7 +61,7 @@ def draw(input_path, plan_path, title, output):
 
     body.append('<text x="54" y="832" font-size="14" font-weight="650">Engagement / aim</text>')
     for index, (color, label) in enumerate(zip(COLORS, LABELS)):
-        x = 195 + 126 * index
+        x = 214 + 122 * index
         body += [
             f'<path d="M{x},827h24" stroke="{color}" stroke-width="4" stroke-linecap="round"/>',
             f'<text x="{x+32}" y="832" font-size="14">{html.escape(label)}</text>',

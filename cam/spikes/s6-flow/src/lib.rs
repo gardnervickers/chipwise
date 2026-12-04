@@ -1,7 +1,7 @@
 use clipper2_rust::{
     ClipType, Clipper64, EndType, FillRule, JoinType, Path64, Paths64, Point64,
     PointInPolygonResult, area, area_paths, difference_64, inflate_paths_64, point_in_polygon,
-    union_subjects_64,
+    union_64, union_subjects_64,
 };
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
@@ -24,8 +24,8 @@ pub struct Level {
 
 #[derive(Deserialize)]
 pub struct Section {
-    stock_polylines: Vec<Vec<Point>>,
     removable_polylines: Vec<Vec<Point>>,
+    protected_polylines: Vec<Vec<Point>>,
     centre_domain_polylines: Vec<Vec<Point>>,
     wall_offset_polylines: Vec<Vec<Point>>,
 }
@@ -44,6 +44,7 @@ pub struct Plan {
     pub engagement_aim_rad: f64,
     pub plan_wall_ms: f64,
     pub remaining_mm2: f64,
+    pub reachable_remaining_mm2: f64,
     pub remaining_polylines: Vec<Vec<Point>>,
     pub bands: usize,
 }
@@ -234,6 +235,12 @@ fn lead_from_air(
     let closed = path.first() == path.last();
     let blocked = Region::new(&offset(live, radius + WALL_MARGIN, EndType::Polygon));
     let candidates = if closed { path.len() - 1 } else { 1 };
+    if closed && let Some(index) = (0..candidates).find(|&i| !blocked.contains(mm(path[i]))) {
+        path.pop();
+        path.rotate_left(index);
+        path.push(path[0]);
+        return Ok(());
+    }
     for index in 0..candidates {
         let a = mm(path[index]);
         let tangent = direction(a, mm(path[index + 1]));
@@ -317,7 +324,7 @@ impl Flow<'_> {
         if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
             return Ok(());
         }
-        if self.passes.is_empty() {
+        if self.passes.is_empty() || path.first() == path.last() {
             let original_len = path.len();
             lead_from_air(&mut path, &self.domain, &self.live, radius)?;
             if path.len() != original_len {
@@ -336,6 +343,60 @@ impl Flow<'_> {
     }
 }
 
+struct Band {
+    front: Paths64,
+    wall: bool,
+}
+
+fn next_band(solid: &Paths64, wall: &Paths64, radius: f64, step: f64) -> Band {
+    let front = |advance| offset(solid, radius - advance, EndType::Polygon);
+    if wall.is_empty() {
+        return Band {
+            front: front(step),
+            wall: false,
+        };
+    }
+
+    let max_last = 1.25 * step;
+    let min_strip = radius / 4.0;
+    let fits = |advance| {
+        let outside = difference_64(&front(advance), wall, FillRule::NonZero);
+        area_paths(&outside) <= (SAG * GRID).powi(2)
+    };
+    if fits(max_last) {
+        return Band {
+            front: Vec::new(),
+            wall: true,
+        };
+    }
+    // Look ahead a band so an even split can move the preceding pass when
+    // splitting only the last nominal remainder would create a thin strip.
+    if fits(3.0 * max_last) {
+        let mut lo = max_last;
+        let mut hi = 3.0 * max_last;
+        while hi - lo > SAG {
+            let mid = (lo + hi) / 2.0;
+            if fits(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let count = (hi / max_last).ceil();
+        let width = hi / count;
+        if width >= min_strip {
+            return Band {
+                front: front(width),
+                wall: false,
+            };
+        }
+    }
+    Band {
+        front: front(step),
+        wall: false,
+    }
+}
+
 pub fn plan(level: &Level) -> Result<Plan, String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
@@ -345,7 +406,6 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         return Err("invalid radius, stepover or engagement".into());
     }
     let section = &level.section;
-    let stock = rings(&section.stock_polylines);
     let domain = offset(
         &rings(&section.centre_domain_polylines),
         -WALL_MARGIN,
@@ -364,37 +424,52 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         passes: Vec::new(),
     };
 
-    let mut advance = step;
-    let mut bands = 0;
-    loop {
-        let front = offset(&stock, radius - advance, EndType::Polygon);
-        if front.is_empty() {
-            break;
-        }
-        let cuts = cuttable_contours(front, &flow.domain)?;
-        if cuts.is_empty() {
-            break;
-        }
-        for cut in cuts {
-            flow.add(cut, false)?;
-        }
-        bands += 1;
-        advance += step;
-    }
-
-    // The final boundary follows the wall offset's own winding. A small
-    // allowance keeps rounded/tessellated centres off the protected side.
+    // The inaccessible solid remains in the front geometry even after
+    // neighbouring removable stock has been swept.
+    // Removable excludes air already open at this level. Using the blank
+    // complement here would incorrectly turn that air back into solid.
+    let protected = union_subjects_64(&rings(&section.protected_polylines), FillRule::NonZero);
     let wall = offset(
         &rings(&section.wall_offset_polylines),
         2.0 * WALL_MARGIN,
         EndType::Polygon,
     );
-    for cut in cuttable_contours(wall, &flow.domain)? {
-        flow.add(cut, true)?;
+    let mut bands = 0;
+    loop {
+        let solid = union_64(&flow.live, &protected, FillRule::NonZero);
+        let band = next_band(&solid, &wall, radius, step);
+        let envelope = union_64(&band.front, &wall, FillRule::NonZero);
+        // Closing the envelope rounds re-entrant joins on the cleared side.
+        // Keep the original envelope wherever the sampled arc falls inside it.
+        let blend = step / 2.0;
+        let round = offset(
+            &offset(&envelope, blend, EndType::Polygon),
+            -blend,
+            EndType::Polygon,
+        );
+        let frontier = union_64(&envelope, &round, FillRule::NonZero);
+        let before = flow.passes.len();
+        for cut in cuttable_contours(frontier, &flow.domain)? {
+            flow.add(cut, band.wall)?;
+        }
+        if flow.passes.len() == before || band.wall {
+            break;
+        }
+        bands += 1;
+        if bands == 256 {
+            return Err("flow reached the band limit without exhausting the open front".into());
+        }
     }
+    let reach = offset(&flow.domain, radius, EndType::Polygon);
+    let reachable_remaining_mm2 = area_paths(&clipper2_rust::intersect_64(
+        &flow.live,
+        &reach,
+        FillRule::NonZero,
+    )) / GRID.powi(2);
 
     Ok(Plan {
         remaining_mm2: area_paths(&flow.live) / GRID.powi(2),
+        reachable_remaining_mm2,
         remaining_polylines: flow
             .live
             .iter()
