@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BinaryHeap;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Helix {
     pub before_pass: usize,
     pub centre: Point,
@@ -40,7 +40,7 @@ impl Gap {
     }
 }
 
-fn components(paths: &Paths64) -> Vec<Paths64> {
+pub(super) fn components(paths: &Paths64) -> Vec<Paths64> {
     let mut tree = PolyTree64::new();
     boolean_op_tree_64(
         ClipType::Union,
@@ -109,7 +109,7 @@ pub(super) fn clearance_margin(
         .collect()
 }
 
-pub(super) fn unreachable(section: &Section, radius: f64) -> Vec<Gap> {
+pub(super) fn unreachable(section: &Section, radius: f64, inset: &Paths64) -> Vec<Gap> {
     let target = rings(&section.removable_polylines);
     let domain = rings(&section.centre_domain_polylines);
     let reach = nominal_reach(section, radius);
@@ -120,9 +120,8 @@ pub(super) fn unreachable(section: &Section, radius: f64) -> Vec<Gap> {
         .filter(|part| area_paths(part) > (radius * SAG * GRID.powi(2)))
         .map(|part| Gap::new("outside_tool_reach", &part))
         .collect();
-    let inset = offset(&domain, -WALL_MARGIN, EndType::Polygon);
     for component in components(&domain) {
-        if intersect_64(&component, &inset, FillRule::NonZero).is_empty() {
+        if intersect_64(&component, inset, FillRule::NonZero).is_empty() {
             gaps.push(Gap::no_helix(&component));
         }
     }
@@ -219,12 +218,28 @@ fn inscribed_circle(component: &Paths64) -> Cell {
 }
 
 pub(super) fn helix(component: &Paths64, tool_radius: f64, before_pass: usize) -> Option<Helix> {
+    fitted_helix(component, tool_radius, before_pass, SAG, 4.0 * SAG)
+}
+
+pub(super) fn slot_helix(component: &Paths64, tool_radius: f64, before_pass: usize) -> Option<Helix> {
+    // A narrow chart still has room for a tighter bore if its circular
+    // chords resolve at the post's 0.0001 mm increment.
+    fitted_helix(component, tool_radius, before_pass, SAG / 16.0, 0.002)
+}
+
+fn fitted_helix(
+    component: &Paths64,
+    tool_radius: f64,
+    before_pass: usize,
+    sag: f64,
+    min_radius: f64,
+) -> Option<Helix> {
     let best = inscribed_circle(component);
-    let radius = (best.clearance - SAG).min(tool_radius / 2.0);
-    if radius < 4.0 * SAG {
+    let radius = (best.clearance - sag).min(tool_radius / 2.0);
+    if radius < min_radius {
         return None;
     }
-    let chord_angle = 2.0 * (1.0 - SAG / radius).acos();
+    let chord_angle = 2.0 * (1.0 - sag / radius).acos();
     let count = (TAU / chord_angle).ceil().max(12.0) as usize;
     let mut orbit: Vec<_> = (0..count)
         .map(|i| {
@@ -257,7 +272,7 @@ pub(super) fn grow_open_wall(
     let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
         .floor() as usize;
     let domain = Region::new(&flow.domain);
-    let min_advance = (step / 4.0).max(4.0 * SAG);
+    let min_advance = 4.0 * SAG;
     for band in 0..256 {
         let mut advance = step;
         let mut offers = Vec::new();
@@ -289,8 +304,17 @@ pub(super) fn grow_open_wall(
                 remove_short_chords(&mut path);
                 for stretch in active_stretches(&path, &live, &flow.directions, radius) {
                     requested_length += length(&stretch);
-                    for piece in trial.split(super::open_bay::trim_close_ends(stretch, flow, step)) {
-                        if let Some(cut) = trial.approach(piece) {
+                    let stretch = if advance >= step / 4.0 {
+                        super::open_bay::trim_close_ends(stretch, flow, step)
+                    } else {
+                        // A pinched front cannot advance a quarter stepover.
+                        // Preserve its lead and bounded remainder together.
+                        stretch
+                    };
+                    for piece in trial.split(stretch) {
+                        if let Some(cut) = trial.approach(piece)
+                            && open_climb(flow, &live, &cut)
+                        {
                             cuts.push(cut);
                         }
                     }
@@ -339,17 +363,7 @@ fn commit_band(
     let mut advanced = false;
     for cut in cuts {
         let live = Region::new(&flow.live);
-        let climb = cut.windows(2).all(|edge| {
-            let (a, b) = (mm(edge[0]), mm(edge[1]));
-            let heading = direction(a, b);
-            [0.0, 0.25, 0.50, 0.75, 1.0].into_iter().all(|t| {
-                [radius, radius + SAG].into_iter().all(|r| {
-                    let engagement = contact(&live, &flow.directions, mix(a, b, t), heading, r);
-                    engagement.left == 0 || engagement.right > engagement.left
-                })
-            })
-        });
-        if !climb {
+        if !open_climb(flow, &live, &cut) {
             continue;
         }
         if flow.commit_pass(cut, false, false) {
@@ -361,6 +375,20 @@ fn commit_band(
         }
     }
     advanced
+}
+
+fn open_climb(flow: &Flow<'_>, live: &Region, cut: &Path64) -> bool {
+    let radius = flow.level.tool_radius;
+    cut.windows(2).all(|edge| {
+        let (a, b) = (mm(edge[0]), mm(edge[1]));
+        let heading = direction(a, b);
+        [0.0, 0.25, 0.50, 0.75, 1.0].into_iter().all(|t| {
+            [radius, radius + SAG].into_iter().all(|r| {
+                let engagement = contact(live, &flow.directions, mix(a, b, t), heading, r);
+                engagement.left == 0 || engagement.right > engagement.left
+            })
+        })
+    })
 }
 
 pub(super) fn length(path: &Path64) -> f64 {

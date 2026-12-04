@@ -27,6 +27,29 @@ SCOPE_DIAGNOSTIC = re.compile(
 )
 ENTRY_GAP_REASONS = {"no_legal_helix_in_centre_domain", "engagement_limited_slot"}
 RECEIPT_HOOK = '    result["cut_chord_coverage"] = json!(cut_coverage.finish(&replay));'
+FLOOR_GUARD = '''                    [from, to]
+                        .iter()
+                        .all(|point| (point.z - section.level.depth).abs() <= DEPTH_MATCH_MM),'''
+SLOT_GUARD = '''                    [from, to].iter().all(|point| {
+                        (point.z - section.level.depth).abs() <= DEPTH_MATCH_MM
+                    }) || file.slot_pass_tags.iter().any(|slot| {
+                        (slot.first_chord..=slot.last_chord).contains(&index)
+                            && (section.level.depth..section.level.top).contains(&slot.depth_mm)
+                            && [from, to].iter().all(|point| {
+                                (point.z - slot.depth_mm).abs() <= DEPTH_MATCH_MM
+                            })
+                    }),'''
+SLOT_TAG = '''#[derive(Deserialize)]
+struct FlowSlotPass {
+    first_chord: usize,
+    last_chord: usize,
+    depth_mm: f64,
+}
+
+#[derive(Deserialize)]
+struct AfterFile {
+    #[serde(default)]
+    slot_pass_tags: Vec<FlowSlotPass>,'''
 SAFETY_EVIDENCE = r'''
     let metrics = replay.measure(&case, REPLAY_SPACING).unwrap();
     let posted_entries: std::collections::BTreeSet<_> = replay.sweep.motion.origins.iter()
@@ -62,12 +85,23 @@ SAFETY_EVIDENCE = r'''
 '''
 
 
+def instrument_pin(text):
+    replacements = [
+        (RECEIPT_HOOK, RECEIPT_HOOK + "\n" + SAFETY_EVIDENCE),
+        (FLOOR_GUARD, SLOT_GUARD),
+        ("#[derive(Deserialize)]\nstruct AfterFile {", SLOT_TAG),
+    ]
+    for old, new in replacements:
+        if text.count(old) != 1:
+            raise ValueError(f"Expected one replay_after hook in {PIN_MODULE}: {old}")
+        text = text.replace(old, new)
+    return text
+
+
 def build_pin(source, scratch):
     tree = scratch / "source"
     module = source / PIN_MODULE
-    text = module.read_text(encoding="utf-8")
-    if text.count(RECEIPT_HOOK) != 1:
-        raise ValueError(f"Expected a single replay_after coverage hook in {module}")
+    text = instrument_pin(module.read_text(encoding="utf-8"))
     if scratch.is_relative_to(source):
         raise ValueError("Scratch directory must be outside the pin source tree")
     scratch.mkdir(parents=True)
@@ -80,9 +114,7 @@ def build_pin(source, scratch):
         return ignored
 
     shutil.copytree(source, tree, symlinks=True, ignore=omit_generated_module)
-    (tree / PIN_MODULE).write_text(
-        text.replace(RECEIPT_HOOK, RECEIPT_HOOK + "\n" + SAFETY_EVIDENCE), encoding="utf-8"
-    )
+    (tree / PIN_MODULE).write_text(text, encoding="utf-8")
     target = scratch / "target"
     env = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_BUILD_JOBS": "8"}
     command = ["cargo", "test", "--offline", "--locked", "--release", "-j", "8",
@@ -154,7 +186,32 @@ def pin_verdict(exit_code, stderr, marker, scope_gaps):
     return accepted, failures
 
 
-def evaluate(sample, receipt, raw):
+def slot_passes_match(plan, linked):
+    slots = [cut for cut in plan["passes"] if cut.get("slot_step")]
+    tags = linked.get("slot_pass_tags", [])
+    if len(slots) != len(tags):
+        return False
+    path = linked["after_path"]
+    for cut, tag in zip(slots, tags, strict=True):
+        first, last = tag["first_chord"], tag["last_chord"]
+        if not 0 < first <= last < len(path):
+            return False
+        if not all(tag[key] == cut["slot_step"][key] for key in ("top_mm", "depth_mm")):
+            return False
+        positions = path[first - 1:last + 1]
+        if len(positions) != len(cut["points"]):
+            return False
+        for pose, (x, y) in zip(positions, cut["points"], strict=True):
+            expected = (x, y, tag["depth_mm"])
+            actual = (pose["x"], pose["y"], pose["z_chart_depth"])
+            if any(abs(a - b) > 1e-7 for a, b in zip(actual, expected, strict=True)):
+                return False
+        if any(pose["kind"] != "Cut" for pose in positions[1:]):
+            return False
+    return True
+
+
+def evaluate(sample, receipt, raw, after):
     failures = []
     if receipt["sample"] != sample:
         raise ValueError(f"Production replay reported sample {receipt['sample']!r}, expected {sample!r}")
@@ -186,6 +243,9 @@ def evaluate(sample, receipt, raw):
         if missing_count:
             failures.append(f"L{level} exported cut motion missing from posted motion")
         plan = read_json(raw / f"level-{level}-passes.json")
+        linked = read_json(after / f"level-{level}-after.json")
+        if not slot_passes_match(plan, linked):
+            failures.append(f"L{level} linked slot passes differ from the flow plan")
         planned_cuts = sum(
             left != right
             for cut in plan["passes"]
@@ -259,7 +319,7 @@ def run_pin(pin, sample, raw, after, output):
     if not receipt_file.exists():
         raise ValueError(f"Production pin wrote no receipt (exit {job.returncode}). See {output / 'pin.log'}")
 
-    result = evaluate(sample, read_json(receipt_file), raw)
+    result = evaluate(sample, read_json(receipt_file), raw, after)
     marker = f"S5 {sample} camcheck wrote {receipt_file}"
     accepted, failures = pin_verdict(job.returncode, job.stderr, marker, result["recorded_entry_gaps"])
     result["pin_exit"] = job.returncode
@@ -283,7 +343,7 @@ def run_pin(pin, sample, raw, after, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    builder = commands.add_parser("build", help="build the receipt-only extension in scratch")
+    builder = commands.add_parser("build", help="build the flow replay observer in scratch")
     builder.add_argument("pin_source", type=Path)
     builder.add_argument("scratch", type=Path)
     runner = commands.add_parser("run", help="post and replay linked flow output")

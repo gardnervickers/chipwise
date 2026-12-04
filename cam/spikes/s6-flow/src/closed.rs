@@ -7,12 +7,18 @@ pub(super) fn plan(
     flow: &mut Flow<'_>,
     reach: &Paths64,
     step: f64,
+    slot_span: Option<SlotStep>,
     entries: &mut Vec<Helix>,
     gaps: &mut Vec<Gap>,
 ) -> Result<usize, String> {
     let radius = flow.level.tool_radius;
     let narrow = is_slot(&flow.domain, radius, step);
-    let Some(entry) = pocket::helix(&flow.domain, radius, flow.passes.len()) else {
+    let entry = pocket::helix(&flow.domain, radius, flow.passes.len()).or_else(|| {
+        (narrow && slot_span.is_some())
+            .then(|| pocket::slot_helix(&flow.domain, radius, flow.passes.len()))
+            .flatten()
+    });
+    let Some(entry) = entry else {
         gaps.push(Gap::no_helix(&flow.domain));
         if narrow {
             record_slot(flow, reach, gaps);
@@ -23,7 +29,22 @@ pub(super) fn plan(
     let footprint = sweep(&orbit, radius);
     flow.live = difference_64(&flow.live, &footprint, FillRule::NonZero);
     let bands = if narrow {
+        let before = slot_span.map(|_| flow.live.clone());
+        let pass_index = flow.passes.len();
         let cuts = slot_sides(flow, &footprint, orbit[0]);
+        if let (Some(span), Some(live)) = (slot_span, before) {
+            let rest = intersect_64(&flow.live, reach, FillRule::NonZero);
+            if area_paths(&rest) > radius * SAG * GRID.powi(2) {
+                let after_sides = std::mem::replace(&mut flow.live, live);
+                let sides = flow.passes.split_off(pass_index);
+                if let Some(cuts) = slot::cut(flow, &entry, step, span, entries) {
+                    record_slot(flow, reach, gaps);
+                    return Ok(cuts);
+                }
+                flow.live = after_sides;
+                flow.passes.extend(sides);
+            }
+        }
         record_slot(flow, reach, gaps);
         cuts
     } else {
@@ -38,7 +59,7 @@ pub(super) fn plan(
     Ok(bands)
 }
 
-fn is_slot(domain: &Paths64, radius: f64, step: f64) -> bool {
+pub(super) fn is_slot(domain: &Paths64, radius: f64, step: f64) -> bool {
     if !offset(domain, -step, EndType::Polygon).is_empty() {
         return false;
     }
@@ -107,25 +128,21 @@ fn grow_rings(
 ) -> Result<usize, String> {
     let min_advance = (step / 16.0).max(4.0 * SAG);
     for band in 0..256 {
-        let mut advance = step;
-        let mut complete = Vec::new();
-        let mut partial = Vec::new();
+        let upper_angle = (1.12 * flow.level.max_engagement_rad).min(TAU / 2.0);
+        let mut advance = flow.level.tool_radius * (1.0 - upper_angle.cos());
+        let mut paths = Vec::new();
         while advance >= min_advance {
             let (full, split) = offer(flow, &cleared, position, advance);
-            if !full.is_empty() {
-                complete = full;
+            paths = if band_yield(flow, &split) > band_yield(flow, &full) {
+                split
+            } else {
+                full
+            };
+            if !paths.is_empty() {
                 break;
             }
-            if split.iter().map(length).sum::<f64>() > partial.iter().map(length).sum::<f64>() {
-                partial = split;
-            }
-            advance /= 2.0;
+            advance *= 0.75;
         }
-        let mut paths = if complete.is_empty() {
-            partial
-        } else {
-            complete
-        };
         paths.sort_by(|a, b| {
             distance(mm(a[0]), mm(position)).total_cmp(&distance(mm(b[0]), mm(position)))
         });
@@ -139,6 +156,25 @@ fn grow_rings(
         }
     }
     Err("pocket reached the band limit".into())
+}
+
+fn band_yield(flow: &Flow<'_>, cuts: &[Path64]) -> f64 {
+    let radius = flow.level.tool_radius;
+    let removed: f64 = cuts
+        .iter()
+        .map(|cut| {
+            area_paths(&intersect_64(
+                &sweep(cut, radius),
+                &flow.live,
+                FillRule::NonZero,
+            ))
+        })
+        .sum();
+    let travel = cuts
+        .iter()
+        .map(|cut| length(cut) + 2.0 * radius)
+        .sum::<f64>();
+    removed / (travel.max(radius) * GRID.powi(2))
 }
 
 /// Try finer rounded offsets where the ordinary band cannot turn within
@@ -209,14 +245,15 @@ fn offer(
                     complete.push(cut);
                 }
             } else if blend == 0.0 {
-                let minimum = (length(&path) * 0.33).min(6.0 * radius).max(2.0 * radius);
-                for piece in trial.pass().split(path.clone()) {
-                    if length(&piece) >= minimum
-                        && trial.active(&piece)
-                        && trial.fits(&piece)
-                        && let Some(cut) = trial.enter_piece(&path, piece, advance)
-                    {
-                        split.push(cut);
+                for stretch in active_stretches(&path, &trial.live, &flow.directions, radius) {
+                    for piece in trial.pass().split(stretch) {
+                        if length(&piece) >= radius
+                            && trial.active(&piece)
+                            && trial.fits(&piece)
+                            && let Some(cut) = trial.enter_piece(&path, piece, advance)
+                        {
+                            split.push(cut);
+                        }
                     }
                 }
             }
@@ -331,6 +368,12 @@ impl Trial<'_> {
             distance(mm(self.position), mm(ring[a]))
                 .total_cmp(&distance(mm(self.position), mm(ring[b])))
         });
+        for &seam in seams.iter().take(16) {
+            if let Some(mut lead) = self.continue_at(ring[seam], ring[(seam + 1) % ring.len()]) {
+                lead.extend(ring.iter().copied().cycle().skip(seam + 1).take(ring.len()));
+                return Some(lead);
+            }
+        }
         for seam in seams.into_iter().step_by(2) {
             if let Some(mut lead) = self.entry_lead(ring, seam, advance) {
                 lead.extend(ring.iter().copied().cycle().skip(seam + 1).take(ring.len()));
@@ -346,13 +389,15 @@ impl Trial<'_> {
         let radius = self.flow.level.tool_radius;
         let ring = &full[..full.len() - 1];
         let perimeter = length(full);
-        let skip_limit = perimeter - 6.0 * radius;
+        let skip_limit = perimeter - MIN_CHORD;
         if skip_limit <= radius {
             return None;
         }
         let in_air: Vec<_> = full
             .windows(2)
-            .map(|edge| edge_contact(&self.live, &self.flow.directions, edge, radius).total() == 0)
+            .map(|edge| {
+                edge_contact(&self.live, &self.flow.directions, edge, radius).total() <= CONTACT_ON
+            })
             .collect();
         let start = in_air.iter().position(|&clear| !clear)?;
         let mut removed = 0.0;
@@ -395,10 +440,14 @@ impl Trial<'_> {
             FillRule::NonZero,
         );
         let skipped_stock = intersect_64(&self.flow.live, &replaced, FillRule::NonZero);
-        (area_paths(&skipped_stock) <= (SAG * GRID).powi(2)).then_some(cut)
+        (area_paths(&skipped_stock) <= SAG * removed * GRID.powi(2)).then_some(cut)
     }
 
     fn enter_piece(&self, full: &Path64, piece: Path64, advance: f64) -> Option<Path64> {
+        if let Some(mut lead) = self.continue_at(piece[0], piece[1]) {
+            lead.extend(piece.into_iter().skip(1));
+            return Some(lead);
+        }
         let ring = &full[..full.len() - 1];
         let seam = ring.iter().position(|&point| point == piece[0])?;
         if let Some(mut lead) = self.entry_lead(ring, seam, advance) {
@@ -406,6 +455,42 @@ impl Trial<'_> {
             return Some(lead);
         }
         self.pass().approach(piece)
+    }
+
+    fn continue_at(&self, seam: Point64, next: Point64) -> Option<Path64> {
+        let last = &self.flow.passes.last()?.points;
+        let [.., prior, start] = last.as_slice() else {
+            return None;
+        };
+        if scaled(*start) != self.position {
+            return None;
+        }
+        let end = mm(seam);
+        let distance = distance(*start, end);
+        if distance < MIN_CHORD || distance > 2.0 * self.flow.level.tool_radius {
+            return None;
+        }
+        let entrance = direction(*prior, *start);
+        let exit = direction(end, mm(next));
+        let heading = direction(*start, end);
+        if dot(entrance, heading) <= 0.0 || dot(exit, heading) <= 0.0 {
+            return None;
+        }
+        let span = distance / 3.0;
+        let control_a = std::array::from_fn(|i| start[i] + span * entrance[i]);
+        let control_b = std::array::from_fn(|i| end[i] - span * exit[i]);
+        let samples = (distance / (SAMPLE / 2.0)).ceil().max(2.0) as usize;
+        let path: Path64 = (0..=samples)
+            .map(|index| {
+                let t = index as f64 / samples as f64;
+                let a = mix(*start, control_a, t);
+                let b = mix(control_a, control_b, t);
+                let c = mix(control_b, end, t);
+                scaled(mix(mix(a, b, t), mix(b, c, t), t))
+            })
+            .collect();
+        (path.iter().all(|&point| self.domain.contains(mm(point))) && self.fits(&path))
+            .then_some(path)
     }
 
     fn fits(&self, path: &Path64) -> bool {
@@ -439,10 +524,12 @@ impl Trial<'_> {
 
 fn commit(
     flow: &mut Flow<'_>,
-    path: Path64,
+    mut path: Path64,
     cleared: &mut Paths64,
     position: &mut Point64,
 ) -> bool {
+    path = correct_spacing(flow, &path, cleared, *position);
+    finish_at_stock(flow, &mut path);
     // Earlier components of a split ring may change which side of this
     // component still has stock.
     if !trial(flow, cleared, *position).fits(&sampled(&path))
@@ -459,4 +546,104 @@ fn commit(
         FillRule::NonZero,
     );
     true
+}
+
+/// A ring may cross the sweep of its own lead or an earlier flank. Compare
+/// the chronological sweep of its prefix before retaining an idle return.
+fn finish_at_stock(flow: &Flow<'_>, path: &mut Path64) {
+    let radius = flow.level.tool_radius;
+    let n = path.len();
+    if n < 3 || length(path) < radius {
+        return;
+    }
+    let removal = |end| {
+        let swept = sweep(&path[..end].to_vec(), radius);
+        area_paths(&intersect_64(&swept, &flow.live, FillRule::NonZero))
+    };
+    let goal = removal(n) - (SAG * GRID).powi(2);
+    let (mut low, mut high) = (2, n);
+    while low < high {
+        let end = (low + high) / 2;
+        if removal(end) >= goal {
+            high = end;
+        } else {
+            low = end + 1;
+        }
+    }
+    if length(&path[low - 1..].to_vec()) >= radius / 2.0 {
+        path.truncate(low);
+    }
+}
+
+/// Advance the underloaded flank of a selected band while holding its lead
+/// and departure fixed. The adjusted band must still fit the same guard.
+fn correct_spacing(
+    flow: &Flow<'_>,
+    source: &Path64,
+    cleared: &Paths64,
+    position: Point64,
+) -> Path64 {
+    let radius = flow.level.tool_radius;
+    if length(source) < 2.0 * radius || source.len() < 4 {
+        return source.clone();
+    }
+    let trial = trial(flow, cleared, position);
+    let path = sampled(source);
+    let aim = flow.level.max_engagement_rad;
+    let target = (0.98 * aim * ANGLE_SAMPLES as f64 / std::f64::consts::PI) as usize;
+    let step = flow.level.stepover.min(radius * (1.0 - aim.cos()));
+    let mut correction = vec![0.0_f64; path.len()];
+    for i in 1..path.len() - 1 {
+        let p = mm(path[i]);
+        let tangent = direction(mm(path[i - 1]), mm(path[i + 1]));
+        let initial = contact(&trial.live, &flow.directions, p, tangent, radius);
+        if initial.total() <= CONTACT_ON
+            || initial.total() >= target
+            || initial.left > initial.right
+        {
+            continue;
+        }
+        for increment in 1..=5 {
+            let amount = step * increment as f64 / 12.0;
+            let q = shifted(p, tangent, -amount);
+            if !trial.domain.contains(q) {
+                break;
+            }
+            let load = contact(&trial.live, &flow.directions, q, tangent, radius);
+            if load.total() > target || load.left > load.right {
+                break;
+            }
+            correction[i] = amount;
+        }
+    }
+    for _ in 0..3 {
+        correction = std::iter::once(0.0)
+            .chain(
+                correction
+                    .windows(3)
+                    .map(|a| (a[0] + 2.0 * a[1] + a[2]) / 4.0),
+            )
+            .chain([0.0])
+            .collect();
+    }
+    for scale in [1.0, 0.5] {
+        let mut adjusted = path.clone();
+        for i in 1..path.len() - 1 {
+            if correction[i] < SAG {
+                continue;
+            }
+            let tangent = direction(mm(path[i - 1]), mm(path[i + 1]));
+            let point = shifted(mm(path[i]), tangent, -scale * correction[i]);
+            if trial.domain.contains(point) {
+                adjusted[i] = scaled(point);
+            }
+        }
+        if trial.fits(&adjusted)
+            && band_yield(flow, std::slice::from_ref(&adjusted))
+                > band_yield(flow, std::slice::from_ref(source))
+        {
+            return adjusted;
+        }
+    }
+    source.clone()
 }
