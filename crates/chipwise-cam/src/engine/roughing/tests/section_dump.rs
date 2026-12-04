@@ -20,7 +20,13 @@ use chipwise_geom::{
 use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, Span, ValidateOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::input_error;
+use crate::engine::{
+    input_error,
+    spec::{
+        settings::{STRATEGY_ADAPTIVE, STRATEGY_POCKET},
+        targets::ROUGHING,
+    },
+};
 
 use super::super::*;
 use super::{
@@ -478,8 +484,8 @@ impl NextPlanner for RecordingPlanner {
             ));
         }
         let pocket = match parameter(op, "strategy").and_then(Value::as_str) {
-            Some("adaptive" | "automatic") => false,
-            Some("offset" | "pocket") => true,
+            Some(STRATEGY_ADAPTIVE | "automatic") => false,
+            Some("offset" | STRATEGY_POCKET) => true,
             _ => {
                 return Err(invalid(
                     "Select adaptive roughing or pocket clearing.".into(),
@@ -1065,7 +1071,7 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
     let (job, id) = sample_job(&sample, &part);
     let recording = Arc::new(Mutex::new(None));
     let mut registry = NextRegistry::default();
-    registry.register("roughing", RecordingPlanner(Arc::clone(&recording)));
+    registry.register(ROUGHING, RecordingPlanner(Arc::clone(&recording)));
     let planned = crate::Planner::default()
         .plan_preview_with_registry(&part, job, &registry)
         .unwrap();
@@ -1073,7 +1079,7 @@ fn dump_sample(profile: &str, after_dir: Option<&Path>) {
     // The recording copy of the roughing planner must reproduce the stock planner exactly.
     if after_dir.is_none() {
         let mut stock_registry = NextRegistry::default();
-        stock_registry.register("roughing", super::super::Planner::default());
+        stock_registry.register(ROUGHING, super::super::Planner::default());
         let (job, id) = sample_job(&sample, &part);
         let stock_planned = crate::Planner::default()
             .plan_preview_with_registry(&part, job, &stock_registry)
