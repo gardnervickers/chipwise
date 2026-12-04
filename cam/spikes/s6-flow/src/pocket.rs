@@ -14,6 +14,7 @@ pub struct Helix {
 #[derive(Serialize)]
 pub struct Gap {
     reason: &'static str,
+    area_mm2: f64,
     polylines: Vec<Vec<Point>>,
 }
 
@@ -21,6 +22,7 @@ impl Gap {
     fn new(reason: &'static str, paths: &Paths64) -> Self {
         Self {
             reason,
+            area_mm2: area_paths(paths) / GRID.powi(2),
             polylines: paths
                 .iter()
                 .map(|p| p.iter().copied().map(mm).collect())
@@ -89,12 +91,19 @@ pub(super) fn unreachable(section: &Section, radius: f64) -> Vec<Gap> {
     let domain = rings(&section.centre_domain_polylines);
     let reach = offset(&domain, radius + SAG, EndType::Polygon);
     let skipped = difference_64(&target, &reach, FillRule::NonZero);
-    components(&skipped)
+    let mut gaps: Vec<_> = components(&skipped)
         .into_iter()
         // Ignore polygon-sag scallops within the section approximation.
         .filter(|part| area_paths(part) > (radius * SAG * GRID.powi(2)))
         .map(|part| Gap::new("outside_tool_reach", &part))
-        .collect()
+        .collect();
+    let inset = offset(&domain, -WALL_MARGIN, EndType::Polygon);
+    for component in components(&domain) {
+        if intersect_64(&component, &inset, FillRule::NonZero).is_empty() {
+            gaps.push(Gap::no_helix(&component));
+        }
+    }
+    gaps
 }
 
 #[derive(Clone, Copy)]
@@ -220,6 +229,7 @@ pub(super) fn grow(
     mut cleared: Paths64,
     mut position: Point64,
     step: f64,
+    prefer_complete_offsets: bool,
 ) -> Result<usize, String> {
     let radius = flow.level.tool_radius;
     let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
@@ -227,14 +237,25 @@ pub(super) fn grow(
     let domain = Region::new(&flow.domain);
     for band in 0..256 {
         let mut advance = step;
-        let mut advanced = false;
+        let mut offers = Vec::new();
+        let mut best_score = 0.0;
+        let mut selected_advance = 0.0;
+        let live = Region::new(&flow.live);
+        let free_centres = offset(&cleared, -radius - WALL_MARGIN, EndType::Polygon);
+        let available = Region::new(&free_centres);
         while advance >= 4.0 * SAG {
-            let live = Region::new(&flow.live);
-            let free_centres = offset(&cleared, -radius - WALL_MARGIN, EndType::Polygon);
-            let available = Region::new(&free_centres);
+            let trial = PocketPass {
+                flow,
+                available: &available,
+                domain: &domain,
+                live: &live,
+                limit,
+                position,
+            };
             let front = offset(&cleared, advance - radius, EndType::Polygon);
             let envelope = intersect_64(&front, &flow.domain, FillRule::NonZero);
             let mut cuts = Vec::new();
+            let mut requested_length = 0.0;
             for path in envelope {
                 let mut path = simplify_path(&path, SAG * GRID / 2.0, true);
                 if path.len() < 3 {
@@ -243,15 +264,8 @@ pub(super) fn grow(
                 path.push(path[0]);
                 let mut path = sampled(&path);
                 remove_short_chords(&mut path);
-                let trial = PocketPass {
-                    flow,
-                    available: &available,
-                    domain: &domain,
-                    live: &live,
-                    limit,
-                    position,
-                };
                 for stretch in active_stretches(&path, &live, &flow.directions, radius) {
+                    requested_length += length(&stretch);
                     for piece in trial.split(stretch) {
                         if let Some(cut) = trial.approach(piece) {
                             cuts.push(cut);
@@ -259,27 +273,76 @@ pub(super) fn grow(
                     }
                 }
             }
-            cuts.sort_by(|a, b| {
-                distance(mm(position), mm(a[0])).total_cmp(&distance(mm(position), mm(b[0])))
-            });
-            for cut in cuts {
-                let footprint = sweep(&cut, radius);
-                position = *cut.last().unwrap();
-                if flow.commit_pass(cut, false, false) {
-                    cleared = union_64(&cleared, &footprint, FillRule::NonZero);
-                    advanced = true;
+            let offered_length = cuts.iter().map(length).sum::<f64>();
+            // Compare complete offsets before preferring short fragments of
+            // an overloaded band. Each extra approach has a linking cost.
+            let score = advance * offered_length / (1.0 + cuts.len() as f64);
+            if score > best_score {
+                best_score = score;
+                selected_advance = advance;
+            }
+            if !cuts.is_empty() {
+                if !prefer_complete_offsets {
+                    if commit_band(flow, &mut cleared, &mut position, cuts) {
+                        break;
+                    }
+                    // A sampled arc can touch stock without removing a
+                    // representable polygon. Try the next smaller offset.
+                    advance /= 2.0;
+                    continue;
+                }
+                offers.push((score, cuts));
+                if offered_length >= 0.85 * requested_length {
+                    break;
                 }
             }
-            if advanced {
+            if prefer_complete_offsets && selected_advance > 2.0 * advance {
                 break;
             }
             advance /= 2.0;
         }
-        if !advanced {
+        offers.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let committed = if prefer_complete_offsets {
+            offers
+                .into_iter()
+                .any(|(_, cuts)| commit_band(flow, &mut cleared, &mut position, cuts))
+        } else {
+            advance >= 4.0 * SAG
+        };
+        if !committed {
             return Ok(band);
         }
     }
     Err("pocket reached the band limit".into())
+}
+
+fn commit_band(
+    flow: &mut Flow<'_>,
+    cleared: &mut Paths64,
+    position: &mut Point64,
+    mut cuts: Paths64,
+) -> bool {
+    let radius = flow.level.tool_radius;
+    cuts.sort_by(|a, b| {
+        distance(mm(*position), mm(a[0])).total_cmp(&distance(mm(*position), mm(b[0])))
+    });
+    let mut advanced = false;
+    for cut in cuts {
+        if flow.commit_pass(cut, false, false) {
+            let pass = flow.passes.last().unwrap();
+            let committed = pass.points.iter().copied().map(scaled).collect::<Path64>();
+            *position = *committed.last().unwrap();
+            *cleared = union_64(cleared, &sweep(&committed, radius), FillRule::NonZero);
+            advanced = true;
+        }
+    }
+    advanced
+}
+
+fn length(path: &Path64) -> f64 {
+    path.windows(2)
+        .map(|edge| distance(mm(edge[0]), mm(edge[1])))
+        .sum()
 }
 
 struct PocketPass<'a, 'level> {
