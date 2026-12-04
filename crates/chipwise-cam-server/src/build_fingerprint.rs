@@ -68,7 +68,11 @@ pub(crate) fn field(hash: &mut Sha256, bytes: &[u8]) {
     hash.update(bytes);
 }
 
-pub(crate) fn source_fingerprint(root: &Path, mut watch: impl FnMut(&Path)) -> io::Result<Sha256> {
+pub(crate) fn source_fingerprint(
+    root: &Path,
+    prepared_native: bool,
+    mut watch: impl FnMut(&Path),
+) -> io::Result<Sha256> {
     let mut files = Vec::new();
     for relative in REPOSITORY_INPUTS {
         let path = root.join(relative);
@@ -76,6 +80,9 @@ pub(crate) fn source_fingerprint(root: &Path, mut watch: impl FnMut(&Path)) -> i
         collect(&path, &mut files)?;
     }
     packages(&root.join("crates"), &mut files, &mut watch)?;
+    if prepared_native {
+        package(&root.join("cam/spikes/s5-front"), &mut files, &mut watch)?;
+    }
     for relative in VENDORED_PACKAGES {
         package(&root.join(relative), &mut files, &mut watch)?;
     }
