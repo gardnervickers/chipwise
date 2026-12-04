@@ -1,7 +1,7 @@
 use clipper2_rust::{
     ClipType, Clipper64, EndType, FillRule, JoinType, Path64, Paths64, Point64,
-    PointInPolygonResult, area, area_paths, difference_64, inflate_paths_64, point_in_polygon,
-    union_64, union_subjects_64,
+    PointInPolygonResult, PolyTree64, area, area_paths, boolean_op_tree_64, difference_64,
+    inflate_paths_64, intersect_64, point_in_polygon, simplify_path, union_64, union_subjects_64,
 };
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
@@ -10,8 +10,12 @@ type Point = [f64; 2];
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
 const WALL_MARGIN: f64 = 4.0 * SAG;
+const WALL_RAIL_MARGIN: f64 = 5.0 * SAG;
 const SAMPLE: f64 = 0.40;
-const ANGLE_SAMPLES: usize = 144;
+const ANGLE_SAMPLES: usize = 72;
+const MIN_CHORD: f64 = 0.020;
+const CONTACT_ON: usize = 2;
+const CONTACT_OFF: usize = 0;
 
 #[derive(Deserialize)]
 pub struct Level {
@@ -24,6 +28,7 @@ pub struct Level {
 
 #[derive(Deserialize)]
 pub struct Section {
+    stock_polylines: Vec<Vec<Point>>,
     removable_polylines: Vec<Vec<Point>>,
     protected_polylines: Vec<Vec<Point>>,
     centre_domain_polylines: Vec<Vec<Point>>,
@@ -152,7 +157,11 @@ fn clip_open(source: &Path64, domain: &Paths64) -> Result<Paths64, String> {
 
 fn cuttable_contours(rings: Paths64, domain: &Paths64) -> Result<Paths64, String> {
     let mut cuts = Vec::new();
-    for mut source in rings {
+    for source in rings {
+        let mut source = simplify_path(&source, SAG * GRID / 2.0, true);
+        if source.len() < 3 {
+            continue;
+        }
         // Clipper outer rings are CCW. Reverse all boundaries so the material
         // that generated the offset is on the right, including at holes.
         source.reverse();
@@ -166,6 +175,9 @@ fn cuttable_contours(rings: Paths64, domain: &Paths64) -> Result<Paths64, String
             let tail = pieces.remove(start);
             let end = if end > start { end - 1 } else { end };
             pieces[end].extend(tail.into_iter().skip(1));
+        }
+        for piece in &mut pieces {
+            *piece = simplify_path(piece, SAG * GRID / 2.0, false);
         }
         cuts.extend(pieces);
     }
@@ -224,79 +236,289 @@ fn sweep(path: &Path64, radius: f64) -> Paths64 {
     }
 }
 
-// Try to enter along the contour tangent from air. This only places a lead;
-// the existing linker owns the axial arrival and transfer.
-fn lead_from_air(
-    path: &mut Path64,
-    domain: &Paths64,
-    live: &Paths64,
-    radius: f64,
-) -> Result<(), String> {
-    let closed = path.first() == path.last();
-    let blocked = Region::new(&offset(live, radius + WALL_MARGIN, EndType::Polygon));
-    let candidates = if closed { path.len() - 1 } else { 1 };
-    if closed && let Some(index) = (0..candidates).find(|&i| !blocked.contains(mm(path[i]))) {
-        path.pop();
-        path.rotate_left(index);
-        path.push(path[0]);
-        return Ok(());
-    }
-    for index in 0..candidates {
-        let a = mm(path[index]);
-        let tangent = direction(a, mm(path[index + 1]));
-        let probe = scaled([
-            a[0] - tangent[0] * radius * 2.0,
-            a[1] - tangent[1] * radius * 2.0,
-        ]);
-        let ray = vec![path[index], probe];
-        for piece in clip_open(&ray, domain)? {
-            if piece.first() != Some(&path[index]) {
-                continue;
-            }
-            let end = *piece.last().unwrap();
-            if end == path[index] || blocked.contains(mm(end)) {
-                continue;
-            }
-            if closed {
-                path.pop();
-                path.rotate_left(index);
-                path.push(path[0]);
-            }
-            path.insert(0, end);
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
-fn sample_pass(path: &Path64, live: &Region, ring: &[Point], radius: f64, wall: bool) -> Pass {
-    let mut points = vec![mm(path[0])];
+fn sampled(path: &Path64) -> Path64 {
+    let mut result = vec![path[0]];
     for edge in path.windows(2) {
         let (a, b) = (mm(edge[0]), mm(edge[1]));
         let count = (distance(a, b) / SAMPLE).ceil() as usize;
-        points.extend((1..=count).map(|index| mix(a, b, index as f64 / count as f64)));
+        result.extend((1..=count).map(|index| scaled(mix(a, b, index as f64 / count as f64))));
     }
-    let mut engagement_rad = Vec::with_capacity(points.len());
-    let mut radial_depth_mm = Vec::with_capacity(points.len());
-    for (index, &p) in points.iter().enumerate() {
-        let mut hit = 0;
-        let mut rightmost: f64 = 1.0;
-        let tangent = if index == 0 {
-            direction(p, points[1])
-        } else {
-            direction(points[index - 1], p)
-        };
-        let right = [tangent[1], -tangent[0]];
-        for &unit in ring {
-            let q = [p[0] + radius * unit[0], p[1] + radius * unit[1]];
-            let swept = index > 0 && distance(q, points[index - 1]) < radius - SAG;
-            if !swept && live.contains(q) {
-                hit += 1;
-                rightmost = rightmost.min(dot(unit, right));
+    result
+}
+
+fn remove_short_chords(path: &mut Path64) {
+    let mut write = 1;
+    for read in 1..path.len() {
+        if distance(mm(path[write - 1]), mm(path[read])) >= MIN_CHORD {
+            path[write] = path[read];
+            write += 1;
+        } else if read + 1 == path.len()
+            && write > 1
+            && distance(mm(path[write - 2]), mm(path[read])) >= MIN_CHORD
+        {
+            path[write - 1] = path[read];
+        }
+    }
+    path.truncate(write);
+}
+
+#[derive(Default)]
+struct Contact {
+    right: usize,
+    left: usize,
+    depth: f64,
+}
+
+impl Contact {
+    fn total(&self) -> usize {
+        self.right + self.left
+    }
+}
+
+fn contact(live: &Region, directions: &[Point], p: Point, tangent: Point, radius: f64) -> Contact {
+    let left = [-tangent[1], tangent[0]];
+    let mut result = Contact::default();
+    for &[x, y] in directions {
+        let u = [x * tangent[0] + y * left[0], x * tangent[1] + y * left[1]];
+        let q = [p[0] + radius * u[0], p[1] + radius * u[1]];
+        if live.contains(q) {
+            if y < 0.0 {
+                result.right += 1;
+            } else {
+                result.left += 1;
+            }
+            result.depth = result.depth.max(radius * (1.0 - y.abs()));
+        }
+    }
+    result
+}
+
+fn edge_contact(live: &Region, directions: &[Point], edge: &[Point64], radius: f64) -> Contact {
+    let (a, b) = (mm(edge[0]), mm(edge[1]));
+    contact(live, directions, mix(a, b, 0.5), direction(a, b), radius)
+}
+
+fn active_stretches(path: &Path64, live: &Region, directions: &[Point], radius: f64) -> Paths64 {
+    let mut path = path.clone();
+    let mut counts: Vec<_> = path
+        .windows(2)
+        .map(|edge| edge_contact(live, directions, edge, radius).total())
+        .collect();
+    // Put the seam of a cyclic contour in air so an active run crossing
+    // the former seam is emitted once.
+    if path.first() == path.last()
+        && let Some(seam) = counts.iter().position(|&count| count <= CONTACT_OFF)
+    {
+        path.pop();
+        path.rotate_left(seam);
+        path.push(path[0]);
+        counts.rotate_left(seam);
+    }
+
+    let mut result = Vec::new();
+    let mut start = None;
+    let mut last = 0;
+    let mut gap = 0.0;
+    let overlap = radius / 8.0;
+    for (index, &count) in counts.iter().enumerate() {
+        if count
+            > if start.is_some() {
+                CONTACT_OFF
+            } else {
+                CONTACT_ON
+            }
+        {
+            start.get_or_insert(index);
+            last = index + 1;
+            gap = 0.0;
+        } else if let Some(first) = start {
+            gap += distance(mm(path[index]), mm(path[index + 1]));
+            if gap > overlap {
+                result.push(path[first..=last].to_vec());
+                start = None;
             }
         }
-        engagement_rad.push(hit as f64 * TAU / ring.len() as f64);
-        radial_depth_mm.push(radius * (1.0 - rightmost));
+    }
+    if let Some(first) = start {
+        result.push(path[first..=last].to_vec());
+    }
+    result
+}
+
+fn shifted(point: Point, heading: Point, retreat: f64) -> Point {
+    [
+        point[0] - heading[1] * retreat,
+        point[1] + heading[0] * retreat,
+    ]
+}
+
+fn ease_rough_front(
+    mut path: Path64,
+    live: &Region,
+    domain: &Region,
+    directions: &[Point],
+    radius: f64,
+    aim: f64,
+) -> Path64 {
+    let aim = aim * directions.len() as f64 / (TAU / 2.0);
+    let closed = path.first() == path.last();
+    for _ in 0..3 {
+        let mut lengths = vec![0.0];
+        for edge in path.windows(2) {
+            lengths.push(lengths.last().unwrap() + distance(mm(edge[0]), mm(edge[1])));
+        }
+        let total = *lengths.last().unwrap();
+        let mut retreat = vec![0.0_f64; path.len()];
+        for (index, edge) in path.windows(2).enumerate() {
+            let (a, b) = (mm(edge[0]), mm(edge[1]));
+            let heading = direction(a, b);
+            let midpoint = mix(a, b, 0.5);
+            let load = |amount| {
+                contact(
+                    live,
+                    directions,
+                    shifted(midpoint, heading, amount),
+                    heading,
+                    radius,
+                )
+                .total() as f64
+            };
+            if load(0.0) <= 1.23 * aim {
+                continue;
+            }
+            let mut lo = 0.0;
+            let mut hi = radius / 2.0;
+            while hi - lo > SAG {
+                let mid = (lo + hi) / 2.0;
+                if load(mid) <= aim {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let station = mix([lengths[index], 0.0], [lengths[index + 1], 0.0], 0.5)[0];
+            let span = radius.max(hi * 8.0);
+            for (i, &length) in lengths.iter().enumerate() {
+                let mut delta = (length - station).abs();
+                if closed {
+                    delta = delta.min(total - delta);
+                }
+                if delta < span {
+                    let weight = (1.0 + (delta / span * TAU / 2.0).cos()) / 2.0;
+                    retreat[i] = retreat[i].max(hi * weight);
+                }
+            }
+        }
+        if retreat.iter().all(|&amount| amount < SAG) {
+            break;
+        }
+        let mut eased = path.clone();
+        for (index, &amount) in retreat.iter().enumerate() {
+            if amount < SAG {
+                continue;
+            }
+            let before = if closed && index == 0 {
+                path.len() - 2
+            } else {
+                index.saturating_sub(1)
+            };
+            let after = if closed && index == path.len() - 1 {
+                1
+            } else {
+                (index + 1).min(path.len() - 1)
+            };
+            if path[before] == path[after] {
+                continue;
+            }
+            let p = mm(path[index]);
+            let q = shifted(p, direction(mm(path[before]), mm(path[after])), amount);
+            if domain.contains(q) {
+                eased[index] = scaled(q);
+            }
+        }
+        remove_short_chords(&mut eased);
+        if eased.len() < 2 {
+            break;
+        }
+        path = eased;
+    }
+    path
+}
+
+fn tangent_arc(p: Point, tangent: Point, size: f64, lead_in: bool) -> Path64 {
+    let left = [-tangent[1], tangent[0]];
+    let max_angle = TAU / 4.0;
+    let chord_angle = 2.0 * (1.0 - SAG / size).acos();
+    let steps = (max_angle / chord_angle).ceil().max(2.0) as usize;
+    let mut result: Path64 = (0..=steps)
+        .map(|i| {
+            let angle = max_angle * i as f64 / steps as f64;
+            let along = if lead_in { -1.0 } else { 1.0 } * size * angle.sin();
+            let away = size * (1.0 - angle.cos());
+            scaled([
+                p[0] + tangent[0] * along + left[0] * away,
+                p[1] + tangent[1] * along + left[1] * away,
+            ])
+        })
+        .collect();
+    if lead_in {
+        result.reverse();
+    }
+    result
+}
+
+fn lead(
+    path: &[Point64],
+    domain: &Region,
+    live: &Region,
+    blocked: &Region,
+    directions: &[Point],
+    radius: f64,
+    limit: usize,
+    lead_in: bool,
+) -> Option<Path64> {
+    let edge = if lead_in {
+        &path[..2]
+    } else {
+        &path[path.len() - 2..]
+    };
+    let at = if lead_in { mm(edge[0]) } else { mm(edge[1]) };
+    let tangent = direction(mm(edge[0]), mm(edge[1]));
+    if !blocked.contains(at) {
+        return Some(Vec::new());
+    }
+    [0.45, 0.65, 0.90, 1.20]
+        .into_iter()
+        .map(|scale| tangent_arc(at, tangent, radius * scale, lead_in))
+        .find(|arc| {
+            let endpoint = if lead_in {
+                arc[0]
+            } else {
+                *arc.last().unwrap()
+            };
+            !blocked.contains(mm(endpoint))
+                && arc.iter().all(|&p| domain.contains(mm(p)))
+                && arc.windows(2).all(|edge| {
+                    let c = edge_contact(live, directions, edge, radius);
+                    c.left <= c.right && c.total() <= limit
+                })
+        })
+}
+
+fn sample_pass(
+    path: &Path64,
+    live: &Region,
+    directions: &[Point],
+    radius: f64,
+    wall: bool,
+) -> Pass {
+    let points: Vec<_> = path.iter().copied().map(mm).collect();
+    let mut engagement_rad = vec![0.0];
+    let mut radial_depth_mm = vec![0.0];
+    for edge in path.windows(2) {
+        let c = edge_contact(live, directions, edge, radius);
+        engagement_rad.push(c.total() as f64 * (TAU / 2.0) / directions.len() as f64);
+        radial_depth_mm.push(c.depth);
     }
     Pass {
         points,
@@ -315,31 +537,104 @@ struct Flow<'a> {
 }
 
 impl Flow<'_> {
-    fn add(&mut self, mut path: Path64, wall: bool) -> Result<(), String> {
+    fn add(&mut self, path: Path64, wall: bool) {
         if path.len() < 2 {
-            return Ok(());
+            return;
         }
         let radius = self.level.tool_radius;
-        let mut remaining = difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero);
-        if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
-            return Ok(());
+        let limit = (1.25 * self.level.max_engagement_rad * self.directions.len() as f64
+            / (TAU / 2.0)) as usize;
+        let live = Region::new(&self.live);
+        let domain = Region::new(&self.domain);
+        let mut path = sampled(&path);
+        remove_short_chords(&mut path);
+        if path.len() < 2 {
+            return;
         }
-        if self.passes.is_empty() || path.first() == path.last() {
-            let original_len = path.len();
-            lead_from_air(&mut path, &self.domain, &self.live, radius)?;
-            if path.len() != original_len {
-                remaining = difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero);
+        if !wall {
+            path = ease_rough_front(
+                path,
+                &live,
+                &domain,
+                &self.directions,
+                radius,
+                self.level.max_engagement_rad,
+            );
+        }
+        let stretches = active_stretches(&path, &live, &self.directions, radius);
+        for mut stretch in stretches {
+            let live = Region::new(&self.live);
+            let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+            let side = stretch.windows(2).fold(0.0, |side, edge| {
+                let c = edge_contact(&live, &self.directions, edge, radius);
+                side + (c.right as f64 - c.left as f64) * distance(mm(edge[0]), mm(edge[1]))
+            });
+            if side < 0.0 {
+                stretch.reverse();
             }
+            if stretch.first() == stretch.last() {
+                let mut indices: Vec<_> = (0..stretch.len() - 1).collect();
+                indices.sort_by_key(|&index| {
+                    edge_contact(&live, &self.directions, &stretch[index..=index + 1], radius)
+                        .total()
+                });
+                if let Some((index, approach)) = indices.into_iter().find_map(|index| {
+                    lead(
+                        &stretch[index..=index + 1],
+                        &domain,
+                        &live,
+                        &blocked,
+                        &self.directions,
+                        radius,
+                        limit,
+                        true,
+                    )
+                    .map(|approach| (index, approach))
+                }) {
+                    stretch.pop();
+                    stretch.rotate_left(index);
+                    stretch.push(stretch[0]);
+                    if !approach.is_empty() {
+                        stretch.splice(..1, approach);
+                    }
+                }
+            } else if let Some(approach) = lead(
+                &stretch,
+                &domain,
+                &live,
+                &blocked,
+                &self.directions,
+                radius,
+                limit,
+                true,
+            ) && !approach.is_empty()
+            {
+                stretch.splice(..1, approach);
+            }
+            if let Some(departure) = lead(
+                &stretch,
+                &domain,
+                &live,
+                &blocked,
+                &self.directions,
+                radius,
+                limit,
+                false,
+            ) {
+                stretch.extend(departure.into_iter().skip(1));
+            }
+            remove_short_chords(&mut stretch);
+            if stretch.len() < 2 {
+                continue;
+            }
+            let remaining = difference_64(&self.live, &sweep(&stretch, radius), FillRule::NonZero);
+            if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
+                continue;
+            }
+            self.passes
+                .push(sample_pass(&stretch, &live, &self.directions, radius, wall));
+            self.live = remaining;
         }
-        self.passes.push(sample_pass(
-            &path,
-            &Region::new(&self.live),
-            &self.directions,
-            radius,
-            wall,
-        ));
-        self.live = remaining;
-        Ok(())
     }
 }
 
@@ -397,6 +692,46 @@ fn next_band(solid: &Paths64, wall: &Paths64, radius: f64, step: f64) -> Band {
     }
 }
 
+// Open exterior targets can be inset from the physical blank. Extend those
+// components to their actual open edge so the first band can arrive from air.
+fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
+    let blank = rings(&section.stock_polylines);
+    let target = rings(&section.removable_polylines);
+    let mut tree = PolyTree64::new();
+    boolean_op_tree_64(
+        ClipType::Difference,
+        FillRule::NonZero,
+        &blank,
+        protected,
+        &mut tree,
+    );
+    let mut live = target.clone();
+    for &index in tree.root().children() {
+        let node = &tree.nodes[index];
+        let outer = node.polygon();
+        let exterior = outer.iter().any(|p| {
+            blank
+                .iter()
+                .any(|ring| point_in_polygon(*p, ring) == PointInPolygonResult::IsOn)
+        });
+        if !exterior {
+            continue;
+        }
+        let component: Paths64 = std::iter::once(outer.clone())
+            .chain(
+                node.children()
+                    .iter()
+                    .map(|&child| tree.nodes[child].polygon().clone()),
+            )
+            .collect();
+        let shared = intersect_64(&component, &target, FillRule::NonZero);
+        if area_paths(&shared) > (SAG * GRID).powi(2) {
+            live = union_64(&live, &component, FillRule::NonZero);
+        }
+    }
+    union_subjects_64(&live, FillRule::NonZero)
+}
+
 pub fn plan(level: &Level) -> Result<Plan, String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
@@ -411,13 +746,14 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         -WALL_MARGIN,
         EndType::Polygon,
     );
+    let protected = union_subjects_64(&rings(&section.protected_polylines), FillRule::NonZero);
     let mut flow = Flow {
         level,
         domain,
-        live: union_subjects_64(&rings(&section.removable_polylines), FillRule::NonZero),
+        live: initial_stock(section, &protected),
         directions: (0..ANGLE_SAMPLES)
             .map(|i| {
-                let angle = (i as f64 + 0.5) * TAU / ANGLE_SAMPLES as f64;
+                let angle = ((i as f64 + 0.5) / ANGLE_SAMPLES as f64 - 0.5) * TAU / 2.0;
                 [angle.cos(), angle.sin()]
             })
             .collect(),
@@ -426,33 +762,45 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
 
     // The inaccessible solid remains in the front geometry even after
     // neighbouring removable stock has been swept.
-    // Removable excludes air already open at this level. Using the blank
-    // complement here would incorrectly turn that air back into solid.
-    let protected = union_subjects_64(&rings(&section.protected_polylines), FillRule::NonZero);
     let wall = offset(
         &rings(&section.wall_offset_polylines),
-        2.0 * WALL_MARGIN,
+        WALL_RAIL_MARGIN,
         EndType::Polygon,
     );
+    let rough_wall = offset(&wall, radius / 4.0, EndType::Polygon);
     let mut bands = 0;
     loop {
         let solid = union_64(&flow.live, &protected, FillRule::NonZero);
         let band = next_band(&solid, &wall, radius, step);
-        let envelope = union_64(&band.front, &wall, FillRule::NonZero);
+        let envelope = if band.wall {
+            wall.clone()
+        } else {
+            union_64(&band.front, &rough_wall, FillRule::NonZero)
+        };
         // Closing the envelope rounds re-entrant joins on the cleared side.
         // Keep the original envelope wherever the sampled arc falls inside it.
-        let blend = step / 2.0;
+        let blend = if band.wall { step / 2.0 } else { radius };
         let round = offset(
             &offset(&envelope, blend, EndType::Polygon),
             -blend,
             EndType::Polygon,
         );
-        let frontier = union_64(&envelope, &round, FillRule::NonZero);
+        let frontier = if band.wall {
+            envelope
+        } else {
+            union_64(&envelope, &round, FillRule::NonZero)
+        };
         let before = flow.passes.len();
         for cut in cuttable_contours(frontier, &flow.domain)? {
-            flow.add(cut, band.wall)?;
+            flow.add(cut, band.wall);
         }
-        if flow.passes.len() == before || band.wall {
+        if band.wall {
+            break;
+        }
+        if flow.passes.len() == before {
+            for cut in cuttable_contours(wall.clone(), &flow.domain)? {
+                flow.add(cut, true);
+            }
             break;
         }
         bands += 1;
