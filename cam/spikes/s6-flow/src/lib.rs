@@ -1030,7 +1030,8 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         EndType::Polygon,
     );
     let rough_wall = offset(&wall, radius / 4.0, EndType::Polygon);
-    let (open, pockets) = pocket::divide(&flow.domain, &flow.live, &protected, radius);
+    let blank = rings(&section.stock_polylines);
+    let (open, pockets) = pocket::divide(&flow.domain, &blank, radius);
     let mut gaps = pocket::unreachable(section, radius);
     let mut entries = Vec::new();
     let reach = offset(&flow.domain, radius, EndType::Polygon);
@@ -1038,6 +1039,10 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
     let mut bands = flow.run_bands(&protected, &wall, &rough_wall, step)?;
     for component in pockets {
         flow.domain = component;
+        let reach = offset(&flow.domain, radius, EndType::Polygon);
+        if area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) < (SAG * GRID).powi(2) {
+            continue;
+        }
         let Some(entry) = pocket::helix(&flow.domain, radius, flow.passes.len()) else {
             gaps.push(pocket::Gap::no_helix(&flow.domain));
             continue;
@@ -1047,6 +1052,10 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         flow.live = difference_64(&flow.live, &opened, FillRule::NonZero);
         let prefer_complete_offsets = entry.inscribed_radius_mm >= radius / 4.0;
         bands += pocket::grow(&mut flow, opened, orbit[0], step, prefer_complete_offsets)?;
+        let rest = intersect_64(&flow.live, &reach, FillRule::NonZero);
+        if area_paths(&rest) > radius * SAG * GRID.powi(2) {
+            gaps.push(Gap::uncut_pocket(&rest));
+        }
         entries.push(entry);
     }
     let reachable_remaining_mm2 =

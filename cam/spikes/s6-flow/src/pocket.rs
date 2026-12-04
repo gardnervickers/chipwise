@@ -33,6 +33,10 @@ impl Gap {
     pub(super) fn no_helix(component: &Paths64) -> Self {
         Self::new("no_legal_helix_in_centre_domain", component)
     }
+
+    pub(super) fn uncut_pocket(stock: &Paths64) -> Self {
+        Self::new("bounded_pocket_front_stalled", stock)
+    }
 }
 
 fn components(paths: &Paths64) -> Vec<Paths64> {
@@ -61,14 +65,8 @@ fn components(paths: &Paths64) -> Vec<Paths64> {
         .collect()
 }
 
-pub(super) fn divide(
-    domain: &Paths64,
-    live: &Paths64,
-    protected: &Paths64,
-    radius: f64,
-) -> (Paths64, Vec<Paths64>) {
-    let solid = union_64(live, protected, FillRule::NonZero);
-    let blocked = offset(&solid, radius + WALL_MARGIN, EndType::Polygon);
+pub(super) fn divide(domain: &Paths64, blank: &Paths64, radius: f64) -> (Paths64, Vec<Paths64>) {
+    let blocked = offset(blank, radius + WALL_MARGIN, EndType::Polygon);
     let mut open = Vec::new();
     let mut closed = Vec::new();
     for component in components(domain) {
@@ -235,6 +233,7 @@ pub(super) fn grow(
     let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
         .floor() as usize;
     let domain = Region::new(&flow.domain);
+    let min_advance = 4.0 * SAG;
     for band in 0..256 {
         let mut advance = step;
         let mut offers = Vec::new();
@@ -243,7 +242,7 @@ pub(super) fn grow(
         let live = Region::new(&flow.live);
         let free_centres = offset(&cleared, -radius - WALL_MARGIN, EndType::Polygon);
         let available = Region::new(&free_centres);
-        while advance >= 4.0 * SAG {
+        while advance >= min_advance {
             let trial = PocketPass {
                 flow,
                 available: &available,
@@ -307,7 +306,7 @@ pub(super) fn grow(
                 .into_iter()
                 .any(|(_, cuts)| commit_band(flow, &mut cleared, &mut position, cuts))
         } else {
-            advance >= 4.0 * SAG
+            advance >= min_advance
         };
         if !committed {
             return Ok(band);
@@ -328,6 +327,20 @@ fn commit_band(
     });
     let mut advanced = false;
     for cut in cuts {
+        let live = Region::new(&flow.live);
+        let climb = cut.windows(2).all(|edge| {
+            let (a, b) = (mm(edge[0]), mm(edge[1]));
+            let heading = direction(a, b);
+            [0.0, 0.25, 0.50, 0.75, 1.0].into_iter().all(|t| {
+                [radius, radius + SAG].into_iter().all(|r| {
+                    let engagement = contact(&live, &flow.directions, mix(a, b, t), heading, r);
+                    engagement.left == 0 || engagement.right > engagement.left
+                })
+            })
+        });
+        if !climb {
+            continue;
+        }
         if flow.commit_pass(cut, false, false) {
             let pass = flow.passes.last().unwrap();
             let committed = pass.points.iter().copied().map(scaled).collect::<Path64>();

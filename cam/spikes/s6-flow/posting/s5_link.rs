@@ -261,7 +261,6 @@ fn append_helix(
     {
         return Err("invalid flow helix orbit".into());
     }
-    let first = orbit[0];
     let blank_top = stock.model.blank_max[2];
     let transit = blank_top + LINK_MARGIN;
     let top = orbit
@@ -274,12 +273,29 @@ fn append_helix(
         .map(|edge| distance(edge[0], edge[1]))
         .sum::<f64>();
     let ramp_angle = 3.0_f64.to_radians();
-    let turns = ((top - level.depth) / (circumference * ramp_angle.tan()))
-        .ceil()
-        .max(1.0) as usize;
-    if turns > 1000 || turns.saturating_mul(orbit.len()) > 200_000 {
+    let run = (top - level.depth) / ramp_angle.tan();
+    let segments = orbit.len() - 1;
+    let budget = (segments * 1_000).min(200_000);
+    if !(run.is_finite() && run > 0.0 && circumference.is_finite() && circumference > 0.0)
+        || run > circumference * (budget / segments) as f64
+    {
         return Err("flow helix exceeds the entry motion budget".into());
     }
+    // Work backwards from the landing phase. Start at the last full chord
+    // that can reach the floor within the ramp angle, including partial turns.
+    let mut descent = vec![(orbit[0], 0.0)];
+    let mut length = 0.0;
+    for edge in orbit.windows(2).rev().cycle().take(budget) {
+        length += distance(edge[0], edge[1]);
+        descent.push((edge[0], length));
+        if length >= run {
+            break;
+        }
+    }
+    if length < run {
+        return Err("flow helix exceeds the entry motion budget".into());
+    }
+    let first = descent.last().unwrap().0;
     if let Some(&from) = output.last() {
         let arrival = lifted_path(
             from,
@@ -293,30 +309,21 @@ fn append_helix(
         output.push(at(first, transit, MoveKind::Rapid));
     }
     append(output, [at(first, top, MoveKind::Rapid)]);
+    for (point, remaining) in descent.into_iter().rev().skip(1) {
+        let z = level.depth + (top - level.depth) * remaining / length;
+        let point = at(point, z, MoveKind::Ramp);
+        stock.stamp(*output.last().unwrap(), point);
+        output.push(point);
+    }
 
     // A full lap at the floor clears the footprint used by the polygon front.
     // It is part of opening the entry and uses the existing entry-feed policy.
-    let mut travelled = 0.0;
-    for turn in 0..=turns {
-        for (index, edge) in orbit.windows(2).enumerate() {
-            travelled += distance(edge[0], edge[1]);
-            let fraction = (travelled / (circumference * turns as f64)).min(1.0);
-            let z = if turn == turns || (turn + 1 == turns && index + 2 == orbit.len()) {
-                level.depth
-            } else {
-                top + (level.depth - top) * fraction
-            };
-            let point = at(edge[1], z, MoveKind::Ramp);
-            let sweep = if turn == turns {
-                // The floor lap is an explicit linear path. S5's Ramp stamp
-                // reserves Z uncertainty for flattened native curves.
-                at(edge[1], z, MoveKind::Cut)
-            } else {
-                point
-            };
-            stock.stamp(*output.last().unwrap(), sweep);
-            output.push(point);
-        }
+    for &point in &orbit[1..] {
+        // The floor lap is an explicit linear path. S5's Ramp stamp reserves
+        // Z uncertainty for flattened native curves.
+        let swept = at(point, level.depth, MoveKind::Cut);
+        stock.stamp(*output.last().unwrap(), swept);
+        output.push(at(point, level.depth, MoveKind::Ramp));
     }
     Ok(())
 }
