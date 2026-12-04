@@ -2031,6 +2031,16 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(true)
     }
 
+    /// A fed join inside one pass: only the fixed scene needs clearance.
+    pub(super) fn join_clear(&self, from: ToolPose, to: ToolPose) -> Result<bool, PlanError> {
+        if from.axis.angle_to(&to.axis) >= std::f64::consts::PI - ANGULAR_EPS {
+            return Ok(false);
+        }
+        let motion =
+            LinearMove::new(from, to, self.env.assembly).map_err(|e| self.contact(from.tip, e))?;
+        self.scene_clear(&motion)
+    }
+
     pub(super) fn pivot(&self, from: ToolPose, to: ToolPose) -> Result<bool, PlanError> {
         if from.axis.angle_to(&to.axis) >= std::f64::consts::PI - ANGULAR_EPS {
             return Ok(false);
