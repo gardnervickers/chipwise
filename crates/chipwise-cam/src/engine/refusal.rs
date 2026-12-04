@@ -153,6 +153,12 @@ impl NextPlanError {
             Self::HoldingTabs { message, .. } => {
                 ("tab_setup", "Holding tabs".into(), message.clone(), None)
             }
+            Self::NoAdaptiveCuts { gaps, .. } => (
+                "adaptive_stock_left",
+                "Pattern".into(),
+                self.to_string(),
+                gaps.first().and_then(|gap| gap.location()),
+            ),
             Self::Strategy {
                 stage, location, ..
             } => ("unspecified", stage.clone(), String::new(), *location),

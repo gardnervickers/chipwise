@@ -8,7 +8,7 @@ use chipwise_geom::{Point3, PointIn, Region2, Unit3, Vec3, VecIn};
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
-        RoughingParams,
+        RoughingParams, refined_sections,
     },
     facing::CutDirection,
 };
@@ -118,6 +118,17 @@ impl<'a> Recipe<'a> {
                 source: "base",
             });
         }
+        let sections: Vec<_> = schedule
+            .iter()
+            .map(|scheduled| &scheduled.section)
+            .collect();
+        let refined = refined_sections(ctx, &family, &self.params, &base, &sections)
+            .map_err(|e| e.to_string())?;
+        schedule.extend(refined.into_iter().map(|(level, section)| Scheduled {
+            level,
+            section,
+            source: "additional",
+        }));
         let floors = family
             .floor_sections(ctx, &self.params, &base)
             .map_err(|e| e.to_string())?;

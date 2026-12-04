@@ -128,6 +128,8 @@ export class Viewport {
     this.finding.visible = false;
     this.finding.renderOrder = 10;
     this.partFrame.add(this.finding);
+    this.findingOutline = new THREE.Group();
+    this.partFrame.add(this.findingOutline);
     this.camera = new THREE.OrthographicCamera();
     this.center = new THREE.Vector3();
     this.span = 180;
@@ -218,7 +220,7 @@ export class Viewport {
     this.setPicking(null);
     this.fitted = false;
     this.trail = undefined;
-    this.finding.visible = false;
+    this.showFinding();
     this.render();
   }
 
@@ -496,12 +498,23 @@ export class Viewport {
     this.layers.Origin.add(axes);
   }
 
-  showFinding(xyz, danger) {
+  showFinding(xyz, danger, rings) {
     this.finding.visible = Array.isArray(xyz) && xyz.length === 3 && xyz.every(Number.isFinite);
     if (this.finding.visible) {
       this.finding.position.set(...xyz);
       this.finding.scale.setScalar(this.span * .007);
       this.finding.material.color.setHex(danger ? 0xff6b6b : 0xffbd60);
+    }
+    if (rings !== this.findingRings) {
+      this.findingRings = rings;
+      clear(this.findingOutline);
+      for (const ring of rings || []) {
+        const geometry = new THREE.BufferGeometry().setFromPoints(ring.map(vector));
+        const material = new THREE.LineBasicMaterial({color:0xffbd60,depthTest:false,depthWrite:false});
+        const outline = new THREE.LineLoop(geometry,material);
+        outline.renderOrder = 10;
+        this.findingOutline.add(outline);
+      }
     }
     this.showFindingMap(this.finding.visible && xyz,danger);
   }

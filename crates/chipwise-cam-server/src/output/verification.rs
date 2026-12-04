@@ -5,6 +5,7 @@
 pub(crate) use chipwise_cam::verification::stock_review;
 use chipwise_cam::verification::{fixture_leftover_message, leftover_count};
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -15,6 +16,8 @@ use crate::{
     presentation::{DiagnosticLabels, rounded},
     simulation::{SimulationError, Simulations},
 };
+
+const ADAPTIVE_STOCK_LEFT: &str = "adaptiveStockLeft";
 
 pub(crate) fn blocks_post(problem: &Value) -> bool {
     problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
@@ -70,6 +73,14 @@ pub(crate) fn simulation_evidence(
                         "kind":"left", "severity":"note", "source":"wallFinish",
                         "message":leftover["text"], "wallLeftover":leftover["name"],
                         "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
+                        "op":outcome["id"], "contact_body":"stock", "what":"",
+                    })
+                })).chain(outcome.adaptive_gaps().iter().map(|gap| {
+                    json!({
+                        "kind":"left", "severity":"note", "source":ADAPTIVE_STOCK_LEFT,
+                        "message":gap.note(), "gapReason":gap.reason, "areaMm2":gap.area_mm2,
+                        "levelDepthMm":gap.level_depth_mm, "xyzPart":gap.location(),
+                        "regionRingsPart":gap.rings,
                         "op":outcome["id"], "contact_body":"stock", "what":"",
                     })
                 }))
@@ -223,6 +234,7 @@ pub(crate) fn format_verification(
     let features = feature_anchors(part, planned);
     let faces = face_anchors(part, planned);
     let display_setup = planned.plan["setups"].get(0).map(|setup| &setup["id"]);
+    let model_frame = geometry::display_frame(planned, None).ok();
     let mut deviation_tolerance = None;
     let mut final_stock = None;
     let mut problems = Vec::new();
@@ -237,8 +249,10 @@ pub(crate) fn format_verification(
         for issue in values(&setup["problems"]) {
             let kind = issue["kind"].as_str().unwrap_or("limit");
             let witness: Option<Vec3> = serde_json::from_value(issue["xyz"].clone()).ok();
-            let xyz = witness
-                .and_then(|xyz| geometry::display_point(planned, setup_id, xyz))
+            let xyz = Vec3::deserialize(&issue["xyzPart"])
+                .ok()
+                .and_then(|xyz| model_frame.map(|frame| frame.work(xyz)))
+                .or_else(|| witness.and_then(|xyz| geometry::display_point(planned, setup_id, xyz)))
                 .map(|point| point.map(|value| rounded(value, 1000.)));
             let message = issue["message"]
                 .as_str()
@@ -343,6 +357,9 @@ pub(crate) fn format_verification(
                 "fixture",
                 "wallLeftover",
                 "radiusMm",
+                "gapReason",
+                "areaMm2",
+                "levelDepthMm",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();
@@ -361,6 +378,15 @@ pub(crate) fn format_verification(
                 if let Some(description) = issue["regionDescription"].as_str() {
                     problem["regionDescription"] = json!(labels.text(description));
                 }
+            }
+            if let Some(frame) = model_frame
+                && let Ok(mut rings) = Vec::<Vec<Vec3>>::deserialize(&issue["regionRingsPart"])
+            {
+                for point in rings.iter_mut().flatten() {
+                    *point = frame.work(*point);
+                }
+                problem["bounds"] = json!(geometry::ring_bounds(&rings));
+                problem["regionRings"] = json!(rings);
             }
             if problem["bounds"].is_null()
                 && let Some(bounds) = display_problem_bounds(planned, setup_id, issue)
@@ -385,7 +411,9 @@ pub(crate) fn format_verification(
         if !matches!(
             outcome["status"].as_str(),
             Some("refused" | "uncertain" | "pending" | "noTool")
-        ) || problems.iter().any(|issue| issue["op"] == outcome["id"])
+        ) || problems
+            .iter()
+            .any(|issue| issue["op"] == outcome["id"] && issue["source"] != ADAPTIVE_STOCK_LEFT)
         {
             continue;
         }
@@ -551,6 +579,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
                 problem["blocksPost"] == true,
                 problem
                     .get("regionSize")
+                    .or_else(|| problem.get("regionRings"))
                     .and_then(|_| problem["id"].as_u64()),
             ))
             .or_default()
@@ -574,7 +603,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
                 "stockReviewChanged":problem["stockReviewChanged"],
                 "text":problem["text"],
             });
-            for field in ["source", "fixture"] {
+            for field in ["source", "fixture", "regionRings"] {
                 if let Some(value) = problem.get(field) {
                     location[field] = value.clone();
                 }

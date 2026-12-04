@@ -147,9 +147,11 @@ pub struct ExportEligibility {
 
 /// One operation's deterministic outcome and its activity during this plan.
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
-#[serde(transparent)]
 pub struct OperationOutcome {
+    #[serde(flatten)]
     value: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    adaptive_gaps: Vec<engine::AdaptiveGap>,
     /// Runtime metadata is excluded from the canonical plan bytes.
     #[serde(skip)]
     pub planning: Option<OperationPlanning>,
@@ -183,6 +185,11 @@ impl OperationOutcome {
             .into_iter()
             .filter(move |_| self.value["status"] == "planned")
             .flatten()
+    }
+
+    /// Stock regions left at the adaptive strategy's certified levels.
+    pub fn adaptive_gaps(&self) -> &[engine::AdaptiveGap] {
+        &self.adaptive_gaps
     }
 }
 
@@ -1223,6 +1230,7 @@ fn plan_with_assemblies(
             remove_internal_mesh(target);
             let operation = &job.operations[operation_index];
             let mut planning = None;
+            let mut adaptive_gaps = Vec::new();
             let mut no_material = false;
             let mut lengthened_operation = None;
             let planned = match registry.planner_for(operation) {
@@ -1427,6 +1435,9 @@ fn plan_with_assemblies(
                             outcome["status"] = json!("refused");
                             outcome["reason"] = json!(error.to_string());
                             outcome["diagnostic"] = error.diagnostic(setup);
+                            if let engine::NextPlanError::NoAdaptiveCuts { gaps, .. } = error {
+                                adaptive_gaps = gaps;
+                            }
                             if let Some(text) = &shortfall
                                 && let Some(detail) = outcome["diagnostic"]["detail"].as_str()
                             {
@@ -1446,6 +1457,14 @@ fn plan_with_assemblies(
                 outcome["diagnostic"] = json!({"code":"no_material_remaining","stage":"Stock"});
             }
             let operation = &mut job.operations[operation_index];
+            if !adaptive_gaps.is_empty() {
+                operation.readouts["operationNotes"] = json!(
+                    adaptive_gaps
+                        .iter()
+                        .map(engine::AdaptiveGap::note)
+                        .collect::<Vec<_>>()
+                );
+            }
             done += usize::from(operation.enabled);
             // A suggestion becomes part of the default job only when the
             // strategy can plan it against the selected tool and incoming stock.
@@ -1471,6 +1490,7 @@ fn plan_with_assemblies(
                 });
             }
             if let Some(planned) = planned {
+                adaptive_gaps = planned.adaptive_gaps;
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
                         if let Some(leftovers) = readouts
@@ -1609,6 +1629,7 @@ fn plan_with_assemblies(
             }
             operation_outcomes.push(OperationOutcome {
                 value: outcome,
+                adaptive_gaps,
                 planning,
             });
         }
@@ -1653,6 +1674,7 @@ fn plan_with_assemblies(
             publish_operation(op, &outcome);
             operation_outcomes.push(OperationOutcome {
                 value: outcome,
+                adaptive_gaps: Vec::new(),
                 planning: None,
             });
         }
@@ -1684,6 +1706,7 @@ fn plan_with_assemblies(
             fields.shift_remove("fixture_leftovers");
             fields.shift_remove("wall_leftovers");
         }
+        outcome.adaptive_gaps.clear();
         operation.tool_ids.clear();
         publish_operation(operation, outcome);
         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {

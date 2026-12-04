@@ -6,7 +6,7 @@
 
 use base64::Engine;
 use chipwise_cam::{Bounds, Operation, Part, Planned};
-use chipwise_geom::Curve3;
+use chipwise_geom::{Aabb3, Curve3, Point3};
 use chipwise_toolpath::{Feed, MoveKind, Span, Toolpath};
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -807,6 +807,14 @@ pub(crate) fn display_point(planned: &Planned, setup: &str, xyz: Vec3) -> Option
     display_model_point(planned, setup_model_point(planned, setup, xyz)?)
 }
 
+pub(crate) fn ring_bounds(rings: &[Vec<Vec3>]) -> Option<Bounds> {
+    let bounds = Aabb3::from_points(rings.iter().flatten().copied().map(Point3::from_array));
+    (!bounds.is_empty()).then(|| Bounds {
+        min: bounds.min.to_array(),
+        max: bounds.max.to_array(),
+    })
+}
+
 /// Simulation problem markers follow the selected stock and part frame.
 pub(crate) fn reframe_problems(
     planned: &Planned,
@@ -827,7 +835,13 @@ pub(crate) fn reframe_problems(
         if let Ok(xyz) = Vec3::deserialize(&problem["xyz"]) {
             problem["xyz"] = json!(point(xyz));
         }
-        if let Ok(bounds) = Bounds::deserialize(&problem["bounds"]) {
+        if let Ok(mut rings) = Vec::<Vec<Vec3>>::deserialize(&problem["regionRings"]) {
+            for xyz in rings.iter_mut().flatten() {
+                *xyz = point(*xyz);
+            }
+            problem["bounds"] = json!(ring_bounds(&rings));
+            problem["regionRings"] = json!(rings);
+        } else if let Ok(bounds) = Bounds::deserialize(&problem["bounds"]) {
             let a = point(bounds.min);
             let b = point(bounds.max);
             let min: Vec3 = std::array::from_fn(|i| a[i].min(b[i]));

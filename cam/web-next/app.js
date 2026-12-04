@@ -232,7 +232,8 @@ function reflectScene(reason) {
     (s.layers.Part || s.pickingStock);
   viewport.setPicking(picking && mode || null,hoverGeometry);
   const finding = paths && currentFinding();
-  viewport.showFinding(refusalJump?.xyz || (finding && findingLocation(finding)?.center),Boolean(refusalJump || finding && blocksPosting(finding)));
+  viewport.showFinding(refusalJump?.xyz || (finding && findingLocation(finding)?.center),
+    Boolean(refusalJump || finding && blocksPosting(finding)),refusalJump ? undefined : finding?.regionRings);
   let layers = s.layers;
   if (paths && !s.timeline) layers = {...layers,Part:true};
   if ((paths && s.op && s.timeline && !range.playable) || (!paths && s.planning)) {

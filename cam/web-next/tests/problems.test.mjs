@@ -49,7 +49,8 @@ test('simulation findings use posted setup coordinates and transform verificatio
     timeline:{problems:[{id:1,setup,t:1,xyz:[11,-2,-3]}]},
     verification:{problems:[
       {id:1,setup,xyz:[1,2,3],accepted:true},
-      {id:2,setup,xyz:[4,5,6],bounds:{min:[2,4,6],max:[4,5,8]},regionSize:[2,1,2]},
+      {id:2,setup,xyz:[4,5,6],bounds:{min:[2,4,6],max:[4,5,8]},regionSize:[2,1,2],
+        regionRings:[[[2,4,6],[4,4,6],[4,5,6]]]},
     ]},
   };
   const [posted,verification] = simulationProblems(state);
@@ -58,6 +59,7 @@ test('simulation findings use posted setup coordinates and transform verificatio
   assert.deepEqual(verification.xyz,[14,-5,-6]);
   assert.deepEqual(verification.bounds,{min:[12,-5,-8],max:[14,-4,-6]});
   assert.deepEqual(verification.regionSize,[2,1,2]);
+  assert.deepEqual(verification.regionRings,[[[12,-4,-6],[14,-4,-6],[14,-5,-6]]]);
   // The job-wide Readiness drawer names a location in its finding's setup even before a jump.
   assert.deepEqual(simulationProblems({...state,step:'setup',simSetup:'top'})[1].xyz,[14,-5,-6]);
 });
