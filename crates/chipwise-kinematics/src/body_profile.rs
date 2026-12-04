@@ -120,6 +120,8 @@ impl std::error::Error for BodyProfileError {}
 pub(super) struct BodyProfile {
     pub bodies: Arc<[MachineBody]>,
     pub table_linear: [bool; 3],
+    /// Gap in mm between the supporting table body and the seated work.
+    pub work_standoff_mm: f64,
     exclusions: Vec<[String; 2]>,
 }
 
@@ -185,9 +187,17 @@ impl BodyProfile {
                 return Err(BodyProfileError::InvalidExclusion(pair));
             }
         }
+        let work_standoff_mm = field::<f64>(machine, "work_standoff_mm")?;
+        if !work_standoff_mm.is_finite() || work_standoff_mm < 0.0 {
+            return Err(BodyProfileError::Schema {
+                field: "work_standoff_mm",
+                detail: "expected a finite, nonnegative length".into(),
+            });
+        }
         Ok(Self {
             bodies,
             table_linear,
+            work_standoff_mm,
             exclusions: exclusions.into_iter().collect(),
         })
     }

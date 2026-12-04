@@ -8,7 +8,7 @@ use super::{
     extended,
     pose_query::{Contact, Query, query, validate_pose},
     scene::ClearanceScene,
-    solid::{Exclusion, prepare_assembly},
+    solid::{Exclusion, Prepared, prepare_assembly},
     support::{ContactError, ToolPose, invalid},
 };
 
@@ -84,27 +84,96 @@ pub fn accessibility(
     let results: Vec<_> = directions
         .par_iter()
         .map(|&dir| {
-            let evaluated = query(
+            access_at(
                 scene,
                 &solids,
                 ToolPose { tip, axis: dir },
+                ball,
                 options.tolerance,
-                Query::Access(ball),
-            )?;
-            let min_margin = evaluated
-                .clearance
-                .lower_bound
-                .min(evaluated.gouge.lower_bound + options.tolerance);
-            Ok(DirectionAccess {
-                dir,
-                ok: min_margin >= 0.0,
-                min_margin,
-                blocker: if min_margin < 0.0 {
-                    evaluated.blocker
-                } else {
-                    None
+            )
+        })
+        .collect();
+    results.into_iter().collect()
+}
+
+fn access_at(
+    scene: &ClearanceScene<'_>,
+    solids: &Prepared,
+    pose: ToolPose,
+    ball: Exclusion,
+    tolerance: f64,
+) -> Result<DirectionAccess, ContactError> {
+    let evaluated = query(scene, solids, pose, tolerance, Query::Access(ball))?;
+    let min_margin = evaluated
+        .clearance
+        .lower_bound
+        .min(evaluated.gouge.lower_bound + tolerance);
+    Ok(DirectionAccess {
+        dir: pose.axis,
+        ok: min_margin >= 0.0,
+        min_margin,
+        blocker: if min_margin < 0.0 {
+            evaluated.blocker
+        } else {
+            None
+        },
+    })
+}
+
+/// One posed accessibility test: the intended contact and the tool pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccessPose {
+    /// Intended contact point on the part.
+    pub point: Point3,
+    /// Programmed tool tip.
+    pub tip: Point3,
+    /// Direction from the tip toward the spindle.
+    pub axis: Unit3,
+}
+
+/// Tests independent poses in parallel with one prepared assembly and
+/// returns them in input order.
+///
+/// Each result equals [`accessibility`] at that pose's point with the
+/// offset `tip - point` and its axis as the only direction.
+pub fn accessibility_poses(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    poses: &[AccessPose],
+    tolerance: f64,
+) -> Result<Vec<DirectionAccess>, ContactError> {
+    let solids = prepare_assembly(assembly)?;
+    let radius = assembly.cutter().profile().max_radius() + tolerance;
+    let results: Vec<_> = poses
+        .par_iter()
+        .map(|pose| {
+            if !pose.point.is_finite() || !pose.tip.is_finite() {
+                return Err(invalid(
+                    pose.point,
+                    "Supply a finite accessibility point and tip",
+                ));
+            }
+            if !radius.is_finite() {
+                return Err(invalid(
+                    pose.point,
+                    "The intended contact ball exceeds the supported coordinate range",
+                ));
+            }
+            let posed = ToolPose {
+                tip: pose.tip,
+                axis: pose.axis,
+            };
+            validate_pose(posed, tolerance)?;
+            access_at(
+                scene,
+                &solids,
+                posed,
+                Exclusion {
+                    center: pose.point,
+                    radius,
                 },
-            })
+                tolerance,
+            )
         })
         .collect();
     results.into_iter().collect()

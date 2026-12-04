@@ -1,9 +1,11 @@
 //! Rigid machine-link clearance over the controller's interpolated TCP trace.
 
 use std::{
-    cell::Cell,
-    sync::OnceLock,
-    time::{Duration, Instant},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
 };
 
 use chipwise_contact::{
@@ -69,7 +71,8 @@ pub struct MachineBodyChecker<'a> {
     head: Link,
     bodies: Vec<Body<'a>>,
     pairs: Vec<(usize, usize)>,
-    elapsed: Option<Cell<Duration>>,
+    // Nanoseconds, shared by planning threads.
+    elapsed: Option<AtomicU64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -191,7 +194,7 @@ impl<'a> MachineBodyChecker<'a> {
         static TIMINGS: OnceLock<bool> = OnceLock::new();
         let elapsed = (!bodies.is_empty()
             && *TIMINGS.get_or_init(|| std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some()))
-        .then(Cell::default);
+        .then(AtomicU64::default);
         Ok(Self {
             model,
             mounting,
@@ -282,12 +285,88 @@ impl<'a> MachineBodyChecker<'a> {
             rates,
             speed,
             linear_delta,
+            single_query: false,
         };
         let result = self.check_pairs(assembly, obstacles, gauge, &trace);
-        if let (Some(elapsed), Some(start)) = (&self.elapsed, start) {
-            elapsed.set(elapsed.get() + start.elapsed());
-        }
+        self.record(start);
         result
+    }
+
+    /// Certify every tip in a part-frame box at fixed physical angles with
+    /// one padded query per pair. `None` proves the whole box clear. A
+    /// finding is inconclusive unless it is resolved, which reports contact
+    /// at the box centre.
+    pub fn check_box(
+        &self,
+        assembly: Option<&BodyAssembly>,
+        obstacles: &[SceneObstacle<'_>],
+        gauge: f64,
+        joints: Joints,
+        center: Point3,
+        half_extents: Vec3,
+    ) -> Option<MachineCollision> {
+        if self.bodies.is_empty() {
+            return None;
+        }
+        let start = self.elapsed.as_ref().map(|_| Instant::now());
+        let stages = self.model.rotaries();
+        let angles = std::array::from_fn(|i| {
+            stages
+                .get(i)
+                .map_or(0.0, |stage| joints[stage.name.index()] % 360.0)
+        });
+        let sample = stage_poses(stages, angles)
+            .filter(|_| gauge.is_finite() && center.is_finite() && half_extents.is_finite())
+            .and_then(|rotaries| {
+                let table = rotation(self.table, &rotaries);
+                let head = rotation(self.head, &rotaries);
+                let world_tip = point(self.mounting.then(table), center);
+                let carriage = world_tip - point(head, -Vec3::Z * gauge);
+                carriage.is_finite().then_some(Sample {
+                    rotaries,
+                    carriage,
+                    tip: center,
+                    table,
+                    head,
+                    world_tip,
+                })
+            });
+        let Some(middle) = sample else {
+            return Some(MachineCollision {
+                first: self.bodies[0].name.into(),
+                second: "motion".into(),
+                tip: center,
+                fraction: 0.5,
+                unresolved: true,
+            });
+        };
+        // With frozen angles each relative pose translates by the carriage
+        // offset, which is the rotated tip offset. Bound it on each machine axis.
+        let part = self.mounting.then(middle.table);
+        let reach = vector(part, Vec3::X).abs() * half_extents.x.abs()
+            + vector(part, Vec3::Y).abs() * half_extents.y.abs()
+            + vector(part, Vec3::Z).abs() * half_extents.z.abs();
+        let evaluate = |_| Some(middle);
+        let trace = Trace {
+            middle,
+            evaluate: &evaluate,
+            stages,
+            rates: [0.0; 2],
+            speed: 0.0,
+            // The search pads by half of this full extent at the centre.
+            linear_delta: Some(2.0 * reach),
+            single_query: true,
+        };
+        let result = self.check_pairs(assembly, obstacles, gauge, &trace);
+        self.record(start);
+        result
+    }
+
+    fn record(&self, start: Option<Instant>) {
+        if let (Some(elapsed), Some(start)) = (&self.elapsed, start) {
+            let nanos = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            elapsed.fetch_add(nanos, Ordering::Relaxed);
+        }
     }
 
     fn check_pairs(
@@ -415,7 +494,7 @@ impl Drop for MachineBodyChecker<'_> {
         if let Some(elapsed) = &self.elapsed {
             eprintln!(
                 "chipwise-cam timing: machine_bodies {:.3} ms",
-                elapsed.get().as_secs_f64() * 1000.0
+                elapsed.load(Ordering::Relaxed) as f64 / 1.0e6
             );
         }
     }
@@ -444,6 +523,8 @@ struct Trace<'a> {
     rates: [f64; 2],
     speed: f64,
     linear_delta: Option<Vec3>,
+    // Report the first inconclusive padded query instead of subdividing.
+    single_query: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -504,6 +585,7 @@ impl Trace<'_> {
             }
             let actual = query(sample, Vec3::ZERO, 0.0);
             if actual.is_some()
+                || self.single_query
                 || depth == MAX_DEPTH
                 || remaining == 0
                 || !distance.is_finite()
