@@ -15,6 +15,7 @@
     {"name": "A chuck jaw", "mount": "A", "shape": "box", "center": [-109, 0, 31], "size": [6, 7, 8]},
     {"name": "Spindle housing", "mount": "Z", "shape": "box", "center": [0, 0, 95], "size": [44, 46, 48]}
   ],
+  "work_standoff_mm": 30,
   "body_collision_exclusions": [
     ["A bearing stand", "A chuck"]
   ],

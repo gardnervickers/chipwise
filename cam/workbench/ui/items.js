@@ -14,7 +14,7 @@ export function forSetup(item, setupId) {
 // Setup frames are {originModel, rotation}, rotation row-wise model→work:
 // work = R (model − o), so model = Rᵀ work + o. Boxes stay axis-aligned under
 // the quarter-turn rotations setups use, so two corners carry a box across.
-const toWork = (frame, p) => {
+export const toWork = (frame, p) => {
   const r = frame?.rotation ?? [[1,0,0],[0,1,0],[0,0,1]], o = frame?.originModel ?? [0,0,0];
   const d = p.map((v, i) => v - o[i]);
   return r.map((row) => row[0]*d[0] + row[1]*d[1] + row[2]*d[2]);
@@ -47,22 +47,41 @@ export function inWork(item, setup) {
 
 const parts = (item) => ({x:item.center?.[0], y:item.center?.[1], w:item.size?.[0], d:item.size?.[1], z0:item.zMin, z1:item.zMax});
 
+// Whether two work-frame boxes share any volume.
+const overlaps = (a, b) => [0, 1, 2].every((i) => a.min[i] < b.max[i] && b.min[i] < a.max[i]);
+
+// A block that touches neither the stock nor the workholding: right for a
+// clamp beside the part, but a block meant to sit on the part has likely been
+// entered in the wrong coordinates (#50).
+export function clearOfEverything(item, setup, auto = []) {
+  const work = inWork(item, setup);
+  if (!work.center || !work.size) return false;
+  const box = boxOf(work);
+  const stock = setup.stockBounds;
+  if (stock && overlaps(box, stock)) return false;
+  return !auto.some((other) => other.center && other.size && overlaps(box, boxOf({...other, zMin:other.zMin ?? -Infinity, zMax:other.zMax ?? Infinity})));
+}
+
 export function itemsHtml(setup, jobItems, editable) {
   const mine = (jobItems ?? []).filter((item) => forSetup(item, setup.id));
   const ids = new Set(mine.map((item) => item.id));
   const auto = (setup.fixtures?.items ?? []).filter((item) => !ids.has(item.id));
+  const wcs = setup.wcs ?? 'work';
+  const frame = `<p class="note">Positions are in ${h(wcs)} work coordinates, measured from this setup's origin, not the model's.</p>`;
   const rows = mine.map((item) => {
     const p = parts(inWork(item, setup));
+    const clear = clearOfEverything(item, setup, auto)
+      ? `<p class="note warn">This block touches neither the stock nor the workholding. That is fine for a clamp beside the part; if it should sit on the part, check its numbers are ${h(wcs)} work coordinates.</p>` : '';
     return `<div class="item" data-item="${h(item.id)}">
       <div class="itemhead"><input type="text" data-item-part="name" value="${h(item.name ?? '')}" aria-label="Name" ${editable ? '' : 'disabled'}>
         ${editable ? `<button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>
       <div class="fields three">${PARTS.map(([k, l]) => `<div class="fld"><label>${h(l)}</label><div class="box unit"><input type="text" inputmode="decimal"
         data-item-part="${k}" value="${h(p[k] == null ? '' : num(p[k], 3))}" ${editable ? '' : 'disabled'}><span class="u">mm</span></div></div>`).join('')}</div>
-      ${Array.isArray(item.setup) || item.setup ? '' : '<p class="note">Applies to every setup.</p>'}</div>`;
+      ${clear}${Array.isArray(item.setup) || item.setup ? '' : '<p class="note">Applies to every setup.</p>'}</div>`;
   }).join('');
   const fixed = auto.map((item) => `<div class="item fixed"><b>${h(item.name ?? 'Workholding')}</b>
     <span class="note">${h(num(item.size?.[0] ?? 0, 1))} × ${h(num(item.size?.[1] ?? 0, 1))} mm · from the workholding</span></div>`).join('');
-  return `<div class="items">${fixed}${rows}${!fixed && !rows ? '<p class="note">Nothing besides the part and the workholding.</p>' : ''}
+  return `<div class="items">${rows ? frame : ''}${fixed}${rows}${!fixed && !rows ? '<p class="note">Nothing besides the part and the workholding.</p>' : ''}
     ${editable ? '<button class="btn" data-item-op="add">Add a clamp or keep-out block</button>' : ''}</div>`;
 }
 

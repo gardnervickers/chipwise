@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_contact::{ClearanceScene, ObstacleKind, ToolPose};
 use chipwise_cutter::Assembly;
 use chipwise_geom::{
     Aabb3, Bvh, Point3, TriMesh, Unit3, plane2d::Region2, tolerance::ToleranceBudget,
@@ -23,7 +23,7 @@ use crate::{
     pattern::Pattern,
 };
 
-use super::{PlanError, PlanErrorKind, Stage};
+use super::{FingerprintHasher, PlanError, PlanErrorKind, Stage};
 
 /// Shared cancellation flag for an operation.
 #[derive(Debug, Clone, Default)]
@@ -62,11 +62,67 @@ pub trait ProgressSink: Send + Sync {
     fn report(&self, fraction: f64, stage: Stage);
 }
 
-/// Reserved provider interface for machine bodies that move in the part frame.
+/// What a pose-dependent obstacle provider found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PoseHitKind {
+    /// Two bodies touch or cannot be certified clear.
+    Body,
+    /// A machine joint would leave its travel.
+    Travel,
+}
+
+/// A blocked or uncertified pose or chord reported by [`PoseObstacles`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoseHit {
+    /// Classification for diagnostics and reports.
+    pub kind: PoseHitKind,
+    /// The moving body, tool component or joint.
+    pub first: String,
+    /// The other body, fixture, part or stock. Empty for travel.
+    pub second: String,
+    /// Programmed part-frame tip at the finding.
+    pub location: Point3,
+    /// Clearance could not be established and no contact was witnessed.
+    pub unresolved: bool,
+}
+
+impl std::fmt::Display for PoseHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            PoseHitKind::Travel => write!(f, "{} would leave its travel", self.first),
+            PoseHitKind::Body if self.unresolved => write!(
+                f,
+                "{} could not be certified clear of {}",
+                self.first, self.second
+            ),
+            PoseHitKind::Body => write!(f, "{} cannot clear {}", self.first, self.second),
+        }
+    }
+}
+
+/// Obstacles whose part-frame placement depends on the tool pose, such as
+/// machine bodies and joint travel.
 ///
-/// The planner currently accepts fixed obstacles in the clearance scene.
-/// Any supplied provider is rejected when planning begins.
-pub trait PoseObstacles: Send + Sync {}
+/// The planner consults the provider wherever it checks the fixed scene: at
+/// resolved samples, on cutting chords and for each recovery candidate.
+/// Verdicts must be a function of the query alone so that planning stays
+/// deterministic across threads. A provider predicts the machine for
+/// planning. Lowering remains the authority for emitted motion.
+pub trait PoseObstacles: Send + Sync {
+    /// A finding if the pose cannot be certified available, else `None`.
+    fn pose_hit(&self, tip: Point3, axis: Unit3) -> Option<PoseHit>;
+
+    /// A finding on the chord between two poses, else `None`. The tip
+    /// follows the line between them.
+    fn motion_hit(&self, from: ToolPose, to: ToolPose) -> Option<PoseHit>;
+
+    /// Append stable content for every input that affects a verdict. The
+    /// default opts the operation out of caching.
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.mark_uncacheable();
+    }
+}
 
 /// Shared services and state for one operation.
 pub struct PlanEnv<'a> {
@@ -78,7 +134,7 @@ pub struct PlanEnv<'a> {
     /// operation's allowance and any stock, fixtures, or fixed machine
     /// bodies that need clearance checks.
     pub scene: &'a ClearanceScene<'a>,
-    /// Reserved moving-body provider. Use `None` for current planning.
+    /// Machine bodies and travel at each pose. `None` checks the fixed scene only.
     pub pose_obstacles: Option<&'a dyn PoseObstacles>,
     /// Cutting geometry and non-cutting components.
     pub assembly: &'a Assembly,

@@ -143,6 +143,8 @@ export class Viewport extends EventTarget {
 
     this.ghost = new THREE.Group();
     this.work.add(this.ghost);
+    this.planes = new THREE.Group();
+    this.work.add(this.planes);
     this.marker = new THREE.Mesh(new THREE.SphereGeometry(1.6,16,10),
       new THREE.MeshBasicMaterial({color:0xffc567,depthTest:false,transparent:true}));
     this.marker.renderOrder = 12;
@@ -331,6 +333,20 @@ export class Viewport extends EventTarget {
       s.faces.get(id).triangles.push(t);
     }
     s.faceIndex = index;
+  }
+
+  // Vertices of one face of the active setup's part, in its work frame.
+  faceVertices(id) {
+    const s = this.setups.get(this.active);
+    const face = s?.faces.get(id);
+    if (!face) return [];
+    const src = face.geometry.attributes.position.array, idx = face.geometry.index?.array;
+    const out = [];
+    for (const t of face.triangles) for (let c = 0; c < 3; c++) {
+      const v = idx ? idx[t*3+c] : t*3+c;
+      out.push([src[v*3], src[v*3+1], src[v*3+2]]);
+    }
+    return out;
   }
 
   faceMesh(s, id) {
@@ -718,6 +734,9 @@ export class Viewport extends EventTarget {
     return {face, point, normal};
   }
 
+  // Screen positions of setup-frame points given as arrays.
+  projectAll(points) { return points.map((p) => this.project(new V3(...p))); }
+
   // Screen position of a setup-frame point, in CSS pixels relative to the canvas.
   project(point) {
     const p = (Array.isArray(point) ? new V3(...point) : point.clone()).applyMatrix4(this.work.matrixWorld).project(this.camera);
@@ -733,6 +752,27 @@ export class Viewport extends EventTarget {
   setMarker(point) {
     this.marker.visible = Boolean(point);
     if (point) this.marker.position.fromArray(Array.isArray(point) ? point : point.toArray());
+    this.dirty();
+  }
+
+  // Height planes in the active setup's frame: [{corners:[4 × [x,y,z]],
+  // color, label, strong, ghost}]. A strong plane is the one being looked
+  // at; a ghost is a level being picked, drawn dashed.
+  setPlanes(planes = []) {
+    for (const child of [...this.planes.children]) { this.planes.remove(child); dispose(child); }
+    for (const plane of planes) {
+      const corners = plane.corners.map((c) => new V3(...c));
+      const color = new THREE.Color(plane.color);
+      const sheet = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([corners[0],corners[1],corners[2],corners[0],corners[2],corners[3]]),
+        new THREE.MeshBasicMaterial({color,transparent:true,opacity:plane.strong || plane.ghost ? .2 : .07,side:THREE.DoubleSide,depthWrite:false}));
+      sheet.renderOrder = 8;
+      const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(corners),
+        plane.ghost ? new THREE.LineDashedMaterial({color,dashSize:3,gapSize:2,transparent:true,depthTest:false})
+          : new THREE.LineBasicMaterial({color,transparent:true,opacity:plane.strong ? 1 : .6,depthTest:false}));
+      edge.computeLineDistances();
+      edge.renderOrder = 9;
+      this.planes.add(sheet, edge);
+    }
     this.dirty();
   }
 

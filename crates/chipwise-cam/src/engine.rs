@@ -27,7 +27,7 @@ mod contour;
 pub mod environment;
 mod facing;
 mod frame;
-mod heights;
+pub(crate) mod heights;
 pub use frame::OperationFrame;
 mod holes;
 pub(crate) use holes::{breakthroughs, hole_notes};
@@ -631,6 +631,24 @@ impl OperationChain<'_> {
         if let Some(gauge) = tool.assembly_gauge_length(library.holder_for(&tool)) {
             setup.gauge_lengths.insert(tool.id, gauge);
         }
+        // Lowering holds an indexed operation at its physical index. Use the
+        // same inverse branch for the machine during planning.
+        if let Some(index) = &self.inputs.index {
+            setup.start_joints.get_or_insert(index.joints);
+        }
+        // Seat the work on the table bodies as program lowering does, so
+        // planning and lowering place the machine identically. A setup that
+        // does not fit is reported separately and plans without bodies.
+        let unseated =
+            match environment::table_fit(&env.machine, resolved_setup).map_err(invalid)? {
+                Some(Ok(seat)) => {
+                    setup.table_from_work = Some(seat.table_from_work);
+                    None
+                }
+                Some(Err(_)) => Some(env.machine.without_bodies()),
+                None => None,
+            };
+        let machine = unseated.as_ref().unwrap_or(&env.machine);
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
         let rolling_blank;
@@ -651,7 +669,7 @@ impl OperationChain<'_> {
             part: &env.part,
             fixtures: &fixtures,
             assembly: &assembly,
-            machine: &env.machine,
+            machine,
             setup: &setup,
             tolerance: env.tolerance,
             stock,

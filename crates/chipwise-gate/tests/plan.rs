@@ -10,6 +10,8 @@ mod cylinder;
 mod lobe;
 #[path = "plan/plane.rs"]
 mod plane;
+#[path = "plan/rotary_finish.rs"]
+mod rotary_finish;
 #[path = "plan/ruled.rs"]
 mod ruled;
 #[path = "plan/sphere.rs"]
@@ -18,6 +20,8 @@ mod sphere;
 mod spline;
 #[path = "plan/swarf.rs"]
 mod swarf;
+#[path = "plan/wrapped.rs"]
+mod wrapped;
 
 use chipwise_camcheck::{Case, ToolDefinition, coupon};
 use chipwise_camcore::{

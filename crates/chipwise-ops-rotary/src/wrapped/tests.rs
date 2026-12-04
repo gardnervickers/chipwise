@@ -1,0 +1,307 @@
+use std::f64::consts::TAU;
+
+use chipwise_geom::{Point3, Unit3, Vec3};
+use chipwise_kinematics::{Setup, profiles};
+
+use super::*;
+
+fn radial(theta: f64) -> Vec3 {
+    Vec3::new(0.0, chipwise_trig::cos(theta), chipwise_trig::sin(theta))
+}
+
+#[test]
+fn part_rotary_defines_the_wrap_axis_on_each_table_machine() {
+    for (name, axis) in [("xyza-table", Unit3::X), ("xyzac-table-table", Unit3::Z)] {
+        let machine = profiles::named(name).unwrap();
+        let frame = WrapFrame::about_part_rotary(
+            &machine,
+            &Setup::default(),
+            10.0,
+            axis.any_orthonormal_pair().0,
+        )
+        .unwrap();
+        assert!(frame.axis().angle_to(&axis) < 1e-12, "{name}");
+    }
+    for name in ["xyz", "xyzbc-head-head"] {
+        let machine = profiles::named(name).unwrap();
+        assert!(matches!(
+            WrapFrame::about_part_rotary(&machine, &Setup::default(), 10.0, Unit3::Y),
+            Err(WrapError::NoPartRotary)
+        ));
+    }
+}
+
+#[test]
+fn reachability_follows_the_machine_orientation_set() {
+    let setup = Setup::default();
+    let about_x = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 10.0, Unit3::Y).unwrap();
+    let about_y = WrapFrame::on_cylinder(Point3::ZERO, Unit3::Y, 10.0, Unit3::Z).unwrap();
+    let turn = 0.0..=TAU * 10.0;
+    let single = profiles::named("xyza-table").unwrap();
+    about_x
+        .check_reachable(&single, &setup, turn.clone(), 1e-9)
+        .unwrap();
+    assert!(matches!(
+        about_y.check_reachable(&single, &setup, turn.clone(), 1e-9),
+        Err(WrapError::Unreachable { .. })
+    ));
+    // A machine with no rotary reaches only the one radial direction along its spindle.
+    let fixed = profiles::named("xyz").unwrap();
+    assert!(
+        about_x
+            .check_reachable(&fixed, &setup, turn.clone(), 1e-9)
+            .is_err()
+    );
+    // Two rotaries reach every radial direction of either cylinder that their travel allows.
+    let head = profiles::named("xyzbc-head-head").unwrap();
+    let quarter = 0.0..=0.2 * TAU * 10.0;
+    about_y
+        .check_reachable(&head, &setup, quarter, 1e-9)
+        .unwrap();
+}
+
+#[test]
+fn unroll_keeps_every_turn_and_refuses_points_off_the_cylinder() {
+    let frame = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 10.0, Unit3::Y).unwrap();
+    // Two and a half turns of a helix, sampled a quarter turn apart.
+    let points: Vec<_> = (0..=10)
+        .map(|i| {
+            let theta = TAU * f64::from(i) / 4.0 + 5.5;
+            Vec3::new(f64::from(i), 0.0, 0.0) + 10.0 * radial(theta)
+        })
+        .collect();
+    let path = frame.unroll(&points, 1e-6).unwrap();
+    let travel = path.points().last().unwrap().y - path.points()[0].y;
+    assert!((travel - 2.5 * TAU * 10.0).abs() < 1e-9, "{travel}");
+    assert!(
+        path.points()
+            .windows(2)
+            .all(|pair| (pair[1].y - pair[0].y - 0.25 * TAU * 10.0).abs() < 1e-9)
+    );
+    let off = [points[0], Vec3::new(1.0, 0.0, 0.0) + 10.2 * radial(0.3)];
+    assert!(matches!(
+        frame.unroll(&off, 0.01),
+        Err(WrapError::OffCylinder { deviation_mm, .. }) if (deviation_mm - 0.2).abs() < 1e-9
+    ));
+}
+
+mod pocket {
+    use chipwise_camcore::{
+        chart::CylinderChart,
+        pattern::{Pass, Pattern, PatternCtx},
+    };
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::{Point2, Point3, Unit3, plane2d::Region2, tolerance::ToleranceBudget};
+    use chipwise_toolpath::{MoveKind, OpId, PoseSample};
+
+    use crate::wrapped::WrappedPocket;
+
+    const RADIUS: f64 = 10.0;
+    const CUTTER: f64 = 1.5;
+    const HALF: f64 = 5.0;
+
+    /// Each level's depth, its ramp and rows up to the wall lead point, and its wall loop.
+    fn passes(pocket: &WrappedPocket) -> Vec<(f64, Vec<PoseSample>, Vec<PoseSample>)> {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Y).unwrap();
+        let cutter = Cutter::new(
+            CutterShape::Flat {
+                diameter: 2.0 * CUTTER,
+            },
+            6.0,
+        )
+        .unwrap();
+        let generated = pocket
+            .generate(&PatternCtx {
+                op: &OpId("pocket".into()),
+                chart: &chart,
+                region: None,
+                cutter: &cutter,
+                tolerance: &ToleranceBudget::finishing(),
+                stock: None,
+                depth: 0.0,
+                cancellation: &Default::default(),
+            })
+            .unwrap();
+        // The whole pocket is one continuous pass. Each level ends with its
+        // wall loop, bracketed by the two lead moves.
+        let [Pass::Poses { info, samples }] = generated.as_slice() else {
+            panic!("expected one pose pass, got {}", generated.len());
+        };
+        assert!(info.prepared_entry);
+        let mut levels = Vec::new();
+        let mut rest = samples.as_slice();
+        let mut depth = pocket.start_level;
+        let lead = |s: &PoseSample| s.kind == MoveKind::Lead;
+        while !rest.is_empty() {
+            // Leads turn the tool onto the wall's ruling and translate it on;
+            // the loop is the cut between them; then the leads reverse.
+            let on = rest.iter().position(lead).unwrap();
+            let first = on + rest[on..].iter().position(|s| !lead(s)).unwrap();
+            let off = first + rest[first..].iter().position(lead).unwrap();
+            let end = off
+                + rest[off..]
+                    .iter()
+                    .position(|s| !lead(s))
+                    .unwrap_or(rest.len() - off);
+            assert_eq!(rest[end - 1].tip, rest[on - 1].tip);
+            assert_eq!(
+                rest[off].axis,
+                rest[first - 1].axis,
+                "the lead off is a translation"
+            );
+            depth -= pocket.stepdown;
+            levels.push((depth, rest[..on].to_vec(), rest[first - 1..off].to_vec()));
+            rest = &rest[end..];
+        }
+        levels
+    }
+
+    fn pocket() -> WrappedPocket {
+        WrappedPocket {
+            region: Region2::rectangle(Point2::new(6.0, -HALF), Point2::new(18.0, HALF)).unwrap(),
+            start_level: 0.0,
+            final_level: -2.0,
+            stepdown: 1.0,
+            stepover: 1.8,
+            wall_allowance: 0.0,
+            ramp_angle: 5.0_f64.to_radians(),
+            wall_pass: true,
+            cut_feed_mm_min: 240.0,
+        }
+    }
+
+    fn polar(sample: &PoseSample) -> (f64, f64) {
+        (
+            chipwise_trig::hypot(sample.tip.y, sample.tip.z),
+            chipwise_trig::atan2(sample.tip.z, sample.tip.y),
+        )
+    }
+
+    #[test]
+    fn rows_ramp_in_and_keep_the_radial_footprint_inside_the_walls() {
+        let passes = passes(&pocket());
+        assert_eq!(passes.len(), 2);
+        for (depth, samples, _) in &passes {
+            let radius = RADIUS + depth;
+            // The ramp starts above the previous level and never goes below this one.
+            let ramp = samples
+                .iter()
+                .position(|s| s.kind == MoveKind::Ramp)
+                .unwrap();
+            let (first, _) = polar(&samples[ramp - 1]);
+            assert!((first - (radius + 1.0 + 0.2)).abs() < 0.01, "{first}");
+            let limit = HALF / RADIUS - chipwise_trig::atan(CUTTER / radius);
+            for sample in samples {
+                let (r, theta) = polar(sample);
+                assert!(r > radius - 1e-9);
+                assert!(sample.axis.get().distance(sample.tip.with_x(0.0) / r) < 1e-9);
+                assert!(theta.abs() <= limit + 1e-9, "{theta} beyond {limit}");
+                assert!((6.0 + CUTTER..=18.0 - CUTTER).contains(&sample.tip.x));
+            }
+            let step = samples
+                .windows(2)
+                .map(|pair| pair[0].axis.angle_to(&pair[1].axis))
+                .fold(0.0, f64::max);
+            assert!(step < 0.05, "a chord turns {step} rad");
+            let reach = samples
+                .iter()
+                .filter(|sample| sample.kind == MoveKind::Cut)
+                .map(|sample| polar(sample).1.abs())
+                .fold(0.0, f64::max);
+            assert!(
+                limit - reach < 0.01 / radius,
+                "rows stop {reach} short of {limit}"
+            );
+            let ramps: Vec<_> = samples
+                .windows(2)
+                .filter(|pair| pair[1].kind == MoveKind::Ramp)
+                .collect();
+            assert!(!ramps.is_empty());
+            for pair in ramps {
+                let [(r0, t0), (r1, t1)] = [polar(&pair[0]), polar(&pair[1])];
+                let slope = (r0 - r1) / ((t1 - t0).abs() * r1);
+                assert!(
+                    slope <= chipwise_trig::tan(5.0_f64.to_radians()) * 1.02 + 1e-9,
+                    "{slope}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wall_passes_put_the_flank_on_radial_walls() {
+        for (depth, _, cut) in &passes(&pocket()) {
+            let radius = RADIUS + depth;
+            assert_eq!(cut.first().unwrap().tip, cut.last().unwrap().tip);
+            let mut on_axial_wall = 0;
+            for sample in cut {
+                let axis = sample.axis.get();
+                // The end face is at the floor radius measured along the tool
+                // axis, raised only by the circumscribing allowance.
+                let height = sample.tip.dot(axis) - radius;
+                assert!((0.0..0.01).contains(&height), "{height}");
+                let ruling = chipwise_trig::atan2(axis.z, axis.y);
+                if (ruling.abs() - HALF / RADIUS).abs() < 1e-9 {
+                    // On a wall along the axis the tool axis is the wall's ruling
+                    // and the tool centre is one cutter radius inside it.
+                    let inward = -ruling.signum()
+                        * Point3::new(0.0, -chipwise_trig::sin(ruling), chipwise_trig::cos(ruling));
+                    assert!((sample.tip.dot(inward) - CUTTER).abs() < 0.002);
+                    on_axial_wall += 1;
+                } else if ruling.abs() < HALF / RADIUS - 0.2 {
+                    // On a wall around the part the tool is radial and one radius inside.
+                    let inset = (sample.tip.x - 6.0).min(18.0 - sample.tip.x);
+                    assert!((inset - CUTTER).abs() < 0.002, "{inset}");
+                    assert!((polar(sample).0 - radius).abs() < 0.01);
+                }
+            }
+            assert!(on_axial_wall >= 4);
+        }
+    }
+
+    #[test]
+    fn pockets_the_cutter_cannot_enter_are_refused() {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Y).unwrap();
+        let cutter = Cutter::new(
+            CutterShape::Flat {
+                diameter: 2.0 * CUTTER,
+            },
+            6.0,
+        )
+        .unwrap();
+        let attempt = |pocket: WrappedPocket| {
+            pocket
+                .generate(&PatternCtx {
+                    op: &OpId("pocket".into()),
+                    chart: &chart,
+                    region: None,
+                    cutter: &cutter,
+                    tolerance: &ToleranceBudget::finishing(),
+                    stock: None,
+                    depth: 0.0,
+                    cancellation: &Default::default(),
+                })
+                .map(|passes| passes.len())
+        };
+        let narrow = WrappedPocket {
+            region: Region2::rectangle(Point2::new(6.0, -1.4), Point2::new(18.0, 1.4)).unwrap(),
+            ..pocket()
+        };
+        assert!(attempt(narrow).is_err());
+        let near_axis = WrappedPocket {
+            final_level: -7.5,
+            ..pocket()
+        };
+        assert!(
+            attempt(near_axis)
+                .unwrap_err()
+                .to_string()
+                .contains("indexed")
+        );
+        let band = WrappedPocket {
+            region: Region2::rectangle(Point2::new(6.0, 0.0), Point2::new(18.0, 62.0)).unwrap(),
+            ..pocket()
+        };
+        assert!(attempt(band).unwrap_err().to_string().contains("one turn"));
+    }
+}

@@ -1,11 +1,13 @@
 //! Standard pass generation, axis selection, contact, clearance and linking.
 
+mod avoidance;
 mod collision;
 mod env;
 mod error;
 mod fingerprint;
 mod levels;
 mod linker;
+mod machine_obstacles;
 mod orientation;
 mod phong;
 mod policy_normal;
@@ -17,9 +19,10 @@ pub(crate) mod stats;
 pub(crate) mod sweeps;
 
 pub use crate::axis::AxisDecision;
+pub use avoidance::{Avoidance, AvoidanceAction};
 pub use env::{
-    CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PoseObstacles, ProgressSink,
-    Strategy,
+    CancellationToken, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PoseHit, PoseHitKind,
+    PoseObstacles, ProgressSink, Strategy,
 };
 pub use error::{FinishStockLimit, PlanError, PlanErrorKind, Stage};
 pub use fingerprint::{
@@ -29,6 +32,7 @@ pub use fingerprint::{
 pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
 pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
+pub use machine_obstacles::{LazyStockDistance, MachineObstacles};
 pub use resolve::{
     ResolvedOperation, ResolvedPass, SelectionTrim, SplitReason, resolve, resolve_with_options,
     resolve_with_stats,
