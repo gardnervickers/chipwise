@@ -91,6 +91,23 @@ nix develop "$project" -c nice -n 15 cargo run --locked --profile ci -j 4 \
   -p chipwise-cam-server --features prepared-native --bin chipwise-cam -- serve --open
 ```
 
-## Applies to current main
+## Lane fix
 
-On 2026-12-04 at 18:08Z, `git am` of this series applied cleanly to origin/main `655c2039`, producing 4 commits: 59 files, +8,056/-255. A fixture-literal grep of the added adapter lines found no matches.
+Rebased onto `e211e943551f3d1d8761c3cfdf8f5fb68271cc89`. Regenerated both fixtures with `UPDATE_GOLDEN=1` and routed the three cutter-contact norms through `chipwise_trig::hypot`.
+
+- `dd1ecc25702587bd6a982f0eaf8baff9fa444412` Prepared connectors for experimental wavefront roughing, audited after assembly
+- `1119f44be1495206854114febbb0ddd78f51a648` Add experimental adaptive option behind a planner registry
+- `2ab570cde3ef8f3f6f34e3e55a0050bdfab9d92a` Trim the experimental adapter to prepared motion certification
+- `69d88e096daf2aedf0d5ae733b3593eeeacf9f18` Register polygon flow for experimental adaptive preview
+- `e8043a25179e8ae8ca019dd98fc903f6b6fb66ca` Refresh operation fixtures and use deterministic cutter contact math
+
+| Check | Result |
+| --- | --- |
+| `libraries::operation_kind_schemas_match_the_golden` | PASS |
+| `libraries::operation_kinds_match_the_workbench_fixture` | PASS |
+| `standard_transcendental_calls_only_shrink` | PASS |
+| `cargo check` for the touched crates with `prepared-native` | PASS |
+
+`git am` applied all five commits in a scratch worktree at the listed base. The applied tree matched `s6-slot`. Git reported whitespace warnings in the first inherited commit.
+
+On NixOS, `scripts/check_crate_layers.py` also passes with the new `chipwise-trig` dependency of `chipwise-sim`.

@@ -1,7 +1,7 @@
-From 1eb17060b8a1ec41d45cff06535320d9d29d06a2 Mon Sep 17 00:00:00 2001
+From dd1ecc25702587bd6a982f0eaf8baff9fa444412 Mon Sep 17 00:00:00 2001
 From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 09:54:11 -0500
-Subject: [PATCH 1/4] Prepared connectors for experimental wavefront roughing,
+Subject: [PATCH 1/5] Prepared connectors for experimental wavefront roughing,
  audited after assembly
 
 Opt-in for the experimental wavefront pattern only. The planner supplies a
@@ -17,8 +17,6 @@ whole operation with a PlanError naming the move. Lowering and posting follow
 only a passing audit. The operation chain seeds replayable rolling dexel stock
 for it. Every other strategy is unchanged; adaptive and pocket outputs are
 byte-identical on the samples.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  crates/chipwise-cam/src/engine.rs             |  11 +-
  crates/chipwise-camcore/src/link/mod.rs       |   4 +
@@ -2781,7 +2779,7 @@ index 5e412740..56f8bed4 100644
      }
  }
 diff --git a/crates/chipwise-stockview/src/commit.rs b/crates/chipwise-stockview/src/commit.rs
-index 50551696..5f1105a7 100644
+index decc09e4..ac426bc8 100644
 --- a/crates/chipwise-stockview/src/commit.rs
 +++ b/crates/chipwise-stockview/src/commit.rs
 @@ -75,6 +75,15 @@ pub struct CommitRecord {
@@ -2892,7 +2890,7 @@ index 50551696..5f1105a7 100644
          DexelStock::last_commit(self)
      }
 diff --git a/crates/chipwise-stockview/src/lib.rs b/crates/chipwise-stockview/src/lib.rs
-index efe72caa..01ff353f 100644
+index 57d639a9..512ffae5 100644
 --- a/crates/chipwise-stockview/src/lib.rs
 +++ b/crates/chipwise-stockview/src/lib.rs
 @@ -94,6 +94,8 @@ impl fmt::Display for StockError {
@@ -2978,10 +2976,10 @@ index efe72caa..01ff353f 100644
 2.56.0
 
 
-From cca432d566607fc3b899a70f68327a9817be8148 Mon Sep 17 00:00:00 2001
+From 1119f44be1495206854114febbb0ddd78f51a648 Mon Sep 17 00:00:00 2001
 From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 12:20:20 -0500
-Subject: [PATCH 2/4] Add experimental adaptive option behind a planner
+Subject: [PATCH 2/5] Add experimental adaptive option behind a planner
  registry
 
 Adds "Adaptive (new, experimental)" to 3D roughing. The existing adaptive
@@ -2993,8 +2991,6 @@ The slot is filled by the pinned headless S5 adapter under the server's
 prepared-native feature; without it the option refuses with "Experimental
 adaptive planner not available in this build." Settings reserve a future
 load-control choice; only constant feed is admitted and none is exposed.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  Cargo.lock                                    |   16 +
  Cargo.toml                                    |    1 +
@@ -47252,7 +47248,7 @@ index 07431ef6..3112da08 100644
                  rolling_blank = self
                      .job_stock
 diff --git a/crates/chipwise-cam/src/engine/spec.rs b/crates/chipwise-cam/src/engine/spec.rs
-index def434a3..060fab32 100644
+index ee08d55a..1bdc6b23 100644
 --- a/crates/chipwise-cam/src/engine/spec.rs
 +++ b/crates/chipwise-cam/src/engine/spec.rs
 @@ -10,6 +10,7 @@ use super::{
@@ -47368,10 +47364,10 @@ index a11daaa8..09f3889d 100644
      BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden, visible_when = Some(BOUNDARY_CLEANUP_VISIBLE));
  
 diff --git a/crates/chipwise-cam/src/lib.rs b/crates/chipwise-cam/src/lib.rs
-index a12c4f15..5f2e5004 100644
+index f44fce23..eab095a1 100644
 --- a/crates/chipwise-cam/src/lib.rs
 +++ b/crates/chipwise-cam/src/lib.rs
-@@ -239,6 +239,10 @@ pub struct Planned {
+@@ -240,6 +240,10 @@ pub struct Planned {
  pub const PLAN_CANCELED: &str = "Planning was canceled.";
  pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
  
@@ -47382,7 +47378,7 @@ index a12c4f15..5f2e5004 100644
  impl Planned {
      /// In-memory stock after the last accepted canonical toolpath, when
      /// requested with [Planner::plan_with_final_stock].
-@@ -252,6 +256,11 @@ impl Planned {
+@@ -253,6 +257,11 @@ impl Planned {
              .any(|setup| !setup.toolpaths.is_empty())
      }
  
@@ -47394,7 +47390,7 @@ index a12c4f15..5f2e5004 100644
      /// Resolve an edited target selection against the same setup geometry as this plan.
      /// Only a geometry refusal blocks the edit. Tool or cutting-data issues remain editable.
      pub fn validate_target_edit(&self, mut job: Job, id: &str, part: &Part) -> Result<(), String> {
-@@ -750,7 +759,7 @@ fn plan_with_assemblies(
+@@ -755,7 +764,7 @@ fn plan_with_assemblies(
          .filter_map(Value::as_str)
          .map(String::from)
          .collect::<Vec<_>>();
@@ -47403,7 +47399,7 @@ index a12c4f15..5f2e5004 100644
      let library = effective_tool_library(&job)?;
      let tools = job::Library::new(&library)?;
      let (mut outcomes, suggestions) = normalize_operations(
-@@ -1196,7 +1205,7 @@ fn plan_with_assemblies(
+@@ -1201,7 +1210,7 @@ fn plan_with_assemblies(
              let mut planning = None;
              let mut no_material = false;
              let mut lengthened_operation = None;
@@ -47412,7 +47408,7 @@ index a12c4f15..5f2e5004 100644
                  _ if let (true, Some((kind, reason))) = (operation.enabled, &flip_blocker) => {
                      outcome["status"] = json!("skipped");
                      outcome["reason"] = json!(reason);
-@@ -1208,6 +1217,13 @@ fn plan_with_assemblies(
+@@ -1213,6 +1222,13 @@ fn plan_with_assemblies(
                      outcome["reason"] = target["refusal"].clone();
                      None
                  }
@@ -47426,7 +47422,7 @@ index a12c4f15..5f2e5004 100644
                  Err(error) => {
                      if operation.enabled && !suggested {
                          outcome["status"] = json!("unavailable");
-@@ -1811,6 +1827,14 @@ fn plan_with_assemblies(
+@@ -1816,6 +1832,14 @@ fn plan_with_assemblies(
          blocking_reasons.push(blocker["text"].as_str().unwrap_or_default().to_owned());
          blockers.push(blocker);
      }
@@ -47457,10 +47453,10 @@ index 8e393d2f..352d90f5 100644
 2.56.0
 
 
-From 5055bb563dcb938c60ee4f40fb12171f960e14dc Mon Sep 17 00:00:00 2001
+From 2ab570cde3ef8f3f6f34e3e55a0050bdfab9d92a Mon Sep 17 00:00:00 2001
 From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 12:55:35 -0500
-Subject: [PATCH 3/4] Trim the experimental adapter to prepared motion
+Subject: [PATCH 3/5] Trim the experimental adapter to prepared motion
  certification
 
 ---
@@ -89044,10 +89040,10 @@ index 49c112f1..9c3f90f4 100644
 2.56.0
 
 
-From 83ea8236b20d7a606d43c885601eee708a27f915 Mon Sep 17 00:00:00 2001
+From 69d88e096daf2aedf0d5ae733b3593eeeacf9f18 Mon Sep 17 00:00:00 2001
 From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 12:58:42 -0500
-Subject: [PATCH 4/4] Register polygon flow for experimental adaptive preview
+Subject: [PATCH 4/5] Register polygon flow for experimental adaptive preview
 
 ---
  cam/spikes/s5-front/src/lib.rs                |    2 +
@@ -90120,10 +90116,10 @@ index 00000000..4e9aa2bd
 +    Ok(flow.passes)
 +}
 diff --git a/crates/chipwise-cam-server/src/presentation.rs b/crates/chipwise-cam-server/src/presentation.rs
-index ef366185..475ac54f 100644
+index b75d987c..91b9cbf8 100644
 --- a/crates/chipwise-cam-server/src/presentation.rs
 +++ b/crates/chipwise-cam-server/src/presentation.rs
-@@ -627,6 +627,11 @@ pub(crate) fn snapshot(
+@@ -642,6 +642,11 @@ pub(crate) fn snapshot(
                      blockers[first]["text"] = json!(messages.join(" "));
                  }
              }
@@ -90161,6 +90157,195 @@ index 9c3f90f4..80714805 100644
 +        registry
 +    })
 +}
+-- 
+2.56.0
+
+
+From e8043a25179e8ae8ca019dd98fc903f6b6fb66ca Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 13:44:20 -0500
+Subject: [PATCH 5/5] Refresh operation fixtures and use deterministic cutter
+ contact math
+
+---
+ Cargo.lock                                    |  1 +
+ .../tests/fixtures/operation-kinds.json       | 39 ++++++++++++-------
+ .../tests/fixtures/operation_schema.json      | 39 ++++++++++++-------
+ crates/chipwise-sim/Cargo.toml                |  1 +
+ .../src/stock/planning/cutter_contact.rs      |  8 ++--
+ 5 files changed, 59 insertions(+), 29 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 27a0cd6c..c4d0fe3c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -611,6 +611,7 @@ dependencies = [
+  "chipwise-geom",
+  "chipwise-kinematics",
+  "chipwise-tools",
++ "chipwise-trig",
+  "rayon",
+  "serde",
+  "serde_json",
+diff --git a/cam/web-next/tests/fixtures/operation-kinds.json b/cam/web-next/tests/fixtures/operation-kinds.json
+index b5d1cee1..dcee86bc 100644
+--- a/cam/web-next/tests/fixtures/operation-kinds.json
++++ b/cam/web-next/tests/fixtures/operation-kinds.json
+@@ -842,6 +842,32 @@
+           "editable": false,
+           "family": "coolant"
+         },
++        {
++          "key": "strategy",
++          "native": "strategy",
++          "label": "Strategy",
++          "unit": "",
++          "type": "choice",
++          "valueKind": "Choice",
++          "choices": [
++            {
++              "value": "adaptive",
++              "label": "Adaptive"
++            },
++            {
++              "value": "adaptive_experimental",
++              "label": "Adaptive (new, experimental)"
++            },
++            {
++              "value": "pocket",
++              "label": "Pocket"
++            }
++          ],
++          "default": null,
++          "tier": "essential",
++          "editable": true,
++          "family": "cut"
++        },
+         {
+           "key": "radialEngagementPct",
+           "native": "max_engagement_pct",
+@@ -968,19 +994,6 @@
+           "tier": "hidden",
+           "editable": true,
+           "family": "heights"
+-        },
+-        {
+-          "key": "strategy",
+-          "native": "strategy",
+-          "label": "Strategy",
+-          "unit": "",
+-          "type": "choice",
+-          "valueKind": "Choice",
+-          "choices": [],
+-          "default": null,
+-          "tier": "hidden",
+-          "editable": true,
+-          "family": "cut"
+         }
+       ],
+       "capabilities": {
+diff --git a/crates/chipwise-cam-server/tests/fixtures/operation_schema.json b/crates/chipwise-cam-server/tests/fixtures/operation_schema.json
+index 928512b6..6d9038f1 100644
+--- a/crates/chipwise-cam-server/tests/fixtures/operation_schema.json
++++ b/crates/chipwise-cam-server/tests/fixtures/operation_schema.json
+@@ -801,6 +801,32 @@
+           "editable": false,
+           "family": "coolant"
+         },
++        {
++          "key": "strategy",
++          "native": "strategy",
++          "label": "Strategy",
++          "unit": "",
++          "type": "choice",
++          "valueKind": "Choice",
++          "choices": [
++            {
++              "value": "adaptive",
++              "label": "Adaptive"
++            },
++            {
++              "value": "adaptive_experimental",
++              "label": "Adaptive (new, experimental)"
++            },
++            {
++              "value": "pocket",
++              "label": "Pocket"
++            }
++          ],
++          "default": null,
++          "tier": "essential",
++          "editable": true,
++          "family": "cut"
++        },
+         {
+           "key": "radialEngagementPct",
+           "native": "max_engagement_pct",
+@@ -927,19 +953,6 @@
+           "tier": "hidden",
+           "editable": true,
+           "family": "heights"
+-        },
+-        {
+-          "key": "strategy",
+-          "native": "strategy",
+-          "label": "Strategy",
+-          "unit": "",
+-          "type": "choice",
+-          "valueKind": "Choice",
+-          "choices": [],
+-          "default": null,
+-          "tier": "hidden",
+-          "editable": true,
+-          "family": "cut"
+         }
+       ],
+       "capabilities": {
+diff --git a/crates/chipwise-sim/Cargo.toml b/crates/chipwise-sim/Cargo.toml
+index 67287232..fb57a01c 100644
+--- a/crates/chipwise-sim/Cargo.toml
++++ b/crates/chipwise-sim/Cargo.toml
+@@ -10,6 +10,7 @@ chipwise-cutter = { path = "../chipwise-cutter" }
+ chipwise-gcode = { path = "../chipwise-gcode" }
+ chipwise-kinematics = { path = "../chipwise-kinematics" }
+ chipwise-tools = { path = "../chipwise-tools" }
++chipwise-trig = { path = "../chipwise-trig" }
+ rayon = "1"
+ serde.workspace = true
+ sha2.workspace = true
+diff --git a/crates/chipwise-sim/src/stock/planning/cutter_contact.rs b/crates/chipwise-sim/src/stock/planning/cutter_contact.rs
+index 122e912e..6148d895 100644
+--- a/crates/chipwise-sim/src/stock/planning/cutter_contact.rs
++++ b/crates/chipwise-sim/src/stock/planning/cutter_contact.rs
+@@ -1,5 +1,7 @@
+ //! Intersection of translated flat cutters with the native dexel intervals.
+ 
++use chipwise_trig::hypot;
++
+ use super::{PlanningStock, Point, Range, UNCUT, axes, ray_point};
+ 
+ /// A fixed Cartesian flat cutter swept between two part-frame tips.
+@@ -195,9 +197,9 @@ fn cylinder_section(
+ ) -> Option<Range> {
+     if ray == spindle {
+         let (u, v) = axes(spindle);
+-        let length = d[u].hypot(d[v]);
++        let length = hypot(d[u], d[v]);
+         let (a, b) = if length == 0.0 {
+-            (p[u].hypot(p[v]) <= radius).then_some((0.0, 1.0))?
++            (hypot(p[u], p[v]) <= radius).then_some((0.0, 1.0))?
+         } else {
+             let ux = d[u] / length;
+             let uy = d[v] / length;
+@@ -235,7 +237,7 @@ fn cylinder_section(
+         }
+     }
+     if d[across] != 0.0 {
+-        let length = d[ray].hypot(d[across]);
++        let length = hypot(d[ray], d[across]);
+         let nx = -radius * (d[across] / length);
+         let ny = radius * (d[ray] / length);
+         for (ox, oy) in [(nx, ny), (-nx, -ny)] {
 -- 
 2.56.0
 
