@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_camcore::{
     link::{ContactPoseClearance, lowering_clearance},
-    pipeline::{self, OpInput, SelectionTrim},
+    pipeline::{self, OpInput},
 };
 use chipwise_contact::{ClearanceScene, ContactBackend, DistanceSource, ObstacleKind};
 use chipwise_contact::{
@@ -97,6 +97,7 @@ pub(crate) fn plan_roughing(
             let path = pipeline::link_resolved(op, env, linker, &resolved)?;
             let mut planned = PlannedOperation::with_path(path, op.allowance);
             planned.fixture_leftovers = resolved.fixture_leftovers;
+            planned.avoidance = resolved.avoidance;
             let deepest = resolved
                 .passes
                 .iter()
@@ -143,7 +144,7 @@ pub(crate) fn plan_finishing(
     operation: &OpInput<'_>,
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
-) -> Result<(Toolpath, SelectionTrim, Vec<String>), NextPlanError> {
+) -> Result<(Toolpath, pipeline::ResolvedOperation), NextPlanError> {
     let prefix = input.link_options.entry_probe.is_some()
         && operation
             .chart
@@ -162,7 +163,7 @@ pub(crate) fn plan_finishing(
         |op, env, linker| {
             let resolved = pipeline::resolve_with_options(op, env, &options)?;
             let path = pipeline::link_resolved(op, env, linker, &resolved)?;
-            Ok((path, resolved.trimmed, resolved.fixture_leftovers))
+            Ok((path, resolved))
         },
     )
     .map(|(planned, _)| planned)

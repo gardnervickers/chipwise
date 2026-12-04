@@ -350,6 +350,7 @@ fn plan(
                     allowance: job.allowance,
                     chamfer_notes: notes,
                     fixture_leftovers: resolved.fixture_leftovers,
+                    avoidance: resolved.avoidance,
                     ..Default::default()
                 });
             }
