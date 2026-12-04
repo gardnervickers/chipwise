@@ -683,14 +683,20 @@ impl<M: Model + Send> StockView for M {
         if self.is_empty() || !self.bounds().intersects(&bounds) {
             return true;
         }
+        // The blank's signed distance is a lower bound throughout the box.
+        let center = bounds.center();
+        let reach = (bounds.max - center).length();
+        let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
         if self.analytic().is_some() {
-            // The blank's signed distance is a lower bound throughout the box.
-            let center = bounds.center();
-            let reach = (bounds.max - center).length();
-            let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
             self.exterior_radius(center, reach) > reach + pad
         } else {
+            // Rays sample a curved blank only at cell centres, so votes near
+            // its surface can leave a box outside the blank unproved. Stock
+            // never extends beyond the initial blank.
             Model::excludes_box(self, bounds)
+                || self
+                    .dexel_blank()
+                    .is_some_and(|blank| blank.signed_distance(center) > reach + pad)
         }
     }
 

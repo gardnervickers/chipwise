@@ -491,3 +491,64 @@ async fn rotary_bar_default_plan_wraps_its_floors() {
         );
     }
 }
+
+/// A floor finish after roughing on round bar stock resolves the finishing
+/// stock check (#58).
+#[tokio::test]
+async fn shaft_flat_finish_after_roughing_on_bar_stock() {
+    use chipwise_cam::spec::targets::{FLAT_FINISH, ROUGHING};
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    let mut ids = Vec::new();
+    for kind in [ROUGHING, FLAT_FINISH] {
+        let added = call(
+            &app,
+            "POST",
+            &format!("{job}/ops"),
+            json!({"kind":kind,"setup":setup}),
+            StatusCode::OK,
+        )
+        .await;
+        let op = added["op"]["id"].as_str().unwrap().to_owned();
+        // The 1.5 mm flat on the -Z side, turned up to face the tool.
+        call(
+            &app,
+            "PATCH",
+            &format!("{job}/ops/{op}"),
+            json!({"orientation":{"kind":"tool_axis","axis":[0.,0.,-1.]},
+                "targets":{"faces":["face-2"]}}),
+            StatusCode::OK,
+        )
+        .await;
+        ids.push(op);
+    }
+    let planned = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(600)).await;
+    let ops: Vec<_> = planned["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+        .collect();
+    let roughing = ops.iter().find(|op| op["id"] == ids[0].as_str()).unwrap();
+    assert_eq!(roughing["status"], "generated", "{roughing}");
+    // The check resolves on the bar: it either passes or reports the real
+    // stock height, as it does on a box blank.
+    let finish = ops.iter().find(|op| op["id"] == ids[1].as_str()).unwrap();
+    let reason = finish["reason"].as_str().unwrap_or_default();
+    assert!(
+        finish["status"] == "generated" || reason.contains("Incoming stock stands"),
+        "{finish}"
+    );
+    assert!(!reason.contains("Could not verify"), "{finish}");
+}
