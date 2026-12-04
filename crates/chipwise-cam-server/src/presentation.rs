@@ -532,6 +532,26 @@ pub(crate) fn snapshot(
             if let Some(values) = draft.setup_settings.get(&setup.id) {
                 view["setupSettings"] = values.clone();
             }
+            // The zero gate: a setup's toolpaths open once its origin has been
+            // set on purpose. Every workbench origin edit sends `ref`, which the
+            // defaults never carry; later setups keep theirs in setup settings.
+            let zero_set = if job.setups.first().is_some_and(|first| first.id == setup.id) {
+                draft.settings["origin"].get("ref").is_some()
+            } else {
+                draft
+                    .setup_settings
+                    .get(&setup.id)
+                    .is_some_and(|values| !values["origin"].is_null())
+            };
+            // The suggestion is the zero the planner already uses, so the usual
+            // answer is one click.
+            let origin = &view["origin"];
+            let suggested = if origin.is_object() && origin["custom"].is_null() {
+                json!({"x":origin["x"], "y":origin["y"], "z":origin["z"], "ref":origin["reference"]})
+            } else {
+                json!({"x":"min","y":"min","z":"stockTop","ref":"stock"})
+            };
+            view["zero"] = json!({"set":zero_set, "suggested":{"origin":suggested, "wcs":setup.work_offset}});
             let (settable, refused) = crate::draft::settable(setup);
             view["settable"] = json!(settable);
             if !refused.is_empty() {

@@ -7,7 +7,7 @@ function valueOf(raw) {
 }
 
 // Display values for a summary: choice and library fields show their labels.
-function display(manifest, kind, record) {
+export function display(manifest, kind, record) {
   const out = {...record};
   for (const field of manifest.entity(kind).fields) {
     const value = valueOf(get(record, field.read));

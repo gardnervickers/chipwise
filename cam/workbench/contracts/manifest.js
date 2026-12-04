@@ -11,6 +11,7 @@ export class Manifest {
     this.entities = data.entityKinds ?? {};
     this.libraries = data.libraries ?? {};
     this.layers = data.layerTypes ?? [];
+    this.setupRoute = data.setupRoute ?? [];
   }
 
   static async load() {

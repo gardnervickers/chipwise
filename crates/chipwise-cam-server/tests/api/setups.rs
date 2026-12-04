@@ -1028,3 +1028,23 @@ async fn keep_out_over_a_datum_pad_plans_around_it() {
         guarded["readiness"]
     );
 }
+
+/// Each setup's zero starts unset, with the planner's own origin as the
+/// suggestion, and counts as set once the suggestion is sent back.
+#[tokio::test]
+async fn accepting_the_suggested_zero_sets_each_setup_zero() {
+    let (job, initial) = two_setup_cube().await;
+    let mut snapshot = initial;
+    for index in 0..2 {
+        let setup = &snapshot["setups"][index];
+        assert_eq!(setup["zero"]["set"], false, "{}", setup["zero"]);
+        let suggested = &setup["zero"]["suggested"];
+        assert_eq!(suggested["origin"]["z"], setup["origin"]["z"]);
+        assert_eq!(suggested["wcs"], setup["wcs"]);
+        let id = setup["id"].as_str().unwrap().to_owned();
+        let body = json!({"origin":suggested["origin"], "wcs":suggested["wcs"]});
+        snapshot = setup_settings(&job, &id, body, rev(&snapshot)).await;
+        assert_eq!(snapshot["setups"][index]["zero"]["set"], true);
+    }
+    assert_eq!(snapshot["setups"][0]["zero"]["set"], true);
+}

@@ -22,7 +22,7 @@ export class Inspector {
       if (e.target.id === 'opkind') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
-      this.onEdit(this.target, this.fields.get(key), readField(this.fields.get(key), e.target));
+      this.onEdit(this.targetOf(key), this.fields.get(key), readField(this.fields.get(key), e.target));
     });
     // Opening or closing a section, and the height row under the pointer,
     // change what the viewport shows.
@@ -43,7 +43,7 @@ export class Inspector {
       const b = e.target.closest('button');
       if (!b) return;
       if (b.dataset.cmpOp) this.compound(b.closest('[data-compound]'), b.dataset.cmpOp);
-      else if (b.dataset.reset) this.onEdit(this.target, this.fields.get(b.dataset.reset), {source:'calc'}, true);
+      else if (b.dataset.reset) this.onEdit(this.targetOf(b.dataset.reset), this.fields.get(b.dataset.reset), {source:'calc'}, true);
       else if (b.dataset.suggest) this.onEdit(this.target, this.fields.get(b.dataset.suggest), Number(b.dataset.value));
       else if (b.dataset.feature) this.onFeature(b.dataset.feature);
       else if (b.dataset.action) this.onAction(this.target, b.dataset.action, b.dataset);
@@ -71,6 +71,21 @@ export class Inspector {
     if (result.reset) this.onEdit(this.target, field, {source:'calc'}, true);
     else if (result.value !== undefined) this.onEdit(this.target, field, result.value);
     else this.showOp(this.ctx, this.target.op);
+  }
+
+  // Where an edit to this field goes: the entity that owns it, in a setup
+  // step that shows fields of several; otherwise what is open.
+  targetOf(key) { return this.routes?.get(key) ?? this.target; }
+
+  // One step of the Setup stage: fields from the entities that own them.
+  showStep(card, setupId, step) {
+    this.target = {type:'step', id:`step:${setupId}:${step}`, setup:setupId, step};
+    this.fields = new Map(card.fields.map(({key, field}) => [key, field]));
+    this.routes = new Map(card.fields.map(({key, entity}) => [key, {type:entity.type, id:entity.id, entity}]));
+    this.title(card.title);
+    $('#rtime').textContent = card.count;
+    this.render(card.html);
+    this.open();
   }
 
   open() {
@@ -102,6 +117,7 @@ export class Inspector {
     if (this.target?.id !== op.id) this.drafts.clear();
     this.ctx = ctx;
     this.target = {type:'toolpath', id:op.id, op};
+    this.routes = null;
     this.title(op.name, op.playbackTime ?? op.time);
     const kind = manifest.kind(op.kind);
     const fields = manifest.fields(op.kind);
@@ -187,6 +203,7 @@ export class Inspector {
   showEntity(ctx, entity) {
     const {manifest} = ctx;
     this.target = {type:entity.type, id:entity.id, entity};
+    this.routes = null;
     this.title(entity.label + (entity.type === 'setup' ? ` · ${entity.record.name}` : ''));
     // A setup may accept only some of its own settings (the server lists them).
     const {settable, settableReasons} = entity.record;
