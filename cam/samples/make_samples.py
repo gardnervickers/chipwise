@@ -11,6 +11,7 @@ mold.step     - mold/cavity insert: freeform-ish 3D surfaces: filleted dome
 shaft.step    - 24 mm round bar along X for rotary work: a wrapped pocket with
                 radial walls, a flat on the opposite side and a cross hole.
 shaft-groove.step - the shaft with a groove all the way around (a test fixture).
+lobe.step     - a cam: an eccentric lobe between two 24 mm journals (a test fixture).
 """
 import math, sys, os
 from build123d import *
@@ -123,8 +124,16 @@ def shaft_groove():
     p -= Pos(3, 0, 0) * Rot(0, 90, 0) * (Cylinder(R + 1, 5, align=BOT) - Cylinder(R - 1.5, 5, align=BOT))
     return p
 
+def lobe():
+    """A cam: an eccentric lobe 30 long, a 9 mm radius cylinder 2 mm off the
+    X axis, between two 24 mm journals on the axis. A test fixture for
+    rotary roughing and finishing."""
+    journal = Rot(0, 90, 0) * Cylinder(12, 5, align=BOT)
+    lobe = Pos(5, 2, 0) * Rot(0, 90, 0) * Cylinder(9, 30, align=BOT)
+    return journal + lobe + Pos(35, 0, 0) * journal
+
 for name, fn in (("bracket", bracket), ("manifold", manifold), ("mold", mold), ("shaft", shaft),
-                 ("shaft-groove", shaft_groove)):
+                 ("shaft-groove", shaft_groove), ("lobe", lobe)):
     if len(sys.argv) > 2 and name not in sys.argv[2:]:
         continue
     part = fn()

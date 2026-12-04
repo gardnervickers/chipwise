@@ -15,7 +15,7 @@ use super::*;
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
 use chipwise_cam::{
     rotary_plan::AxisSetting,
-    spec::targets::{ROTARY_FINISH, WRAPPED_POCKET, WRAPPED_TRACE},
+    spec::targets::{ROTARY_FINISH, ROTARY_ROUGH, WRAPPED_POCKET, WRAPPED_TRACE},
 };
 
 const SPACING_MM: f64 = 0.3;
@@ -56,6 +56,24 @@ async fn shaft_rotary_finish_rings_the_bar() {
         12.0,
         Some("bm3"),
         "rotary/shaft-finish",
+    )
+    .await;
+}
+
+/// A cam: an eccentric lobe between two journals on the bar's axis.
+const LOBE: &[u8] = include_bytes!("../../../../../cam/samples/lobe.step");
+
+/// Rotary roughing of the cam's lobe from the 24 mm bar: levels of rings
+/// that ride up onto the lobe where it stands above a level.
+#[tokio::test]
+#[ignore = "STEP fixture and whole-stock posted replay"]
+async fn lobe_is_roughed_from_the_bar_in_levels() {
+    shaft_wrapped(
+        Some(LOBE),
+        ROTARY_ROUGH,
+        9.0,
+        Some("em6"),
+        "rotary/lobe-rough",
     )
     .await;
 }

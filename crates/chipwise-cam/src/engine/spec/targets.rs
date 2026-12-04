@@ -338,6 +338,7 @@ pub(crate) const TAP_KIND: &str = "tap";
 pub(crate) const TRACE: &str = "trace";
 pub const WRAPPED_POCKET: &str = "wrapped_pocket";
 pub const ROTARY_FINISH: &str = "rotary_finish";
+pub const ROTARY_ROUGH: &str = "rotary_rough";
 pub const WRAPPED_TRACE: &str = "wrapped_trace";
 pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
 

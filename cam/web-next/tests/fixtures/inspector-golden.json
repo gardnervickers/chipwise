@@ -5593,6 +5593,95 @@
       "disabled": true
     }
   ],
+  "rotary_rough": [
+    {
+      "section": "Operation geometry",
+      "key": "targets",
+      "label": "Geometry",
+      "type": "button",
+      "value": "Automatic"
+    },
+    {
+      "section": "Feeds & speeds",
+      "key": "rpm",
+      "label": "Spindle",
+      "unit": "rpm",
+      "type": "number",
+      "value": "",
+      "placeholder": "10000"
+    },
+    {
+      "section": "Feeds & speeds",
+      "key": "feed",
+      "label": "Feed",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "2130"
+    },
+    {
+      "section": "More parameters / Operation",
+      "key": "name",
+      "label": "Operation name",
+      "unit": "",
+      "type": "text",
+      "value": "rotary_rough"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "",
+      "type": "number",
+      "value": "",
+      "placeholder": "4"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "cutDirection",
+      "label": "Cut Direction",
+      "unit": "",
+      "type": "text",
+      "value": "climb",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Cutting data",
+      "key": "plunge",
+      "label": "Plunge / ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "640"
+    },
+    {
+      "section": "More parameters / Cutting data",
+      "key": "stickout",
+      "label": "Stickout",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "22"
+    },
+    {
+      "section": "More parameters / Heights & linking",
+      "key": "clearance",
+      "label": "Clearance Z",
+      "unit": "mm",
+      "type": "number",
+      "value": "8",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Heights & linking",
+      "key": "retract",
+      "label": "Retract Z",
+      "unit": "mm",
+      "type": "number",
+      "value": "3",
+      "disabled": true
+    }
+  ],
   "rotary_finish": [
     {
       "section": "Operation geometry",

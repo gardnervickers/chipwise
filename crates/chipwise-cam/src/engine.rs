@@ -43,6 +43,7 @@ mod rest;
 mod roughing;
 // The declarations share access to the engine's private planner adapters.
 mod rotary_finish;
+mod rotary_rough;
 pub mod spec;
 mod spindle;
 pub(crate) mod stock;

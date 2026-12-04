@@ -4081,6 +4081,61 @@
         ]
       }
     },
+    "rotary_rough": {
+      "native": "rotary_rough",
+      "display": "rotary_rough",
+      "supported": true,
+      "params": {
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
+    },
     "rough3d": {
       "native": "roughing",
       "display": "rough3d",
@@ -5755,6 +5810,21 @@
         "toolId",
         "plunge",
         "stepdown"
+      ]
+    },
+    {
+      "id": "rotary_rough",
+      "name": "Rotary rough",
+      "nativeKind": "rotary_rough",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "leave"
       ]
     },
     {
