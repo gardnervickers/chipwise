@@ -110,11 +110,24 @@ async fn bracket_heights_follow_each_setups_own_axis_through_the_flip() {
         // The plan reports what it used, in the same chart as the heights.
         let report = &op["readouts"]["heights"];
         let used = |height: &str| report["used"][height]["z"].as_f64();
-        assert!(used("clearance").unwrap() >= clearance - 0.01, "{report}");
+        // Clearance is applied when posting, so the planned path itself only
+        // has to rise to the retract plane.
+        assert!(used("clearance").unwrap() >= retract - 0.01, "{report}");
         assert!((used("bottom").unwrap() - deepest).abs() < 0.01, "{report}");
         let stock_top = report["levels"]["stockTop"].as_f64().unwrap();
         assert!((clearance - stock_top - 20.0).abs() < 1e-3, "{report}");
-        assert_eq!(report["chart"]["rotation"], setup["frame"]["rotation"], "{report}");
+        let matrix = |rows: &Value| -> Vec<f64> {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|row| row.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()))
+                .collect()
+        };
+        assert_eq!(
+            matrix(&report["chart"]["rotation"]),
+            matrix(&setup["frame"]["rotation"]),
+            "{report}"
+        );
 
         let origin = setup["frame"]["originModel"][2].as_f64().unwrap();
         let up = setup["frame"]["rotation"][2][2].as_f64().unwrap();

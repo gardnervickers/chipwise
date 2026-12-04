@@ -150,7 +150,10 @@ impl Used {
                 if (start - end).abs() <= SAME_LEVEL {
                     Self::low(&mut self.retract, end);
                 } else if end < start {
-                    self.feed = Some(self.feed.map_or((end, end), |(lo, hi)| (lo.min(end), hi.max(end))));
+                    self.feed = Some(
+                        self.feed
+                            .map_or((end, end), |(lo, hi)| (lo.min(end), hi.max(end))),
+                    );
                 }
             }
             MoveKind::Cut => {
@@ -214,7 +217,10 @@ pub(crate) fn report(setup: &Value, path: &Toolpath) -> Option<Value> {
                 for hole in holes {
                     let r = level(hole.top);
                     let tip = level(hole.top + axis.get() * -hole.depth);
-                    Used::high(&mut used.clearance, level(hole.top + axis.get() * hole.retract));
+                    Used::high(
+                        &mut used.clearance,
+                        level(hole.top + axis.get() * hole.retract),
+                    );
                     Used::low(&mut used.retract, r);
                     Used::low(&mut used.bottom, tip);
                 }
