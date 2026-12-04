@@ -726,7 +726,7 @@ function placeTags() {
   if (over > 0) for (const t of order) t.y -= over;
   box.hidden = false;
   box.innerHTML = `<svg width="${r.width}" height="${r.height}" aria-hidden="true">${order.map((t) =>
-    `<line x1="${Math.min(t.at.x, hi).toFixed(1)}" y1="${t.at.y.toFixed(1)}" x2="${x.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="${t.tag.color}" stroke-opacity=".7"/>`).join('')}</svg>` +
+    `<line x1="${Math.min(t.at.x, hi).toFixed(1)}" y1="${t.at.y.toFixed(1)}" x2="${x.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="${t.tag.color}" stroke-width="1.5"/>`).join('')}</svg>` +
     order.map((t) => `<div class="ptag${t.tag.strong ? ' on' : ''}${t.tag.ghost ? ' ghost' : ''}" style="left:${x.toFixed(1)}px;top:${(t.y - 11).toFixed(1)}px;--hc:${t.tag.color}">
       <b>${h(t.tag.label)}</b><span>${h(t.tag.text)}</span></div>`).join('');
 }
