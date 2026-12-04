@@ -5,13 +5,15 @@ import { $, $$, h, set, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
+import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { accepts, aimAt, changeKind, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { adderHtml } from './ui/adder.js';
-import { itemsAfter, toModel } from './ui/items.js';
+import { itemsAfter, toModel, toWork } from './ui/items.js';
+import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
@@ -30,12 +32,15 @@ const S = {
   selected:null, current:null, hover:null, card:null,
   sceneKey:null, planKey:null, controller:null,
   phase:null, offline:null, post:{}, firstPlan:true,
-  gen:null,     // the revision being planned: {rev, paths:Map(op → path), guess, scale}
+  gen:null,     // the revision being planned: {rev, paths:Map(op → path), guess, scale, playing}
+  published:null, // the newest revision whose plan this page has loaded (or is loading)
+  prints:new Map(), // op → print of its path in that plan, to see what the next plan changed
   anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
   focus:null,   // the one setup being worked in, or null for the whole job
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
   live:null,    // {op, key}: the open toolpath's field that clicks on the part feed, when not Cuts
+  items:null,   // keep-out items with edits not yet in a snapshot
 };
 
 const viewport = new Viewport($('#gl'), $('#cube'));
@@ -105,7 +110,8 @@ async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, anchor:null, focus:null, progress:null, sel:null});
+    gen:null, published:null, anchor:null, focus:null, progress:null, sel:null, items:null});
+  S.prints.clear();
   S.pending.clear();
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
@@ -147,6 +153,8 @@ function onEvent(event) {
 // the one before it has finished. A new revision or pass starts over.
 function track(event) {
   if (event.phase !== 'planning' || typeof event.op !== 'string') return;
+  // Progress can arrive after its plan came back with the edit.
+  if (!planningIsNews(event.rev, S.published)) return;
   let p = S.progress;
   if (!p || p.rev !== event.rev || p.pass !== event.pass) p = S.progress = {rev:event.rev, pass:event.pass, done:new Set()};
   beginGen(event.rev);
@@ -176,7 +184,7 @@ function planning() {
 // toolpath joins the sim as soon as the planner has it. The rest of the job
 // waits behind a fence on the scrubber until it is made.
 function beginGen(rev) {
-  if (!S.doc || S.gen?.rev >= rev) return;
+  if (!S.doc || S.gen?.rev >= rev || !planningIsNews(rev, S.published)) return;
   // Old times keep the clock steady: a toolpath not made yet keeps its old
   // length, and a made one is timed like its old self was.
   const guess = new Map(), scale = new Map();
@@ -187,7 +195,8 @@ function beginGen(rev) {
     if (!span.pending && est > 0) scale.set(span.op, d/est);
     else if (S.gen?.scale.has(span.op)) scale.set(span.op, S.gen.scale.get(span.op));
   }
-  S.gen = {rev, paths:new Map(), placed:new Set(), guess, scale};
+  // Playback that a plan interrupts picks up again once the sim is new.
+  S.gen = {rev, paths:new Map(), placed:new Set(), guess, scale, playing:S.playing || Boolean(S.gen?.playing)};
   S.playing = false;
   S.planKey = null;
   S.controller?.abort();
@@ -206,7 +215,7 @@ async function builtSoFar(rev) {
 }
 
 async function built(event) {
-  if (!S.doc) return;
+  if (!S.doc || !planningIsNews(event.rev, S.published)) return;
   if (!(S.gen?.rev >= event.rev)) beginGen(event.rev);
   if (S.gen?.rev !== event.rev) return;
   try {
@@ -262,6 +271,9 @@ function showWorking() {
 
 function apply(job) {
   if (!job || (S.job && job.jobId === S.job.jobId && job.rev < S.job.rev)) return;
+  // A snapshot taken while the plan was still being made, arriving after the
+  // plan itself: it would start the sim waiting for a plan that is done.
+  if (S.job?.jobId === job.jobId && S.published >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
@@ -318,13 +330,16 @@ async function loadPlan(job) {
   const key = `${job.jobId}:${job.rev}`;
   if (key === S.planKey) return;
   S.planKey = key;
+  S.published = Math.max(S.published ?? -1, job.rev);
   S.controller?.abort();
   const controller = S.controller = new AbortController();
   const {signal} = controller;
   const setups = job.setups.map((s) => s.id);
+  const prints = new Map();
   await Promise.all(setups.map(async (id) => {
     try {
       const ops = await api.toolpaths(job.jobId, id, job.rev, signal);
+      for (const op of ops) prints.set(op.id, pathPrint(op));
       if (!signal.aborted) viewport.setPaths(id, ops);
     } catch (error) { if (!signal.aborted && error.status !== 409) console.warn('toolpaths', id, error); }
   }));
@@ -345,12 +360,31 @@ async function loadPlan(job) {
       S.volumes = volumes;
       rebuildTimeline();
     }, signal);
-  if (!signal.aborted && S.gen?.rev <= job.rev) {
+  if (signal.aborted) return;
+  const gen = S.gen?.rev <= job.rev ? S.gen : null;
+  if (gen) {
     S.gen = null;
     // A setup with nothing to simulate has no new timeline to end its wait.
     for (const id of setups) if (!S.sims.has(id) || S.sims.get(id).rev !== job.rev) viewport.setTimeline(id, null);
     rebuildTimeline();
   }
+  restartAtChange(prints, gen?.playing);
+}
+
+// The sim starts again at the first toolpath the new plan changed, so what
+// plays is the new path, and plays on if a replan stopped it.
+function restartAtChange(prints, playing) {
+  const order = S.timeline.spans.map((s) => s.op);
+  const changed = firstChanged(order, S.prints, prints);
+  S.prints = prints;
+  const span = changed && S.timeline.span(changed);
+  if (!span) {
+    if (playing && S.timeline.total) { S.playing = true; seek(S.t, S.t > S.timeline.limit, false); }
+    return;
+  }
+  S.anchor = {op:changed, t:span.t0, f:0};
+  if (playing) S.playing = true;
+  seek(span.t0, false, false);
 }
 
 function rebuildTimeline() {
@@ -567,11 +601,14 @@ function changeItems(el, change) {
   const target = inspector.target;
   if (target?.type !== 'setup') return;
   const setup = target.entity.record;
-  const {items, error} = itemsAfter(S.job.fixtures?.items, setup, change);
+  // Quick edits build on the ones still on their way, not on the last
+  // snapshot, so a second edit never puts the first one back (#50).
+  const {items, error} = itemsAfter(S.items ?? S.job.fixtures?.items, setup, change);
   if (error) { toast(error, true); el?.focus(); return; }
   const body = {...structuredClone(S.job.fixtures ?? {}), items};
+  S.items = items;
   enqueue(change.op === 'add' ? 'Add a keep-out block' : change.op === 'remove' ? 'Remove a keep-out block' : 'Change a keep-out block',
-    (id) => api.fixtures(id, body));
+    (id) => api.fixtures(id, body)).then(() => { if (S.items === items) S.items = null; });
 }
 $('#rbody').addEventListener('change', (e) => {
   const part = e.target.dataset.itemPart;
@@ -649,16 +686,122 @@ function withPending(op) {
 }
 
 function renderInspector() {
+  renderPane();
+  syncPlanes();
+}
+
+function renderPane() {
   if (S.adding && S.doc) return renderAdder();
   if (S.sel && S.doc && !S.selected) return renderSelection();
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
-  const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
-    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null};
+  const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
+    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
   else inspector.close();
+}
+
+// ---------- height planes ----------
+
+// The open toolpath's heights: its control, its value, its readout and the
+// frame of the setup it belongs to. Null when it takes no heights.
+function heightsOf(op) {
+  const field = S.manifest.fields(op.kind).find((f) => compound[widgetOf(f)] === compound.heights);
+  if (!field) return null;
+  const setup = S.job.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  return {field, block:S.manifest.kind(op.kind)?.schema?.heights, value:stateOf(op.params?.[field.key]).value,
+    readout:op.readouts?.[field.key], frame:setup?.frame};
+}
+
+// While the Heights section of the open toolpath is open, its planes cross
+// the part: one per height, the hovered or picked one stronger, plus the
+// level under the cursor while picking.
+function syncPlanes() {
+  const op = S.doc && S.selected && S.doc.ops.get(S.selected);
+  const open = op && S.doc.opSetup.get(op.id) === viewport.active && $('#rbody details[data-id="height-settings"]')?.open;
+  const info = open && heightsOf(withPending(op));
+  const chart = info?.readout?.chart;
+  if (!chart) { viewport.setPlanes([]); return; }
+  const live = S.live?.op === op.id ? S.live.slot : null;
+  const work = (corners) => corners.map((c) => toWork(info.frame, c));
+  const rows = heightLevels(info.block, info.value, info.readout);
+  const planes = rows.filter((row) => row.z != null).map((row) => ({
+    corners:work(planeCorners(chart, row.z)), color:row.color, label:row.label, text:levelText(row),
+    strong:S.heightHover === row.key || live === row.key,
+  }));
+  const ghost = S.heightGhost?.op === op.id && rows.find((row) => row.key === S.heightGhost.key);
+  if (ghost) planes.push({corners:work(planeCorners(chart, S.heightGhost.z)), color:ghost.color, ghost:true, strong:true,
+    label:ghost.label, text:levelText({z:S.heightGhost.z})});
+  viewport.setPlanes(planes);
+  S.planeTags = planes;
+  placeTags();
+}
+
+// Plane labels sit in a column beside the planes, between the side panes,
+// stacked so none covers another, each with a leader to its plane.
+function placeTags() {
+  const box = $('#planetags');
+  const tags = S.planeTags ?? [];
+  if (!tags.length) { box.hidden = true; box.innerHTML = ''; return; }
+  const r = viewport.canvas.getBoundingClientRect();
+  const left = $('#left'), right = $('#right');
+  const lo = (left && !left.hidden ? left.getBoundingClientRect().right - r.left : 0) + 12;
+  const hi = (right && !right.classList.contains('shut') ? right.getBoundingClientRect().left - r.left : r.width) - 12;
+  const WIDTH = 150, GAP = 28;
+  const anchors = tags.map((tag) => viewport.projectAll(tag.corners).filter((p) => !p.behind)
+    .reduce((best, p) => !best || p.x > best.x ? p : best, null));
+  const xs = anchors.filter(Boolean).map((p) => p.x);
+  if (!xs.length) { box.hidden = true; return; }
+  const x = Math.max(lo, Math.min(Math.max(...xs) + 28, hi - WIDTH));
+  const order = tags.map((tag, i) => ({tag, at:anchors[i]})).filter((t) => t.at).sort((a, b) => a.at.y - b.at.y);
+  let y = -Infinity;
+  for (const t of order) { t.y = Math.max(t.at.y, y + GAP); y = t.y; }
+  const over = y - (r.height - 70);
+  if (over > 0) for (const t of order) t.y -= over;
+  box.hidden = false;
+  box.innerHTML = `<svg width="${r.width}" height="${r.height}" aria-hidden="true">${order.map((t) =>
+    `<line x1="${Math.min(t.at.x, hi).toFixed(1)}" y1="${t.at.y.toFixed(1)}" x2="${x.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="${t.tag.color}" stroke-width="1.5"/>`).join('')}</svg>` +
+    order.map((t) => `<div class="ptag${t.tag.strong ? ' on' : ''}${t.tag.ghost ? ' ghost' : ''}" style="left:${x.toFixed(1)}px;top:${(t.y - 11).toFixed(1)}px;--hc:${t.tag.color}">
+      <b>${h(t.tag.label)}</b><span>${h(t.tag.text)}</span></div>`).join('');
+}
+
+viewport.addEventListener('render', () => { if (S.planeTags?.length) placeTags(); });
+
+// While a height is being picked, the level under the cursor with the
+// height's offset, and what the lens says about it.
+function heightHover(op, hit) {
+  const info = heightsOf(op);
+  const chart = info?.readout?.chart;
+  if (!chart || !hit) { S.heightGhost = null; syncPlanes(); return null; }
+  const key = S.live.slot;
+  const draft = inspector.drafts.get(`${op.id}:${info.field.key}`)?.parts?.[`${key}.offset`];
+  const offset = Number(draft ?? info.value?.[key]?.offset ?? 0) || 0;
+  const {at, what} = snapHeight(info, hit);
+  S.heightGhost = {op:op.id, key, z:at + offset};
+  syncPlanes();
+  const row = heightLevels(info.block, info.value, info.readout).find((r) => r.key === key);
+  return `${row?.label ?? 'Height'} · ${what} · Z ${levelText({z:at})}${offset ? ` ${offset > 0 ? '+' : '−'} ${levelText({z:Math.abs(offset)})} → ${levelText({z:at + offset})}` : ''} · Click to use`;
+}
+
+// The level a click on the part sets. A flat face gives its own level. A
+// sloped or upright face (a chamfer, a hole wall) spans many levels, so the
+// pick snaps to its top or bottom edge, whichever the cursor is nearer,
+// rather than to wherever on the slope the cursor happens to be.
+function snapHeight(info, hit) {
+  const chart = info.readout.chart;
+  const level = (p) => levelAt(chart, toModel(info.frame, p));
+  const raw = hit.point.toArray();
+  const at = level(raw);
+  const vertices = hit.face == null ? [] : viewport.faceVertices(hit.face);
+  if (!vertices.length) return {point:raw, at, what:'Point'};
+  const levels = vertices.map(level);
+  const lo = Math.min(...levels), hi = Math.max(...levels);
+  if (hi - lo < 1e-4) return {point:raw, at:lo, what:'Flat face'};
+  const top = hi - at <= at - lo;
+  const z = top ? hi : lo;
+  return {point:vertices[levels.indexOf(z)], at:z, what:top ? 'Top edge of this face' : 'Bottom edge of this face'};
 }
 
 // ---------- status ----------
@@ -798,17 +941,33 @@ function action(target, name, data) {
   if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
   const op = target.op;
-  if (name === 'live-field') { S.live = data.key ? {op:op.id, key:data.key} : null; renderInspector(); return; }
+  if (name === 'live-field') {
+    S.live = data.key ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
+    S.heightGhost = null;
+    renderInspector();
+    return;
+  }
+  if (name === 'section') { syncPlanes(); return; }
+  if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
   if (name === 'change-kind') {
     if (!data.kind || data.kind === op.kind) return;
     const setup = S.doc.opSetup.get(op.id);
     const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, data.kind, S.features.get(setup));
     const to = S.manifest.kindLabel(data.kind);
     enqueue(`Change to ${to}`, async (id) => {
-      const result = await api.commands(id, commands);
+      let result, carried = kept, lost = '';
+      try { result = await api.commands(id, commands); } catch (error) {
+        // The new kind cannot reach what the old one cut: it keeps the kind
+        // and cuts what it would by default, rather than the change failing.
+        const bare = error.status === 422 && withoutCarriedTargets(commands);
+        if (!bare) throw error;
+        result = await api.commands(id, bare);
+        carried = kept.filter((k) => !/^what it/.test(k));
+        lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
+      }
       const added = result?.op?.id;
       if (added) { S.selected = added; S.fresh = added; }
-      toast(`Now ${to}.${kept.length ? ` Kept ${list(kept)}.` : ''}${dropped.length ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 8000);
+      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 9000);
       return result;
     });
     return;
@@ -963,10 +1122,27 @@ viewport.addEventListener('hover', ({detail}) => hover(detail));
 function hover(detail) {
   if (!detail) {
     $('#lens').hidden = true;
+    if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
   const hit = viewport.pick(detail.x, detail.y);
+  const open = S.live?.slot && openOp();
+  if (open && S.live.op === open.id) {
+    const text = heightHover(open, hit);
+    const lens = $('#lens');
+    lens.hidden = !text;
+    if (text) {
+      const r = viewport.canvas.getBoundingClientRect();
+      lens.className = '';
+      lens.innerHTML = `<div class="what">${h(text)}</div>`;
+      lens.style.left = `${detail.x - r.left + 16}px`;
+      lens.style.top = `${detail.y - r.top + 14}px`;
+    }
+    S.hover = null;
+    viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
+    return;
+  }
   const feature = featureAt(hit);
   const tag = showTag(detail, feature, hit);
   const key = `${feature?.id}:${tag?.light}`;
@@ -990,7 +1166,11 @@ function click(detail) {
   const feature = featureAt(hit);
   const op = openOp();
   const live = op && liveField(op);
-  if (live?.control.pick && hit) { pickPoint(op, live, hit.point); return; }
+  if (live?.control.pick && hit) {
+    const info = S.live?.slot && heightsOf(op);
+    pickPoint(op, live, info?.readout?.chart ? snapHeight(info, hit).point : hit.point.toArray());
+    return;
+  }
   if (live && feature) { toggleLive(op, live, feature); return; }
   if (op) {
     if (!feature) return;
@@ -1038,17 +1218,18 @@ function liveField(op) {
   return {field, control, state:pending ? {value:pending.value} : stateOf(op.params?.[field.key])};
 }
 
-// A point picked for the heights set from the selection, in the model frame.
+// A point picked for the heights set from the selection (work frame array), saved in the model frame.
 function pickPoint(op, live, point) {
   const setup = S.job.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
-  const model = toModel(setup?.frame, point.toArray()).map((v) => Math.round(v*1e4)/1e4);
+  const model = toModel(setup?.frame, point).map((v) => Math.round(v*1e4)/1e4);
   const draft = `${op.id}:${live.field.key}`;
   const ctx = {kind:S.manifest.kind(op.kind), readouts:op.readouts};
   const parts = inspector.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
-  const result = live.control.pick(parts, live.state, ctx, model);
+  const result = live.control.pick(parts, live.state, ctx, model, S.live?.slot);
   if (!result.value) { if (result.error) toast(result.error, true); return; }
   inspector.drafts.delete(draft);
   S.live = null;
+  S.heightGhost = null;
   enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
 }
 
@@ -1196,7 +1377,7 @@ window.addEventListener('keydown', (e) => {
   // selection, the open toolpath, then working in one setup.
   if (e.key === 'Escape') {
     if (leaveAdding()) return;
-    if (S.live) { S.live = null; renderInspector(); return; }
+    if (S.live) { S.live = null; S.heightGhost = null; renderInspector(); return; }
     if (!$('#menu').hidden) closeMenu();
     else if (S.sel) setSelection(null);
     else if (S.doc?.ops.has(S.selected)) { S.selected = null; viewport.undive(); renderTree(); renderInspector(); }
@@ -1401,5 +1582,5 @@ drop.addEventListener('drop', (e) => {
 $('#start').addEventListener('click', (e) => { if (e.target.id === 'start' && S.job) $('#start').hidden = true; });
 
 if (innerWidth < 760) { $('#left').classList.add('fold'); $('#lfold').setAttribute('aria-expanded','false'); }
-window.__workbench = {S, viewport, select, seek, pickFree, featureById};
+window.__workbench = {S, viewport, select, seek, pickFree, featureById, onEvent, apply};
 boot();

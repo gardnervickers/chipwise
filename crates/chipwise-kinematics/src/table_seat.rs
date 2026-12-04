@@ -3,9 +3,12 @@
 //! A program's work frame is the controller's work offset. On a machine whose
 //! profile models its table bodies, the collision check also needs the place
 //! where that work offset sits on the table. Seat the work envelope (stock and
-//! workholding) centred on the innermost table rotary's bodies, resting on
-//! their top. Machines without table rotary bodies keep the work frame as the
-//! body datum.
+//! workholding) on the innermost table rotary's bodies: centred on them across
+//! that rotary's axis, and resting against their face along it. A platter
+//! turning about Z carries the work on its top. A chuck turning about X holds
+//! it in front of its jaws, on the axis. A profile's `work_standoff_mm` leaves
+//! that gap between the body and the work. Machines without table rotary
+//! bodies keep the work frame as the body datum.
 
 use chipwise_geom::{Aabb3, Point3, Vec3};
 use chipwise_tools::RotarySide;
@@ -38,7 +41,7 @@ pub struct TableFitError {
 
 /// The bodies carried by the table rotary closest to the work, and their
 /// combined bounds, when the profile models any.
-fn support(model: &MachineModel) -> Option<(&str, Aabb3)> {
+fn support(model: &MachineModel) -> Option<(&str, Aabb3, usize)> {
     let inner = model
         .rotaries()
         .iter()
@@ -51,7 +54,12 @@ fn support(model: &MachineModel) -> Option<(&str, Aabb3)> {
     let bounds = bodies.fold(first.mesh.bounds(), |bounds, body| {
         union(bounds, body.mesh.bounds())
     });
-    Some((&first.name, bounds))
+    // The coordinate axis nearest the rotary's direction.
+    let direction = inner.direction.get().abs().to_array();
+    let along = (0..3)
+        .max_by(|&a, &b| direction[a].total_cmp(&direction[b]))
+        .expect("three axes");
+    Some((&first.name, bounds, along))
 }
 
 fn union(a: Aabb3, b: Aabb3) -> Aabb3 {
@@ -62,16 +70,20 @@ fn union(a: Aabb3, b: Aabb3) -> Aabb3 {
 }
 
 /// Centre `work` (in work coordinates) on the innermost table rotary's bodies
-/// and rest its lowest point on their top. `None` when the profile models no
-/// such bodies.
+/// across that rotary's axis, and rest it against their face along the axis,
+/// on the side toward the body datum. `None` when the profile models no such
+/// bodies.
 pub fn seat_on_table(model: &MachineModel, work: Aabb3) -> Option<TableSeat> {
-    let (name, platter) = support(model)?;
+    let (name, platter, along) = support(model)?;
     let centre = (platter.min + platter.max) * 0.5;
-    let offset = Vec3::new(
-        centre.x - (work.min.x + work.max.x) * 0.5,
-        centre.y - (work.min.y + work.max.y) * 0.5,
-        platter.max.z - work.min.z,
-    );
+    let mut offset = centre - (work.min + work.max) * 0.5;
+    // The datum lies on the open side of a platter or chuck, never inside it.
+    let standoff = model.work_standoff_mm();
+    offset[along] = if centre[along] <= 0.0 {
+        platter.max[along] + standoff - work.min[along]
+    } else {
+        platter.min[along] - standoff - work.max[along]
+    };
     Some(TableSeat {
         support: name.to_owned(),
         table_from_work: offset.to_array(),
@@ -100,7 +112,7 @@ pub fn check_table_fit(
         min: work.min + shift,
         max: work.max + shift,
     };
-    let (_, platter) = support(model)?;
+    let (_, platter, _) = support(model)?;
     let centre = (platter.min + platter.max) * 0.5;
     let overlapping: Vec<_> = model
         .bodies()
@@ -186,6 +198,32 @@ mod tests {
         );
         // The platter's top is 5 mm above its centre at Z-33.
         assert!((z - (-28.0 + 20.0)).abs() < 0.5, "{z}");
+    }
+
+    #[test]
+    fn work_on_a_horizontal_rotary_sits_on_the_axis_in_front_of_the_chuck() {
+        let model = profiles::named("xyza-table").unwrap();
+        let seat = check_table_fit(&model, work([120.0, 80.0, 25.0]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(seat.support, "A chuck");
+        let [x, y, z] = seat.table_from_work;
+        // The jaws end at X-106 and the A axis runs through Y0 Z20.
+        assert!((x + 106.0 - model.work_standoff_mm()).abs() < 1e-6, "{x}");
+        assert!(model.work_standoff_mm() > 0.0);
+        assert!(
+            (y + 40.0).abs() < 1e-6 && (z - 32.5).abs() < 1e-6,
+            "{y} {z}"
+        );
+        // Clear of the fixed bearing stand at every index.
+        let stand = model
+            .bodies()
+            .iter()
+            .find(|body| body.name == "A bearing stand")
+            .unwrap()
+            .mesh
+            .bounds();
+        assert!(stand.max.x < x);
     }
 
     #[test]

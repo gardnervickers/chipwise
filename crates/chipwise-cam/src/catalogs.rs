@@ -63,6 +63,45 @@ pub(crate) fn machine_model(id: &str) -> Result<MachineModel, String> {
     crate::engine::environment::machine_model(definition)
 }
 
+/// The machine a job plans, lowers and posts on.
+///
+/// A rotary profile whose controller has no TCP stays the plain XYZ model
+/// for a job that never turns the rotary, so three-axis jobs on such a
+/// machine plan and post exactly as before. Once an operation asks for an
+/// orientation the job uses the full kinematic model, and the post does the
+/// pivot arithmetic the controller does not.
+pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String> {
+    let definition = machine_profile(&job.machine)?;
+    let turns = job
+        .operations
+        .iter()
+        .any(|operation| operation.orientation.is_some());
+    if definition.tcp.is_none() && !definition.rotary_axes().is_empty() && turns {
+        rotary_machine_model(&job.machine)
+    } else {
+        machine_model(&job.machine)
+    }
+}
+
+/// The full kinematic model of a profile, including a rotary that its
+/// controller cannot compensate for. Use it to preview and suggest
+/// orientations, which is how a job comes to turn the rotary.
+pub(crate) fn rotary_machine_model(id: &str) -> Result<MachineModel, String> {
+    let definition = machine_profile(id)?;
+    if definition.tcp.is_some() || definition.rotary_axes().is_empty() {
+        return machine_model(id);
+    }
+    let mut record = definition.clone();
+    // Timing needs a rate for every moving joint. A feeds profile states
+    // only its rapid or feed ceiling, which applies to each linear axis.
+    let ceiling = record.max_rapid_mm_min.unwrap_or(record.max_feed_mm_min) / 60.0;
+    let motion = record.linear_motion.get_or_insert_with(Default::default);
+    for axis in [&mut motion.x, &mut motion.y, &mut motion.z] {
+        axis.max_velocity.get_or_insert(ceiling);
+    }
+    MachineModel::from_machine(&record).map_err(|error| error.to_string())
+}
+
 pub(crate) fn external_machine_fingerprint() -> Result<Option<&'static str>, String> {
     external_machines()
         .as_ref()

@@ -134,6 +134,41 @@ controller switch and tool-length sequence and can read dialect-owned
 settings from `Options::controller`. A controller using a new grammar
 also needs an independent interpreter adapter.
 
+## Controllers without TCP
+
+`linuxcnc-pivot` posts the same lowered motion for a controller with identity
+kinematics (`trivkins`) and unwrapped rotary coordinates, which is how most
+4-axis machines are set up. The controller does no pivot compensation, so the
+post applies the profile's kinematics itself.
+
+| ID | Tool length | Linear words | Rotary words | Feed on turning blocks |
+| --- | --- | --- | --- | --- |
+| `linuxcnc-pivot` | `G43 H7`, cancelled by `G49` | Where the axes must be, in the work frame, for the tip to sit on the turned part | Physical unwrapped degrees, such as `A405` | `G93`, with `F` in reciprocal minutes |
+
+For example, `G1 X7.5128 Y-6.2029 Z11.1767 A-18.0659 G93 F582.030723`.
+
+- **Chords.** Linear axis motion does not keep the tip on a straight line
+  across a turning part. A turning move is split into equal blocks whose
+  deviation from the lowered path is at most half the post share of the
+  tolerance budget for feeds, and 0.05 mm for rapids. The bound is
+  `(w² r + 2 w v) / 8` for angular travel `w`, tip travel `v` and distance
+  `r` from the pivots, plus the tool lever when a rotary carries the tool.
+  Readback recomputes it for every block.
+- **Feed.** A block that turns a rotary uses inverse time. Its time is the
+  lowered feed time for that part of the move, stretched to what an
+  exact-stop block needs under the profile's joint velocity and acceleration
+  limits. A block with the rotaries still keeps `G94` and the canonical feed,
+  because the programmed path then has the tip's own length.
+- **Arcs and cycles.** An arc stays `G2`/`G3` only where the kinematics leave
+  it in a principal plane, which for a table rotary is at zero angle.
+  Elsewhere it is chorded. Canned cycles are written as their expanded moves.
+- **Not available.** Vector orientation, native splines, wear compensation on
+  rotary programs and path blending.
+
+Any profile can be posted this way. A profile that declares no `tcp` codes
+can only be posted this way; the TCP dialects refuse it. The CAM app chooses
+the pivot post automatically when a job on such a machine turns a rotary.
+
 ## Contour wear compensation
 
 The LinuxCNC post programs the nominal tool-centre path.

@@ -18,17 +18,17 @@ use chipwise_tools::ToolKind;
 
 use super::{cut_spans, operation, stock_entry, tool};
 
-const RADIUS: f64 = 9.0;
-const ECCENTRICITY: f64 = 2.0;
+pub(super) const RADIUS: f64 = 9.0;
+pub(super) const ECCENTRICITY: f64 = 2.0;
 const CYLINDER_SEGMENTS: u32 = 192;
 const RING_DEPTH: f64 = -2.4;
 
-fn radial(theta: f64) -> Vec3 {
+pub(super) fn radial(theta: f64) -> Vec3 {
     let (sin, cos) = theta.sin_cos();
     Vec3::new(0.0, cos, sin)
 }
 
-fn part() -> Case {
+pub(super) fn part() -> Case {
     // S3's eccentric lobe has r(θ) = 2 cos θ + sqrt(81 - 4 sin² θ).
     // Build it as the equivalent circle centered 2 mm off the machine axis.
     let n = CYLINDER_SEGMENTS;

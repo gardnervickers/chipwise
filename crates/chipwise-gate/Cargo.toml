@@ -20,6 +20,7 @@ chipwise-toolpath = { path = "../chipwise-toolpath", default-features = false }
 [dev-dependencies]
 chipwise-ops-multiaxis = { path = "../chipwise-ops-multiaxis" }
 chipwise-ops-prismatic = { path = "../chipwise-ops-prismatic" }
+chipwise-ops-rotary = { path = "../chipwise-ops-rotary" }
 chipwise-ops-surface = { path = "../chipwise-ops-surface" }
 chipwise-tools = { path = "../chipwise-tools" }
 serde_json = "1"

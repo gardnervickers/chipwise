@@ -86,7 +86,8 @@ pub struct MachineModel {
 pub enum ProfileError {
     /// The underlying machine or layout is invalid.
     Kinematics(Error),
-    /// The profile requires explicit TCP on and off codes.
+    /// The profile declares no TCP on and off codes. Retained for callers
+    /// that require tool-centre-point control.
     MissingTcp,
     /// The currently supported inverse accepts at most two rotary stages.
     TooManyRotaries,
@@ -180,7 +181,12 @@ impl MachineModel {
     }
 
     fn build(machine: &Machine, directory: Option<&Path>) -> Result<Self, ProfileError> {
-        let tcp = machine.tcp.clone().ok_or(ProfileError::MissingTcp)?;
+        // A controller without tool-centre-point control declares no codes.
+        // Posts that write machine-aligned coordinates do not need them.
+        let tcp = machine.tcp.clone().unwrap_or(TcpCodes {
+            on: Vec::new(),
+            off: Vec::new(),
+        });
         if machine.rotary_axes().len() > 2 {
             return Err(ProfileError::TooManyRotaries);
         }
@@ -320,14 +326,26 @@ impl MachineModel {
         self.body_profile.table_linear
     }
 
+    /// Gap in mm the profile leaves between its supporting table body and
+    /// the seated work, such as the stock a chuck grips behind the part.
+    pub fn work_standoff_mm(&self) -> f64 {
+        self.body_profile.work_standoff_mm
+    }
+
     /// Whether the profile declares an intentional contact between two bodies.
     pub fn body_pair_excluded(&self, a: &str, b: &str) -> bool {
         self.body_profile.excludes(a, b)
     }
 
-    /// Controller TCP activation and cancellation codes.
+    /// Controller TCP activation and cancellation codes. Both lists are
+    /// empty when the profile declares no tool-centre-point control.
     pub fn tcp(&self) -> &TcpCodes {
         &self.tcp
+    }
+
+    /// Whether the profile declares tool-centre-point control.
+    pub fn has_tcp(&self) -> bool {
+        self.source.tcp.is_some()
     }
 
     /// Build the existing kinematics for this mounting. Use the profile's

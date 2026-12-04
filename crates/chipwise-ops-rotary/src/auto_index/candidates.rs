@@ -22,7 +22,7 @@ const ANGLE_ROUNDOFF: f64 = 1e-10;
 const DIRECTION_KEY_SCALE: f64 = 1e12;
 
 type DirectionKey = [i64; 3];
-type Coverage = Vec<Vec<(usize, f64)>>;
+pub(super) type Coverage = Vec<Vec<(usize, f64)>>;
 
 fn direction_key(direction: Unit3) -> DirectionKey {
     direction
@@ -38,10 +38,11 @@ pub(super) struct SampleAdmission {
     anchor: Option<usize>,
 }
 
+#[derive(Clone)]
 pub(super) struct Candidate {
     direction: Unit3,
-    orientation: Orientation,
-    index: Index,
+    pub(super) orientation: Orientation,
+    pub(super) index: Index,
     exact_anchor: bool,
     location: Option<Point3>,
     snap: Option<usize>,
@@ -90,6 +91,10 @@ impl Candidate {
         requests
             .entry(direction_key(home))
             .or_insert_with(|| Request::new(home, true, None));
+        let mut lattice: Vec<(DirectionKey, Unit3)> = requests
+            .iter()
+            .map(|(&key, request)| (key, request.direction))
+            .collect();
         let mut normal_projections = BTreeMap::<DirectionKey, Projection>::new();
         let mut sample_requests = Vec::with_capacity(surface.samples.len());
         for sample in &surface.samples {
@@ -99,10 +104,25 @@ impl Candidate {
                 .or_insert_with(|| project(normal));
             let allowed = projected.error_rad <= options.allowed_normal_angle_rad + ANGLE_ROUNDOFF;
             let anchor = allowed.then(|| {
+                // With tangent contact one orientation serves every normal
+                // within the allowed angle, so nearby normals share a request.
+                let shared = options.tangent_contact.then(|| {
+                    lattice
+                        .iter()
+                        .copied()
+                        .find(|&(_, direction): &(DirectionKey, Unit3)| {
+                            direction.angle_to(&projected.axis)
+                                <= 0.5 * options.angular_resolution_rad
+                        })
+                });
+                if let Some(Some((key, _))) = shared {
+                    return key;
+                }
                 let key = direction_key(projected.axis);
                 requests.entry(key).or_insert_with(|| {
                     Request::new(projected.axis, false, Some(sample.access.point))
                 });
+                lattice.push((key, projected.axis));
                 key
             });
             sample_requests.push((allowed, anchor));
@@ -186,7 +206,35 @@ impl Candidate {
         Ok((candidates, admission))
     }
 
-    fn resolve_from(
+    /// A candidate at the admissible direction nearest the request, or
+    /// none when the machine cannot index there.
+    pub(super) fn near(
+        machine: &MachineModel,
+        setup: &Setup,
+        direction: Unit3,
+    ) -> Result<Option<Self>, AutoIndexError> {
+        let direction = Admissible::project_for_machine(machine, setup, direction).axis;
+        let orientation = Orientation::ToolAxis {
+            axis: direction.get().to_array(),
+        };
+        match indexed::resolve(machine, setup, Some(orientation), ZERO) {
+            Ok(index) => Ok(Some(Self {
+                direction,
+                orientation,
+                index,
+                exact_anchor: false,
+                location: None,
+                snap: None,
+            })),
+            Err(IndexError::Unreachable { .. }) => Ok(None),
+            Err(error) => Err(AutoIndexError::Index {
+                location: None,
+                error,
+            }),
+        }
+    }
+
+    pub(super) fn resolve_from(
         &self,
         machine: &MachineModel,
         setup: &Setup,
@@ -202,6 +250,107 @@ impl Candidate {
             }
         })
     }
+}
+
+/// Displacement from a surface point to the programmed tip of a cutter that
+/// touches the surface there with the given axis, for end mills with a flat,
+/// ball or corner-radius end. Other shapes have no closed form here.
+fn tangent_tip_offset(assembly: &Assembly, normal: Unit3, axis: Unit3) -> Option<Vec3> {
+    use chipwise_cutter::CutterShape;
+    let (radius, corner) = match *assembly.cutter().shape() {
+        CutterShape::Flat { diameter } => (0.5 * diameter, 0.0),
+        CutterShape::Ball { diameter } => (0.5 * diameter, 0.5 * diameter),
+        CutterShape::Bull {
+            diameter,
+            corner_radius,
+        } => (0.5 * diameter, corner_radius),
+        _ => return None,
+    };
+    let (n, a) = (normal.get(), axis.get());
+    // The corner circle's centre sits toward the uphill side of the tilt.
+    let uphill = n - a * n.dot(a);
+    let uphill = if uphill.length() > ANGLE_ROUNDOFF {
+        uphill.normalize()
+    } else {
+        Vec3::ZERO
+    };
+    Some((n - a) * corner + uphill * (radius - corner))
+}
+
+/// Every sample inside each candidate's allowed normal angle, as coverage
+/// that assumes clearance. An upper bound on what a candidate can cover.
+pub(super) fn potential(
+    surface: &SelectedSurface,
+    candidates: &[Candidate],
+    options: &AutoIndexOptions,
+) -> Coverage {
+    candidates
+        .iter()
+        .map(|candidate| {
+            surface
+                .samples
+                .iter()
+                .enumerate()
+                .filter(|(_, sample)| {
+                    sample.access.normal.angle_to(&candidate.index.axis)
+                        <= options.allowed_normal_angle_rad + ANGLE_ROUNDOFF
+                })
+                .map(|(index, _)| (index, f64::INFINITY))
+                .collect()
+        })
+        .collect()
+}
+
+/// Certify the given samples for one candidate with the cutter posed
+/// tangent to the surface at each sample. Returns the cleared samples in
+/// input order with their margins.
+pub(super) fn certify_tangent(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    surface: &SelectedSurface,
+    candidate: &Candidate,
+    samples: &[usize],
+    options: &AutoIndexOptions,
+) -> Result<Vec<(usize, f64)>, AutoIndexError> {
+    let axis = candidate.index.axis;
+    let rows: Vec<_> = samples
+        .par_iter()
+        .map(|&index| {
+            let access = surface.samples[index].access;
+            // Each sample has its own tip offset, hence its own query.
+            let offset = tangent_tip_offset(assembly, access.normal, axis).unwrap_or(Vec3::ZERO);
+            let result = accessibility(
+                scene,
+                assembly,
+                access.point,
+                &[axis],
+                AccessibilityOptions {
+                    offset,
+                    tolerance: options.tolerance_mm,
+                },
+            )
+            .map_err(AutoIndexError::Contact)?;
+            Ok(result
+                .first()
+                .filter(|result| result.ok)
+                .map(|result| (index, result.min_margin)))
+        })
+        .collect();
+    rows.into_iter()
+        .filter_map(|row: Result<_, AutoIndexError>| row.transpose())
+        .collect()
+}
+
+/// Total rotary travel between two joint vectors, in degrees.
+pub(super) fn rotary_travel(machine: &MachineModel, from: Joints, to: Joints) -> f64 {
+    machine
+        .rotaries()
+        .iter()
+        .map(|axis| {
+            let slot = axis.name.index();
+            (to[slot] - from[slot]).abs()
+        })
+        .sum()
 }
 
 pub(super) fn certify(
@@ -285,6 +434,8 @@ struct Ranked {
 
 pub(super) struct Outcome {
     pub suggestions: Vec<IndexSuggestion>,
+    /// Candidate behind each suggestion, in the same order.
+    pub chosen: Vec<usize>,
     pub uncovered: Vec<Option<UncoveredReason>>,
 }
 
@@ -299,6 +450,7 @@ pub(super) fn choose_indexes(
 ) -> Result<Outcome, AutoIndexError> {
     let mut remaining = vec![true; surface.samples.len()];
     let mut suggestions = Vec::new();
+    let mut chosen = Vec::new();
     let mut near = ZERO;
     while suggestions.len() < options.max_indexes {
         let min_gain = options.min_gain_fraction
@@ -370,6 +522,7 @@ pub(super) fn choose_indexes(
                 faces.insert(surface.samples[sample].face);
             }
         }
+        chosen.push(best.candidate);
         suggestions.push(IndexSuggestion {
             orientation: candidates[best.candidate].orientation,
             index: best.index,
@@ -403,6 +556,7 @@ pub(super) fn choose_indexes(
         .collect();
     Ok(Outcome {
         suggestions,
+        chosen,
         uncovered,
     })
 }

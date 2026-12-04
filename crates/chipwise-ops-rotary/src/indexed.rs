@@ -251,7 +251,7 @@ pub fn clearance_for(
     }
 }
 
-fn mounting(setup: &Setup) -> (Point3, [Vec3; 3]) {
+pub(crate) fn mounting(setup: &Setup) -> (Point3, [Vec3; 3]) {
     let [xx, xy, xz, tx, yx, yy, yz, ty, zx, zy, zz, tz, ..] = setup.work_from_part;
     let [x, y, z] = [
         Vec3::new(xx, xy, xz),

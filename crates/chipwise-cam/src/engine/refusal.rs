@@ -1,4 +1,4 @@
-use chipwise_camcore::pipeline::{FinishStockLimit, PlanErrorKind};
+use chipwise_camcore::pipeline::{FinishStockLimit, PlanErrorKind, PoseHitKind};
 use chipwise_contact::ObstacleKind;
 use chipwise_cutter::ComponentKind;
 use chipwise_ops_rotary::indexed::IndexError;
@@ -33,19 +33,59 @@ impl NextPlanError {
                             .unwrap_or_default();
                         ("entry_blocked", detail)
                     }
+                    PlanErrorKind::CollisionUnresolved if source.pose_hit.is_some() => {
+                        let hit = source.pose_hit.as_deref().expect("checked");
+                        match hit.kind {
+                            PoseHitKind::Travel => (
+                                "machine_travel",
+                                format!("The {} would leave its travel at this point.", hit.first),
+                            ),
+                            _ if hit.unresolved => (
+                                "machine_collision",
+                                format!(
+                                    "The {} could not be certified clear of the {} at this point.",
+                                    machine_name(&hit.first),
+                                    machine_name(&hit.second)
+                                ),
+                            ),
+                            _ => (
+                                "machine_collision",
+                                format!(
+                                    "The {} would hit the {} at this point.",
+                                    machine_name(&hit.first),
+                                    machine_name(&hit.second)
+                                ),
+                            ),
+                        }
+                    }
+                    PlanErrorKind::CollisionUnresolved
+                        if source
+                            .assembly_contact
+                            .as_deref()
+                            .is_some_and(|hit| hit.obstacle_kind == ObstacleKind::Fixture) =>
+                    {
+                        let hit = source.assembly_contact.as_deref().expect("checked");
+                        (
+                            "fixture_clearance",
+                            format!(
+                                "The {} {} fixture {} at this point.",
+                                component_name(hit.tool_component),
+                                if hit.distance <= 0.0 {
+                                    "contacts"
+                                } else {
+                                    "falls short of the required clearance from"
+                                },
+                                hit.obstacle_name
+                            ),
+                        )
+                    }
                     PlanErrorKind::CollisionUnresolved
                         if message == "The tool assembly cannot clear target." =>
                     {
                         let detail = source.assembly_contact.as_deref().map_or_else(
                             || "The tool assembly could not be certified clear of the retained part at this point.".into(),
                             |hit| {
-                                let component = match hit.tool_component {
-                                    ComponentKind::Cutter => "cutter body",
-                                    ComponentKind::Neck => "tool neck",
-                                    ComponentKind::Shank => "tool shank",
-                                    ComponentKind::Holder => "tool holder",
-                                    ComponentKind::SpindleNose => "spindle nose",
-                                };
+                                let component = component_name(hit.tool_component);
                                 if hit.distance <= 0.0 {
                                     format!(
                                         "The {component} contacts the retained part at this point."
@@ -156,8 +196,16 @@ impl NextPlanError {
         {
             diagnostic["at"] = json!({"frame":"setup", "xyz":transform(point)});
             if let Self::Pipeline { source, .. } = self
+                && let Some(hit) = source.pose_hit.as_deref()
+            {
+                diagnostic["bodies"] = json!([machine_name(&hit.first), machine_name(&hit.second)]);
+            }
+            if let Self::Pipeline { source, .. } = self
                 && let Some(hit) = source.assembly_contact.as_deref()
-                && hit.obstacle_kind == ObstacleKind::Part
+                && matches!(
+                    hit.obstacle_kind,
+                    ObstacleKind::Part | ObstacleKind::Fixture
+                )
             {
                 diagnostic["contactAt"] =
                     json!({"frame":"setup", "xyz":transform(hit.witness_part_point.to_array())});
@@ -166,6 +214,26 @@ impl NextPlanError {
             }
         }
         diagnostic
+    }
+}
+
+fn component_name(component: ComponentKind) -> &'static str {
+    match component {
+        ComponentKind::Cutter => "cutter body",
+        ComponentKind::Neck => "tool neck",
+        ComponentKind::Shank => "tool shank",
+        ComponentKind::Holder => "tool holder",
+        ComponentKind::SpindleNose => "spindle nose",
+    }
+}
+
+/// Machine findings name profile bodies, tool components and scene obstacles.
+fn machine_name(name: &str) -> String {
+    match name {
+        "target" => "part".into(),
+        "in-process stock" => "stock".into(),
+        "spindle_nose" => "spindle nose".into(),
+        other => other.to_owned(),
     }
 }
 
@@ -184,6 +252,45 @@ pub(crate) fn stock_diagnostic(reason: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_findings_name_both_bodies_and_travel_names_the_axis() {
+        use chipwise_camcore::pipeline::{PlanError, PoseHit, Stage};
+        use chipwise_geom::Point3;
+        use chipwise_toolpath::OpId;
+
+        let setup = json!({"origin_model":[0.,0.,0.],"rotation":[[1,0,0],[0,1,0],[0,0,1]]});
+        let failure = |kind, first: &str, second: &str| NextPlanError::Pipeline {
+            linear_lead_proven: false,
+            source: Box::new(PlanError::machine(
+                &OpId("op".into()),
+                Stage::Clearance,
+                PoseHit {
+                    kind,
+                    first: first.into(),
+                    second: second.into(),
+                    location: Point3::new(1., 2., 3.),
+                    unresolved: false,
+                },
+            )),
+            stage: "Plan".into(),
+            message: String::new(),
+        };
+        let hit = failure(PoseHitKind::Body, "A bearing stand", "target").diagnostic(&setup);
+        assert_eq!(hit["code"], "machine_collision");
+        assert_eq!(
+            hit["detail"],
+            "The A bearing stand would hit the part at this point."
+        );
+        assert_eq!(hit["bodies"], json!(["A bearing stand", "part"]));
+        assert_eq!(hit["at"], json!({"frame":"setup","xyz":[1.,2.,3.]}));
+        let travel = failure(PoseHitKind::Travel, "X axis", "").diagnostic(&setup);
+        assert_eq!(travel["code"], "machine_travel");
+        assert_eq!(
+            travel["detail"],
+            "The X axis would leave its travel at this point."
+        );
+    }
 
     #[test]
     fn location_uses_the_physical_setup_origin_and_rotation() {

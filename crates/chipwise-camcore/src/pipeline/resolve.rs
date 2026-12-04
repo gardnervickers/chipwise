@@ -29,7 +29,8 @@ use crate::{
 
 use super::{
     CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
-    PlanStats, PlanTimings, PlanWork, Projection, SmoothingOptions, Stage,
+    PlanStats, PlanTimings, PlanWork, PoseHit, Projection, SmoothingOptions, Stage,
+    avoidance::{Avoidance, AvoidanceAction, Blame, Ledger, Note},
     collision::{Previous, Recovery, collision, validate_responses},
     linker::KnownMotion,
     measure_stage,
@@ -162,6 +163,10 @@ pub struct ResolvedOperation {
     /// Located refusals from an accessibility graph, in pass order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub access_refusals: Vec<AccessRefusal>,
+    /// Stretches where a collision tilted, lifted or trimmed the path, in
+    /// pass order. Fixture clipping on planar cuts is in `fixture_leftovers`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoidance: Vec<Avoidance>,
 }
 
 /// Resolve a pattern into pieces for a linker. Passes resolve in parallel;
@@ -203,12 +208,6 @@ pub(super) fn resolve_inner(
         |stage, message| PlanError::new(&job.op, stage, None, PlanErrorKind::InvalidInput, message);
     env.progress(0.0, Stage::Pattern);
     env.cancellation.check(&job.op, Stage::Pattern)?;
-    if env.pose_obstacles.is_some() {
-        return Err(error(
-            Stage::Clearance,
-            "Pose-dependent obstacle providers are unsupported. Supply fixed part-frame obstacles in the clearance scene.",
-        ));
-    }
     if !std::ptr::eq(env.part, env.part_bvh.mesh()) || env.part.triangles().is_empty() {
         return Err(error(
             Stage::Contact,
@@ -536,6 +535,7 @@ pub(super) fn resolve_inner(
     );
     let located = located.into_iter().collect::<Result<Vec<_>, _>>()?;
     let mut access_refusals = Vec::new();
+    let mut avoidance = Vec::new();
     let located = if let Some(options) = job.policy.accessible_options() {
         let located = collect_stage(
             located,
@@ -669,6 +669,7 @@ pub(super) fn resolve_inner(
         trimmed.height += checked.trimmed.height;
         trimmed.slope += checked.trimmed.slope;
         access_refusals.append(&mut checked.access_refusals);
+        avoidance.append(&mut checked.avoidance);
         tolerance.merge(&checked.tolerance);
         fixture_leftovers.append(&mut checked.fixture_leftovers);
         max_projection_error_rad = max_projection_error_rad
@@ -749,6 +750,7 @@ pub(super) fn resolve_inner(
         max_projection_error_rad,
         smoothed_normal_facet_bound_rad: context.normals.smoothed_facet_bound_rad(),
         access_refusals,
+        avoidance,
     })
 }
 
@@ -1110,6 +1112,7 @@ struct Checked {
     explicit_projection_rad: f64,
     fixture_leftovers: BTreeSet<String>,
     access_refusals: Vec<AccessRefusal>,
+    avoidance: Vec<Avoidance>,
     trim_fixtures_after_selection: bool,
 }
 
@@ -1638,8 +1641,25 @@ impl PassResolver<'_, '_, '_> {
                 .any(|sample| sample.kind == MoveKind::Link))
         .then(HashSet::new);
         let mut access = located.access.take();
+        let mut ledger = Ledger::default();
+        let mut last_located: Option<Point3> = None;
+        let gouge_tolerance = env.tolerance.total();
         for (i, mut sample) in located.samples.into_iter().enumerate() {
             let prefetched = prefetched.next();
+            let located_tip = sample.tip;
+            let located_axis = sample.axis;
+            let incoming_mm = last_located
+                .replace(located_tip)
+                .map_or(0.0, |previous| previous.distance(located_tip));
+            let note = |action, blame, tilt_rad, lift_mm| Note {
+                sample: i,
+                action,
+                blame,
+                tip: located_tip,
+                incoming_mm,
+                tilt_rad,
+                lift_mm,
+            };
             env.cancellation.check(&job.op, Stage::Clearance)?;
             if let Some(reason) = i.checked_sub(1).and_then(|i| located.splits[i]) {
                 pieces.split(reason);
@@ -1668,7 +1688,14 @@ impl PassResolver<'_, '_, '_> {
                 pieces.last_clearance_margin = f64::NEG_INFINITY;
                 continue;
             }
-            let certified = !graph_changed && bounded.get(i.max(1) - 1) == Some(&true);
+            // A fixed-scene certificate says nothing about the machine.
+            let certified = !graph_changed
+                && bounded.get(i.max(1) - 1) == Some(&true)
+                && self.machine_pose(&sample).is_none()
+                && pieces
+                    .samples
+                    .last()
+                    .is_none_or(|previous| self.machine_chord(previous, &sample).is_none());
             if certified {
                 // A continuous certificate includes the endpoints. Retain
                 // the input chords for the separate remaining-stock checks.
@@ -1887,14 +1914,20 @@ impl PassResolver<'_, '_, '_> {
                         }
                     }
                 };
+            let machine = self.machine_pose(&sample);
+            let report = match report {
+                None if machine.is_some() => Some(self.pose_report(&sample, Stage::Clearance)?),
+                report => report,
+            };
             if let Some(report) = report
                 .as_ref()
-                .filter(|report| avoid.is_some() || !self.pose_clear(report))
+                .filter(|report| avoid.is_some() || machine.is_some() || !self.pose_clear(report))
             {
                 // A pose between two contact gaps cannot contribute a
                 // cutting chord. Ignore setup fixture blockage there.
                 if trim_fixtures
                     && avoid.is_none()
+                    && machine.is_none()
                     && i.checked_sub(1).is_none_or(|j| located.splits[j].is_some())
                     && located.splits.get(i).is_none_or(Option::is_some)
                     && report.gouge.lower_bound >= -env.tolerance.total()
@@ -1912,6 +1945,7 @@ impl PassResolver<'_, '_, '_> {
                 if let Some(outcome) = self.recover(Recovery {
                     pass_id: work.info.id,
                     avoid,
+                    machine: machine.as_ref(),
                     accept: &|candidate| {
                         !FILTER
                             || self
@@ -1951,7 +1985,39 @@ impl PassResolver<'_, '_, '_> {
                         explicit_projection_rad.max(outcome.machine_error_rad);
                     recovered = true;
                     clearance_margin = f64::NEG_INFINITY;
+                    ledger.note(
+                        work.info.id,
+                        note(
+                            if lift.is_some() {
+                                AvoidanceAction::Lifted
+                            } else {
+                                AvoidanceAction::Tilted
+                            },
+                            Blame::at_pose(
+                                avoid.is_some(),
+                                report,
+                                machine.as_ref(),
+                                gouge_tolerance,
+                            ),
+                            located_axis.angle_to(&sample.axis),
+                            lift.unwrap_or(0.0),
+                        ),
+                    );
                 } else {
+                    ledger.note(
+                        work.info.id,
+                        note(
+                            AvoidanceAction::Trimmed,
+                            Blame::at_pose(
+                                avoid.is_some(),
+                                report,
+                                machine.as_ref(),
+                                gouge_tolerance,
+                            ),
+                            0.0,
+                            0.0,
+                        ),
+                    );
                     pieces.split(reason);
                     continue;
                 }
@@ -2035,7 +2101,29 @@ impl PassResolver<'_, '_, '_> {
                 } else {
                     None
                 };
-                if let Some(hit) = avoid {
+                let machine_chord = if blocked.is_none() && avoid.is_none() {
+                    self.machine_chord(previous, &sample)
+                } else {
+                    None
+                };
+                if let Some(hit) = machine_chord {
+                    if let (Some(access), Some(point)) = (&mut access, point) {
+                        pieces.split(access.refuse_edge(
+                            work.info.id,
+                            i,
+                            point,
+                            AccessRefusalReason::NoAccess,
+                        ));
+                    } else {
+                        let blame = Blame::machine(&hit);
+                        super::collision::machine_collision(job, hit)?;
+                        ledger.note(
+                            work.info.id,
+                            note(AvoidanceAction::Trimmed, blame, 0.0, 0.0),
+                        );
+                        pieces.split(SplitReason::SweepCollision);
+                    }
+                } else if let Some(hit) = avoid {
                     if !hit.trim_pass && !super::collision::trims(job) {
                         return Err(hit.error(job, Stage::Clearance, Some(work.info.id)));
                     }
@@ -2054,6 +2142,10 @@ impl PassResolver<'_, '_, '_> {
                             motion.pose(s).tip,
                             "A cutting chord could not be certified clear.",
                         )?;
+                        ledger.note(
+                            work.info.id,
+                            note(AvoidanceAction::Trimmed, Blame::default(), 0.0, 0.0),
+                        );
                         pieces.split(SplitReason::SweepCollision);
                     }
                 } else if FILTER
@@ -2097,6 +2189,10 @@ impl PassResolver<'_, '_, '_> {
                                 motion.pose(0.5).tip,
                                 "The outgoing tilted cutting chord exceeds or could not certify the contact allowance.",
                             )?;
+                            ledger.note(
+                                work.info.id,
+                                note(AvoidanceAction::Trimmed, Blame::default(), 0.0, 0.0),
+                            );
                             pieces.split(SplitReason::SweepCollision);
                         }
                     }
@@ -2145,6 +2241,7 @@ impl PassResolver<'_, '_, '_> {
             tolerance: located.tolerance,
             explicit_projection_rad,
             fixture_leftovers: trim.leftovers,
+            avoidance: ledger.finish(),
             trim_fixtures_after_selection: false,
             access_refusals: access.map_or_else(Vec::new, |mut changes| {
                 changes.refusals.sort_by_key(|refusal| refusal.sample);
@@ -2381,6 +2478,20 @@ impl PassResolver<'_, '_, '_> {
             .map_err(|error| {
                 PlanError::contact(&self.context.job.op, stage, Some(sample.tip), error)
             })
+    }
+
+    /// The machine's finding at a sample, when the environment models it.
+    pub(super) fn machine_pose(&self, sample: &PoseSample) -> Option<PoseHit> {
+        let obstacles = self.context.env.pose_obstacles?;
+        stats::record(|work| work.machine_pose_checks += 1);
+        obstacles.pose_hit(sample.tip, sample.axis)
+    }
+
+    /// The machine's finding on the chord between two samples.
+    pub(super) fn machine_chord(&self, from: &PoseSample, to: &PoseSample) -> Option<PoseHit> {
+        let obstacles = self.context.env.pose_obstacles?;
+        stats::record(|work| work.machine_chord_checks += 1);
+        obstacles.motion_hit(pose(from), pose(to))
     }
 
     pub(super) fn pose_clear(&self, report: &PoseReport) -> bool {
@@ -2782,7 +2893,7 @@ impl PassResolver<'_, '_, '_> {
             (
                 |i, sample| {
                     let report = compare_pose(sample)?;
-                    if !self.pose_clear(&report) {
+                    if !self.pose_clear(&report) || self.machine_pose(sample).is_some() {
                         return Ok(false);
                     }
                     let margin = report.clearance.min_margin;

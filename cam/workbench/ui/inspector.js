@@ -24,6 +24,18 @@ export class Inspector {
       if (!key || !this.fields.has(key)) return;
       this.onEdit(this.target, this.fields.get(key), readField(this.fields.get(key), e.target));
     });
+    // Opening or closing a section, and the height row under the pointer,
+    // change what the viewport shows.
+    this.body.addEventListener('toggle', (e) => {
+      if (e.target.dataset?.id && this.target) this.onAction(this.target, 'section', {id:e.target.dataset.id, open:e.target.open});
+    }, true);
+    this.body.addEventListener('pointerover', (e) => {
+      const key = e.target.closest?.('[data-height]')?.dataset.height ?? '';
+      if (key !== this.hovered && this.target) { this.hovered = key; this.onAction(this.target, 'height-hover', {key}); }
+    });
+    this.body.addEventListener('pointerleave', () => {
+      if (this.hovered && this.target) { this.hovered = ''; this.onAction(this.target, 'height-hover', {key:''}); }
+    });
     this.body.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && e.target.dataset.field) e.target.blur();
     });
@@ -101,7 +113,7 @@ export class Inspector {
     for (const [name, control] of Object.entries(compound)) {
       widgets[name] = (f, s, o) => {
         const d = this.drafts.get(`${op.id}:${f.key}`);
-        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, readouts:op.readouts, kind}});
+        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
@@ -139,8 +151,7 @@ export class Inspector {
     // Heights get their own section, named the way Fusion names it.
     const heightFields = tiers(['panel']).filter((f) => compound[widgetOf(f)] === compound.heights);
     if (heightFields.length) {
-      const set = heightFields.some((f) => stateOf(values[f.key]).value != null);
-      out += `<div class="sec"><details data-id="height-settings"><summary>Heights${set ? '' : ' · automatic'}</summary><div class="fields">${renderFields(heightFields, values, fctx)}</div></details></div>`;
+      out += `<div class="sec"><details data-id="height-settings"><summary>Heights</summary><div class="fields">${renderFields(heightFields, values, fctx)}</div></details></div>`;
     }
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
     const limits = tiers(['panel']).filter((f) => !lead.includes(f) && !heightFields.includes(f) &&
@@ -180,7 +191,7 @@ export class Inspector {
       return [f.key, {...state, source:source === 'auto' ? 'calc' : source, unsupported}];
     }));
     const fctx = {scope:entity.id, manifest, setupScoped:entity.type === 'fixture' || entity.type === 'setup',
-      widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.job.fixtures?.items, editable)}};
+      widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.items ?? ctx.job.fixtures?.items, editable)}};
     const shown = fields.filter((f) => f.editable || values[f.key].value != null || widgetOf(f));
     let out = entity.type === 'setup' ? setupLead(entity, ctx.focus === entity.record.id) : '';
     // Fields that name a group get a section each, in the order they appear.
