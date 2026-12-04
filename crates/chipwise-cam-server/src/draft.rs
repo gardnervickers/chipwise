@@ -540,6 +540,51 @@ impl Draft {
                 self.insert(op, edit, Some(id))?;
                 json!({"opId":new_id})
             }
+            "split_indexes" => {
+                // One fixed-axis operation per visit of an index plan: this
+                // operation takes the first visit and copies take the rest,
+                // in visiting order, each with its own faces.
+                let id = op_id.ok_or("missing operation ID")?;
+                let visits = body["visits"]
+                    .as_array()
+                    .filter(|visits| !visits.is_empty())
+                    .ok_or("visits must be a nonempty array")?;
+                let mut ids = vec![id.to_owned()];
+                for _ in 1..visits.len() {
+                    let previous = ids.last().expect("at least one operation").clone();
+                    let created =
+                        self.edit("duplicate", Some(&previous), &json!({}), prior, part)?;
+                    ids.push(
+                        created["opId"]
+                            .as_str()
+                            .ok_or("duplicate returned no operation")?
+                            .to_owned(),
+                    );
+                }
+                for (visit, op) in visits.iter().zip(&ids) {
+                    let mut faces: Vec<Value> =
+                        visit["faces"].as_array().cloned().unwrap_or_default();
+                    for share in visit["sharedFaces"].as_array().into_iter().flatten() {
+                        faces.push(share["face"].clone());
+                    }
+                    let faces: Vec<Value> = faces
+                        .into_iter()
+                        .map(|face| match face.as_u64() {
+                            Some(face) => json!(format!("face-{face}")),
+                            None => face,
+                        })
+                        .collect();
+                    if faces.is_empty() {
+                        return Err("every visit needs at least one face".into());
+                    }
+                    self.edit_op(
+                        Some(part),
+                        op,
+                        &json!({"orientation":visit["orientation"],"targets":{"faces":faces}}),
+                    )?;
+                }
+                json!({"opIds":ids})
+            }
             "reorder" => {
                 let setup = string(&body["setup"], "setup")?;
                 self.setup(setup)?;
