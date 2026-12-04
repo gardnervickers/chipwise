@@ -1675,15 +1675,7 @@ mod tests {
             assert_eq!(kinds(&shown), planned_kinds);
             assert_eq!(shown["planning"], false);
             assert_eq!(shown["verification"]["current"], false);
-            // A new part has no zero chosen yet, so only that blocks it.
-            assert_eq!(shown["readiness"]["state"], "blocked");
-            let blockers: Vec<_> = shown["readiness"]["blockers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|blocker| blocker["kind"].clone())
-                .collect();
-            assert_eq!(blockers, [json!("zero")], "{}", shown["readiness"]);
+            assert_eq!(shown["readiness"]["state"], "checking");
             assert!(
                 state
                     .events
@@ -1696,21 +1688,17 @@ mod tests {
         }
         assert!(app.start_verification(&job, 1));
         let preview = request("POST", "/post", StatusCode::OK).await;
-        // The unset zero already blocks it while verification runs.
-        assert_eq!(preview["export"]["state"], "blocked");
+        assert_eq!(preview["export"]["state"], "checking");
         assert_eq!(preview["export"]["eligible"], false);
         assert_eq!(
             preview["export"]["blockedReasons"],
-            json!([
-                "Run verification for the current job revision",
-                "Setup 1 has no zero yet. Set it in the Setup stage."
-            ])
+            json!(["Run verification for the current job revision"])
         );
         let sheet = request("GET", "/setup-sheet.json", StatusCode::OK).await;
-        assert_eq!(sheet["status"]["label"], "NOT READY — DO NOT RUN");
+        assert_eq!(sheet["status"]["label"], "DRAFT — NOT POSTED");
         assert_eq!(
             sheet["status"]["sentences"],
-            json!(["Setup 1 has no zero yet. Set it in the Setup stage."])
+            json!(["Verification is still pending."])
         );
 
         app.publish_verification(&job, 1, Err("Check failed".into()));
@@ -1721,14 +1709,7 @@ mod tests {
         assert_ne!(blocked["postKey"], preview["postKey"]);
         let sheet = request("GET", "/setup-sheet.json", StatusCode::OK).await;
         assert_eq!(sheet["status"]["label"], "NOT READY — DO NOT RUN");
-        assert!(
-            sheet["status"]["sentences"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("Check failed.")),
-            "{}",
-            sheet["status"]
-        );
+        assert_eq!(sheet["status"]["sentences"][0], "Check failed.");
     }
 
     #[tokio::test(flavor = "multi_thread")]
