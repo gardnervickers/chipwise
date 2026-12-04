@@ -3,16 +3,13 @@ import { h } from '../format.js';
 
 export function postMenu({manifest, job, result, busy, error}) {
   const posts = manifest.library('posts');
-  const ready = job.readiness?.state === 'ready';
   let out = `<h3>Post G-code</h3>
     <div class="fld"><label for="post-choice">Post</label><select id="post-choice" data-menu="post">${posts.map((p) =>
       `<option value="${h(p.id)}" ${p.id === job.settings.post ? 'selected' : ''}>${h(p.name)}</option>`).join('')}</select></div>`;
-  if (!ready) {
-    const first = job.readiness?.blockers?.[0]?.text;
-    out += `<p class="note warn">${h(first ?? (job.planning ? 'Still planning.' : 'Not ready to post yet.'))}</p>`;
-  }
   const posted = result?.rev === job.rev ? result : null;
   const eligible = posted && posted.export?.eligible !== false;
+  const status = postStatus(job, posted);
+  if (status) out += `<p class="note ${status.tone}" data-post-status>${h(status.text)}</p>`;
   out += `<p class="row"><button class="btn primary" data-menu="run-post" ${busy || job.programEmpty ? 'disabled' : ''}
       title="Posts every setup and downloads the programs and the setup sheet">${busy ? 'Posting…' : posted ? 'Post again' : 'Post and download'}</button>
     ${posted ? '' : `<a class="link" href="${h(sheetUrl(job))}" target="_blank" rel="noopener" title="A draft until you post">Preview setup sheet</a>`}
@@ -23,9 +20,26 @@ export function postMenu({manifest, job, result, busy, error}) {
     out += `<div class="stack">${files.map((f) => `<div class="kv"><span>${h(f.name)}</span>
       ${eligible ? `<span>${f.open ? `<a class="link" href="${h(f.open)}" target="_blank" rel="noopener">Open</a> · ` : ''}<a class="link" href="${h(f.url)}" download="${h(f.name)}">Download</a></span>` : '<span class="note">held</span>'}</div>`).join('')}</div>`;
     if (eligible && posted.downloaded) out += `<p class="note">Downloaded ${files.length} files. The links download them again.</p>`;
-    if (!eligible) out += `<p class="note warn">${h(posted.export?.reason ?? 'Verification has open findings. Review them before downloading.')}</p>`;
   }
   return out;
+}
+
+// One line on where posting stands, so the panel never says two things:
+// posted (and what the part still lacks), held and why, or not posted yet
+// and why. Null when there is nothing to add.
+export function postStatus(job, posted) {
+  const r = job.readiness ?? {};
+  const lacks = (r.unfinished ?? []).join(', ');
+  if (posted) {
+    if (posted.export?.eligible === false) return {tone:'warn', text:`Posted, but held. ${posted.export?.reason ?? 'Verification has open findings. Review them before downloading.'}`};
+    if (r.state === 'incomplete' && lacks) return {tone:'warn', text:`Posted. The part is not finished: ${lacks}.`};
+    return {tone:'', text:'Posted.'};
+  }
+  if (job.planning) return {tone:'warn', text:'Still planning.'};
+  if (r.state === 'blocked') return {tone:'bad', text:`Fix before posting: ${r.blockers?.[0]?.text ?? 'see the findings.'}`};
+  if (r.state === 'checking') return {tone:'', text:'Still checking the toolpaths. You can post now; the setup sheet says what was checked.'};
+  if (r.state === 'incomplete') return {tone:'warn', text:`Ready to post, but the part won't be finished${lacks ? `: ${lacks}` : ''}.`};
+  return null;
 }
 
 let sheet = () => '#';
