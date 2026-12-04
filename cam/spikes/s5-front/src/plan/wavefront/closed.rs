@@ -1,7 +1,10 @@
 //! Continue a pocket front through wall contact and recover its usable spans.
 
 use super::inventory::mark;
+#[path = "closed_distance.rs"]
+mod distance_test;
 use crate::section::{MoveKind, PassFamily, PathPoint, Point, segments};
+pub(super) use distance_test::{Capsule, distance_order, within};
 
 use super::super::{
     Join, MAX_VERTICES, Shape, Trial,
@@ -95,6 +98,10 @@ pub(super) fn next(
         at: component.seed,
         reason: "no certified pocket front from the live bank",
     };
+    let mut bank = component.points.clone();
+    bank.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+    let reach = 2.0 * planner.field.pitch;
+    let reach_squared = reach * reach;
     for (i, (advance, site)) in [
         (0.45, "closed.level_45"),
         (0.25, "closed.level_25"),
@@ -123,10 +130,13 @@ pub(super) fn next(
             })
             .filter(|contour| {
                 super::contour_edges(contour).any(|(a, b)| {
-                    component
-                        .points
+                    let capsule = Capsule::new(a, b, reach);
+                    let [lo, hi] = capsule.bounds;
+                    let first = bank.partition_point(|p| p[0] < lo[0]);
+                    let last = bank[first..].partition_point(|p| p[0] <= hi[0]);
+                    bank[first..first + last]
                         .iter()
-                        .any(|&p| segment_distance(p, a, b) <= 2.0 * planner.field.pitch)
+                        .any(|&p| capsule.contains(p, reach, reach_squared))
                 })
             })
             .collect();
@@ -261,9 +271,7 @@ fn provisional_retract(planner: &mut Planner<'_>) -> Option<PathPoint> {
 fn rotate_to_current(contour: &mut Contour, current: Option<Point>, frame: Frame) {
     if let Some(current) = current.filter(|_| contour.closed)
         && let Some((start, _)) = contour.points.iter().enumerate().min_by(|(_, a), (_, b)| {
-            distance(current, **a)
-                .total_cmp(&distance(current, **b))
-                .then_with(|| frame.key(**a).cmp(&frame.key(**b)))
+            distance_order(current, **a, **b).then_with(|| frame.key(**a).cmp(&frame.key(**b)))
         })
     {
         contour.points.rotate_left(start);
@@ -665,9 +673,7 @@ fn prepare_spans(
     let stride = starts.div_ceil(START_LIMIT).max(1);
     let mut stations: Vec<_> = (0..starts).step_by(stride).collect();
     if let Some(current) = planner.current().filter(|_| body.closed) {
-        stations.sort_by(|&a, &b| {
-            distance(current, body.points[a]).total_cmp(&distance(current, body.points[b]))
-        });
+        stations.sort_by(|&a, &b| distance_order(current, body.points[a], body.points[b]));
     }
 
     let mut best = None;
@@ -831,6 +837,7 @@ pub(super) fn leads<'a>(
 ) -> impl Iterator<Item = (Vec<Point>, Ending)> + 'a {
     let clearance = passes::travel_radius(planner);
     let cleared = move |p| material.clear_capsule(p, p, clearance);
+    let starts_clear = cleared(start);
     let methods = [
         (0.0, Ending::Tangent),
         (2.0, Ending::RollOff),
@@ -839,7 +846,7 @@ pub(super) fn leads<'a>(
         (0.25, Ending::RollOff),
     ];
     methods.into_iter().filter_map(move |(radius, kind)| {
-        if cleared(start) {
+        if starts_clear {
             return (kind == Ending::Tangent).then_some((vec![start], Ending::Cleared));
         }
         let radius = radius * planner.radius;

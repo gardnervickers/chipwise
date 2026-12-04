@@ -5,6 +5,7 @@
 //! interval contributes its full angular width to the load upper bound.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, VecDeque},
     rc::Rc,
 };
@@ -14,6 +15,8 @@ use crate::section::{Level, MoveKind, PathPoint, Point, segments};
 use super::geometry::{add, dot, left, lerp, scale, sub};
 
 mod boundary;
+mod memo;
+mod sweep_tree;
 
 const QUARTER_TURN: f64 = std::f64::consts::FRAC_PI_2;
 // Dyadic widths keep track of unproved load without a floating subtraction
@@ -175,6 +178,7 @@ struct SectionStock {
     stock: Region,
     removable: Region,
     protected: Region,
+    memo: RefCell<memo::Memo>,
 }
 
 #[derive(Clone)]
@@ -182,6 +186,7 @@ pub(in crate::plan) struct Stock {
     section: Rc<SectionStock>,
     prefix: Rc<Index>,
     pending: Vec<Sweep>,
+    pending_branch: Option<usize>,
 }
 
 impl Stock {
@@ -207,9 +212,11 @@ impl Stock {
                 stock: Region::new(&section.stock_polylines),
                 removable: Region::new(&section.removable_polylines),
                 protected: Region::new(&section.protected_polylines),
+                memo: RefCell::default(),
             }),
             prefix: Rc::new(Index::default()),
             pending: Vec::new(),
+            pending_branch: Some(0),
         }
     }
 
@@ -239,7 +246,14 @@ impl Stock {
                 prefix.insert(pending, self.section.radius, self.section.roundoff);
             }
             prefix.insert(sweep, self.section.radius, self.section.roundoff);
+            self.pending_branch = Some(0);
         } else {
+            self.pending_branch = self.pending_branch.and_then(|branch| {
+                self.section
+                    .memo
+                    .borrow_mut()
+                    .branch(self.prefix.sweeps.len(), branch, sweep)
+            });
             self.pending.push(sweep);
         }
     }
@@ -250,6 +264,26 @@ impl Stock {
         to: Point,
         ceiling_deg: f64,
     ) -> Result<f64, Refusal> {
+        let Some(branch) = self.pending_branch else {
+            return self.prove_chord(from, to, ceiling_deg);
+        };
+        // This section owns one committed Index shared by the trial clones.
+        // Its length changes only when no clone can see the older prefix.
+        // The branch key preserves all pending sweep bits and their order.
+        let generation = self.prefix.sweeps.len();
+        let key = memo::key(branch, from, to, ceiling_deg);
+        if let Some(answer) = self.section.memo.borrow_mut().get(generation, key) {
+            return answer;
+        }
+        let answer = self.prove_chord(from, to, ceiling_deg);
+        self.section
+            .memo
+            .borrow_mut()
+            .insert(generation, key, answer);
+        answer
+    }
+
+    fn prove_chord(&self, from: Point, to: Point, ceiling_deg: f64) -> Result<f64, Refusal> {
         let radius = self.section.radius;
         let length = vector_length(sub(to, from));
         if !length.is_finite()
@@ -271,6 +305,8 @@ impl Stock {
             stock: self,
             heading,
             ceiling: ceiling_deg.to_radians(),
+            chord: Sweep::new(from, to),
+            local: None,
         };
         let mut peak = 0.0_f64;
         for i in 0..station_count {
@@ -408,6 +444,8 @@ struct ChordProof<'a> {
     stock: &'a Stock,
     heading: Point,
     ceiling: f64,
+    chord: Sweep,
+    local: Option<sweep_tree::SweepTree>,
 }
 
 impl ChordProof<'_> {
@@ -423,6 +461,12 @@ impl ChordProof<'_> {
             },
             self.ceiling,
         );
+        if right.lower_rad() > self.ceiling {
+            return Err(Refusal::Load {
+                at: b,
+                lower_deg: right.lower_rad().to_degrees(),
+            });
+        }
         let left = self.bound(
             a,
             b,
@@ -434,12 +478,6 @@ impl ChordProof<'_> {
             },
             0.0,
         );
-        if right.lower_rad() > self.ceiling {
-            return Err(Refusal::Load {
-                at: b,
-                lower_deg: right.lower_rad().to_degrees(),
-            });
-        }
         if left.lower > 0 {
             return Err(Refusal::Direction { at: b });
         }
@@ -455,6 +493,9 @@ impl ChordProof<'_> {
             return Err(Refusal::Unresolved { at: b });
         }
 
+        if self.local.is_none() {
+            self.local = Some(sweep_tree::SweepTree::new(self.stock, self.chord));
+        }
         // Keep the same previous-station sweep in both halves. Crediting
         // additional cuts here would hide a station-end load from the
         // ordinary independent replay's chronological gauge.
@@ -530,32 +571,46 @@ impl ChordProof<'_> {
             band.middle.map(|v| v + band.reach),
         ]
         .map(|p| Index::cell(p, radius));
-        let prefix = &*self.stock.prefix;
-        for sweep in self
-            .stock
-            .pending
-            .iter()
-            .rev()
-            .copied()
-            .chain((low[1]..=high[1]).flat_map(|y| {
-                (low[0]..=high[0]).flat_map(move |x| {
-                    prefix
-                        .bins
-                        .get(&[x, y])
-                        .into_iter()
-                        .flatten()
-                        .rev()
-                        .map(move |&i| prefix.sweeps[i])
-                })
-            }))
-        {
+        let mut test = |sweep: Sweep| {
             if !sweep.within(band.middle, outer_squared) {
-                continue;
+                return false;
             }
             intersects = true;
-            if covers(sweep) {
-                return Occupancy::Clear;
-            }
+            covers(sweep)
+        };
+        let covered = if let Some(tree) = self
+            .local
+            .as_ref()
+            .filter(|tree| tree.covers_bins([low, high]))
+        {
+            tree.any(
+                band.middle,
+                outer + 4.0 * section.roundoff,
+                [low, high],
+                &mut test,
+            )
+        } else {
+            let prefix = &*self.stock.prefix;
+            self.stock
+                .pending
+                .iter()
+                .rev()
+                .copied()
+                .chain((low[1]..=high[1]).flat_map(|y| {
+                    (low[0]..=high[0]).flat_map(move |x| {
+                        prefix
+                            .bins
+                            .get(&[x, y])
+                            .into_iter()
+                            .flatten()
+                            .rev()
+                            .map(move |&i| prefix.sweeps[i])
+                    })
+                }))
+                .any(&mut test)
+        };
+        if covered {
+            return Occupancy::Clear;
         }
         let stock = section.stock.membership(band.middle, band.reach);
         if stock == Some(false) {

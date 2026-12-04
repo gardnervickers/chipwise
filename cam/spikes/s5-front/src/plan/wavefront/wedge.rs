@@ -7,7 +7,7 @@ use super::super::{
     Block, EPS, Join, Planner, Shape, Trial,
     contour::Contour,
     field::Polygon,
-    geometry::{CutChords, add, distance, left, lerp, scale, segment_distance, sub, unit},
+    geometry::{CutChords, add, distance, left, lerp, scale, sub, unit},
     material::Material,
     motion::{CutRejection, CutReplay},
 };
@@ -669,7 +669,7 @@ pub(super) fn shaving_runs(planner: &Planner<'_>, tip: Point, inward: Point) -> 
             if let Some(stock) = planner
                 .material
                 .residue_near(at, planner.radius + pitch)
-                .min_by(|&a, &b| distance(at, a).total_cmp(&distance(at, b)))
+                .min_by(|&a, &b| closed::distance_order(at, a, b))
             {
                 bank.push((distance(at, tip), at, unit(sub(stock, at))));
             }
@@ -793,16 +793,41 @@ fn exit(planner: &Planner<'_>, trial: &Trial) -> (passes::Ending, Vec<Point>) {
 fn measure(material: &Material, points: &[Point], reason: &'static str) -> Option<Leftover> {
     let end = *points.last()?;
     let radius = material.radius;
+    let square = radius * radius;
     let first = points
         .iter()
-        .rposition(|&p| distance(p, end) > 2.0 * radius)
+        .rposition(|&p| !closed::within(p, end, 2.0 * radius))
         .unwrap_or(0);
+    let capsules: Vec<_> = points[first..]
+        .windows(2)
+        .map(|p| closed::Capsule::new(p[0], p[1], radius))
+        .collect();
+    if capsules.is_empty() {
+        return None;
+    }
+    let reach = capsules
+        .iter()
+        .flat_map(|cap| cap.bounds)
+        .map(|p| (p[0] - end[0]).abs().max((p[1] - end[1]).abs()))
+        .fold(0.0_f64, f64::max);
+    // Keep a full raster station of padding for inverse lattice rounding.
+    // The query has the original centre and can only shrink.
+    let roundoff = 16.0 * f64::EPSILON * end[0].abs().max(end[1].abs()).max(reach);
+    let query = (reach + material.pitch + roundoff).min(3.0 * radius);
+    let mut row = None;
+    let mut active = Vec::with_capacity(capsules.len());
     let (count, sum) = material
-        .residue_near(end, 3.0 * radius)
+        .residue_near(end, query)
         .filter(|&point| {
-            points[first..]
-                .windows(2)
-                .any(|chord| segment_distance(point, chord[0], chord[1]) <= radius)
+            if row != Some(point[1]) {
+                row = Some(point[1]);
+                active.clear();
+                active.extend(capsules.iter().filter(|cap| {
+                    let [lo, hi] = cap.bounds;
+                    lo[1] <= point[1] && point[1] <= hi[1]
+                }));
+            }
+            active.iter().any(|cap| cap.contains(point, radius, square))
         })
         .fold((0, [0.0; 2]), |(count, sum), point| {
             (count + 1, add(sum, point))
