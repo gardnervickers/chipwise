@@ -332,19 +332,21 @@ impl NextPlanner for Planner {
                     })
                 }
             }).collect();
-            let mut readouts = json!({"wallFinish": {
+            let mut wall_finish = json!({
                 "faces": faces, "bands": bands, "floorClearanceMm": floor_clearance,
                 "radialStockLimitMm": max_radial, "springPass": spring_pass, "leftovers": leftovers,
-            }});
+            });
             let mut notes = Vec::new();
             if let (Some(requested), Some(wall_floor)) = (depth_override, floor_limit) {
-                let text = floor_limit_note(requested, wall_floor, floor_clearance);
-                readouts["wallFinish"]["floorLimit"] = json!({
+                wall_finish["floorLimit"] = json!({
                     "requestedZ": requested, "wallFloorZ": wall_floor,
                     "cutZ": wall_floor + floor_clearance,
                 });
-                readouts[LIMIT_NOTES] = json!([text]);
-                notes.push(text);
+                notes.push(floor_limit_note(requested, wall_floor, floor_clearance));
+            }
+            let mut readouts = json!({"wallFinish": wall_finish});
+            if !notes.is_empty() {
+                readouts[LIMIT_NOTES] = json!(notes);
             }
             planned.execution = Some(OperationExecution { readouts, notes });
         }

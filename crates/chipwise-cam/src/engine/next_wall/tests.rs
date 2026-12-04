@@ -296,7 +296,8 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                             && matches!(motion.curve, chipwise_geom::Curve3::Arc { .. })),
                     _ => false,
                 }));
-                let readout = &planned.execution.unwrap().readouts["wallFinish"];
+                const WALL_FINISH: &str = "wallFinish";
+                let readout = &planned.execution.unwrap().readouts[WALL_FINISH];
                 assert!(
                     readout["bands"]
                         .as_array()
@@ -314,7 +315,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                         .insert(FLOOR_Z.key().into(), json!(floor - 1.5));
                     let planned = plan(&deeper, &stock).unwrap();
                     let execution = planned.execution.unwrap();
-                    let limit = &execution.readouts["wallFinish"]["floorLimit"];
+                    let limit = &execution.readouts[WALL_FINISH]["floorLimit"];
                     let wall_floor = limit["wallFloorZ"].as_f64().unwrap();
                     assert!((wall_floor - floor).abs() < 1e-6, "{limit}");
                     assert_eq!(limit["requestedZ"], json!(floor - 1.5));
