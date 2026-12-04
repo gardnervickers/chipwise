@@ -13,9 +13,10 @@ pub struct Helix {
 
 #[derive(Serialize)]
 pub struct Gap {
-    reason: &'static str,
-    area_mm2: f64,
-    polylines: Vec<Vec<Point>>,
+    pub reason: &'static str,
+    pub area_mm2: f64,
+    /// Closed XY rings in the level chart. Opposite winding denotes holes.
+    pub polylines: Vec<Vec<Point>>,
 }
 
 impl Gap {
@@ -84,10 +85,34 @@ pub(super) fn divide(domain: &Paths64, blank: &Paths64, radius: f64) -> (Paths64
     (open, closed)
 }
 
+fn nominal_reach(section: &Section, radius: f64) -> Paths64 {
+    offset(
+        &rings(&section.centre_domain_polylines),
+        radius + SAG,
+        EndType::Polygon,
+    )
+}
+
+/// Report the wall skin between the nominal and inset cutter reach.
+pub(super) fn clearance_margin(
+    section: &Section,
+    remaining: &Paths64,
+    inset_reach: &Paths64,
+    radius: f64,
+) -> Vec<Gap> {
+    let nominal = intersect_64(remaining, &nominal_reach(section, radius), FillRule::NonZero);
+    let margin = difference_64(&nominal, inset_reach, FillRule::NonZero);
+    components(&margin)
+        .into_iter()
+        .filter(|part| area_paths(part) > (SAG * GRID).powi(2))
+        .map(|part| Gap::new("centre_clearance_margin", &part))
+        .collect()
+}
+
 pub(super) fn unreachable(section: &Section, radius: f64) -> Vec<Gap> {
     let target = rings(&section.removable_polylines);
     let domain = rings(&section.centre_domain_polylines);
-    let reach = offset(&domain, radius + SAG, EndType::Polygon);
+    let reach = nominal_reach(section, radius);
     let skipped = difference_64(&target, &reach, FillRule::NonZero);
     let mut gaps: Vec<_> = components(&skipped)
         .into_iter()
@@ -264,7 +289,7 @@ pub(super) fn grow_open_wall(
                 remove_short_chords(&mut path);
                 for stretch in active_stretches(&path, &live, &flow.directions, radius) {
                     requested_length += length(&stretch);
-                    for piece in trial.split(stretch) {
+                    for piece in trial.split(super::open_bay::trim_close_ends(stretch, flow, step)) {
                         if let Some(cut) = trial.approach(piece) {
                             cuts.push(cut);
                         }
@@ -375,6 +400,9 @@ impl PocketPass<'_, '_> {
     }
 
     pub(super) fn split(&self, mut path: Path64) -> Paths64 {
+        if path.len() < 2 {
+            return Vec::new();
+        }
         let mut bounded: Vec<_> = path
             .windows(2)
             .map(|edge| self.edge_bounded(edge))

@@ -134,6 +134,50 @@ fn grow_rings(
             advanced |= commit(flow, path, &mut cleared, &mut position);
         }
         if !advanced {
+            let remaining = finish_pinches(flow, cleared, position, step, 256 - band)?;
+            return Ok(band + remaining);
+        }
+    }
+    Err("pocket reached the band limit".into())
+}
+
+/// Try finer rounded offsets where the ordinary band cannot turn within
+/// the engagement limit. Keep each accepted contour as one pass.
+fn finish_pinches(
+    flow: &mut Flow<'_>,
+    mut cleared: Paths64,
+    mut position: Point64,
+    step: f64,
+    bands_left: usize,
+) -> Result<usize, String> {
+    let radius = flow.level.tool_radius;
+    for band in 0..bands_left {
+        let trial = trial(flow, &cleared, position);
+        let mut advance = step;
+        let mut accepted = None;
+        while advance >= 4.0 * SAG && accepted.is_none() {
+            let front = offset(&cleared, advance - radius, EndType::Polygon);
+            let envelope = intersect_64(&front, &flow.domain, FillRule::NonZero);
+            accepted = [0.0, radius / 32.0, radius / 16.0, radius / 8.0]
+                .into_iter()
+                .flat_map(|blend| rounded_ring_paths(&envelope, blend))
+                .filter(|path| trial.active(path) && trial.fits(path))
+                .find_map(|path| {
+                    let swept = sweep(&path, radius);
+                    let removed = intersect_64(&flow.live, &swept, FillRule::NonZero);
+                    if area_paths(&removed) < radius * SAG * GRID.powi(2) {
+                        return None;
+                    }
+                    trial
+                        .trim_air(&path, advance)
+                        .or_else(|| trial.enter(path, advance))
+                });
+            advance /= 2.0;
+        }
+        let Some(path) = accepted else {
+            return Ok(band);
+        };
+        if !commit(flow, path, &mut cleared, &mut position) {
             return Ok(band);
         }
     }
@@ -153,23 +197,7 @@ fn offer(
     let mut complete = Vec::new();
     let mut split = Vec::new();
     for blend in [0.0, radius / 4.0, radius / 2.0, 0.75 * radius] {
-        let envelope = if blend == 0.0 {
-            envelope.clone()
-        } else {
-            offset(
-                &offset(&envelope, -blend, EndType::Polygon),
-                blend,
-                EndType::Polygon,
-            )
-        };
-        for ring in envelope {
-            let mut path = simplify_path(&ring, SAG * GRID / 2.0, true);
-            if path.len() < 3 {
-                continue;
-            }
-            path.push(path[0]);
-            let mut path = sampled(&path);
-            remove_short_chords(&mut path);
+        for path in rounded_ring_paths(&envelope, blend) {
             if !trial.active(&path) {
                 continue;
             }
@@ -198,6 +226,28 @@ fn offer(
         }
     }
     (complete, split)
+}
+
+fn rounded_ring_paths(envelope: &Paths64, blend: f64) -> impl Iterator<Item = Path64> {
+    let rounded = if blend == 0.0 {
+        envelope.clone()
+    } else {
+        offset(
+            &offset(envelope, -blend, EndType::Polygon),
+            blend,
+            EndType::Polygon,
+        )
+    };
+    rounded.into_iter().filter_map(|ring| {
+        let mut path = simplify_path(&ring, SAG * GRID / 2.0, true);
+        if path.len() < 3 {
+            return None;
+        }
+        path.push(path[0]);
+        let mut path = sampled(&path);
+        remove_short_chords(&mut path);
+        Some(path)
+    })
 }
 
 struct Trial<'a> {
