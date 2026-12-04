@@ -29,6 +29,7 @@ use super::spec::params::{
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 mod bores;
+mod keep_outs;
 
 #[derive(Default)]
 pub(super) struct Planner {
@@ -173,7 +174,21 @@ impl NextPlanner for Planner {
         let chart = resolved.chart();
         let axis = resolved.policy();
         let part = input.part_mesh().map_err(invalid)?;
-        let planar = PlanarLevels { part };
+        // Level sections treat the part as geometry to plan around. Add the
+        // setup's authored keep-outs so the clearing kernel routes around
+        // them, with its own entries and links, instead of having its passes
+        // clipped into pieces afterwards.
+        let guarded = keep_outs::retained_geometry(
+            part,
+            input.resolved_setup,
+            &op.id,
+            resolved.axis,
+            params.radial_allowance,
+        )
+        .map_err(invalid)?;
+        let planar = PlanarLevels {
+            part: guarded.as_ref().unwrap_or(part),
+        };
         let picked = bores::picked_levels(
             &planar,
             input.geometry,
@@ -186,7 +201,7 @@ impl NextPlanner for Planner {
         } else {
             Vec::new()
         };
-        let floor_levels: Vec<PlanarFloor> =
+        let mut floor_levels: Vec<PlanarFloor> =
             if region.is_none() && !pocket && op.orientation.is_none() {
                 input
                     .geometry
@@ -198,6 +213,18 @@ impl NextPlanner for Planner {
             } else {
                 Vec::new()
             };
+        // Facing owns the skin over the part's top face, but it cannot reach
+        // as close to a keep-out as this tool can. Clear what it leaves there
+        // as rest stock over the top face, like any other shelf.
+        if guarded.is_some()
+            && region.is_none()
+            && !pocket
+            && op.orientation.is_none()
+            && let Some(top) = keep_outs::top_floor(part, frame.inverse())
+            && floor_levels.iter().all(|floor| floor.z < top.z)
+        {
+            floor_levels.push(top);
+        }
         let picked_floor = approach_region.as_ref().and(region.as_ref());
         let reserved = planar.with_features(&reservations, &floor_levels, picked_floor);
         let levels: &dyn LevelFamily = match &picked {
@@ -277,7 +304,10 @@ impl NextPlanner for Planner {
                 parameters: Default::default(),
             },
             options,
-        )?;
+        )
+        .map_err(|error| {
+            keep_outs::blocked(error, input.resolved_setup, input.operation_setup, &op.id)
+        })?;
         if planned.path.is_none() {
             return Err(invalid("Roughing did not produce a toolpath.".into()));
         }
