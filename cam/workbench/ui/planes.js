@@ -34,7 +34,7 @@ export function heightLevels(block, value, readout) {
           source:`Set by you · ${definition(set, slot)}`, pending:z == null && !now};
       }
       return {key:slot.key, label:slot.label, color, set:false, z:used?.z ?? null, high:used?.high ?? null,
-        source:used ? `Auto · ${used.how}` : 'Auto · shown once planned', pending:false};
+        source:used ? `Auto · ${used.how}` : readout?.chart ? 'Auto · this toolpath makes no such move' : 'Auto · shown once planned', pending:false};
     });
 }
 

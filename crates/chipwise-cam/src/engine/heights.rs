@@ -170,7 +170,7 @@ impl Used {
         let round = |z: f64| (z * 1000.0).round() / 1000.0;
         let mut out = serde_json::Map::new();
         for (key, level, how) in [
-            ("clearance", self.clearance, "highest rapid"),
+            ("clearance", self.clearance, "highest rapid in this toolpath; moves between toolpaths can go higher"),
             ("retract", self.retract, "lowest rapid transfer"),
             ("top", self.top, "highest cut"),
             ("bottom", self.bottom, "deepest cut"),
@@ -179,12 +179,10 @@ impl Used {
                 out.insert(key.into(), json!({"z": round(z), "how": how}));
             }
         }
-        if let Some((lo, hi)) = self.feed {
-            let mut feed = json!({"z": round(lo), "how": "lowest rapid before a fed move"});
-            if round(hi) > round(lo) {
-                feed["high"] = json!(round(hi));
-                feed["how"] = json!("rapids stop between these levels");
-            }
+        if let Some((_, hi)) = self.feed {
+            // Rapids stop at many levels; the highest is the level below
+            // which no motion is rapid descent.
+            let feed = json!({"z": round(hi), "how": "highest level a rapid descent stops at"});
             out.insert("feed".into(), feed);
         }
         Value::Object(out)
@@ -268,9 +266,9 @@ mod tests {
         assert_eq!(
             used.json(),
             json!({
-                "clearance": {"z": 17.0, "how": "highest rapid"},
+                "clearance": {"z": 17.0, "how": "highest rapid in this toolpath; moves between toolpaths can go higher"},
                 "retract": {"z": 6.0, "how": "lowest rapid transfer"},
-                "feed": {"z": 2.5, "high": 4.0, "how": "rapids stop between these levels"},
+                "feed": {"z": 4.0, "how": "highest level a rapid descent stops at"},
                 "top": {"z": -3.0, "how": "highest cut"},
                 "bottom": {"z": -18.0, "how": "deepest cut"},
             })

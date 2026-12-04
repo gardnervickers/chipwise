@@ -693,7 +693,7 @@ function syncPlanes() {
   const rows = heightLevels(info.block, info.value, info.readout);
   const planes = rows.filter((row) => row.z != null).map((row, i) => ({
     corners:work(planeCorners(chart, row.z)), color:row.color, label:row.label, text:levelText(row),
-    strong:S.heightHover === row.key || live === row.key, at:.12 + .19*i,
+    strong:S.heightHover === row.key || live === row.key, at:.06 + .22*i,
   }));
   const ghost = S.heightGhost?.op === op.id && rows.find((row) => row.key === S.heightGhost.key);
   if (ghost) planes.push({corners:work(planeCorners(chart, S.heightGhost.z)), color:ghost.color, ghost:true, strong:true,

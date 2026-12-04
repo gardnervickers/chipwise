@@ -756,12 +756,12 @@ export class Viewport extends EventTarget {
       g.fillText(plane.text ?? '',302,29);
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(canvas),depthTest:false,transparent:true}));
       const s = this.setups.get(this.active);
-      const width = Math.max(18, Math.min(46, (s?.radius ?? 80)*.42));
+      const width = Math.max(14, Math.min(36, (s?.radius ?? 80)*.32));
       sprite.scale.set(width,width*56/320,1);
-      // Labels hang off the plane's +X edge, spread along it so close
-      // levels do not cover each other.
-      sprite.position.copy(corners[1]).lerp(corners[2],plane.at ?? .5);
-      sprite.center.set(-.06,.5);
+      // Labels hang off the plane's -X edge, away from the inspector, spread
+      // along it so close levels do not cover each other.
+      sprite.position.copy(corners[0]).lerp(corners[3],plane.at ?? .5);
+      sprite.center.set(1.06,.5);
       sprite.renderOrder = 10;
       this.planes.add(sprite);
     }
