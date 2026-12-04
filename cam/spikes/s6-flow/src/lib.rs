@@ -7,6 +7,8 @@ use clipper2_rust::{
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
+mod pocket;
+
 type Point = [f64; 2];
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
@@ -55,6 +57,8 @@ pub struct Plan {
     pub reachable_remaining_mm2: f64,
     pub remaining_polylines: Vec<Vec<Point>>,
     pub bands: usize,
+    pub entries: Vec<pocket::Helix>,
+    pub gaps: Vec<pocket::Gap>,
 }
 
 fn scaled(point: Point) -> Point64 {
@@ -1004,40 +1008,26 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         EndType::Polygon,
     );
     let rough_wall = offset(&wall, radius / 4.0, EndType::Polygon);
-    let mut bands = 0;
-    loop {
-        let solid = union_64(&flow.live, &protected, FillRule::NonZero);
-        let band = next_band(&solid, &wall, radius, step);
-        if band.wall {
-            break;
-        }
-        let envelope = union_64(&band.front, &rough_wall, FillRule::NonZero);
-        // Closing the envelope rounds re-entrant joins on the cleared side.
-        let round = offset(
-            &offset(&envelope, radius, EndType::Polygon),
-            -radius,
-            EndType::Polygon,
-        );
-        let frontier = union_64(&envelope, &round, FillRule::NonZero);
-        let before = flow.passes.len();
-        for cut in cuttable_contours(frontier, &flow.domain)? {
-            flow.add(cut, false);
-        }
-        if flow.passes.len() == before {
-            break;
-        }
-        bands += 1;
-        if bands == 256 {
-            return Err("flow reached the band limit without exhausting the open front".into());
-        }
-    }
-    flow.finish_wall(&wall)?;
+    let (open, pockets) = pocket::divide(&flow.domain, &flow.live, &protected, radius);
+    let mut gaps = pocket::unreachable(section, radius);
+    let mut entries = Vec::new();
     let reach = offset(&flow.domain, radius, EndType::Polygon);
-    let reachable_remaining_mm2 = area_paths(&clipper2_rust::intersect_64(
-        &flow.live,
-        &reach,
-        FillRule::NonZero,
-    )) / GRID.powi(2);
+    flow.domain = open;
+    let mut bands = flow.run_bands(&protected, &wall, &rough_wall, step)?;
+    for component in pockets {
+        flow.domain = component;
+        let Some(entry) = pocket::helix(&flow.domain, radius, flow.passes.len()) else {
+            gaps.push(pocket::Gap::no_helix(&flow.domain));
+            continue;
+        };
+        let orbit = entry.orbit.iter().copied().map(scaled).collect();
+        let opened = sweep(&orbit, radius);
+        flow.live = difference_64(&flow.live, &opened, FillRule::NonZero);
+        bands += pocket::grow(&mut flow, opened, orbit[0], step)?;
+        entries.push(entry);
+    }
+    let reachable_remaining_mm2 =
+        area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) / GRID.powi(2);
 
     Ok(Plan {
         remaining_mm2: area_paths(&flow.live) / GRID.powi(2),
@@ -1051,5 +1041,51 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         engagement_aim_rad: aim,
         plan_wall_ms: started.elapsed().as_secs_f64() * 1000.0,
         bands,
+        entries,
+        gaps,
     })
+}
+
+impl Flow<'_> {
+    fn run_bands(
+        &mut self,
+        protected: &Paths64,
+        wall: &Paths64,
+        rough_wall: &Paths64,
+        step: f64,
+    ) -> Result<usize, String> {
+        if self.domain.is_empty() {
+            return Ok(0);
+        }
+        let radius = self.level.tool_radius;
+        let mut bands = 0;
+        loop {
+            let solid = union_64(&self.live, protected, FillRule::NonZero);
+            let band = next_band(&solid, wall, radius, step);
+            if band.wall {
+                break;
+            }
+            let envelope = union_64(&band.front, rough_wall, FillRule::NonZero);
+            // Closing the envelope rounds re-entrant joins on the cleared side.
+            let round = offset(
+                &offset(&envelope, radius, EndType::Polygon),
+                -radius,
+                EndType::Polygon,
+            );
+            let frontier = union_64(&envelope, &round, FillRule::NonZero);
+            let before = self.passes.len();
+            for cut in cuttable_contours(frontier, &self.domain)? {
+                self.add(cut, false);
+            }
+            if self.passes.len() == before {
+                break;
+            }
+            bands += 1;
+            if bands == 256 {
+                return Err("flow reached the band limit without exhausting the open front".into());
+            }
+        }
+        self.finish_wall(wall)?;
+        Ok(bands)
+    }
 }

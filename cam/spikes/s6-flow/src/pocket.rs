@@ -1,0 +1,403 @@
+use super::*;
+use std::collections::BinaryHeap;
+
+#[derive(Serialize)]
+pub struct Helix {
+    pub before_pass: usize,
+    pub centre: Point,
+    pub inscribed_radius_mm: f64,
+    pub orbit_radius_mm: f64,
+    /// One counterclockwise turn with the first point repeated at the end.
+    pub orbit: Vec<Point>,
+}
+
+#[derive(Serialize)]
+pub struct Gap {
+    reason: &'static str,
+    polylines: Vec<Vec<Point>>,
+}
+
+impl Gap {
+    fn new(reason: &'static str, paths: &Paths64) -> Self {
+        Self {
+            reason,
+            polylines: paths
+                .iter()
+                .map(|p| p.iter().copied().map(mm).collect())
+                .collect(),
+        }
+    }
+
+    pub(super) fn no_helix(component: &Paths64) -> Self {
+        Self::new("no_legal_helix_in_centre_domain", component)
+    }
+}
+
+fn components(paths: &Paths64) -> Vec<Paths64> {
+    let mut tree = PolyTree64::new();
+    boolean_op_tree_64(
+        ClipType::Union,
+        FillRule::NonZero,
+        paths,
+        &Vec::new(),
+        &mut tree,
+    );
+    tree.nodes
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|&(index, _)| !tree.is_hole(index))
+        .map(|(_, node)| {
+            std::iter::once(node.polygon().clone())
+                .chain(
+                    node.children()
+                        .iter()
+                        .map(|&child| tree.nodes[child].polygon().clone()),
+                )
+                .collect()
+        })
+        .collect()
+}
+
+pub(super) fn divide(
+    domain: &Paths64,
+    live: &Paths64,
+    protected: &Paths64,
+    radius: f64,
+) -> (Paths64, Vec<Paths64>) {
+    let solid = union_64(live, protected, FillRule::NonZero);
+    let blocked = offset(&solid, radius + WALL_MARGIN, EndType::Polygon);
+    let mut open = Vec::new();
+    let mut closed = Vec::new();
+    for component in components(domain) {
+        let air = difference_64(&component, &blocked, FillRule::NonZero);
+        if area_paths(&air) > (SAG * GRID).powi(2) {
+            open.extend(component);
+        } else {
+            closed.push(component);
+        }
+    }
+    // Keep the incoming rings, including their seams, when there is no pocket.
+    if closed.is_empty() {
+        open.clone_from(domain);
+    }
+    (open, closed)
+}
+
+pub(super) fn unreachable(section: &Section, radius: f64) -> Vec<Gap> {
+    let target = rings(&section.removable_polylines);
+    let domain = rings(&section.centre_domain_polylines);
+    let reach = offset(&domain, radius + SAG, EndType::Polygon);
+    let skipped = difference_64(&target, &reach, FillRule::NonZero);
+    components(&skipped)
+        .into_iter()
+        // Ignore polygon-sag scallops within the section approximation.
+        .filter(|part| area_paths(part) > (radius * SAG * GRID.powi(2)))
+        .map(|part| Gap::new("outside_tool_reach", &part))
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct Cell {
+    centre: Point,
+    half: f64,
+    clearance: f64,
+}
+
+impl Cell {
+    fn ceiling(self) -> f64 {
+        self.clearance + self.half * 2.0_f64.sqrt()
+    }
+}
+
+impl PartialEq for Cell {
+    fn eq(&self, other: &Self) -> bool {
+        self.ceiling().total_cmp(&other.ceiling()).is_eq()
+    }
+}
+
+impl Eq for Cell {}
+
+impl PartialOrd for Cell {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Cell {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.ceiling().total_cmp(&other.ceiling())
+    }
+}
+
+/// The signed boundary distance is 1-Lipschitz. A square's half diagonal
+/// bounds its best possible improvement over the centre sample.
+fn inscribed_circle(component: &Paths64) -> Cell {
+    let region = Region::new(component);
+    let [x0, y0, x1, y1] = region.0[0].1.map(|v| v as f64 / GRID);
+    let edges: Vec<_> = component
+        .iter()
+        .flat_map(|path| {
+            path.iter()
+                .copied()
+                .zip(path.iter().copied().cycle().skip(1))
+                .filter(|(a, b)| a != b)
+                .map(|(a, b)| (mm(a), mm(b)))
+        })
+        .collect();
+    let cell = |centre, half| {
+        let distance = edges
+            .iter()
+            .map(|&(a, b)| near_segment(centre, a, b))
+            .fold(f64::INFINITY, f64::min);
+        let clearance = if region.contains(centre) {
+            distance
+        } else {
+            -distance
+        };
+        Cell {
+            centre,
+            half,
+            clearance,
+        }
+    };
+    let mut best = cell(
+        [(x0 + x1) / 2.0, (y0 + y1) / 2.0],
+        (x1 - x0).max(y1 - y0) / 2.0,
+    );
+    let mut pending = BinaryHeap::from([best]);
+    while let Some(parent) = pending.pop() {
+        if parent.ceiling() <= best.clearance + SAG {
+            break;
+        }
+        let half = parent.half / 2.0;
+        for dx in [-half, half] {
+            for dy in [-half, half] {
+                let child = cell([parent.centre[0] + dx, parent.centre[1] + dy], half);
+                if child.clearance > best.clearance {
+                    best = child;
+                }
+                if child.ceiling() > best.clearance + SAG {
+                    pending.push(child);
+                }
+            }
+        }
+    }
+    best
+}
+
+pub(super) fn helix(component: &Paths64, tool_radius: f64, before_pass: usize) -> Option<Helix> {
+    let best = inscribed_circle(component);
+    let radius = (best.clearance - SAG).min(tool_radius / 2.0);
+    if radius < 4.0 * SAG {
+        return None;
+    }
+    let chord_angle = 2.0 * (1.0 - SAG / radius).acos();
+    let count = (TAU / chord_angle).ceil().max(12.0) as usize;
+    let mut orbit: Vec<_> = (0..count)
+        .map(|i| {
+            let (sin, cos) = (TAU * i as f64 / count as f64).sin_cos();
+            mm(scaled([
+                best.centre[0] + radius * cos,
+                best.centre[1] + radius * sin,
+            ]))
+        })
+        .collect();
+    orbit.push(orbit[0]);
+    Some(Helix {
+        before_pass,
+        centre: best.centre,
+        inscribed_radius_mm: best.clearance,
+        orbit_radius_mm: radius,
+        orbit,
+    })
+}
+
+/// Offset the actual cleared footprint and retain only rail stretches that
+/// meet the load target. Advance is bisected when the current front pinches.
+pub(super) fn grow(
+    flow: &mut Flow<'_>,
+    mut cleared: Paths64,
+    mut position: Point64,
+    step: f64,
+) -> Result<usize, String> {
+    let radius = flow.level.tool_radius;
+    let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
+        .floor() as usize;
+    let domain = Region::new(&flow.domain);
+    for band in 0..256 {
+        let mut advance = step;
+        let mut advanced = false;
+        while advance >= 4.0 * SAG {
+            let live = Region::new(&flow.live);
+            let free_centres = offset(&cleared, -radius - WALL_MARGIN, EndType::Polygon);
+            let available = Region::new(&free_centres);
+            let front = offset(&cleared, advance - radius, EndType::Polygon);
+            let envelope = intersect_64(&front, &flow.domain, FillRule::NonZero);
+            let mut cuts = Vec::new();
+            for path in envelope {
+                let mut path = simplify_path(&path, SAG * GRID / 2.0, true);
+                if path.len() < 3 {
+                    continue;
+                }
+                path.push(path[0]);
+                let mut path = sampled(&path);
+                remove_short_chords(&mut path);
+                let trial = PocketPass {
+                    flow,
+                    available: &available,
+                    domain: &domain,
+                    live: &live,
+                    limit,
+                    position,
+                };
+                for stretch in active_stretches(&path, &live, &flow.directions, radius) {
+                    for piece in trial.split(stretch) {
+                        if let Some(cut) = trial.approach(piece) {
+                            cuts.push(cut);
+                        }
+                    }
+                }
+            }
+            cuts.sort_by(|a, b| {
+                distance(mm(position), mm(a[0])).total_cmp(&distance(mm(position), mm(b[0])))
+            });
+            for cut in cuts {
+                let footprint = sweep(&cut, radius);
+                position = *cut.last().unwrap();
+                if flow.commit_pass(cut, false, false) {
+                    cleared = union_64(&cleared, &footprint, FillRule::NonZero);
+                    advanced = true;
+                }
+            }
+            if advanced {
+                break;
+            }
+            advance /= 2.0;
+        }
+        if !advanced {
+            return Ok(band);
+        }
+    }
+    Err("pocket reached the band limit".into())
+}
+
+struct PocketPass<'a, 'level> {
+    flow: &'a Flow<'level>,
+    available: &'a Region,
+    domain: &'a Region,
+    live: &'a Region,
+    limit: usize,
+    position: Point64,
+}
+
+impl PocketPass<'_, '_> {
+    fn edge_bounded(&self, edge: &[Point64]) -> bool {
+        let radius = self.flow.level.tool_radius;
+        let (a, b) = (mm(edge[0]), mm(edge[1]));
+        let heading = direction(a, b);
+        [0.0, 0.5, 1.0].into_iter().all(|t| {
+            let c = contact(
+                self.live,
+                &self.flow.directions,
+                mix(a, b, t),
+                heading,
+                radius,
+            );
+            c.total() <= self.limit && c.left <= c.right
+        })
+    }
+
+    fn bounded(&self, path: &Path64) -> bool {
+        path.windows(2).all(|edge| self.edge_bounded(edge))
+    }
+
+    fn split(&self, mut path: Path64) -> Paths64 {
+        let mut bounded: Vec<_> = path
+            .windows(2)
+            .map(|edge| self.edge_bounded(edge))
+            .collect();
+        if bounded.iter().all(|&fits| fits) {
+            return vec![path];
+        }
+        if path.first() == path.last()
+            && let Some(seam) = bounded.iter().position(|&fits| !fits)
+        {
+            path.pop();
+            path.rotate_left(seam);
+            path.push(path[0]);
+            bounded.rotate_left(seam);
+        }
+        let mut start = 0;
+        let mut output = Vec::new();
+        for (end, fits) in bounded.into_iter().chain([false]).enumerate() {
+            if !fits {
+                if start < end && distance(mm(path[start]), mm(path[end])) >= MIN_CHORD {
+                    output.push(path[start..=end].to_vec());
+                }
+                start = end + 1;
+            }
+        }
+        output
+    }
+
+    fn approach(&self, mut path: Path64) -> Option<Path64> {
+        let closed = path.first() == path.last();
+        let mut indices: Vec<_> = (0..path.len() - 1).collect();
+        if closed {
+            indices.sort_by(|a, b| {
+                distance(mm(path[*a]), mm(self.position))
+                    .total_cmp(&distance(mm(path[*b]), mm(self.position)))
+            });
+        }
+        let radius = self.flow.level.tool_radius;
+        for index in indices {
+            let start = mm(path[index]);
+            let heading = direction(start, mm(path[index + 1]));
+            let approach = if self.available.contains(start) {
+                Some(vec![path[index]])
+            } else {
+                [0.025, 0.05, 0.10, 0.15, 0.25, 0.4, 0.6, 0.9, 1.2]
+                    .into_iter()
+                    .flat_map(|scale| {
+                        [90.0_f64, 60.0, 30.0].map(move |angle| {
+                            short_lead(start, heading, radius * scale, angle.to_radians())
+                        })
+                    })
+                    .find(|arc| {
+                        self.available.contains(mm(arc[0]))
+                            && arc.iter().all(|&p| self.domain.contains(mm(p)))
+                            && self.bounded(arc)
+                    })
+            };
+            if let Some(approach) = approach {
+                if closed {
+                    path.pop();
+                    path.rotate_left(index);
+                    path.push(path[0]);
+                    path.splice(..1, approach);
+                } else {
+                    path.splice(..=index, approach);
+                }
+                return Some(path);
+            }
+        }
+        None
+    }
+}
+
+fn short_lead(at: Point, heading: Point, radius: f64, angle: f64) -> Path64 {
+    let chord_angle = 2.0 * (1.0 - SAG / radius).acos();
+    let count = (angle / chord_angle).ceil().max(2.0) as usize;
+    (0..=count)
+        .rev()
+        .map(|i| {
+            let (sin, cos) = (angle * i as f64 / count as f64).sin_cos();
+            let on_tangent = [
+                at[0] - heading[0] * radius * sin,
+                at[1] - heading[1] * radius * sin,
+            ];
+            scaled(shifted(on_tangent, heading, radius * (1.0 - cos)))
+        })
+        .collect()
+}

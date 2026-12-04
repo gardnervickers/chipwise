@@ -13,7 +13,7 @@ use crate::{
 
 use super::{
     BlockedArrival, Connections, CutReplay, LINK_MARGIN, LinkChecks, MoveKind, OmittedChord,
-    Router, at, distance, recover_open_lead, recover_staged_lead,
+    Router, append, at, distance, lifted_path, recover_open_lead, recover_staged_lead,
 };
 
 #[derive(Deserialize)]
@@ -21,6 +21,14 @@ struct PlanInput {
     passes: Vec<PassInput>,
     #[serde(default)]
     plan_wall_ms: f64,
+    #[serde(default)]
+    entries: Vec<HelixInput>,
+}
+
+#[derive(Deserialize)]
+struct HelixInput {
+    before_pass: usize,
+    orbit: Vec<Point>,
 }
 
 #[derive(Deserialize)]
@@ -95,11 +103,21 @@ fn link_level(
     let mut pass_tags = Vec::new();
     let mut lead_tags = Vec::new();
     let mut source_chord = 1;
-    for pass in flow.passes {
+    let mut entries = flow.entries.into_iter().peekable();
+    for index in 0..=flow.passes.len() {
+        while entries
+            .peek()
+            .is_some_and(|helix| helix.before_pass == index)
+        {
+            append_helix(&mut output, stock, level, &entries.next().unwrap().orbit)?;
+        }
+        let Some(pass) = flow.passes.get(index) else {
+            break;
+        };
         if pass.points.iter().flatten().any(|value| !value.is_finite()) {
             return Err("Flow emitted a nonfinite cut point".into());
         }
-        let points = pass.points;
+        let points = &pass.points;
         let [first, next, ..] = points.as_slice() else {
             continue;
         };
@@ -193,6 +211,9 @@ fn link_level(
             family,
         });
     }
+    if entries.next().is_some() {
+        return Err("flow helix order does not match its cut passes".into());
+    }
     checks.chosen_connection_s = connections.seconds;
     checks.certified_stay_down_fed = connections.fed;
     checks.certified_stay_down_rapid = connections.rapid;
@@ -226,4 +247,76 @@ fn link_level(
         "stepover": level.stepover,
         "max_engagement_rad": level.max_engagement_rad,
     }))
+}
+
+fn append_helix(
+    output: &mut Vec<crate::section::PathPoint>,
+    stock: &mut ClearedColumns,
+    level: &Level,
+    orbit: &[Point],
+) -> Result<(), String> {
+    if orbit.len() < 4
+        || orbit.first() != orbit.last()
+        || orbit.iter().flatten().any(|x| !x.is_finite())
+    {
+        return Err("invalid flow helix orbit".into());
+    }
+    let first = orbit[0];
+    let blank_top = stock.model.blank_max[2];
+    let transit = blank_top + LINK_MARGIN;
+    let top = orbit
+        .windows(2)
+        .map(|pair| stock.clear_height(pair[0], pair[1], LINK_MARGIN))
+        .fold(level.top, f64::max)
+        .min(blank_top);
+    let circumference = orbit
+        .windows(2)
+        .map(|edge| distance(edge[0], edge[1]))
+        .sum::<f64>();
+    let ramp_angle = 3.0_f64.to_radians();
+    let turns = ((top - level.depth) / (circumference * ramp_angle.tan()))
+        .ceil()
+        .max(1.0) as usize;
+    if turns > 1000 || turns.saturating_mul(orbit.len()) > 200_000 {
+        return Err("flow helix exceeds the entry motion budget".into());
+    }
+    if let Some(&from) = output.last() {
+        let arrival = lifted_path(
+            from,
+            at(first, transit, MoveKind::Rapid),
+            stock,
+            transit,
+            [first],
+        );
+        append(output, arrival);
+    } else {
+        output.push(at(first, transit, MoveKind::Rapid));
+    }
+    append(output, [at(first, top, MoveKind::Rapid)]);
+
+    // A full lap at the floor clears the footprint used by the polygon front.
+    // It is part of opening the entry and uses the existing entry-feed policy.
+    let mut travelled = 0.0;
+    for turn in 0..=turns {
+        for (index, edge) in orbit.windows(2).enumerate() {
+            travelled += distance(edge[0], edge[1]);
+            let fraction = (travelled / (circumference * turns as f64)).min(1.0);
+            let z = if turn == turns || (turn + 1 == turns && index + 2 == orbit.len()) {
+                level.depth
+            } else {
+                top + (level.depth - top) * fraction
+            };
+            let point = at(edge[1], z, MoveKind::Ramp);
+            let sweep = if turn == turns {
+                // The floor lap is an explicit linear path. S5's Ramp stamp
+                // reserves Z uncertainty for flattened native curves.
+                at(edge[1], z, MoveKind::Cut)
+            } else {
+                point
+            };
+            stock.stamp(*output.last().unwrap(), sweep);
+            output.push(point);
+        }
+    }
+    Ok(())
 }
