@@ -185,7 +185,7 @@ export class Shop {
 
 // Choices listed by the manifest, or {from:'records'}: the values the
 // section's records already carry.
-function choicesOf(f, records) {
+export function choicesOf(f, records) {
   if (Array.isArray(f.choices)) return f.choices;
   if (f.choices?.from !== 'records') return [];
   const seen = [...new Set(records.map((r) => r[f.key]).filter((v) => v != null && v !== ''))].sort();
@@ -224,7 +224,7 @@ function draw(kind, record) {
   return '';
 }
 
-const dims = (t) => {
+export const dims = (t) => {
   const d = +t.diameter || 6;
   const hd = +t.holder_diameter || Math.max(d*1.6, 20);
   const hl = +t.holder_length || 40;
@@ -234,14 +234,14 @@ const dims = (t) => {
   return {d, hd, hl, stick, fl, shank};
 };
 
-function holderPath(hd, hl, k) {
+export function holderPath(hd, hl, k) {
   const w = hd*k, l = hl*k;
   return `<path class="d-hold" d="M${-w/2-4} 0H${w/2+4}V6H${w/2}L${w*.4} ${l}H${-w*.4}L${-w/2} 6H${-w/2-4}Z"/>`;
 }
 
 // The cutter's end follows its geometry: a point angle gives a cone, a
 // corner radius rounds the corners (a full radius is a ball).
-function cutterPath(t, k, top, end) {
+export function cutterPath(t, k, top, end) {
   const {d, fl, shank} = dims(t);
   const r = d/2*k, sr = Math.min(shank, d*1.5)/2*k, f0 = end - fl*k;
   let s = '';

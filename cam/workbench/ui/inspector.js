@@ -128,6 +128,15 @@ export class Inspector {
     this.restep();
   }
 
+  // Choosing a tool in the library is a finishing act on its step.
+  toolChosen() {
+    const group = this.ostep?.groups.find(({core}) => core.some(isTool));
+    if (group && this.ostep.open.has(group.step.id)) this.nextStep(group.step.id);
+  }
+
+  // The field that holds the tool, for an edit made outside the pane.
+  toolField() { return [...this.fields.values()].find(isTool); }
+
   restep() {
     this.showOp(this.ctx, this.target.op);
     this.onAction(this.target, 'section', {});
@@ -185,7 +194,7 @@ export class Inspector {
     const values = {...op.params, toolId:{value:op.toolId, source:op.toolSource === 'override' ? 'override' : op.toolSource}};
     const bounds = job.setups?.find((s) => s.ops?.some((o) => o.id === op.id))?.partBounds;
     this.bounds = bounds;
-    const widgets = {tool:(f, s, o) => toolSelect(job, s, o)};
+    const widgets = {tool:(f, s, o) => toolPick(job, s, o)};
     for (const [name, control] of Object.entries(compound)) {
       widgets[name] = (f, s, o) => {
         const d = this.drafts.get(`${op.id}:${f.key}`);
@@ -351,6 +360,8 @@ const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="1
 function kindPicker(manifest, op) {
   const groups = new Map();
   for (const k of manifest.kinds.values()) {
+    // A preset is a setting of another kind, changed in that kind's steps.
+    if (k.create) continue;
     const family = k.family ?? k.schema?.family ?? '';
     if (!groups.has(family)) groups.set(family, []);
     groups.get(family).push(k);
@@ -363,11 +374,12 @@ function kindPicker(manifest, op) {
   return `<div class="sec"><div class="fields"><div class="fld wide"><label for="opkind">Toolpath</label><div class="box"><select id="opkind" title="Change the kind of toolpath. What it cuts, its tool and matching settings carry over.">${list}</select></div></div></div></div>`;
 }
 
-function toolSelect(job, state, {id, editable}) {
-  const tools = job.toolLibrary ?? [];
-  const current = state.value;
-  return `<select id="${id}" data-field="toolId" ${editable ? '' : 'disabled'}>${tools.map((t) =>
-    `<option value="${h(t.id)}" ${t.id === current ? 'selected' : ''}>T${h(t.number)} · ${h(t.description ?? t.name)}</option>`).join('')}</select>`;
+// The toolpath's tool as one row; choosing another opens the tool library.
+function toolPick(job, state, {id, editable}) {
+  const t = (job.toolLibrary ?? []).find((tool) => tool.id === state.value);
+  const name = t ? `T${t.number} · ${t.description ?? t.name}` : 'No tool yet';
+  return `<button id="${id}" class="toolpick" data-action="tool-drawer" ${editable ? '' : 'disabled'} title="Choose from the tool library">
+    <span>${h(name)}</span><em>${t ? 'Change' : 'Choose'}</em></button>`;
 }
 
 export function featureLabel(manifest, feature) {

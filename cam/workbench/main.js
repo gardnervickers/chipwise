@@ -21,6 +21,7 @@ import { selectionHtml } from './ui/options.js';
 import { STAGES, axisBody, firstUnzeroed, gateStep, routeHtml, routeOf, setupChips, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
+import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
 
@@ -311,6 +312,7 @@ function apply(job) {
   renderInspector();
   renderStatus();
   shop?.update(job);
+  drawer.refresh();
   if (!$('#menu').hidden && S.menu) renderMenu();
   loadGeometry(job);
   const planned = job.planRevision === job.rev && !job.planning;
@@ -616,7 +618,10 @@ function renderAdder() {
 // it opens and clicks on the part add what it should cut.
 function addToSetup(setup, kind, feature) {
   S.adding = null;
-  const body = {kind, setup};
+  // A preset adds its kind with its settings already chosen.
+  const preset = S.manifest.kind(kind)?.create;
+  const body = {kind:preset?.kind ?? kind, setup};
+  if (preset?.params) body.params = {...preset.params};
   if (feature) body.targets = featureTargets(S.manifest, feature);
   enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
     const result = await api.commands(id, [{action:'add', body}]);
@@ -1006,6 +1011,8 @@ function showIssue(issue) {
   const t = {...(issue.target ?? {})};
   if (!t.op && issue.op?.id) t.op = issue.op.id;
   if (!t.setup && issue.setup?.id) t.setup = issue.setup.id;
+  // An issue a setup step fixes opens that step.
+  if (t.setup && t.step && S.manifest.setupRoute.some((s) => s.id === t.step)) { viewport.setMarker(null); setStage('setup', {setup:t.setup, step:t.step}); return; }
   if (t.op && S.doc.ops.has(t.op)) select(t.op);
   else if (t.entity) select(t.entity);
   else if (t.setup) select(`setup:${t.setup}`);
@@ -1152,6 +1159,8 @@ function action(target, name, data) {
       if (feature) targets = withoutTarget(S.manifest, targets, feature);
     }
     enqueue('Change what it cuts', (id) => api.editOp(id, op.id, {targets}));
+  } else if (name === 'tool-drawer') {
+    openDrawer(op);
   } else if (name === 'shop-tool') {
       shop?.update(S.job);
     shop?.show(S.manifest.data.shop?.find((s) => s.rack)?.id, op.toolId);
@@ -1602,6 +1611,7 @@ $('#fit').addEventListener('click', () => viewport.fit());
 
 window.addEventListener('keydown', (e) => {
   if (shop?.open) return;
+  if (e.key === 'Escape' && drawer.open) { closeDrawer(); return; }
   if (e.target.closest('input,select,textarea,#track')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
   if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && S.lastHover && stepRung(e.shiftKey)) { e.preventDefault(); return; }
@@ -1639,7 +1649,10 @@ let shop = null;
 function makeShop(manifest) {
   return new Shop($('#shop'), {
     manifest,
-    onClose: () => { shop.hide(); viewport.canvas.focus(); },
+    onClose: () => {
+      shop.hide();
+      if (drawer.open) { drawer.refresh(); $('#dsearch')?.focus(); } else viewport.canvas.focus();
+    },
     onUse: (section, record) => useRecord(section, record),
     onStore: (section, record, patch) => {
       const {store} = section;
@@ -1677,15 +1690,19 @@ function makeShop(manifest) {
       if (!S.job || !record || section.write?.route !== 'tool') return;
       enqueue(`Edit ${record.name ?? 'the tool'}`, (id) => api.saveTool(id, record.id, patch));
     },
-    onCreate: (section, record) => {
-      if (!S.job || section.write?.route !== 'tool') return;
-      const toolId = `tool-${Date.now().toString(36)}`;
-      enqueue(section.new ?? 'New', async (id) => {
-        const result = await api.saveTool(id, toolId, record ? {copyFrom:record.id} : {name:'New tool', type:'end_mill', diameter:6});
-        shop.sel[section.id] = toolId;
-        return result;
-      });
-    },
+    onCreate: (section, record) => createTool(section, record),
+  });
+}
+
+// A new tool in the job's library: a copy of a record, or a plain one.
+function createTool(section, record, then) {
+  if (!S.job || section?.write?.route !== 'tool') return;
+  const toolId = `tool-${Date.now().toString(36)}`;
+  enqueue(section.new ?? 'New', async (id) => {
+    const result = await api.saveTool(id, toolId, record ? {copyFrom:record.id} : {name:'New tool', type:'end_mill', diameter:6});
+    shop.sel[section.id] = toolId;
+    then?.(toolId, result?.job ?? S.job);
+    return result;
   });
 }
 
@@ -1712,6 +1729,64 @@ async function saveToShop(section, id, body, {select, reapply} = {}) {
 
 async function loadShop() {
   try { shop?.setStore(await api.shop()); } catch { /* the shop store is optional */ }
+  drawer.refresh();
+}
+
+// ---------- the tool drawer ----------
+
+const rack = () => S.manifest.data.shop?.find((s) => s.rack);
+const drawer = new ToolDrawer($('#drawer'), {
+  onClose: closeDrawer,
+  onUse: (record, same) => {
+    const target = inspector.target;
+    const field = inspector.toolField();
+    if (!same && target?.type === 'toolpath' && field) {
+      const section = rack();
+      if (record.mine && section.store) {
+        // A tool kept in the shop joins the job's library first.
+        const id = `tool-${Date.now().toString(36)}`;
+        const body = {};
+        for (const f of section.store.fields) if (record[f] != null && record[f] !== '') body[f] = record[f];
+        enqueue(section.store.add, (job) => api.saveTool(job, id, body));
+        edit(target, field, id);
+      } else edit(target, field, record.id);
+    }
+    closeDrawer();
+    inspector.toolChosen();
+  },
+  // A new tool starts as a copy of the one in view, then opens in the Shop
+  // form with its drawing.
+  onNew: () => {
+    const from = drawer.record();
+    createTool(rack(), from && !from.mine ? from : null, (id, job) => {
+      drawer.current = id;
+      shop.update(job);
+      shop.show(rack().id, id);
+    });
+  },
+  onShop: (record) => {
+    shop?.update(S.job);
+    shop?.show(rack()?.id, record?.id);
+  },
+});
+
+function openDrawer(op) {
+  const section = rack();
+  if (!section || !shop) return;
+  shop.update(S.job);
+  S.drawerOp = op.id;
+  $('#left').classList.add('under');
+  drawer.show(() => ({section, records:shop.records(section), used:new Set(shop.inJob(section))}),
+    {current:op.toolId, label:`${op.n ?? ''} ${op.name}`.trim()});
+  loadShop();
+}
+
+function closeDrawer() {
+  if (!drawer.open) return;
+  drawer.hide();
+  S.drawerOp = null;
+  $('#left').classList.remove('under');
+  $('#right').querySelector('.toolpick')?.focus({preventScroll:true});
 }
 
 $('#shopbtn').addEventListener('click', () => { closeMenu(); shop?.update(S.job); shop?.show(); loadShop(); });

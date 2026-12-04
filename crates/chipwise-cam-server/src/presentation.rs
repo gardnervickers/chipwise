@@ -146,10 +146,10 @@ pub(crate) fn operation_kinds() -> Vec<Value> {
             let mut choices: Vec<_> = clients
                 .iter()
                 .filter(|client| client.choice)
-                .map(|client| (client.id, client.label.unwrap_or(label)))
+                .map(|client| (client.id, client.label.unwrap_or(label), client.creates))
                 .collect();
             if choices.is_empty() {
-                choices.push((clients.first().map_or(kind, |client| client.id), label));
+                choices.push((clients.first().map_or(kind, |client| client.id), label, None));
             }
             let mut fields = Vec::new();
             for key in rows(&native["editable_params"]).filter_map(Value::as_str) {
@@ -161,9 +161,18 @@ pub(crate) fn operation_kinds() -> Vec<Value> {
                     fields.push(client_param(key));
                 }
             }
-            choices.into_iter().map(move |(id, name)| {
+            choices.into_iter().map(move |(id, name, creates)| {
                 let mut choice =
                     json!({"id":id,"name":name,"nativeKind":kind,"editableParams":fields});
+                // A preset adds another kind with its settings already chosen.
+                if let Some(create) = creates {
+                    let params: Map<String, Value> = create
+                        .params
+                        .iter()
+                        .map(|(setting, value)| (setting.client.to_owned(), json!(value)))
+                        .collect();
+                    choice["create"] = json!({"kind":create.kind, "params":params});
+                }
                 for (key, engine) in [
                     ("available", "available"),
                     ("reason", "reason"),
@@ -566,6 +575,22 @@ pub(crate) fn snapshot(
                 if let Some(axis) = chipwise_cam::rotary_plan::axis_view(effective, part, setting) {
                     view["rotaryAxis"] = axis;
                 }
+            }
+            // A setup with no zero cannot be posted: the program would cut
+            // from an origin nobody chose.
+            // Only a setup the plan gives toolpaths is posted, so an empty
+            // setup or a program still planning needs no zero yet.
+            let cuts = planned.is_some_and(|plan| {
+                plan.programs.iter().any(|program| program.setup == setup.id && !program.toolpaths.is_empty())
+            });
+            if !zero_set && !working && cuts {
+                let index = job.setups.iter().position(|other| other.id == setup.id).unwrap_or_default();
+                blockers.push(issue(
+                    "zero",
+                    &format!("Setup {} has no zero yet. Set it in the Setup stage.", index + 1),
+                    // The step that fixes it, in the manifest's setup route.
+                    json!({"setup":setup.id, "step":"zero"}),
+                ));
             }
             let (settable, refused) = crate::draft::settable(setup);
             view["settable"] = json!(settable);

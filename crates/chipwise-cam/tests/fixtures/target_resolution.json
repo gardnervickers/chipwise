@@ -1,8 +1,10 @@
 {
-  "caseCount": 3963,
+  "caseCount": 3965,
   "cases": [
     {"case":"aliases/adaptive/defaults","input":{"overrides":{}},"result":{"geometry":{"value":{"canonicalKind":"roughing","overrides":{"strategy":"adaptive"},"addOperation":{"kind":"roughing","overrides":{"strategy":"adaptive"}}}}}},
     {"case":"aliases/adaptive/explicit-strategy","input":{"overrides":{"strategy":"offset"}},"result":{"geometry":{"value":{"canonicalKind":"roughing","overrides":{"strategy":"offset"},"addOperation":{"kind":"roughing","overrides":{"strategy":"offset"}}}}}},
+    {"case":"aliases/adaptive_experimental/defaults","input":{"overrides":{}},"result":{"geometry":{"value":{"canonicalKind":"roughing","overrides":{},"addOperation":{"kind":"roughing","overrides":{}}}}}},
+    {"case":"aliases/adaptive_experimental/explicit-strategy","input":{"overrides":{"strategy":"offset"}},"result":{"geometry":{"value":{"canonicalKind":"roughing","overrides":{"strategy":"offset"},"addOperation":{"kind":"roughing","overrides":{"strategy":"offset"}}}}}},
     {"case":"aliases/bore/defaults","input":{"overrides":{}},"result":{"geometry":{"value":{"canonicalKind":"holes","overrides":{},"addOperation":{"kind":"holes","overrides":{"hole_method":"bore"}}}}}},
     {"case":"aliases/bore/explicit-strategy","input":{"overrides":{"strategy":"offset"}},"result":{"geometry":{"value":{"canonicalKind":"holes","overrides":{"strategy":"offset"},"addOperation":{"kind":"holes","overrides":{"strategy":"offset","hole_method":"bore"}}}}}},
     {"case":"aliases/chamfer/defaults","input":{"overrides":{}},"result":{"geometry":{"value":{"canonicalKind":"edge_chamfer","overrides":{},"addOperation":{"kind":"edge_chamfer","overrides":{}}}}}},

@@ -239,6 +239,36 @@
       ]
     ]
   ],
+  "adaptive_experimental": [
+    [
+      [
+        "adaptive_experimental: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 adaptive experimental notes",
+        "adaptive_experimental: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 adaptive experimental notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 adaptive experimental notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
   "pocket": [
     [
       [
