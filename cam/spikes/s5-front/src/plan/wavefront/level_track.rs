@@ -1038,18 +1038,62 @@ fn start<F: Fn(Point) -> Sample>(
             .then_with(|| lead_key(a).cmp(&lead_key(b)))
             .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
     });
-    if !search.has_scheduled_stock() {
-        return offers.into_iter().next();
-    }
-    for offer in offers.iter_mut().take(12) {
-        if offer.blend {
-            continue;
-        }
-        if let Some(lead) = exterior_lead(planner, search, &stock, &open_edges, offer) {
-            return Some(lead);
+    if search.has_scheduled_stock() {
+        for offer in offers.iter().take(12).filter(|offer| !offer.blend) {
+            if let Some(lead) = exterior_lead(planner, search, &stock, &open_edges, offer) {
+                return Some(lead);
+            }
         }
     }
-    offers.into_iter().next()
+    offers
+        .into_iter()
+        .next()
+        .or_else(|| entry_bank_start(planner, search, grid, field, faces, target))
+}
+
+fn entry_bank_start<F: Fn(Point) -> Sample>(
+    planner: &Planner<'_>,
+    search: &Search,
+    grid: &Grid,
+    field: &Level<'_, F>,
+    faces: &[(Point, Point)],
+    target: f64,
+) -> Option<Start> {
+    if planner.reused_entry_chords == 0 {
+        return None;
+    }
+    let reference = planner.wavefront_pose().unwrap_or(grid.frame.centre);
+    faces
+        .iter()
+        .filter(|&&(_, active)| planner.field.enclosed_at(active))
+        .filter_map(|&(bank, active)| {
+            let lane = field.project(bank, target)?;
+            let tangent = field.tangent(lane)?;
+            let inward = unit(sub(bank, active));
+            [0.0, 0.25, 0.5, 1.0].into_iter().find_map(|step| {
+                let point = add(bank, scale(inward, step * grid.pitch()));
+                if !search.clear_move(planner, point, point) {
+                    return None;
+                }
+                Some(Start {
+                    point,
+                    tangent,
+                    access: search.access(planner, point, Some(point))?,
+                    blend: true,
+                    on_level: false,
+                    continuation: false,
+                    incidence: 0.0,
+                    run_in_peak: 0.0,
+                    lane,
+                    lead: Vec::new(),
+                })
+            })
+        })
+        .min_by(|a, b| {
+            distance(reference, a.point)
+                .total_cmp(&distance(reference, b.point))
+                .then_with(|| grid.frame.key(a.point).cmp(&grid.frame.key(b.point)))
+        })
 }
 
 fn wall_arc_start<F: Fn(Point) -> Sample>(
@@ -1227,7 +1271,7 @@ fn wall_bank_width(
 
 impl Tracker {
     pub(super) fn new(planner: &Planner<'_>, grid: &mut Grid) -> Self {
-        let selection = if enabled() {
+        let selection = if super::tracks_levels(planner.front_mode) {
             match std::env::var("S5_LEVEL_FAMILY").as_deref() {
                 Ok("wall") => Selection::Pure(Family::Wall),
                 Ok("poisson") => Selection::Pure(Family::Poisson),
@@ -1239,15 +1283,20 @@ impl Tracker {
         let walls = (!matches!(selection, Selection::Pure(Family::Poisson)))
             .then(|| WallDistance::new(segments(&planner.level.section.wall_offset_polylines)))
             .flatten();
-        if let Some(walls) = &walls {
-            grid.set_walls(planner, walls);
-        }
-        Self {
+        let tracker = Self {
             selection,
             walls,
             bridges: bridges_enabled(),
             seam: None,
             leftovers: Vec::new(),
+        };
+        tracker.prepare_grid(planner, grid);
+        tracker
+    }
+
+    pub(super) fn prepare_grid(&self, planner: &Planner<'_>, grid: &mut Grid) {
+        if let Some(walls) = &self.walls {
+            grid.set_walls(planner, walls);
         }
     }
 

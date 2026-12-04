@@ -314,6 +314,52 @@ fn plan_directory(
                 discarded_plan_ms += retry_ms;
             }
         }
+        if mode.tracks_levels()
+            && !planned.has_floor_cut()
+            && !dump.level.section.centre_domain_polylines.is_empty()
+        {
+            // Posting can eliminate all source cuts. Test the default on
+            // the same committed stock prefix before keeping either plan.
+            let before = transfer_stock
+                .clone()
+                .or_else(|| clearance::ClearedColumns::new(&dump.level, model?));
+            let fallback_started = std::time::Instant::now();
+            let mut default_mode = plan::FrontMode {
+                default_wavefront: true,
+                open_floor_retry: false,
+                ..mode
+            };
+            loop {
+                let mut prefix = before.clone();
+                let mut fallback = plan(&dump.level, default_mode, prefix.as_ref())?;
+                let checks = prefix
+                    .as_mut()
+                    .map(|prefix| fallback.certify_links(&dump.level, prefix))
+                    .transpose()?;
+                let complete = checks.as_ref().is_none_or(|checks| {
+                    checks.omitted_cut_chords == 0 && checks.omitted_entry_chords == 0
+                });
+                if !complete && !default_mode.schedule_arrivals {
+                    default_mode.schedule_arrivals = true;
+                    continue;
+                }
+                if complete && fallback.has_floor_cut() {
+                    discarded_plan_ms += planned.plan_wall_ms();
+                    fallback.record_tracker_empty_fallback();
+                    fallback.add_preparation_time(
+                        (fallback_started.elapsed().as_secs_f64() * 1000.0
+                            - fallback.plan_wall_ms())
+                            .max(0.0),
+                    );
+                    planned = fallback;
+                    link_checks = checks;
+                    stock = prefix;
+                } else {
+                    discarded_plan_ms += fallback_started.elapsed().as_secs_f64() * 1000.0;
+                }
+                break;
+            }
+        }
         planned.add_preparation_time(preparation_ms + discarded_plan_ms);
         let transfer_started = std::time::Instant::now();
         let incoming = transfer_stock

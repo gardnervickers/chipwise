@@ -202,9 +202,14 @@ pub(crate) struct FrontMode {
     pub(crate) schedule_arrivals: bool,
     pub(crate) open_floor_retry: bool,
     pub(crate) wavefront: bool,
+    pub(crate) default_wavefront: bool,
 }
 
 impl FrontMode {
+    pub(crate) fn tracks_levels(self) -> bool {
+        self.wavefront && wavefront::tracks_levels(self)
+    }
+
     pub(crate) fn run9() -> Self {
         Self {
             poisson: false,
@@ -215,6 +220,7 @@ impl FrontMode {
             schedule_arrivals: false,
             open_floor_retry: false,
             wavefront: false,
+            default_wavefront: false,
         }
     }
 }
@@ -295,6 +301,22 @@ fn plan_section(
 }
 
 impl Planned {
+    pub(crate) fn has_floor_cut(&self) -> bool {
+        self.after_path
+            .windows(2)
+            .any(|pair| pair[1].kind.is_cut_pass() && pair[0].xy() != pair[1].xy())
+    }
+
+    pub(crate) fn record_tracker_empty_fallback(&mut self) {
+        if let Some(cut) = self.after_path.iter().find(|p| p.kind.is_cut_pass()) {
+            self.fallbacks.push(Notice {
+                kind: "tracker_empty_section_fallback",
+                location: cut.xy(),
+                reason: "tracker and its residual-region recovery posted no floor cut",
+            });
+        }
+    }
+
     pub(crate) fn stepper_access_blocked(&self) -> bool {
         self.wavefront
             .as_ref()

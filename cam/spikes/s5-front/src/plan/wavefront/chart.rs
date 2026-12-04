@@ -28,7 +28,7 @@ pub(in super::super) fn plan_in_chart(
 ) -> Result<Planned, String> {
     level.validate(&level.before_path)?;
     let Some(chart) = Chart::new(level) else {
-        if super::level_track::enabled() {
+        if super::tracks_levels(mode) {
             return Ok(Planned::section_gap(
                 level,
                 "no resolved intrinsic chart for level tracking".into(),
@@ -44,7 +44,7 @@ pub(in super::super) fn plan_in_chart(
     // The chart is free to rotate. Rank its routes with planar costs.
     // The tracker plans once, so its thin wall spans need the scheduled
     // check on that first plan as well as its tracked chords.
-    let tracking = super::level_track::enabled();
+    let tracking = super::tracks_levels(mode);
     let arrivals = Some(super::arrival::Replay::new(
         level,
         stock,

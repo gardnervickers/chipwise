@@ -127,6 +127,62 @@ impl Grid {
                 size[1].max(dot(d, axes[1]).abs()),
             ]
         });
+        Self::in_window(planner, pitch, centre, axes, extents)
+    }
+
+    pub(super) fn refine_entry_bank(
+        &self,
+        planner: &Planner<'_>,
+        component: &Component,
+    ) -> Option<(Self, Component)> {
+        if component.touches_clear
+            || planner.reused_entry_chords == 0
+            || !component
+                .points
+                .iter()
+                .all(|&p| planner.field.enclosed_at(p))
+        {
+            return None;
+        }
+        let pitch = 3.0 * planner.material.pitch;
+        if pitch >= self.pitch {
+            return None;
+        }
+        let axis = self.frame.primary();
+        let axes = [axis, left(axis)];
+        let extents = axes.map(|axis| {
+            component.points.iter().fold(0.0_f64, |extent, &p| {
+                extent.max(dot(sub(p, component.seed), axis).abs())
+            }) + 2.0 * self.pitch
+        });
+        let fine = Self::in_window(planner, pitch, component.seed, axes, extents)?;
+        let resolved = fine
+            .components()
+            .into_iter()
+            .filter(|candidate| {
+                candidate.touches_clear
+                    && candidate.points.iter().any(|&point| {
+                        component
+                            .points
+                            .iter()
+                            .any(|&prior| distance(point, prior) <= self.pitch)
+                    })
+            })
+            .min_by(|a, b| {
+                distance(a.seed, component.seed)
+                    .total_cmp(&distance(b.seed, component.seed))
+                    .then_with(|| fine.frame.key(a.seed).cmp(&fine.frame.key(b.seed)))
+            })?;
+        Some((fine, resolved))
+    }
+
+    fn in_window(
+        planner: &Planner<'_>,
+        pitch: f64,
+        centre: Point,
+        axes: [Point; 2],
+        extents: [f64; 2],
+    ) -> Option<Self> {
         let [half_w, half_h] =
             extents.map(|extent| ((extent / pitch).ceil() as usize).saturating_add(1));
         let width = half_w.checked_mul(2)?.checked_add(1)?;
@@ -261,7 +317,17 @@ impl Grid {
         self.visits[component.indices[0]]
     }
 
-    pub(super) fn stock_fingerprint(&self, component: &Component, material: &Material) -> usize {
+    pub(super) fn reset_visits(&mut self, component: &Component) {
+        for &i in &component.indices {
+            self.visits[i] = 0;
+        }
+    }
+
+    pub(super) fn reachable_stock_cells(
+        &self,
+        component: &Component,
+        material: &Material,
+    ) -> usize {
         let origin = self.points[0];
         let axes = [
             unit(sub(self.points[1], origin)),
@@ -279,8 +345,6 @@ impl Grid {
         }
         let padding = [material.radius; 2];
         let reach = material.radius / self.pitch;
-        // For this fixed cutter footprint, live fine cells can only disappear.
-        // Their count identifies every distinct stock state without hash collisions.
         material
             .residue_in_box(sub(lo, padding), add(hi, padding))
             .filter(|&p| {

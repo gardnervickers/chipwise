@@ -31,6 +31,7 @@ mod split_roll;
 pub(super) mod stepper;
 #[cfg(test)]
 mod tests;
+mod tracker_coverage;
 mod variable_front;
 mod wall;
 pub(super) mod wall_lead;
@@ -171,6 +172,10 @@ impl Stats {
     }
 }
 
+pub(super) fn tracks_levels(mode: super::FrontMode) -> bool {
+    !mode.default_wavefront && level_track::enabled()
+}
+
 fn is_zero(count: &usize) -> bool {
     *count == 0
 }
@@ -239,7 +244,7 @@ impl Planner<'_> {
     fn clear_wavefront_once(&mut self) -> Stats {
         let mut stepper = self.wavefront_stepper.take();
         let mut stats = Stats::default();
-        let tracking = level_track::enabled();
+        let tracking = tracks_levels(self.front_mode);
         if tracking {
             stats.level_track = Some(level_track::Counts::default());
         }
@@ -255,6 +260,7 @@ impl Planner<'_> {
             return stats;
         };
         let mut tracker = level_track::Tracker::new(self, &mut grid);
+        let mut coverage = tracking.then(|| tracker_coverage::Coverage::new(&grid, &self.material));
         let trace_geometry = tracking && level_track::trace_geometry();
         stats.closed_regions = grid.enclosed;
         let interior = wall::interior_boundary(self);
@@ -271,6 +277,8 @@ impl Planner<'_> {
         let mut retessellation_stock = retessellate::Stock::default();
         let variable = variable_front::enabled();
         let mut finishing_tips = false;
+        let mut tried_thin_floor = false;
+        let mut tracker_wall_refusal = None;
         let mut remaining = self.material.residue_cells().count();
         let mut seen_inline_transfers = self.inline_transfers.len();
         loop {
@@ -340,6 +348,7 @@ impl Planner<'_> {
                         }
                         if tracking {
                             self.stops.push(block);
+                            tracker_wall_refusal = Some(block);
                         }
                         break;
                     }
@@ -416,6 +425,10 @@ impl Planner<'_> {
                 Ok(None) => {}
                 Err(block) => self.stops.push(block),
             }
+            let tracking_component = tracking
+                && coverage
+                    .as_ref()
+                    .is_some_and(|scope| !scope.uses_default(&component));
             let visits = grid.visit(&component);
             stats.iterations += 1;
             stats.max_component_iterations = stats.max_component_iterations.max(visits);
@@ -427,9 +440,10 @@ impl Planner<'_> {
                     component.points.len()
                 );
             }
-            if (tracking || visits <= COMPONENT_ITERATION_LIMIT)
+            if (tracking_component || visits <= COMPONENT_ITERATION_LIMIT)
                 && wall_refused_at != Some(remaining)
-                && (!tracking || level_track::Tracker::wall_strip(self, &component, &grid))
+                && (!tracking_component
+                    || level_track::Tracker::wall_strip(self, &component, &grid))
             {
                 match self.scheduled_wavefront_wall(
                     &walls,
@@ -437,7 +451,9 @@ impl Planner<'_> {
                     remaining,
                     SHORT_FRONT_DIAMETERS * 2.0 * self.radius,
                     &mut retessellation_stock,
-                    stepper.as_mut().filter(|_| tracker.finishes_walls()),
+                    stepper
+                        .as_mut()
+                        .filter(|_| (!tracking || tracking_component) && tracker.finishes_walls()),
                     &mut stats.exact_wall_bridges,
                 ) {
                     Ok(candidate) => {
@@ -459,15 +475,25 @@ impl Planner<'_> {
                     }
                 }
             }
-            if let (Some(search), Some(track_counts), Some(bite_counts)) =
-                (&mut stepper, &mut stats.level_track, &mut stats.stepper)
+            if tracking_component
+                && let (Some(search), Some(track_counts), Some(bite_counts)) =
+                    (&mut stepper, &mut stats.level_track, &mut stats.stepper)
             {
                 let time = Instant::now();
-                let family = tracker.family(self, &grid, &component, track_counts);
-                let solved = component.touches_clear
-                    && (family == level_track::Family::Wall || grid.solve(&component));
-                stats.solves +=
-                    usize::from(component.touches_clear && family != level_track::Family::Wall);
+                let mut refined = grid.refine_entry_bank(self, &component);
+                let (track_grid, track_component) = match &mut refined {
+                    Some((fine, resolved)) => {
+                        tracker.prepare_grid(self, fine);
+                        (fine, &*resolved)
+                    }
+                    None => (&mut grid, &component),
+                };
+                let family = tracker.family(self, track_grid, track_component, track_counts);
+                let solved = track_component.touches_clear
+                    && (family == level_track::Family::Wall || track_grid.solve(track_component));
+                stats.solves += usize::from(
+                    track_component.touches_clear && family != level_track::Family::Wall,
+                );
                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                 let mut stage = "bite handoff";
                 let mut tracker_refusal = None;
@@ -476,7 +502,14 @@ impl Planner<'_> {
                 let result = if solved {
                     *track_counts.field_attempts.entry(family).or_default() += 1;
                     tracker
-                        .pass(self, search, &grid, &component, family, track_counts)
+                        .pass(
+                            self,
+                            search,
+                            track_grid,
+                            track_component,
+                            family,
+                            track_counts,
+                        )
                         .or_else(|refusal| {
                             tracker_refusal = Some(refusal);
                             if self.material.residue_cells().count() < remaining {
@@ -485,7 +518,7 @@ impl Planner<'_> {
                             outcome = "bite";
                             if family != level_track::Family::Poisson {
                                 let time = Instant::now();
-                                let solved = grid.solve(&component);
+                                let solved = track_grid.solve(track_component);
                                 stats.solves += 1;
                                 stats.solve_ms += time.elapsed().as_secs_f64() * 1000.0;
                                 if !solved {
@@ -496,14 +529,14 @@ impl Planner<'_> {
                             tracker.bites(
                                 self,
                                 search,
-                                &grid,
-                                &component,
+                                track_grid,
+                                track_component,
                                 track_counts,
                                 bite_counts,
                             )
                         })
                 } else {
-                    stage = if !component.touches_clear {
+                    stage = if !track_component.touches_clear {
                         "no adjoining cleared face"
                     } else {
                         "Poisson solve before tracking"
@@ -527,6 +560,31 @@ impl Planner<'_> {
                         // A visit exhausts the available tracker and bite offers.
                         // Every repeat consumes live stock or retires active sites.
                         let refusal = result.err().unwrap_or(stepper::Refusal::NoRemoval);
+                        if let Some(sweep) = region_entries.recover(self, &component, &grid) {
+                            remaining = self.material.residue_cells().count();
+                            grid.update(self, &sweep);
+                            finishing_tips = false;
+                            continue;
+                        }
+                        let level_has_cut = self.path.iter().any(|p| p.kind.is_cut_pass());
+                        if (!component.touches_clear || !level_has_cut)
+                            && !tried_thin_floor
+                            && self.reused_entry_chords > 0
+                            && component.points.iter().all(|&p| self.field.enclosed_at(p))
+                        {
+                            tried_thin_floor = true;
+                            let first = self.path.len().saturating_sub(1);
+                            closed_entry::recover_thin_floor(self);
+                            let after = self.material.residue_cells().count();
+                            if after < remaining {
+                                let sweep: Vec<_> =
+                                    self.path[first..].iter().map(|p| p.xy()).collect();
+                                remaining = after;
+                                grid.update(self, &sweep);
+                                finishing_tips = false;
+                                continue;
+                            }
+                        }
                         stats.field_retirements.push(FieldRetirement {
                             reason: refusal.description(),
                             stage,
@@ -541,6 +599,27 @@ impl Planner<'_> {
                             },
                         });
                         bite_counts.retire(refusal);
+                        if let Some(scope) = &mut coverage
+                            && scope.below_floor(
+                                &mut grid,
+                                &component,
+                                &self.material,
+                                level_has_cut,
+                            )
+                        {
+                            self.fallbacks.push(Notice {
+                                kind: "tracker_region_fallback",
+                                location: component.seed,
+                                reason: if stage == "bite handoff" {
+                                    tracker_refusal.unwrap_or(refusal).description()
+                                } else {
+                                    stage
+                                },
+                            });
+                            wall_refused_at = None;
+                            finishing_tips = false;
+                            continue;
+                        }
                         grid.retire(&component);
                         self.stops.extend(component.points.iter().map(|&at| Block {
                             at,
@@ -589,7 +668,7 @@ impl Planner<'_> {
                     };
                     proposal
                         .unwrap_or_else(|| {
-                            let stock = grid.stock_fingerprint(&component, &self.material);
+                            let stock = grid.reachable_stock_cells(&component, &self.material);
                             let mut levels = attempted.remove(&(key, stock)).unwrap_or_default();
                             let result = self.next_wavefront(
                                 &grid,
@@ -722,6 +801,25 @@ impl Planner<'_> {
         if !tracking {
             stats.exterior_rim = closed::finish_walls(self, grid.frame);
             closed_entry::recover_thin_floor(self);
+        } else {
+            if coverage
+                .as_ref()
+                .is_some_and(|scope| scope.wall_scope_below_floor(self))
+            {
+                let block = tracker_wall_refusal.unwrap_or(Block {
+                    at: self.field.origin,
+                    reason: "reachable wall stock remained after the tracker exhausted its offers",
+                });
+                self.fallbacks.push(Notice {
+                    kind: "tracker_wall_fallback",
+                    location: block.at,
+                    reason: block.reason,
+                });
+                stats.exterior_rim = closed::finish_walls(self, grid.frame);
+            }
+            if !tried_thin_floor && !self.path.iter().any(|p| p.kind.is_cut_pass()) {
+                closed_entry::recover_thin_floor(self);
+            }
         }
         if trace_geometry {
             stats.residue_sites = grid.residue_sites(&self.material);
