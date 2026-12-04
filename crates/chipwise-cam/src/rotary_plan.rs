@@ -441,6 +441,57 @@ pub(crate) fn wrapped_floors(job: &Job, part: &Part) -> Result<Vec<Value>, Strin
         .collect())
 }
 
+/// A rotary rough and a rotary finish template for the faces of a bar that
+/// wrap around the rotary off its centreline, such as a cam lobe: cylinders
+/// along the rotary that enclose it without sharing its axis. An axial hole
+/// does not enclose the axis, and coaxial floors are wrapped pockets.
+pub(crate) fn turned_surfaces(job: &Job, part: &Part) -> Result<Vec<Value>, String> {
+    let Some(bar) = bar_line(job, part)? else {
+        return Ok(Vec::new());
+    };
+    if !carries_bar(job, part)? {
+        return Ok(Vec::new());
+    }
+    let vector = |value: &Value| serde_json::from_value::<[f64; 3]>(value.clone()).ok();
+    let faces: Vec<u64> = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|face| face["kind"] == "cylinder")
+        .filter_map(|face| {
+            let id = face["id"].as_u64()?;
+            let direction = crate::RotaryLine::new([0.0; 3], vector(&face["direction"])?)
+                .ok()?
+                .direction;
+            let origin = vector(&face["origin"])?;
+            let parallel: f64 = (0..3).map(|i| direction[i] * bar.direction[i]).sum();
+            let on = bar.nearest(origin);
+            let offset = (0..3)
+                .map(|i| (origin[i] - on[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            (parallel.abs() >= 1.0 - AXIS_TOLERANCE
+                && offset > AXIS_OFFSET_MM
+                && offset < face["radius"].as_f64()?)
+            .then_some(id)
+        })
+        .collect();
+    if faces.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok([targets::ROTARY_ROUGH, targets::ROTARY_FINISH]
+        .into_iter()
+        .map(|kind| {
+            json!({
+                "kind": kind,
+                "faces": faces,
+                "target_faces": faces,
+                "target_key": "rotary-surface",
+            })
+        })
+        .collect())
+}
+
 /// Whether the job is bar stock on a machine whose table rotary carries it.
 /// Such a job is machined by turning the bar: wrapped and indexed cuts in
 /// one setup, rather than three-axis passes and a second setup.

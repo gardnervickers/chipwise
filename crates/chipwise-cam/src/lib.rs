@@ -703,6 +703,21 @@ fn plan_with_assemblies(
         .max();
     // A bar on a rotary is turned to its other sides in the one setup.
     let rotary_bar = rotary_plan::carries_bar(&job, part)?;
+    if rotary_bar {
+        // Side setups a three-axis plan made before the job was put on the
+        // rotary are dropped; one that holds an authored cut is kept.
+        let authored: HashSet<_> = job
+            .operations
+            .iter()
+            .filter(|op| op.targets.is_some() || op.geometry.is_some())
+            .map(|op| op.setup.clone())
+            .collect();
+        let mut index = 0;
+        job.setups.retain(|setup| {
+            index += 1;
+            index == 1 || authored.contains(&setup.id)
+        });
+    }
     let options = plan::Options {
         stock: Some(stock),
         rough_from: rough_from.clone(),
@@ -2211,7 +2226,13 @@ fn normalize_operations(
                 op["kind"] != strategy_targets::PARALLEL_FINISH
                     && op["kind"] != strategy_targets::WATERLINE_FINISH
             });
-            let mut turned = rotary_plan::wrapped_floors(job, part)?;
+            // Surfaces off the centreline are roughed and finished turning,
+            // after the wrapped floors and before the indexed cuts.
+            let mut surfaces = rotary_plan::turned_surfaces(job, part)?;
+            let finish = surfaces.split_off(surfaces.len().min(1));
+            let mut turned = surfaces;
+            turned.extend(rotary_plan::wrapped_floors(job, part)?);
+            turned.extend(finish);
             let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
                 .map_err(|error| format!("setup rotation: {error}"))?;
             turned.extend(rotary_plan::indexed_flats(job, part, rows[2])?);

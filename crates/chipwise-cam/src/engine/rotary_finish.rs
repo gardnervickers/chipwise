@@ -2,12 +2,13 @@
 
 use chipwise_camcore::{
     axis::ChartNormal,
+    link::LinkOptions,
     pattern::LineDirection,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, RotaryFinish, Stepover},
+    finish::{self, FinishStyle, RotaryFinish, RotaryRough, Stepover},
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -124,15 +125,25 @@ impl NextPlanner for Planner {
                 "The picked faces reach the rotary axis; finish them at an index instead".into(),
             ));
         }
-        let pattern = RotaryFinish {
-            style: FinishStyle::Rings,
-            axial,
-            start_arc: 0.0,
-            level,
-            envelope_radius: envelope,
-            stepover: Stepover::Distance(stepover),
-            // Alternating rings keep the rotary from winding up.
-            direction: LineDirection::Zigzag,
+        // One level from the bar's surface, or the envelope without bar
+        // stock: a turn of ramp that takes off what a rough left, then the
+        // rings as one continuous pass, so no ring has to enter through that
+        // stock on its own.
+        let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
+        let top_level = stock.map_or(0.0, |bar| (bar.radius - envelope).max(0.0));
+        let pattern = RotaryRough {
+            finish: RotaryFinish {
+                style: FinishStyle::Rings,
+                axial,
+                start_arc: 0.0,
+                level,
+                envelope_radius: envelope,
+                stepover: Stepover::Distance(stepover),
+                // Alternating rings keep the rotary from winding up.
+                direction: LineDirection::Zigzag,
+            },
+            top_level,
+            stepdown: top_level - level,
         };
         let mut planned = chain(
             &OpInput {
@@ -159,7 +170,12 @@ impl NextPlanner for Planner {
                 clearance_margin: 2.0,
                 parameters: Default::default(),
             },
-            finish::link_options(),
+            LinkOptions {
+                // The rings ride up onto the part where it stands above the
+                // level; the tool stays down across those changes.
+                join_contact_transitions: true,
+                ..finish::link_options()
+            },
         )?;
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
