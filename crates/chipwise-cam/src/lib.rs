@@ -240,6 +240,10 @@ pub struct Planned {
 pub const PLAN_CANCELED: &str = "Planning was canceled.";
 pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
+fn experimental_preview(op: &Operation) -> bool {
+    op.enabled && engine::spec::adaptive::selected(op)
+}
+
 impl Planned {
     /// In-memory stock after the last accepted canonical toolpath, when
     /// requested with [Planner::plan_with_final_stock].
@@ -251,6 +255,11 @@ impl Planned {
         self.programs
             .iter()
             .any(|setup| !setup.toolpaths.is_empty())
+    }
+
+    /// A non-overridable refusal that applies to every application post path.
+    pub fn experimental_export_blocker(&self) -> Option<&'static str> {
+        engine::spec::adaptive::export_blocker(&self.job)
     }
 
     /// Resolve an edited target selection against the same setup geometry as this plan.
@@ -755,7 +764,7 @@ fn plan_with_assemblies(
         .filter_map(Value::as_str)
         .map(String::from)
         .collect::<Vec<_>>();
-    let production_registry = std::ptr::eq(registry, engine::NextRegistry::production());
+    let production_registry = registry.uses_builtin_strategies();
     let library = effective_tool_library(&job)?;
     let tools = job::Library::new(&library)?;
     let (mut outcomes, suggestions) = normalize_operations(
@@ -1201,7 +1210,7 @@ fn plan_with_assemblies(
             let mut planning = None;
             let mut no_material = false;
             let mut lengthened_operation = None;
-            let planned = match registry.planner(&operation.kind) {
+            let planned = match registry.planner_for(operation) {
                 _ if let (true, Some((kind, reason))) = (operation.enabled, &flip_blocker) => {
                     outcome["status"] = json!("skipped");
                     outcome["reason"] = json!(reason);
@@ -1211,6 +1220,13 @@ fn plan_with_assemblies(
                 _ if operation.enabled && !selection_issues.is_empty() => {
                     outcome["status"] = json!("refused");
                     outcome["reason"] = target["refusal"].clone();
+                    None
+                }
+                Err(error) if engine::spec::adaptive::selected(operation) => {
+                    if operation.enabled {
+                        outcome["status"] = json!("refused");
+                        outcome["reason"] = json!(error.to_string());
+                    }
                     None
                 }
                 Err(error) => {
@@ -1815,6 +1831,14 @@ fn plan_with_assemblies(
     for blocker in fixtures::plan_blockers(&geometry) {
         blocking_reasons.push(blocker["text"].as_str().unwrap_or_default().to_owned());
         blockers.push(blocker);
+    }
+    for op in job.operations.iter().filter(|op| experimental_preview(op)) {
+        let reason = engine::spec::adaptive::EXPERIMENTAL_EXPORT_BLOCKER;
+        blocking_reasons.push(format!("{}: {reason}", op.id));
+        blockers.push(json!({
+            "kind":"experimental_adaptive_preview", "severity":"error", "text":reason,
+            "target":{"op":op.id, "setup":op.setup},
+        }));
     }
     let export = ExportEligibility {
         eligible: blocking_reasons.is_empty(),

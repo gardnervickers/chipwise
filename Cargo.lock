@@ -301,6 +301,7 @@ dependencies = [
  "chipwise-kinematics",
  "chipwise-post",
  "chipwise-report",
+ "chipwise-s5-adapter",
  "chipwise-sim",
  "chipwise-toolpath",
  "chipwise-tools",
@@ -583,6 +584,21 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "chipwise-s5-adapter"
+version = "0.1.0"
+dependencies = [
+ "chipwise-cam",
+ "chipwise-camcore",
+ "chipwise-cutter",
+ "chipwise-geom",
+ "chipwise-ops-prismatic",
+ "chipwise-toolpath",
+ "clipper2-rust",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
