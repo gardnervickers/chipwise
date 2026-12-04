@@ -170,7 +170,11 @@ impl Used {
         let round = |z: f64| (z * 1000.0).round() / 1000.0;
         let mut out = serde_json::Map::new();
         for (key, level, how) in [
-            ("clearance", self.clearance, "highest rapid in this toolpath; moves between toolpaths can go higher"),
+            (
+                "clearance",
+                self.clearance,
+                "highest rapid in this toolpath; moves between toolpaths can go higher",
+            ),
             ("retract", self.retract, "lowest rapid transfer"),
             ("top", self.top, "highest cut"),
             ("bottom", self.bottom, "deepest cut"),
