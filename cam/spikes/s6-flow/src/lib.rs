@@ -11,7 +11,10 @@ const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
 const WALL_MARGIN: f64 = 4.0 * SAG;
 const SAMPLE: f64 = 0.40;
-const ANGLE_SAMPLES: usize = 144;
+const ANGLE_SAMPLES: usize = 72;
+const MIN_CHORD: f64 = 0.002;
+const CONTACT_ON: usize = 2;
+const CONTACT_OFF: usize = 0;
 
 #[derive(Deserialize)]
 pub struct Level {
@@ -224,79 +227,189 @@ fn sweep(path: &Path64, radius: f64) -> Paths64 {
     }
 }
 
-// Try to enter along the contour tangent from air. This only places a lead;
-// the existing linker owns the axial arrival and transfer.
-fn lead_from_air(
-    path: &mut Path64,
-    domain: &Paths64,
-    live: &Paths64,
-    radius: f64,
-) -> Result<(), String> {
-    let closed = path.first() == path.last();
-    let blocked = Region::new(&offset(live, radius + WALL_MARGIN, EndType::Polygon));
-    let candidates = if closed { path.len() - 1 } else { 1 };
-    if closed && let Some(index) = (0..candidates).find(|&i| !blocked.contains(mm(path[i]))) {
-        path.pop();
-        path.rotate_left(index);
-        path.push(path[0]);
-        return Ok(());
-    }
-    for index in 0..candidates {
-        let a = mm(path[index]);
-        let tangent = direction(a, mm(path[index + 1]));
-        let probe = scaled([
-            a[0] - tangent[0] * radius * 2.0,
-            a[1] - tangent[1] * radius * 2.0,
-        ]);
-        let ray = vec![path[index], probe];
-        for piece in clip_open(&ray, domain)? {
-            if piece.first() != Some(&path[index]) {
-                continue;
-            }
-            let end = *piece.last().unwrap();
-            if end == path[index] || blocked.contains(mm(end)) {
-                continue;
-            }
-            if closed {
-                path.pop();
-                path.rotate_left(index);
-                path.push(path[0]);
-            }
-            path.insert(0, end);
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
-fn sample_pass(path: &Path64, live: &Region, ring: &[Point], radius: f64, wall: bool) -> Pass {
-    let mut points = vec![mm(path[0])];
+fn sampled(path: &Path64) -> Path64 {
+    let mut result = vec![path[0]];
     for edge in path.windows(2) {
         let (a, b) = (mm(edge[0]), mm(edge[1]));
         let count = (distance(a, b) / SAMPLE).ceil() as usize;
-        points.extend((1..=count).map(|index| mix(a, b, index as f64 / count as f64)));
+        result.extend((1..=count).map(|index| scaled(mix(a, b, index as f64 / count as f64))));
     }
-    let mut engagement_rad = Vec::with_capacity(points.len());
-    let mut radial_depth_mm = Vec::with_capacity(points.len());
-    for (index, &p) in points.iter().enumerate() {
-        let mut hit = 0;
-        let mut rightmost: f64 = 1.0;
-        let tangent = if index == 0 {
-            direction(p, points[1])
-        } else {
-            direction(points[index - 1], p)
-        };
-        let right = [tangent[1], -tangent[0]];
-        for &unit in ring {
-            let q = [p[0] + radius * unit[0], p[1] + radius * unit[1]];
-            let swept = index > 0 && distance(q, points[index - 1]) < radius - SAG;
-            if !swept && live.contains(q) {
-                hit += 1;
-                rightmost = rightmost.min(dot(unit, right));
+    result
+}
+
+fn remove_short_chords(path: &mut Path64) {
+    let mut write = 1;
+    for read in 1..path.len() {
+        if distance(mm(path[write - 1]), mm(path[read])) >= MIN_CHORD {
+            path[write] = path[read];
+            write += 1;
+        } else if read + 1 == path.len()
+            && write > 1
+            && distance(mm(path[write - 2]), mm(path[read])) >= MIN_CHORD
+        {
+            path[write - 1] = path[read];
+        }
+    }
+    path.truncate(write);
+}
+
+#[derive(Default)]
+struct Contact {
+    right: usize,
+    left: usize,
+    depth: f64,
+}
+
+impl Contact {
+    fn total(&self) -> usize {
+        self.right + self.left
+    }
+}
+
+fn contact(live: &Region, directions: &[Point], p: Point, tangent: Point, radius: f64) -> Contact {
+    let left = [-tangent[1], tangent[0]];
+    let mut result = Contact::default();
+    for &[x, y] in directions {
+        let u = [x * tangent[0] + y * left[0], x * tangent[1] + y * left[1]];
+        let q = [p[0] + radius * u[0], p[1] + radius * u[1]];
+        if live.contains(q) {
+            if y < 0.0 {
+                result.right += 1;
+            } else {
+                result.left += 1;
+            }
+            result.depth = result.depth.max(radius * (1.0 - y.abs()));
+        }
+    }
+    result
+}
+
+fn edge_contact(live: &Region, directions: &[Point], edge: &[Point64], radius: f64) -> Contact {
+    let (a, b) = (mm(edge[0]), mm(edge[1]));
+    contact(live, directions, mix(a, b, 0.5), direction(a, b), radius)
+}
+
+fn active_stretches(path: &Path64, live: &Region, directions: &[Point], radius: f64) -> Paths64 {
+    let mut path = sampled(path);
+    remove_short_chords(&mut path);
+    let mut counts: Vec<_> = path
+        .windows(2)
+        .map(|edge| edge_contact(live, directions, edge, radius).total())
+        .collect();
+    // Put the seam of a cyclic contour in air so an active run crossing
+    // the former seam is emitted once.
+    if path.first() == path.last()
+        && let Some(seam) = counts.iter().position(|&count| count <= CONTACT_OFF)
+    {
+        path.pop();
+        path.rotate_left(seam);
+        path.push(path[0]);
+        counts.rotate_left(seam);
+    }
+
+    let mut result = Vec::new();
+    let mut start = None;
+    let mut last = 0;
+    let mut gap = 0.0;
+    let overlap = radius / 8.0;
+    for (index, &count) in counts.iter().enumerate() {
+        if count
+            > if start.is_some() {
+                CONTACT_OFF
+            } else {
+                CONTACT_ON
+            }
+        {
+            start.get_or_insert(index);
+            last = index + 1;
+            gap = 0.0;
+        } else if let Some(first) = start {
+            gap += distance(mm(path[index]), mm(path[index + 1]));
+            if gap > overlap {
+                result.push(path[first..=last].to_vec());
+                start = None;
             }
         }
-        engagement_rad.push(hit as f64 * TAU / ring.len() as f64);
-        radial_depth_mm.push(radius * (1.0 - rightmost));
+    }
+    if let Some(first) = start {
+        result.push(path[first..=last].to_vec());
+    }
+    result
+}
+
+fn tangent_arc(p: Point, tangent: Point, size: f64, lead_in: bool) -> Path64 {
+    let left = [-tangent[1], tangent[0]];
+    let max_angle = TAU / 4.0;
+    let chord_angle = 2.0 * (1.0 - SAG / size).acos();
+    let steps = (max_angle / chord_angle).ceil().max(2.0) as usize;
+    let mut result: Path64 = (0..=steps)
+        .map(|i| {
+            let angle = max_angle * i as f64 / steps as f64;
+            let along = if lead_in { -1.0 } else { 1.0 } * size * angle.sin();
+            let away = size * (1.0 - angle.cos());
+            scaled([
+                p[0] + tangent[0] * along + left[0] * away,
+                p[1] + tangent[1] * along + left[1] * away,
+            ])
+        })
+        .collect();
+    if lead_in {
+        result.reverse();
+    }
+    result
+}
+
+fn lead(
+    path: &[Point64],
+    domain: &Region,
+    live: &Region,
+    blocked: &Region,
+    directions: &[Point],
+    radius: f64,
+    lead_in: bool,
+) -> Option<Path64> {
+    let edge = if lead_in {
+        &path[..2]
+    } else {
+        &path[path.len() - 2..]
+    };
+    let at = if lead_in { mm(edge[0]) } else { mm(edge[1]) };
+    let tangent = direction(mm(edge[0]), mm(edge[1]));
+    if !blocked.contains(at) {
+        return Some(Vec::new());
+    }
+    [0.45, 0.65, 0.90, 1.20]
+        .into_iter()
+        .map(|scale| tangent_arc(at, tangent, radius * scale, lead_in))
+        .find(|arc| {
+            let endpoint = if lead_in {
+                arc[0]
+            } else {
+                *arc.last().unwrap()
+            };
+            !blocked.contains(mm(endpoint))
+                && arc.iter().all(|&p| domain.contains(mm(p)))
+                && arc.windows(2).all(|edge| {
+                    let c = edge_contact(live, directions, edge, radius);
+                    c.left <= c.right && c.total() <= directions.len() / 3
+                })
+        })
+}
+
+fn sample_pass(
+    path: &Path64,
+    live: &Region,
+    directions: &[Point],
+    radius: f64,
+    wall: bool,
+) -> Pass {
+    let points: Vec<_> = path.iter().copied().map(mm).collect();
+    let mut engagement_rad = vec![0.0];
+    let mut radial_depth_mm = vec![0.0];
+    for edge in path.windows(2) {
+        let c = edge_contact(live, directions, edge, radius);
+        engagement_rad.push(c.total() as f64 * (TAU / 2.0) / directions.len() as f64);
+        radial_depth_mm.push(c.depth);
     }
     Pass {
         points,
@@ -315,31 +428,84 @@ struct Flow<'a> {
 }
 
 impl Flow<'_> {
-    fn add(&mut self, mut path: Path64, wall: bool) -> Result<(), String> {
+    fn add(&mut self, path: Path64, wall: bool) {
         if path.len() < 2 {
-            return Ok(());
+            return;
         }
         let radius = self.level.tool_radius;
-        let mut remaining = difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero);
-        if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
-            return Ok(());
-        }
-        if self.passes.is_empty() || path.first() == path.last() {
-            let original_len = path.len();
-            lead_from_air(&mut path, &self.domain, &self.live, radius)?;
-            if path.len() != original_len {
-                remaining = difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero);
+        let live = Region::new(&self.live);
+        let stretches = active_stretches(&path, &live, &self.directions, radius);
+        let domain = Region::new(&self.domain);
+        for mut stretch in stretches {
+            let live = Region::new(&self.live);
+            let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+            let side = stretch.windows(2).fold(0.0, |side, edge| {
+                let c = edge_contact(&live, &self.directions, edge, radius);
+                side + (c.right as f64 - c.left as f64) * distance(mm(edge[0]), mm(edge[1]))
+            });
+            if side < 0.0 {
+                stretch.reverse();
             }
+            if stretch.first() == stretch.last() {
+                let mut indices: Vec<_> = (0..stretch.len() - 1).collect();
+                indices.sort_by_key(|&index| {
+                    edge_contact(&live, &self.directions, &stretch[index..=index + 1], radius)
+                        .total()
+                });
+                if let Some((index, approach)) = indices.into_iter().find_map(|index| {
+                    lead(
+                        &stretch[index..=index + 1],
+                        &domain,
+                        &live,
+                        &blocked,
+                        &self.directions,
+                        radius,
+                        true,
+                    )
+                    .map(|approach| (index, approach))
+                }) {
+                    stretch.pop();
+                    stretch.rotate_left(index);
+                    stretch.push(stretch[0]);
+                    if !approach.is_empty() {
+                        stretch.splice(..1, approach);
+                    }
+                }
+            } else if let Some(approach) = lead(
+                &stretch,
+                &domain,
+                &live,
+                &blocked,
+                &self.directions,
+                radius,
+                true,
+            ) && !approach.is_empty()
+            {
+                stretch.splice(..1, approach);
+            }
+            if let Some(departure) = lead(
+                &stretch,
+                &domain,
+                &live,
+                &blocked,
+                &self.directions,
+                radius,
+                false,
+            ) {
+                stretch.extend(departure.into_iter().skip(1));
+            }
+            remove_short_chords(&mut stretch);
+            if stretch.len() < 2 {
+                continue;
+            }
+            let remaining = difference_64(&self.live, &sweep(&stretch, radius), FillRule::NonZero);
+            if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
+                continue;
+            }
+            self.passes
+                .push(sample_pass(&stretch, &live, &self.directions, radius, wall));
+            self.live = remaining;
         }
-        self.passes.push(sample_pass(
-            &path,
-            &Region::new(&self.live),
-            &self.directions,
-            radius,
-            wall,
-        ));
-        self.live = remaining;
-        Ok(())
     }
 }
 
@@ -417,7 +583,7 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         live: union_subjects_64(&rings(&section.removable_polylines), FillRule::NonZero),
         directions: (0..ANGLE_SAMPLES)
             .map(|i| {
-                let angle = (i as f64 + 0.5) * TAU / ANGLE_SAMPLES as f64;
+                let angle = ((i as f64 + 0.5) / ANGLE_SAMPLES as f64 - 0.5) * TAU / 2.0;
                 [angle.cos(), angle.sin()]
             })
             .collect(),
@@ -450,7 +616,7 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         let frontier = union_64(&envelope, &round, FillRule::NonZero);
         let before = flow.passes.len();
         for cut in cuttable_contours(frontier, &flow.domain)? {
-            flow.add(cut, band.wall)?;
+            flow.add(cut, band.wall);
         }
         if flow.passes.len() == before || band.wall {
             break;
