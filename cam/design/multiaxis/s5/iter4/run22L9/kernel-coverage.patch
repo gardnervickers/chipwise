@@ -1,0 +1,150 @@
+--- a/crates/chipwise-cam/src/engine/roughing/tests/section_dump.rs
++++ b/crates/chipwise-cam/src/engine/roughing/tests/section_dump.rs
+@@ -1177,6 +1177,13 @@
+         &before_sources,
+         &depths
+     ));
++    if let Some(output) = std::env::var_os("S5_NATIVE_COVERAGE") {
++        let coverage = audit_native_coverage(&moves, &before_sources, &replay, frame, depths.len());
++        baseline["native_coverage"] = json!(coverage);
++        baseline["sample"] = json!(sample);
++        write_json(&workspace_relative(output.into()), &baseline);
++        return;
++    }
+     drop(replay);
+     if let Some(directory) = after_dir {
+         let after = replay_after(
+@@ -1450,6 +1457,133 @@
+     write_json(&output.join("before-camcheck.json"), &baseline);
+ }
+
++#[derive(Default, Serialize)]
++struct NativeLevelCoverage {
++    source_cuts: usize,
++    source_entries: usize,
++    decoded_cuts: usize,
++    decoded_entries: usize,
++    zero_length_cuts: usize,
++    zero_length_entries: usize,
++    maximum_endpoint_error_mm: f64,
++    maximum_internal_gap_mm: f64,
++    mismatched_cuts: usize,
++    mismatched_entries: usize,
++    missing_cut_keys: Vec<(usize, usize)>,
++    missing_entry_keys: Vec<(usize, usize)>,
++    mismatched_keys: Vec<(usize, usize)>,
++}
++
++fn audit_native_coverage(
++    moves: &[ChartMove],
++    sources: &BTreeMap<(usize, usize), usize>,
++    replay: &PostedReplay,
++    frame: Rigid<Chart, PartFrame>,
++    levels: usize,
++) -> Vec<NativeLevelCoverage> {
++    const ENDPOINT_TOLERANCE_MM: f64 = 0.00025;
++
++    struct DecodedRange {
++        first: Point3,
++        last: Point3,
++        moving: bool,
++        internal_gap: f64,
++    }
++
++    let chart = |p| frame.inverse().apply_point(PointIn::new(p)).into_inner();
++    let mut ranges = BTreeMap::<(_, _, _), DecodedRange>::new();
++    for (origin, rapid) in replay
++        .sweep
++        .motion
++        .origins
++        .iter()
++        .zip(&replay.commanded_rapid)
++    {
++        if *rapid
++            || !matches!(
++                origin.kind,
++                MoveKind::Cut | MoveKind::Lead | MoveKind::Ramp | MoveKind::Plunge
++            )
++        {
++            continue;
++        }
++        let from = chart(origin.from.tip);
++        let to = chart(origin.to.tip);
++        let key = (origin.span, origin.item, origin.kind as u8);
++        let moving = from != to;
++        ranges
++            .entry(key)
++            .and_modify(|range| {
++                range.internal_gap = range.internal_gap.max(range.last.distance(from));
++                range.last = to;
++                range.moving |= moving;
++            })
++            .or_insert(DecodedRange {
++                first: from,
++                last: to,
++                moving,
++                internal_gap: 0.0,
++            });
++    }
++
++    let mut coverage: Vec<_> = (0..levels)
++        .map(|_| NativeLevelCoverage::default())
++        .collect();
++    for motion in moves {
++        let is_cut = matches!(motion.kind, MoveKind::Cut | MoveKind::Lead);
++        if !is_cut && !matches!(motion.kind, MoveKind::Ramp | MoveKind::Plunge) {
++            continue;
++        }
++        let key = (motion.span, motion.item);
++        let level = &mut coverage[sources[&key]];
++        if !motion.points.windows(2).any(|pair| pair[0] != pair[1]) {
++            if is_cut {
++                level.zero_length_cuts += 1;
++            } else {
++                level.zero_length_entries += 1;
++            }
++            continue;
++        }
++        if is_cut {
++            level.source_cuts += 1;
++        } else {
++            level.source_entries += 1;
++        }
++        let Some(range) = ranges
++            .get(&(motion.span, motion.item, motion.kind as u8))
++            .filter(|r| r.moving)
++        else {
++            if is_cut {
++                level.missing_cut_keys.push(key);
++            } else {
++                level.missing_entry_keys.push(key);
++            }
++            continue;
++        };
++        let error = range
++            .first
++            .distance(motion.points[0])
++            .max(range.last.distance(motion.points[motion.points.len() - 1]));
++        level.maximum_endpoint_error_mm = level.maximum_endpoint_error_mm.max(error);
++        level.maximum_internal_gap_mm = level.maximum_internal_gap_mm.max(range.internal_gap);
++        if error.max(range.internal_gap) <= ENDPOINT_TOLERANCE_MM {
++            if is_cut {
++                level.decoded_cuts += 1;
++            } else {
++                level.decoded_entries += 1;
++            }
++        } else {
++            if is_cut {
++                level.mismatched_cuts += 1;
++            } else {
++                level.mismatched_entries += 1;
++            }
++            level.mismatched_keys.push(key);
++        }
++    }
++    coverage
++}
++
+ fn measure_camcheck(
+     part: &Part,
+     planned: &Planned,
