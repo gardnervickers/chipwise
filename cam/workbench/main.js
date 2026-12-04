@@ -18,7 +18,7 @@ import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
-import { STAGES, firstUnzeroed, gateStep, routeHtml, routeOf, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
+import { STAGES, axisBody, firstUnzeroed, gateStep, routeHtml, routeOf, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
 import { stateOf, widgetOf } from './ui/fields.js';
@@ -850,7 +850,7 @@ function zeroGate(setupId) {
 }
 
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-stage],[data-step],[data-step-go],[data-route-setup],[data-zero-accept],[data-zero-suggest],[data-zero-goto],[data-axis-pick],[data-axis-reset]');
+  const b = e.target.closest('[data-stage],[data-step],[data-step-go],[data-route-setup],[data-zero-accept],[data-zero-suggest],[data-zero-goto],[data-axis-pick],[data-axis-reset],[data-axis-use]');
   if (!b || !S.job) return;
   const d = b.dataset;
   if (d.stage) setStage(d.stage);
@@ -861,6 +861,10 @@ document.addEventListener('click', (e) => {
   else if (d.zeroSuggest) acceptZero(d.zeroSuggest, {go:false});
   else if (d.zeroGoto) setStage('setup', {setup:d.zeroGoto, step:gateStep(S.manifest)});
   else if (d.axisPick) { S.axisPick = S.axisPick === d.axisPick ? null : d.axisPick; renderInspector(); }
+  else if (d.axisUse) {
+    const axis = S.job.setups.find((x) => x.id === d.axisUse)?.rotaryAxis;
+    if (axis) enqueue('Set the rotary axis', (id) => api.commands(id, [{action:'setupSettings', target:d.axisUse, body:{rotaryAxis:axisBody(axis)}}]));
+  }
   else if (d.axisReset) enqueue('Use the suggested rotary axis', (id) => api.commands(id, [{action:'setupSettings', target:d.axisReset, body:{rotaryAxis:null}}]));
 });
 
@@ -1340,6 +1344,8 @@ function hover(detail) {
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); viewport.setLines(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
+  // Picking a rotary axis: any face or edge will do, so no feature tags.
+  if (S.axisPick && S.stage === 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {
     const hit = viewport.pick(detail.x, detail.y);

@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument } from '../contracts/document.js';
-import { describeAxis, describeZero, firstUnzeroed, routeOf, gateStep, routeHtml, stepCard, stepSummary, zeroBody, zeroOf } from '../ui/route.js';
+import { axisBody, describeAxis, describeZero, firstUnzeroed, routeOf, gateStep, routeHtml, stepCard, stepSummary, zeroBody, zeroOf } from '../ui/route.js';
 
 const manifest = new Manifest({
   toolpathKinds:[], featureKinds:[],
@@ -100,4 +100,16 @@ test('a rotary axis step shows only for a setup that carries an axis, picked fro
   assert.match(card.html, /data-axis-pick="top" aria-pressed="true"/);
   assert.doesNotMatch(card.html, /data-axis-reset/);
   assert.equal(describeAxis({direction:[0, 0.6, 0.8], source:'set', face:'face-12'}), 'From a round face, at an angle');
+  // A suggestion that is not the bar's own waits to be set, and says so.
+  const waiting = {...turned, setups:[{...turned.setups[0], rotaryAxis:{...axis, suggestedFrom:'cylinder', face:'face-4', zeroOnAxis:false}}, turned.setups[1]]};
+  const wd = buildDocument(rotary, waiting);
+  assert.match(routeHtml({manifest:rotary, doc:wd, job:waiting, setupId:'top', open:null}), /class="step needs" data-step="rotary"/);
+  const wcard = stepCard({manifest:rotary, doc:wd, job:waiting, setupId:'top', step:'rotary'});
+  assert.match(wcard.html, /not used until you set it[\s\S]*data-axis-use="top"/);
+  assert.deepEqual(axisBody(waiting.setups[0].rotaryAxis), {face:'face-4'});
+  assert.deepEqual(axisBody({point:[0, 0, 1], direction:[1, 0, 0]}), {point:[0, 0, 1], direction:[1, 0, 0]});
+  // On a bar the zero sits on the axis: the Zero step says so.
+  const onAxis = {...turned, setups:[{...turned.setups[0], zero:{set:false, suggested:suggested('G54')},
+    rotaryAxis:{...axis, zeroOnAxis:true, zeroNote:'The work zero sits on this axis.'}}, turned.setups[1]]};
+  assert.match(stepCard({manifest:rotary, doc:buildDocument(rotary, onAxis), job:onAxis, setupId:'top', step:'zero'}).html, /The work zero sits on this axis/);
 });

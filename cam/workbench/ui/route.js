@@ -43,7 +43,22 @@ export function stepSections(manifest, doc, setupId, step) {
 }
 
 // The rotary axis in words: where it came from and which way it runs.
-const FROM = {bar:'The bar stock\'s axis', longestCylinder:'The longest round face\'s axis', longestAxis:'The part\'s longest axis'};
+const FROM = {bar:'The bar stock\'s axis', cylinder:'The largest round face\'s axis', longestAxis:'The part\'s longest axis'};
+
+// Whether a value a step needs is in use yet: a suggested rotary axis that
+// is not the bar's own is shown but not used until it is set.
+export const inUse = (value) => value?.zeroOnAxis !== false;
+
+// What the work zero must respect on this setup, said by the values its
+// steps need (on a rotary, the zero sits on the axis).
+export function zeroNotes(manifest, record) {
+  return routeOf(manifest, record).filter((s) => s.needs).map((s) => get(record, s.needs)?.zeroNote).filter(Boolean);
+}
+
+// The setupSettings value that sets a suggested axis as it is.
+export function axisBody(axis) {
+  return axis?.face ? {face:axis.face} : axis?.edge ? {edge:axis.edge} : {point:axis?.point, direction:axis?.direction};
+}
 export function describeAxis(axis) {
   if (!axis) return '';
   const d = axis.direction ?? [];
@@ -86,7 +101,7 @@ export function routeHtml({manifest, doc, job, setupId, open}) {
   const zero = zeroOf(setup.record);
   const others = doc.setups.filter((s) => s.id !== setupId);
   const steps = routeOf(manifest, setup.record).map((step, i) => {
-    const needs = step.gate && !zero.set;
+    const needs = step.gate && !zero.set || step.needs && !inUse(get(setup.record, step.needs));
     const state = open === step.id ? 'open' : needs ? 'needs' : 'done';
     return `<button class="step ${state}" data-step="${h(step.id)}" aria-expanded="${open === step.id}" title="${h(step.hint ?? '')}">
       <i></i><span><b>${h(step.label)}</b><small>${h(stepSummary(manifest, doc, job, setupId, step))}</small></span><kbd>${i + 1}</kbd></button>`;
@@ -140,8 +155,12 @@ export function stepCard({manifest, doc, job, setupId, step, items, picking = fa
 // a round face or an edge on the part.
 function axisHtml(entity, axis, editable, picking) {
   const id = h(entity.record.id);
+  const waiting = !inUse(axis);
+  const notes = [waiting ? 'Suggested, and not used until you set it.' : '', axis?.zeroNote ?? ''].filter(Boolean);
   return `<p class="note">${h(describeAxis(axis))}.${picking ? ' Click a round face or an edge on the part.' : ''}</p>
-    ${editable ? `<div class="acts"><button class="btn${picking ? ' primary' : ''}" data-axis-pick="${id}" aria-pressed="${picking}">${picking ? 'Picking… (Esc to stop)' : 'Pick from the part'}</button>
+    ${notes.map((n) => `<p class="note${waiting ? ' warn' : ''}">${h(n)}</p>`).join('')}
+    ${editable ? `<div class="acts">${waiting && !picking ? `<button class="btn primary" data-axis-use="${id}">Use this axis</button>` : ''}
+    <button class="btn${picking ? ' primary' : ''}" data-axis-pick="${id}" aria-pressed="${picking}">${picking ? 'Picking… (Esc to stop)' : 'Pick from the part'}</button>
     ${axis?.source === 'set' ? `<button class="btn quiet" data-axis-reset="${id}">Use the suggestion</button>` : ''}</div>` : ''}`;
 }
 
@@ -161,8 +180,9 @@ function placementCard(setup) {
 
 function zeroCard(manifest, setup) {
   const zero = zeroOf(setup?.record);
-  if (zero.set) return '<div class="sec"><p class="note">Zero is set. Toolpaths in this setup are open.</p></div>';
-  return `<div class="sec gate"><span class="label">Suggestion</span>
+  const notes = zeroNotes(manifest, setup?.record).map((n) => `<p class="note">${h(n)}</p>`).join('');
+  if (zero.set) return `<div class="sec">${notes}<p class="note">Zero is set. Toolpaths in this setup are open.</p></div>`;
+  return `<div class="sec gate">${notes}<span class="label">Suggestion</span>
     <p class="note">${h(describeZero(manifest, zero.suggested, setup.record.wcs))}. Change it above, or set it as it is.</p>
     <div class="acts"><button class="btn primary" data-zero-suggest="${h(setup.id)}">Use the suggested zero</button></div></div>`;
 }
