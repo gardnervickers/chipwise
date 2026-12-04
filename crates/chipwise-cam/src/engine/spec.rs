@@ -6,7 +6,7 @@ use chipwise_contact::ContactBackend;
 use super::{
     NextPlanError, NextPlanner, PlannedOperation, chamfer, contour, facing, holes, next_floor,
     next_slot, next_surface, next_swarf, next_wall, rest, rotary_finish, roughing, trace,
-    wrapped_pocket,
+    wrapped_pocket, wrapped_trace,
 };
 use crate::chain::{PlanInput, plan_roughing};
 
@@ -495,7 +495,9 @@ impl StrategySpec {
 /// Whether an operation turns the rotary while it cuts rather than cutting
 /// at one fixed index.
 pub(crate) fn turns_during_cut(kind: &str) -> bool {
-    kind == targets::WRAPPED_POCKET || kind == targets::ROTARY_FINISH
+    kind == targets::WRAPPED_POCKET
+        || kind == targets::ROTARY_FINISH
+        || kind == targets::WRAPPED_TRACE
 }
 
 /// Geometry supplied directly by an authored operation.
@@ -1182,6 +1184,25 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
+        targets: targets::WRAPPED_LINES,
+        cutting: cutting::TRACE,
+        naming: naming::NamingSpec::Fixed("Wrapped engraving"),
+        client_kinds: client_aliases!(targets::WRAPPED_TRACE => ClientDisplay::named("Wrapped engraving")),
+        app_supported: capabilities::WRAPPED_APP,
+        template: Some(TemplateSpec::new(&[
+            "points",
+            "edges",
+            "depth_mm",
+            "wrap_radius_mm",
+        ])),
+        ..StrategySpec::new(
+            ui_kinds!("Wrapped engraving", Other, targets::WRAPPED_TRACE),
+            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN]),
+            capabilities::UNMAPPED,
+            || Box::new(wrapped_trace::Planner),
+        )
+    },
+    StrategySpec {
         targets: targets::ROTARY_SURFACE,
         cutting: cutting::ROTARY_FINISH,
         naming: naming::NamingSpec::Fixed("Rotary finish"),
@@ -1314,7 +1335,7 @@ mod tests {
     #[test]
     fn production_registry_preserves_kind_order_and_planner_families() {
         let registry = NextRegistry::production();
-        assert_eq!(registry.planners.len(), 25);
+        assert_eq!(registry.planners.len(), 26);
         let former_registry = [
             ("bore", type_name::<holes::Planner>()),
             ("counterbore", type_name::<holes::Planner>()),
@@ -1353,6 +1374,7 @@ mod tests {
                 type_name::<next_surface::FinishingPlanner>(),
             ),
             ("wrapped_pocket", type_name::<wrapped_pocket::Planner>()),
+            ("wrapped_trace", type_name::<wrapped_trace::Planner>()),
         ];
         assert!(registry.kinds().eq(former_registry.map(|(kind, _)| kind)));
         for (kind, planner) in former_registry {
@@ -1383,7 +1405,7 @@ mod tests {
 
     #[test]
     fn native_and_ui_kinds_are_unique() {
-        assert_eq!(specs().len(), 25);
+        assert_eq!(specs().len(), 26);
         let mut native = BTreeSet::new();
         let mut ui = BTreeSet::new();
         for strategy in specs() {

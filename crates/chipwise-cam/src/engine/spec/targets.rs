@@ -199,6 +199,13 @@ pub(super) const WRAPPED_FLOOR: TargetSpec = TargetSpec {
     ..SWARF
 };
 
+/// Picked edges, traced as themselves; their faces resolve the pick.
+pub(super) const WRAPPED_LINES: TargetSpec = TargetSpec {
+    faces: &[],
+    edges: EDGE_CHAINS,
+    ..WRAPPED_FLOOR
+};
+
 /// Picked faces of any shape, finished all the way around the rotary.
 pub(super) const ROTARY_SURFACE: TargetSpec = WRAPPED_FLOOR;
 
@@ -331,6 +338,7 @@ pub(crate) const TAP_KIND: &str = "tap";
 pub(crate) const TRACE: &str = "trace";
 pub const WRAPPED_POCKET: &str = "wrapped_pocket";
 pub const ROTARY_FINISH: &str = "rotary_finish";
+pub const WRAPPED_TRACE: &str = "wrapped_trace";
 pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
 
 /// Feature family in the STEP analysis document.

@@ -291,7 +291,11 @@ pub(crate) fn geometry(
             }
             .into());
         }
-        return Ok(json!({"faces":faces,"target_faces":faces}));
+        let mut geometry = json!({"faces":faces,"target_faces":faces});
+        if !targets.edges.is_empty() {
+            geometry["edges"] = json!(targets.edges);
+        }
+        return Ok(geometry);
     }
     // An explicit tap-drill diameter allows tapping nominal bores in addition
     // to recognized threads and requires reconstructing the thread geometry.

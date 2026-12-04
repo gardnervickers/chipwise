@@ -5094,6 +5094,53 @@
           "FFFFFF"
         ]
       }
+    },
+    "wrapped_trace": {
+      "native": "wrapped_trace",
+      "display": "wrapped_trace",
+      "supported": true,
+      "params": {
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
     }
   },
   "operationKinds": [
@@ -5695,6 +5742,19 @@
         "plunge",
         "stepdown",
         "stepover"
+      ]
+    },
+    {
+      "id": "wrapped_trace",
+      "name": "Wrapped engraving",
+      "nativeKind": "wrapped_trace",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown"
       ]
     },
     {
