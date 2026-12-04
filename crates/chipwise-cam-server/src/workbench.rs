@@ -159,6 +159,7 @@ workbench_assets!(
     "ui/inspector.js",
     "ui/fields.js",
     "ui/compound.js",
+    "ui/planes.js",
     "ui/adder.js",
     "ui/items.js",
     "contracts/setup.js",

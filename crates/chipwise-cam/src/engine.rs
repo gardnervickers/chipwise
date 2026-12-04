@@ -27,7 +27,7 @@ mod contour;
 pub mod environment;
 mod facing;
 mod frame;
-mod heights;
+pub(crate) mod heights;
 pub use frame::OperationFrame;
 mod holes;
 pub(crate) use holes::{breakthroughs, hole_notes};
