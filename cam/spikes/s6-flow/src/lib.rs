@@ -386,7 +386,7 @@ fn ease_rough_front(
                 )
                 .total() as f64
             };
-            if load(0.0) <= 1.23 * aim {
+            if load(0.0) <= 1.20 * aim {
                 continue;
             }
             let mut lo = 0.0;
@@ -547,6 +547,41 @@ fn turn_peel(pivot: Point, tangent: Point, size: f64, angle: f64) -> Path64 {
             scaled([p[0] + along * tangent[0], p[1] + along * tangent[1]])
         })
         .collect()
+}
+
+fn extend_to_clear(
+    mut arc: Path64,
+    domain: &Region,
+    blocked: &Region,
+    radius: f64,
+) -> Option<Path64> {
+    let extend = |a: Point64, b: Point64| {
+        let start = mm(a);
+        let heading = direction(mm(b), start);
+        let steps = (radius / SAMPLE).ceil() as usize;
+        for i in 0..=steps {
+            let point = [
+                start[0] + heading[0] * i as f64 * SAMPLE,
+                start[1] + heading[1] * i as f64 * SAMPLE,
+            ];
+            if !domain.contains(point) {
+                return None;
+            }
+            if !blocked.contains(point) {
+                return Some(scaled(point));
+            }
+        }
+        None
+    };
+    let start = extend(arc[0], arc[1])?;
+    let end = extend(arc[arc.len() - 1], arc[arc.len() - 2])?;
+    if start != arc[0] {
+        arc.insert(0, start);
+    }
+    if end != *arc.last().unwrap() {
+        arc.push(end);
+    }
+    Some(arc)
 }
 
 fn peak_load(paths: &Paths64, live: &Region, directions: &[Point], radius: f64) -> usize {
@@ -749,8 +784,8 @@ impl Flow<'_> {
             let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
             let mut best = None;
             let mut best_reserve = radius;
-            for scale in [0.10, 0.18, 0.30, 0.45, 0.68, 1.0] {
-                for angle in [60.0_f64, 90.0, 120.0, 150.0] {
+            for scale in [0.05, 0.10, 0.18, 0.30, 0.45, 0.68, 1.0] {
+                for angle in [60.0_f64, 75.0, 85.0, 90.0, 120.0, 150.0] {
                     let mut closest = MIN_CHORD;
                     let mut farthest = best_reserve;
                     while farthest - closest > 2.0 * SAG {
@@ -762,15 +797,15 @@ impl Flow<'_> {
                             angle.to_radians(),
                         );
                         let mut peak = 0;
-                        let feasible = !blocked.contains(mm(curve[0]))
-                            && !blocked.contains(mm(*curve.last().unwrap()))
-                            && curve.iter().all(|&point| domain.contains(mm(point)))
-                            && curve.windows(2).all(|edge| {
-                                let c = edge_contact(&live, &self.directions, edge, radius);
-                                peak = peak.max(c.total());
-                                c.right >= c.left && c.total() as f64 <= limit - 1.0
-                            });
-                        if feasible {
+                        let trial = extend_to_clear(curve, &domain, &blocked, radius);
+                        if let Some(curve) = trial.filter(|curve| {
+                            curve.iter().all(|&point| domain.contains(mm(point)))
+                                && sampled(curve).windows(2).all(|edge| {
+                                    let c = edge_contact(&live, &self.directions, edge, radius);
+                                    peak = peak.max(c.total());
+                                    c.right >= c.left && c.total() as f64 <= limit - 1.0
+                                })
+                        }) {
                             farthest = reserve;
                             if peak > CONTACT_ON {
                                 best_reserve = reserve;
@@ -790,22 +825,26 @@ impl Flow<'_> {
         let live = Region::new(&self.live);
         let mut finish = rail;
         let mut best_peak = peak_load(&finish, &live, &self.directions, radius);
-        for scale in [0.01, 0.025, 0.05, 0.1, 0.2] {
-            if best_peak as f64 <= limit {
-                break;
-            }
-            let blend = radius * scale;
-            let round = offset(
-                &offset(wall, blend, EndType::Polygon),
-                -blend,
-                EndType::Polygon,
-            );
-            let envelope = union_64(wall, &round, FillRule::NonZero);
-            let candidate = cuttable_contours(envelope, &self.domain)?;
-            let peak = peak_load(&candidate, &live, &self.directions, radius);
-            if peak < best_peak {
-                finish = candidate;
-                best_peak = peak;
+        if best_peak as f64 > limit {
+            let mut lo = 0.0;
+            let mut hi = radius / 5.0;
+            while hi - lo > SAG {
+                let mid = (lo + hi) / 2.0;
+                let round = offset(&offset(wall, mid, EndType::Polygon), -mid, EndType::Polygon);
+                let envelope = union_64(wall, &round, FillRule::NonZero);
+                let candidate = cuttable_contours(envelope, &self.domain)?;
+                let load = peak_load(&candidate, &live, &self.directions, radius);
+                if load as f64 <= limit {
+                    hi = mid;
+                    finish = candidate;
+                    best_peak = load;
+                } else {
+                    lo = mid;
+                    if best_peak as f64 > limit && load < best_peak {
+                        finish = candidate;
+                        best_peak = load;
+                    }
+                }
             }
         }
         for cut in finish {
