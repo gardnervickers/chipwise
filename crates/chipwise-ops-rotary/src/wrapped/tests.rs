@@ -167,6 +167,7 @@ mod pocket {
             ramp_angle: 5.0_f64.to_radians(),
             wall_pass: true,
             cut_feed_mm_min: 240.0,
+            around: false,
         }
     }
 
@@ -340,7 +341,12 @@ fn a_cylindrical_floor_face_gives_the_pocket_region_and_floor() {
     )
     .unwrap();
     let frame = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 10.0, Unit3::Y).unwrap();
-    let (region, floor) = frame.floor_face(&mesh, FaceId(7), 1e-6).unwrap();
+    let super::WrappedFloor {
+        region,
+        level: floor,
+        around,
+    } = frame.floor_face(&mesh, FaceId(7), 1e-6).unwrap();
+    assert!(!around);
     assert!((floor + 2.0).abs() < 1e-9, "{floor}");
     let bounds = region.bounds();
     assert!((bounds.min.x - 6.0).abs() < 1e-9 && (bounds.max.x - 18.0).abs() < 1e-9);
@@ -358,4 +364,48 @@ fn a_cylindrical_floor_face_gives_the_pocket_region_and_floor() {
         offset.floor_face(&mesh, FaceId(7), 0.01),
         Err(WrapError::OffCylinder { .. })
     ));
+}
+
+#[test]
+fn a_floor_around_the_part_gives_one_turn_of_a_band() {
+    use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, SurfaceHint, TriMesh};
+    // A groove floor at radius 8 between x 8 and 16, all the way around.
+    let (rows, columns) = (4, 48);
+    let mut vertices = Vec::new();
+    for i in 0..=rows {
+        for j in 0..columns {
+            let x = 8.0 + 8.0 * f64::from(i) / f64::from(rows);
+            let theta = std::f64::consts::TAU * f64::from(j) / f64::from(columns);
+            vertices.push(Vec3::new(x, 0.0, 0.0) + 8.0 * radial(theta));
+        }
+    }
+    let at = |i: u32, j: u32| i * columns + j % columns;
+    let mut triangles = Vec::new();
+    for i in 0..rows {
+        for j in 0..columns {
+            triangles.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
+            triangles.push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+        }
+    }
+    let count = triangles.len();
+    let mesh = TriMesh::new(
+        vertices,
+        triangles,
+        vec![FaceId(7); count],
+        vec![FaceInfo {
+            id: FaceId(7),
+            hint: SurfaceHint::Freeform,
+        }],
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    let frame = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 10.0, Unit3::Y).unwrap();
+    let floor = frame.floor_face(&mesh, FaceId(7), 1e-6).unwrap();
+    assert!(floor.around);
+    assert!((floor.level + 2.0).abs() < 1e-9, "{}", floor.level);
+    let bounds = floor.region.bounds();
+    let half = std::f64::consts::PI * 10.0;
+    assert!((bounds.min.x - 8.0).abs() < 1e-9 && (bounds.max.x - 16.0).abs() < 1e-9);
+    assert!((bounds.min.y + half).abs() < 1e-9 && (bounds.max.y - half).abs() < 1e-9);
+    assert!((floor.region.area() - 8.0 * 2.0 * half).abs() < 1e-6);
 }

@@ -18,6 +18,19 @@ const SPACING_MM: f64 = 0.3;
 #[tokio::test]
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
+    // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
+    shaft_wrapped(10.0, "wrapped/shaft").await;
+}
+
+/// The groove around the shaft: rows and walls turn full circles.
+#[tokio::test]
+#[ignore = "STEP sample and whole-stock posted replay"]
+async fn shaft_groove_runs_all_the_way_around() {
+    // The groove floor is the 10.5 mm radius cylinder.
+    shaft_wrapped(10.5, "wrapped/shaft-groove").await;
+}
+
+async fn shaft_wrapped(floor_radius: f64, case_id: &str) {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let created = call(
@@ -39,7 +52,6 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
         .part
         .clone()
         .unwrap();
-    // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
     let floor_face = part.analysis["faces"]
         .as_array()
         .unwrap()
@@ -48,7 +60,7 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
             face["kind"] == "cylinder"
                 && face["radius"]
                     .as_f64()
-                    .is_some_and(|r| (r - 10.).abs() < 1e-6)
+                    .is_some_and(|r| (r - floor_radius).abs() < 1e-6)
         })
         .and_then(|face| face["id"].as_u64())
         .unwrap();
@@ -172,7 +184,7 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     assert_eq!(checked.text, text);
     let bar = planned.job.stock.bar(part.bbox).unwrap().unwrap();
     let mut case = Case::from_mesh(
-        "wrapped/shaft",
+        case_id,
         "Shaft wrapped pocket",
         part_mesh(&part).unwrap(),
         StockShape::Cylinder {
@@ -215,7 +227,7 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     let gates = standard_gates(&case, &metrics);
     eprintln!(
         "{}",
-        json!({"case":"wrapped/shaft","removed_mm3":metrics.removed_volume_mm3,"gates":gates})
+        json!({"case":case_id,"removed_mm3":metrics.removed_volume_mm3,"gates":gates})
     );
     assert!(
         replay
@@ -230,7 +242,7 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     assert!(metrics.removed_volume_mm3 > 0.);
     // CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data writes the case for the Lab.
     if let Some(out) = std::env::var_os("CHIPWISE_LAB_OUT") {
-        case.id = "wrapped/shaft/em3".into();
+        case.id = format!("{case_id}/em3");
         case.tags = vec!["rotary".into(), "wrapped".into()];
         chipwise_camcheck::lab::export(
             std::path::Path::new(&out),
