@@ -279,7 +279,8 @@ export class Inspector {
     this.title(entity.label + (entity.type === 'setup' ? ` · ${entity.record.name}` : ''));
     // A setup may accept only some of its own settings (the server lists them).
     const {settable, settableReasons} = entity.record;
-    const fields = manifest.entity(entity.type).fields.map((f) => {
+    // The rotary axis is set in the Setup route, where it can be picked.
+    const fields = manifest.entity(entity.type).fields.filter((f) => !f.needs).map((f) => {
       const head = f.write?.route === 'command' ? f.write.path.split('.')[0] : null;
       return Array.isArray(settable) && head && !settable.includes(head) ? {...f, editable:false, hint:settableReasons?.[head]} : f;
     });

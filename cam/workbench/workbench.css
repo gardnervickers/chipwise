@@ -431,6 +431,7 @@ details>.fields,details>.stack{margin-top:10px}
 .step.needs i{background:none;border:1.5px solid var(--amber)}
 .step.open{background:rgba(143,214,255,.10);box-shadow:inset 0 0 0 1px rgba(143,214,255,.45)}
 .step.open i{background:none;border:1.5px solid var(--cyan)}
+.step span{min-width:0}
 .step b{display:block;font-weight:600}
 .step small{display:block;color:var(--ink-2);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .step kbd{font:11px var(--f-num);color:var(--ink-2);opacity:.6}
