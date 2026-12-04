@@ -1,0 +1,80 @@
+{
+  "sample_count": 393159,
+  "observed_cpu_s": 786.318,
+  "event": "task-clock:u",
+  "sample_period_ns": 2000000,
+  "profiled_plan_s": 787.139910211,
+  "profiled_cli_wall_s": 787.9334673190024,
+  "plan_levels_equal": 12,
+  "unresolved_leaf_samples": 0,
+  "lost_event_records": [],
+  "top_5_named_costs": [
+    {
+      "cost": "Euclidean distance",
+      "samples": 199032,
+      "observed_cpu_s": 398.064,
+      "share_percent": 50.623793
+    },
+    {
+      "cost": "Residual-stock enumeration within a box",
+      "samples": 82282,
+      "observed_cpu_s": 164.564,
+      "share_percent": 20.928428
+    },
+    {
+      "cost": "Residual-stock cell enumeration",
+      "samples": 20576,
+      "observed_cpu_s": 41.152,
+      "share_percent": 5.233506
+    },
+    {
+      "cost": "Planar segment intersections",
+      "samples": 18363,
+      "observed_cpu_s": 36.726,
+      "share_percent": 4.670629
+    },
+    {
+      "cost": "Wavefront pass clipping",
+      "samples": 11248,
+      "observed_cpu_s": 22.496,
+      "share_percent": 2.860929
+    }
+  ],
+  "top_5_symbols": [
+    {
+      "cost": "Euclidean distance",
+      "leaf_symbol": "hypot@@GLIBC_2.35",
+      "samples": 199032,
+      "observed_cpu_s": 398.064,
+      "share_percent": 50.623793
+    },
+    {
+      "cost": "Residual-stock enumeration within a box",
+      "leaf_symbol": "<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, s5::plan::material::row_masks::{closure#0}>, <s5::plan::material::Material>::residue_in_box::{closure#0}::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(i32, [f64; 2]), <core::iter::adapters::flatten::FlattenCompat<_, _>>::iter_fold::flatten<core::iter::sources::from_fn::FromFn<<s5::plan::material::Material>::residue_in_box::{closure#0}::{closure#0}::{closure#0}>, (i32, [f64; 2]), <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::fold::flatten<core::iter::sources::from_fn::FromFn<<s5::plan::material::Material>::residue_in_box::{closure#0}::{closure#0}::{closure#0}>, (i32, [f64; 2]), &mut core::iter::adapters::filter::filter_fold<[f64; 2], (i32, [f64; 2]), <s5::plan::material::Material>::residue_in_box::{closure#1}, core::iter::adapters::filter::filter_fold<[f64; 2], (i32, [f64; 2]), s5::plan::wavefront::wedge::measure::{closure#1}, s5::plan::wavefront::wedge::measure::{closure#2}>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>",
+      "samples": 82002,
+      "observed_cpu_s": 164.004,
+      "share_percent": 20.85721
+    },
+    {
+      "cost": "Residual-stock cell enumeration",
+      "leaf_symbol": "<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<u64>>, <s5::plan::material::Material>::residue_cells::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<usize, <core::iter::adapters::flatten::FlattenCompat<_, _>>::iter_fold::flatten<core::iter::sources::from_fn::FromFn<<s5::plan::material::Material>::residue_cells::{closure#0}::{closure#0}>, usize, <core::iter::adapters::flatten::FlattenCompat<_, _> as core::iter::traits::iterator::Iterator>::fold::flatten<core::iter::sources::from_fn::FromFn<<s5::plan::material::Material>::residue_cells::{closure#0}::{closure#0}>, usize, core::iter::adapters::map::map_fold<usize, usize, usize, <core::iter::adapters::filter::Filter<_, _> as core::iter::traits::iterator::Iterator>::count::to_usize<usize, <s5::plan::material::Material>::residue_cells::{closure#1}>::{closure#0}, <usize as core::iter::traits::accum::Sum>::sum<core::iter::adapters::map::Map<core::iter::adapters::flatten::FlatMap<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<u64>>, core::iter::sources::from_fn::FromFn<<s5::plan::material::Material>::residue_cells::{closure#0}::{closure#0}>, <s5::plan::material::Material>::residue_cells::{closure#0}>, <core::iter::adapters::filter::Filter<_, _> as core::iter::traits::iterator::Iterator>::count::to_usize<usize, <s5::plan::material::Material>::residue_cells::{closure#1}>::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}>",
+      "samples": 20486,
+      "observed_cpu_s": 40.972,
+      "share_percent": 5.210615
+    },
+    {
+      "cost": "Planar segment intersections",
+      "leaf_symbol": "s5::plan::field::intersection_parameters",
+      "samples": 18363,
+      "observed_cpu_s": 36.726,
+      "share_percent": 4.670629
+    },
+    {
+      "cost": "Wavefront pass clipping",
+      "leaf_symbol": "s5::plan::wavefront::passes::clip::<s5::plan::wavefront::closed::next::{closure#0}::{closure#0}>",
+      "samples": 11234,
+      "observed_cpu_s": 22.468,
+      "share_percent": 2.857368
+    }
+  ]
+}

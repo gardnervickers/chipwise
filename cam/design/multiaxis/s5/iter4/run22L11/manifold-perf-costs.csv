@@ -1,0 +1,17 @@
+cost,samples,observed_cpu_s,share_percent
+Euclidean distance,199032,398.064,50.623793
+Residual-stock enumeration within a box,82282,164.564,20.928428
+Other named leaf operations,27546,55.092,7.006326
+Residual-stock cell enumeration,20576,41.152,5.233506
+Planar segment intersections,18363,36.726,4.670629
+Wavefront pass clipping,11248,22.496,2.860929
+Planar raster stock stamping,8992,17.984,2.287115
+Planar stock occupancy lookups,6132,12.264,1.559674
+Scalar floor and ceiling rounding,5079,10.158,1.291844
+Planar swept-capsule clearance,4649,9.298,1.182473
+Swept-stock certificate and replay,3053,6.106,0.776531
+Point and chord geometry containment,2697,5.394,0.685982
+Axial clearance and arrival geometry,2409,4.818,0.612729
+Angular engagement,681,1.362,0.173212
+Scheduled-stock point clearance lookups,416,0.832,0.10581
+Posted-link verification symbol,4,0.008,0.001017
