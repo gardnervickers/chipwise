@@ -2021,7 +2021,7 @@
       "heights"
     ],
     "create": {
-      "kind": "adaptive",
+      "kind": "rough3d",
       "params": {
         "strategy": "adaptive_experimental"
       }
@@ -2186,6 +2186,10 @@
             {
               "value": "adaptive_experimental",
               "label": "Adaptive (new, experimental)"
+            },
+            {
+              "value": "pocket",
+              "label": "Pocket"
             }
           ],
           "default": null,
@@ -2210,6 +2214,19 @@
           "key": "stepdown",
           "native": "stepdown_mm",
           "label": "Stepdown",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "stepover",
+          "native": "stepover_mm",
+          "label": "Stepover",
           "unit": "mm",
           "type": "number",
           "valueKind": "Positive",
@@ -2268,32 +2285,6 @@
           "family": "allowances"
         },
         {
-          "key": "entry",
-          "native": null,
-          "label": "Entry",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Text",
-          "choices": [
-            {
-              "value": "helix",
-              "label": "Helix"
-            },
-            {
-              "value": "ramp",
-              "label": "Ramp"
-            },
-            {
-              "value": "plunge",
-              "label": "Plunge"
-            }
-          ],
-          "default": "helix",
-          "tier": "standard",
-          "editable": false,
-          "family": "leads"
-        },
-        {
           "key": "rampAngle",
           "native": "ramp_angle_deg",
           "label": "Ramp angle",
@@ -2305,19 +2296,6 @@
           "tier": "standard",
           "editable": true,
           "family": "leads"
-        },
-        {
-          "key": "restFrom",
-          "native": null,
-          "label": "Rest from",
-          "unit": "",
-          "type": "text",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "standard",
-          "editable": false,
-          "family": "rest"
         },
         {
           "key": "toolId",
@@ -2332,19 +2310,6 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
-        },
-        {
-          "key": "stepover",
-          "native": "stepover_mm",
-          "label": "Stepover",
-          "unit": "mm",
-          "type": "number",
-          "valueKind": "Positive",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "cut"
         },
         {
           "key": "floorZ",

@@ -441,12 +441,13 @@ details>.fields,details>.stack{margin-top:10px}
 /* A toolpath's settings as stacked steps: one open, the rest one line each. */
 .ostep{border-top:1px solid var(--hair)}
 .ostep:first-of-type{border-top:0}
-.ohead{display:grid;grid-template-columns:12px 1fr auto;gap:10px;align-items:center;width:100%;text-align:left;padding:9px 14px}
+.ohead{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;text-align:left;padding:9px 14px}
 .ohead:hover{background:var(--glass-2)}
 .ohead i{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--ink-2);opacity:.7}
 .ohead i.dot{background:var(--cyan);border-color:var(--cyan);opacity:1}
 .ohead.warn i{border-color:var(--amber);background:var(--amber);opacity:1}
 .ohead b{display:block;font-weight:600}
+.ohead span{min-width:0}
 .ohead small{display:block;color:var(--ink-2);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ohead kbd{font:11px var(--f-num);color:var(--ink-2);opacity:.6}
 .ostep.open{background:rgba(143,214,255,.05)}

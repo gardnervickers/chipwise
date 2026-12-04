@@ -208,7 +208,7 @@ export class Inspector {
     if (op.enabled === false) out += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
     if (op.refusal && op.enabled !== false) {
       const r = op.refusal;
-      out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b><br>${h(r.detail ?? op.reason ?? '')}</p>
+      out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b><br>${h(r.detail || op.reason || '')}</p>
         ${r.actions?.length ? `<div class="acts">${r.actions.map((a, i) => a.patch
           ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('')}</div>` : ''}</div>`;
     } else if (op.reason && op.enabled !== false && op.status !== 'generated') {
@@ -219,7 +219,9 @@ export class Inspector {
     // away from it while this toolpath is open.
     const cuts = cutChips(manifest, features, op);
     const t = kind?.schema?.targets;
-    const needs = !cuts && t && (t.minCount > 0 || t.picksTargetFaces);
+    // A refused toolpath that cuts nothing picked points to what it cuts.
+    const pickable = Boolean(t?.featureKinds?.length || t?.faces?.length || t?.edges?.length);
+    const needs = !cuts && t && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable);
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
     // At most one quiet way to grow it, from what recognition found.
     const grow = !ctx.live && ctx.grow ? `<div class="acts"><button class="btn quiet" data-action="grow">${h(ctx.grow.text)}</button></div>` : '';

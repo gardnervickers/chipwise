@@ -616,12 +616,29 @@ function renderAdder() {
 
 // Adds a toolpath to the setup: aimed at a feature, or empty, in which case
 // it opens and clicks on the part add what it should cut.
+// A name no toolpath of the job has yet: the label, then "label 2", ...
+function freshName(label) {
+  const taken = new Set((S.job?.setups ?? []).flatMap((x) => x.ops.map((op) => op.name)));
+  if (!taken.has(label)) return label;
+  for (let n = 2; ; n++) if (!taken.has(`${label} ${n}`)) return `${label} ${n}`;
+}
+
 function addToSetup(setup, kind, feature) {
   S.adding = null;
   // A preset adds its kind with its settings already chosen.
   const preset = S.manifest.kind(kind)?.create;
   const body = {kind:preset?.kind ?? kind, setup};
   if (preset?.params) body.params = {...preset.params};
+  // It is named for the entry picked, so it reads as that in the list.
+  if (preset) body.name = freshName(S.manifest.kindLabel(kind));
+  // A preset cuts where toolpaths of its kind cut: ahead of the setup's
+  // first one planned the same way, so it meets the stock they would.
+  if (preset) {
+    const planner = (id) => S.manifest.kind(id)?.nativeKind ?? '';
+    const ops = S.job.setups.find((x) => x.id === setup)?.ops ?? [];
+    const at = ops.findIndex((op) => planner(op.kind) === planner(preset.kind));
+    if (at > 0) body.after = ops[at - 1].id;
+  }
   if (feature) body.targets = featureTargets(S.manifest, feature);
   enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
     const result = await api.commands(id, [{action:'add', body}]);

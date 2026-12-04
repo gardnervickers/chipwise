@@ -3,6 +3,15 @@ use serde_json::{Value, json};
 
 use super::DiagnosticLabels;
 
+// A planner reason starts with the operation's name ("Rough stock: ...");
+// the refusal sits under that name already.
+fn unnamed(reason: &str) -> &str {
+    reason
+        .split_once(": ")
+        .map_or(reason, |(_, rest)| rest)
+        .trim()
+}
+
 pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) -> Value {
     let diagnostic = &outcome["diagnostic"];
     let code = if outcome["status"] == "unavailable" {
@@ -188,6 +197,15 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             }
             "No toolpath generated"
         }
+    };
+    // Without a known code, the planner's own words say more than a generic
+    // title: "not available in this build" rather than "No toolpath".
+    let reason = labels.text(unnamed(outcome["reason"].as_str().unwrap_or("")));
+    let title = if code == "unspecified" && !reason.is_empty() {
+        detail.clear();
+        reason
+    } else {
+        title.to_owned()
     };
     let mut result =
         json!({"code":code,"stage":stage,"title":title,"detail":detail,"actions":actions});
