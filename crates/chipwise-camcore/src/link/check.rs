@@ -1529,11 +1529,22 @@ impl<'a> Checks<'a, '_, '_> {
         let radius = self.env.assembly.cutter().profile().max_radius();
         let side = Unit3::new(axis.any_orthonormal_vector()).map_or(Vec3::X, Unit3::get);
         let other = axis.cross(side);
+        // Eight rim directions at 45 degree steps, without trigonometry.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
         let offsets: Vec<Vec3> = std::iter::once(Vec3::ZERO)
-            .chain((0..8).map(|i| {
-                let (sin, cos) = (f64::from(i) * std::f64::consts::FRAC_PI_4).sin_cos();
-                (side * cos + other * sin) * radius
-            }))
+            .chain(
+                [
+                    (1.0, 0.0),
+                    (half, half),
+                    (0.0, 1.0),
+                    (-half, half),
+                    (-1.0, 0.0),
+                    (-half, -half),
+                    (0.0, -1.0),
+                    (half, -half),
+                ]
+                .map(|(cos, sin)| (side * cos + other * sin) * radius),
+            )
             .collect();
         let step = AXIAL_PROBE_STEP_MM.max(length / AXIAL_PROBE_STEPS);
         let levels = (length / step).ceil() as usize;
