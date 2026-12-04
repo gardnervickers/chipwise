@@ -1,0 +1,374 @@
+### experimental
+chipwise-cam timing: STEP parse 17.909 ms
+chipwise-cam timing: STEP analysis 654.712 ms
+chipwise-cam timing: STEP mesh 21.704 ms
+chipwise-cam timing: stock replay cache cap 4294967296 bytes
+chipwise-cam timing: setup geometry 149.700 ms
+chipwise-cam timing: setup geometry 0.008 ms
+chipwise-cam timing: top-facing-94b94e787248beee operation path cache miss
+chipwise-cam timing: top-facing-94b94e787248beee pipeline PlanTimings { pattern_ms: 0.155514, axis_ms: 1.650268, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.057168, clearance_ms: 61.511313, selection_ms: 0.0, smoothing_ms: 0.198235, linking_ms: 0.352797, validation_ms: 0.0035269999999999998 }
+chipwise-cam timing: top-facing-94b94e787248beee plan 66.021 ms
+chipwise-cam timing: top-facing-94b94e787248beee stock commit 43.062 ms
+chipwise-cam timing: top-facing-94b94e787248beee commit cache miss (1 entries, 7334931 bytes, 7334931 before eviction)
+chipwise-cam timing: top-roughing-94b94e787248beee operation path cache miss
+chipwise-cam timing: top-roughing-94b94e787248beee resolve PlanTimings { pattern_ms: 758.4646130000001, axis_ms: 0.4447399999999999, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.242869, clearance_ms: 505.06946500000004, selection_ms: 0.0, smoothing_ms: 0.180492, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-roughing-94b94e787248beee link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 133.829378, validation_ms: 0.966948 }
+chipwise-cam timing: top-roughing-94b94e787248beee plan 1410.882 ms
+chipwise-cam timing: top-roughing-94b94e787248beee stock commit 225.828 ms
+chipwise-cam timing: top-roughing-94b94e787248beee commit cache miss (2 entries, 42742016 bytes, 42742016 before eviction)
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 operation path cache miss
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 pipeline PlanTimings { pattern_ms: 0.531545, axis_ms: 0.382871, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.451824, clearance_ms: 0.580969, selection_ms: 0.003816, smoothing_ms: 0.303383, linking_ms: 44.228349, validation_ms: 0.012795 }
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 plan 47.066 ms
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 stock commit 55.736 ms
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 commit cache miss (3 entries, 49428364 bytes, 49428364 before eviction)
+chipwise-cam timing: top-spot-f0fad318c0566cea operation path cache miss
+chipwise-cam timing: hole target preparation 0.032 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 55.630 ms
+chipwise-cam timing: top-spot-f0fad318c0566cea plan 55.915 ms
+chipwise-cam timing: top-spot-f0fad318c0566cea stock commit 52.077 ms
+chipwise-cam timing: top-spot-f0fad318c0566cea commit cache miss (4 entries, 50725025 bytes, 50725025 before eviction)
+chipwise-cam timing: top-spot-c09dec7209e14905 operation path cache miss
+chipwise-cam timing: hole target preparation 0.028 ms
+chipwise-cam timing: hole mouth selection 0.001 ms
+chipwise-cam timing: hole strategy 16.952 ms
+chipwise-cam timing: top-spot-c09dec7209e14905 plan 17.284 ms
+chipwise-cam timing: top-spot-c09dec7209e14905 stock commit 41.629 ms
+chipwise-cam timing: top-spot-c09dec7209e14905 commit cache miss (5 entries, 52043554 bytes, 52043554 before eviction)
+chipwise-cam timing: top-holes-f0fad318c0566cea operation path cache miss
+chipwise-cam timing: hole target preparation 0.041 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 2.520 ms
+chipwise-cam timing: top-holes-f0fad318c0566cea plan 2.981 ms
+chipwise-cam timing: top-holes-f0fad318c0566cea stock commit 39.708 ms
+chipwise-cam timing: top-holes-f0fad318c0566cea commit cache miss (6 entries, 54190876 bytes, 54190876 before eviction)
+chipwise-cam timing: top-holes-c09dec7209e14905 operation path cache miss
+chipwise-cam timing: hole target preparation 0.054 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 79.646 ms
+chipwise-cam timing: top-holes-c09dec7209e14905 plan 80.279 ms
+chipwise-cam timing: top-holes-c09dec7209e14905 stock commit 45.476 ms
+chipwise-cam timing: top-holes-c09dec7209e14905 commit cache miss (7 entries, 55760266 bytes, 55760266 before eviction)
+chipwise-cam timing: top-thread-c0128579c13ab368 operation path cache miss
+chipwise-cam timing: hole target preparation 0.052 ms
+chipwise-cam timing: hole mouth selection 0.001 ms
+chipwise-cam timing: hole strategy 46.008 ms
+chipwise-cam timing: top-thread-c0128579c13ab368 plan 47.086 ms
+chipwise-cam timing: top-thread-c0128579c13ab368 stock commit 108.502 ms
+chipwise-cam timing: top-thread-c0128579c13ab368 commit cache miss (8 entries, 63789581 bytes, 63789581 before eviction)
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 operation path cache miss
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 pipeline PlanTimings { pattern_ms: 1.067347, axis_ms: 0.90899, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.148561, clearance_ms: 72.986669, selection_ms: 0.003967, smoothing_ms: 0.156296, linking_ms: 164.60818, validation_ms: 0.029025000000000002 }
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 plan 240.541 ms
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 stock commit 56.015 ms
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 commit cache miss (9 entries, 76581453 bytes, 76581453 before eviction)
+chipwise-cam timing: top-slot-016296e3242698e0 operation path cache miss
+chipwise-cam timing: top-slot-016296e3242698e0 resolve PlanTimings { pattern_ms: 0.014867, axis_ms: 0.266635, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.099087, clearance_ms: 71.676172, selection_ms: 0.0, smoothing_ms: 0.107804, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-slot-016296e3242698e0 link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 239.515409, validation_ms: 0.004429000000000001 }
+chipwise-cam timing: top-slot-016296e3242698e0 plan 312.219 ms
+chipwise-cam timing: top-slot-016296e3242698e0 stock commit 45.997 ms
+chipwise-cam timing: top-slot-016296e3242698e0 commit cache miss (10 entries, 79842358 bytes, 79842358 before eviction)
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 operation path cache miss
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 resolve PlanTimings { pattern_ms: 353.72666799999996, axis_ms: 4.2477219999999996, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.186092, clearance_ms: 93.220444, selection_ms: 0.0, smoothing_ms: 7.4738809999999996, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 100.051689, validation_ms: 0.292122 }
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 plan 561.895 ms
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 stock commit 78.847 ms
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 commit cache miss (11 entries, 91897280 bytes, 91897280 before eviction)
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b operation path cache miss
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b pipeline PlanTimings { pattern_ms: 0.8418810000000001, axis_ms: 1.2286599999999999, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.177095, clearance_ms: 69.497343, selection_ms: 0.003496, smoothing_ms: 0.143171, linking_ms: 182.466243, validation_ms: 0.019377000000000002 }
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b plan 256.169 ms
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b stock commit 47.979 ms
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b commit cache miss (12 entries, 101857396 bytes, 101857396 before eviction)
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 operation path cache miss
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 pipeline PlanTimings { pattern_ms: 0.041538, axis_ms: 0.13852099999999998, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.055194999999999994, clearance_ms: 40.948929, selection_ms: 0.0, smoothing_ms: 0.02104, linking_ms: 60.16048, validation_ms: 0.007103 }
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 plan 101.860 ms
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 stock commit 55.799 ms
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 commit cache miss (13 entries, 111142028 bytes, 111142028 before eviction)
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 operation path cache miss
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 pipeline PlanTimings { pattern_ms: 0.025889, axis_ms: 0.083568, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.047401, clearance_ms: 33.702358000000004, selection_ms: 0.0, smoothing_ms: 0.0159, linking_ms: 33.260733, validation_ms: 0.002384 }
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 plan 67.497 ms
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 stock commit 52.886 ms
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 commit cache miss (14 entries, 116993936 bytes, 116993936 before eviction)
+chipwise-cam timing: top-spot-33937eacb67c3637 operation path cache miss
+chipwise-cam timing: hole target preparation 0.027 ms
+chipwise-cam timing: hole mouth selection 0.001 ms
+chipwise-cam timing: hole strategy 1.934 ms
+chipwise-cam timing: top-spot-33937eacb67c3637 plan 2.165 ms
+chipwise-cam timing: top-spot-33937eacb67c3637 stock commit 52.525 ms
+chipwise-cam timing: top-spot-33937eacb67c3637 commit cache miss (15 entries, 118611769 bytes, 118611769 before eviction)
+chipwise-cam timing: top-spot-25b144d8ea8f5041 operation path cache miss
+chipwise-cam timing: hole target preparation 0.039 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 1.444 ms
+chipwise-cam timing: top-spot-25b144d8ea8f5041 plan 1.755 ms
+chipwise-cam timing: top-spot-25b144d8ea8f5041 stock commit 55.542 ms
+chipwise-cam timing: top-spot-25b144d8ea8f5041 commit cache miss (16 entries, 120086594 bytes, 120086594 before eviction)
+chipwise-cam timing: top-holes-33937eacb67c3637 operation path cache miss
+chipwise-cam timing: hole target preparation 0.040 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 210.503 ms
+chipwise-cam timing: top-holes-33937eacb67c3637 plan 210.800 ms
+chipwise-cam timing: top-holes-33937eacb67c3637 stock commit 43.930 ms
+chipwise-cam timing: top-holes-33937eacb67c3637 commit cache miss (17 entries, 127504032 bytes, 127504032 before eviction)
+chipwise-cam timing: top-holes-25b144d8ea8f5041 operation path cache miss
+chipwise-cam timing: hole target preparation 0.034 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 1680.671 ms
+chipwise-cam timing: top-holes-25b144d8ea8f5041 plan 1680.963 ms
+chipwise-cam timing: top-holes-25b144d8ea8f5041 stock commit 128.006 ms
+chipwise-cam timing: top-holes-25b144d8ea8f5041 commit cache miss (18 entries, 168705406 bytes, 168705406 before eviction)
+chipwise-cam timing: top-counterbore-8f954bb3fcbebfb7 operation path cache miss
+chipwise-cam timing: hole target preparation 0.041 ms
+chipwise-cam timing: hole mouth selection 0.006 ms
+chipwise-cam timing: hole strategy 1759.427 ms
+chipwise-cam timing: top-counterbore-8f954bb3fcbebfb7 plan 1759.736 ms
+chipwise-cam timing: top-counterbore-8f954bb3fcbebfb7 stock commit 159.791 ms
+chipwise-cam timing: top-counterbore-8f954bb3fcbebfb7 commit cache miss (19 entries, 207545330 bytes, 207545330 before eviction)
+chipwise-cam timing: top-slot-78f234ceb06d9593 operation path cache miss
+chipwise-cam timing: top-slot-78f234ceb06d9593 resolve PlanTimings { pattern_ms: 0.009297999999999999, axis_ms: 0.202965, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.075923, clearance_ms: 51.890155, selection_ms: 0.0, smoothing_ms: 0.083057, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-slot-78f234ceb06d9593 link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 323.57044099999996, validation_ms: 0.002875 }
+chipwise-cam timing: top-slot-78f234ceb06d9593 plan 376.357 ms
+chipwise-cam timing: top-slot-78f234ceb06d9593 stock commit 68.594 ms
+chipwise-cam timing: top-slot-78f234ceb06d9593 commit cache miss (20 entries, 214017535 bytes, 214017535 before eviction)
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 operation path cache miss
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 pipeline PlanTimings { pattern_ms: 178.080033, axis_ms: 0.35585300000000003, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.148781, clearance_ms: 57.806810999999996, selection_ms: 0.0, smoothing_ms: 0.214155, linking_ms: 13.896844, validation_ms: 0.0 }
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 pipeline PlanTimings { pattern_ms: 3.169592, axis_ms: 0.378445, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.17864699999999997, clearance_ms: 53.786519999999996, selection_ms: 0.0, smoothing_ms: 0.229674, linking_ms: 2139.903008, validation_ms: 0.024025 }
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 plan 2449.083 ms
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 stock commit 107.255 ms
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 commit cache miss (21 entries, 271773919 bytes, 271773919 before eviction)
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 operation path cache miss
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 resolve PlanTimings { pattern_ms: 0.202523, axis_ms: 0.20881400000000003, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.043904000000000006, clearance_ms: 204.32808, selection_ms: 0.0, smoothing_ms: 33.533680000000004, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: chamfer resolve 238.481 ms
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 15.023354, validation_ms: 0.003176 }
+chipwise-cam timing: chamfer link 15.101 ms
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 plan 254.386 ms
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 stock commit 76.289 ms
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 commit cache miss (22 entries, 281822172 bytes, 281822172 before eviction)
+chipwise-cam timing: bottom-facing-94b94e787248beee operation path cache miss
+chipwise-cam timing: bottom-facing-94b94e787248beee pipeline PlanTimings { pattern_ms: 155.23056499999998, axis_ms: 1.463006, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.095942, clearance_ms: 479.31653600000004, selection_ms: 0.0, smoothing_ms: 0.20170100000000002, linking_ms: 99.58333599999999, validation_ms: 0.009467999999999999 }
+chipwise-cam timing: bottom-facing-94b94e787248beee plan 1926.543 ms
+chipwise-cam timing: bottom-facing-94b94e787248beee stock commit 81.439 ms
+chipwise-cam timing: bottom-facing-94b94e787248beee commit cache miss (23 entries, 346184486 bytes, 346184486 before eviction)
+chipwise-cam timing: bottom-outside_profile-56cabc99dddb2139 operation path cache miss
+chipwise-cam timing: bottom-outside_profile-56cabc99dddb2139 pipeline PlanTimings { pattern_ms: 31.020840000000003, axis_ms: 0.458167, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.244202, clearance_ms: 33.478977, selection_ms: 0.0, smoothing_ms: 0.264009, linking_ms: 0.6210439999999999, validation_ms: 0.019808 }
+chipwise-cam timing: bottom-outside_profile-56cabc99dddb2139 plan 66.913 ms
+chipwise-cam timing: setup geometry 210.778 ms
+chipwise-cam timing: top-roughing-94b94e787248beee operation path cache miss
+S5TIME schedule_ms 1902.8 stock_model_ms 0.0
+S5TIME level 0 level_ms 0.3 plan_ms 6849.8 bridge_ms 0.0 certify_ms 183.2 append_ms 0.1
+S5TIME level 1 level_ms 0.1 plan_ms 4237.1 bridge_ms 0.0 certify_ms 233.0 append_ms 0.1
+S5TIME level 2 level_ms 0.1 plan_ms 4250.7 bridge_ms 0.0 certify_ms 259.2 append_ms 0.1
+S5TIME level 3 level_ms 0.1 plan_ms 757.9 bridge_ms 0.0 certify_ms 60.5 append_ms 0.0
+S5TIME level 4 level_ms 0.1 plan_ms 753.8 bridge_ms 0.0 certify_ms 60.7 append_ms 0.0
+S5TIME level 5 level_ms 0.1 plan_ms 668.5 bridge_ms 0.0 certify_ms 57.6 append_ms 0.0
+S5TIME level 6 level_ms 0.1 plan_ms 314.7 bridge_ms 0.0 certify_ms 29.6 append_ms 0.0
+S5FEED Cut PerMinute(4999.995202677086) moves 12903 length_mm 13905.8
+S5FEED Link PerMinute(4999.995202677086) moves 162 length_mm 679.9
+S5FEED Link PerMinute(714.1415624331206) moves 24 length_mm 73.8
+S5FEED Rapid Rapid moves 174 length_mm 9447.8
+S5FEED Retract PerMinute(4999.995202677086) moves 35 length_mm 373.6
+S5TIME generate_ms 20620.9 assemble_ms 1.1 validate_ms 3.3 audit_ms 11803.5 legs 13298
+chipwise-cam timing: top-roughing-94b94e787248beee plan 32481.177 ms
+### default
+chipwise-cam timing: STEP parse 17.328 ms
+chipwise-cam timing: STEP analysis 550.223 ms
+chipwise-cam timing: STEP mesh 20.110 ms
+chipwise-cam timing: stock replay cache cap 4294967296 bytes
+chipwise-cam timing: setup geometry 114.763 ms
+chipwise-cam timing: setup geometry 0.005 ms
+chipwise-cam timing: top-facing-94b94e787248beee operation path cache miss
+chipwise-cam timing: top-facing-94b94e787248beee pipeline PlanTimings { pattern_ms: 0.130787, axis_ms: 1.522718, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.049394, clearance_ms: 61.027667, selection_ms: 0.0, smoothing_ms: 0.133903, linking_ms: 0.255914, validation_ms: 0.003557 }
+chipwise-cam timing: top-facing-94b94e787248beee plan 65.027 ms
+chipwise-cam timing: top-facing-94b94e787248beee stock commit 38.009 ms
+chipwise-cam timing: top-facing-94b94e787248beee commit cache miss (1 entries, 7334931 bytes, 7334931 before eviction)
+chipwise-cam timing: top-roughing-94b94e787248beee operation path cache miss
+chipwise-cam timing: top-roughing-94b94e787248beee resolve PlanTimings { pattern_ms: 1090.5084769999999, axis_ms: 0.38563, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.124426, clearance_ms: 456.55408600000004, selection_ms: 0.0, smoothing_ms: 0.144514, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-roughing-94b94e787248beee link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 127.86456900000002, validation_ms: 1.016252 }
+chipwise-cam timing: top-roughing-94b94e787248beee plan 1688.932 ms
+chipwise-cam timing: top-roughing-94b94e787248beee stock commit 223.549 ms
+chipwise-cam timing: top-roughing-94b94e787248beee commit cache miss (2 entries, 42742016 bytes, 42742016 before eviction)
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 operation path cache miss
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 pipeline PlanTimings { pattern_ms: 0.526586, axis_ms: 0.32313200000000003, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.21204199999999998, clearance_ms: 0.474587, selection_ms: 0.003667, smoothing_ms: 0.085071, linking_ms: 41.238742, validation_ms: 0.012053 }
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 plan 43.427 ms
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 stock commit 43.961 ms
+chipwise-cam timing: top-flat_finish-d66e49bb11d36682 commit cache miss (3 entries, 49428364 bytes, 49428364 before eviction)
+chipwise-cam timing: top-spot-f0fad318c0566cea operation path cache miss
+chipwise-cam timing: hole target preparation 0.024 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 58.223 ms
+chipwise-cam timing: top-spot-f0fad318c0566cea plan 58.461 ms
+chipwise-cam timing: top-spot-f0fad318c0566cea stock commit 39.878 ms
+chipwise-cam timing: top-spot-f0fad318c0566cea commit cache miss (4 entries, 50725025 bytes, 50725025 before eviction)
+chipwise-cam timing: top-spot-c09dec7209e14905 operation path cache miss
+chipwise-cam timing: hole target preparation 0.037 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 18.843 ms
+chipwise-cam timing: top-spot-c09dec7209e14905 plan 19.143 ms
+chipwise-cam timing: top-spot-c09dec7209e14905 stock commit 35.547 ms
+chipwise-cam timing: top-spot-c09dec7209e14905 commit cache miss (5 entries, 52043554 bytes, 52043554 before eviction)
+chipwise-cam timing: top-holes-f0fad318c0566cea operation path cache miss
+chipwise-cam timing: hole target preparation 0.037 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 2.459 ms
+chipwise-cam timing: top-holes-f0fad318c0566cea plan 2.926 ms
+chipwise-cam timing: top-holes-f0fad318c0566cea stock commit 37.352 ms
+chipwise-cam timing: top-holes-f0fad318c0566cea commit cache miss (6 entries, 54190876 bytes, 54190876 before eviction)
+chipwise-cam timing: top-holes-c09dec7209e14905 operation path cache miss
+chipwise-cam timing: hole target preparation 0.032 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 91.462 ms
+chipwise-cam timing: top-holes-c09dec7209e14905 plan 91.979 ms
+chipwise-cam timing: top-holes-c09dec7209e14905 stock commit 38.643 ms
+chipwise-cam timing: top-holes-c09dec7209e14905 commit cache miss (7 entries, 55760266 bytes, 55760266 before eviction)
+chipwise-cam timing: top-thread-c0128579c13ab368 operation path cache miss
+chipwise-cam timing: hole target preparation 0.027 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 27.881 ms
+chipwise-cam timing: top-thread-c0128579c13ab368 plan 28.542 ms
+chipwise-cam timing: top-thread-c0128579c13ab368 stock commit 80.796 ms
+chipwise-cam timing: top-thread-c0128579c13ab368 commit cache miss (8 entries, 63789581 bytes, 63789581 before eviction)
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 operation path cache miss
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 pipeline PlanTimings { pattern_ms: 1.261184, axis_ms: 0.7772279999999999, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 2.069483, clearance_ms: 63.701311999999994, selection_ms: 0.0040479999999999995, smoothing_ms: 0.182915, linking_ms: 177.383697, validation_ms: 0.018865999999999997 }
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 plan 245.974 ms
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 stock commit 58.586 ms
+chipwise-cam timing: top-flat_finish-7b510eb9549272b9 commit cache miss (9 entries, 76581453 bytes, 76581453 before eviction)
+chipwise-cam timing: top-slot-016296e3242698e0 operation path cache miss
+chipwise-cam timing: top-slot-016296e3242698e0 resolve PlanTimings { pattern_ms: 0.010679999999999999, axis_ms: 0.20206100000000002, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.11048000000000001, clearance_ms: 69.283007, selection_ms: 0.0, smoothing_ms: 0.08785599999999999, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-slot-016296e3242698e0 link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 240.886876, validation_ms: 0.004438 }
+chipwise-cam timing: top-slot-016296e3242698e0 plan 311.139 ms
+chipwise-cam timing: top-slot-016296e3242698e0 stock commit 41.178 ms
+chipwise-cam timing: top-slot-016296e3242698e0 commit cache miss (10 entries, 79842358 bytes, 79842358 before eviction)
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 operation path cache miss
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 resolve PlanTimings { pattern_ms: 510.058001, axis_ms: 4.637078000000001, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.162718, clearance_ms: 91.341033, selection_ms: 0.0, smoothing_ms: 7.943349, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 104.655898, validation_ms: 0.297382 }
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 plan 722.055 ms
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 stock commit 84.243 ms
+chipwise-cam timing: top-roughing-rest-e438222004d8e338 commit cache miss (11 entries, 91897280 bytes, 91897280 before eviction)
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b operation path cache miss
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b pipeline PlanTimings { pattern_ms: 0.8647149999999999, axis_ms: 0.695876, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.22717, clearance_ms: 85.106284, selection_ms: 0.003516, smoothing_ms: 0.217622, linking_ms: 192.072431, validation_ms: 0.025438 }
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b plan 281.374 ms
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b stock commit 43.569 ms
+chipwise-cam timing: top-flat_finish-c4c5dd7eb1aa8c2b commit cache miss (12 entries, 101857396 bytes, 101857396 before eviction)
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 operation path cache miss
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 pipeline PlanTimings { pattern_ms: 0.038132, axis_ms: 0.113185, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.060945, clearance_ms: 53.981676, selection_ms: 0.0, smoothing_ms: 0.01587, linking_ms: 55.886818, validation_ms: 0.0037270000000000003 }
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 plan 110.464 ms
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 stock commit 57.111 ms
+chipwise-cam timing: top-wall_finish-7bb61e3b73327b70 commit cache miss (13 entries, 111142028 bytes, 111142028 before eviction)
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 operation path cache miss
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 pipeline PlanTimings { pattern_ms: 0.025348, axis_ms: 0.087647, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.024546, clearance_ms: 34.980851, selection_ms: 0.0, smoothing_ms: 0.016301, linking_ms: 39.395857, validation_ms: 0.0023049999999999998 }
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 plan 74.925 ms
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 stock commit 39.608 ms
+chipwise-cam timing: top-wall_finish-1d3ec655d9dc1d40 commit cache miss (14 entries, 116993936 bytes, 116993936 before eviction)
+chipwise-cam timing: top-spot-33937eacb67c3637 operation path cache miss
+chipwise-cam timing: hole target preparation 0.039 ms
+chipwise-cam timing: hole mouth selection 0.001 ms
+chipwise-cam timing: hole strategy 1.929 ms
+chipwise-cam timing: top-spot-33937eacb67c3637 plan 2.214 ms
+chipwise-cam timing: top-spot-33937eacb67c3637 stock commit 42.763 ms
+chipwise-cam timing: top-spot-33937eacb67c3637 commit cache miss (15 entries, 118611769 bytes, 118611769 before eviction)
+chipwise-cam timing: top-spot-25b144d8ea8f5041 operation path cache miss
+chipwise-cam timing: hole target preparation 0.020 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 0.944 ms
+chipwise-cam timing: top-spot-25b144d8ea8f5041 plan 1.192 ms
+chipwise-cam timing: top-spot-25b144d8ea8f5041 stock commit 39.089 ms
+chipwise-cam timing: top-spot-25b144d8ea8f5041 commit cache miss (16 entries, 120086594 bytes, 120086594 before eviction)
+chipwise-cam timing: top-holes-33937eacb67c3637 operation path cache miss
+chipwise-cam timing: hole target preparation 0.038 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 214.220 ms
+chipwise-cam timing: top-holes-33937eacb67c3637 plan 214.487 ms
+chipwise-cam timing: top-holes-33937eacb67c3637 stock commit 44.174 ms
+chipwise-cam timing: top-holes-33937eacb67c3637 commit cache miss (17 entries, 127504032 bytes, 127504032 before eviction)
+chipwise-cam timing: top-holes-25b144d8ea8f5041 operation path cache miss
+chipwise-cam timing: hole target preparation 0.029 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 1393.733 ms
+chipwise-cam timing: top-holes-25b144d8ea8f5041 plan 1394.010 ms
+chipwise-cam timing: top-holes-25b144d8ea8f5041 stock commit 88.394 ms
+chipwise-cam timing: top-holes-25b144d8ea8f5041 commit cache miss (18 entries, 168705406 bytes, 168705406 before eviction)
+chipwise-cam timing: top-counterbore-8f954bb3fcbebfb7 operation path cache miss
+chipwise-cam timing: hole target preparation 0.038 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 1687.934 ms
+chipwise-cam timing: top-counterbore-8f954bb3fcbebfb7 plan 1688.222 ms
+chipwise-cam timing: top-counterbore-8f954bb3fcbebfb7 stock commit 127.675 ms
+chipwise-cam timing: top-counterbore-8f954bb3fcbebfb7 commit cache miss (19 entries, 207545330 bytes, 207545330 before eviction)
+chipwise-cam timing: top-slot-78f234ceb06d9593 operation path cache miss
+chipwise-cam timing: top-slot-78f234ceb06d9593 resolve PlanTimings { pattern_ms: 0.008996999999999998, axis_ms: 0.125356, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.07272700000000001, clearance_ms: 48.895299, selection_ms: 0.0, smoothing_ms: 0.06885000000000001, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-slot-78f234ceb06d9593 link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 257.211536, validation_ms: 0.002895 }
+chipwise-cam timing: top-slot-78f234ceb06d9593 plan 306.939 ms
+chipwise-cam timing: top-slot-78f234ceb06d9593 stock commit 58.687 ms
+chipwise-cam timing: top-slot-78f234ceb06d9593 commit cache miss (20 entries, 214017535 bytes, 214017535 before eviction)
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 operation path cache miss
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 pipeline PlanTimings { pattern_ms: 174.130129, axis_ms: 0.334964, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.17986000000000002, clearance_ms: 45.713724, selection_ms: 0.0, smoothing_ms: 0.188766, linking_ms: 12.746821, validation_ms: 0.0 }
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 pipeline PlanTimings { pattern_ms: 3.0928770000000005, axis_ms: 0.241816, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.103395, clearance_ms: 52.774695, selection_ms: 0.0, smoothing_ms: 0.20124, linking_ms: 1943.630793, validation_ms: 0.023745000000000002 }
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 plan 2234.207 ms
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 stock commit 88.537 ms
+chipwise-cam timing: top-outside_profile-a4505e7fe97c2e80 commit cache miss (21 entries, 271773919 bytes, 271773919 before eviction)
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 operation path cache miss
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 resolve PlanTimings { pattern_ms: 0.19199300000000002, axis_ms: 0.15952200000000002, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.045537, clearance_ms: 197.040669, selection_ms: 0.0, smoothing_ms: 29.825813999999998, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: chamfer resolve 227.426 ms
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 13.181453, validation_ms: 0.003898 }
+chipwise-cam timing: chamfer link 13.273 ms
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 plan 241.437 ms
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 stock commit 58.507 ms
+chipwise-cam timing: top-edge_chamfer-64fab203ea8e4572 commit cache miss (22 entries, 281822172 bytes, 281822172 before eviction)
+chipwise-cam timing: bottom-facing-94b94e787248beee operation path cache miss
+chipwise-cam timing: bottom-facing-94b94e787248beee pipeline PlanTimings { pattern_ms: 152.09758200000002, axis_ms: 0.168198, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.118644, clearance_ms: 565.909758, selection_ms: 0.0, smoothing_ms: 0.149373, linking_ms: 91.798811, validation_ms: 0.007855000000000001 }
+chipwise-cam timing: bottom-facing-94b94e787248beee plan 1950.252 ms
+chipwise-cam timing: bottom-facing-94b94e787248beee stock commit 77.413 ms
+chipwise-cam timing: bottom-facing-94b94e787248beee commit cache miss (23 entries, 346184486 bytes, 346184486 before eviction)
+chipwise-cam timing: bottom-outside_profile-56cabc99dddb2139 operation path cache miss
+chipwise-cam timing: bottom-outside_profile-56cabc99dddb2139 pipeline PlanTimings { pattern_ms: 27.790405, axis_ms: 0.27518000000000004, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.185971, clearance_ms: 30.556776, selection_ms: 0.0, smoothing_ms: 0.206991, linking_ms: 0.522799, validation_ms: 0.023765 }
+chipwise-cam timing: bottom-outside_profile-56cabc99dddb2139 plan 60.042 ms
+chipwise-cam timing: setup geometry 110.876 ms
+chipwise-cam timing: top-roughing-94b94e787248beee operation path cache miss
+chipwise-cam timing: top-roughing-94b94e787248beee resolve PlanTimings { pattern_ms: 668.084371, axis_ms: 0.513701, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.18334699999999998, clearance_ms: 297.383226, selection_ms: 0.0, smoothing_ms: 0.126429, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-roughing-94b94e787248beee link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 120.68214300000001, validation_ms: 1.006573 }
+chipwise-cam timing: top-roughing-94b94e787248beee plan 1099.195 ms
+### experimental-commit
+chipwise-cam timing: STEP parse 35.807 ms
+chipwise-cam timing: STEP analysis 964.468 ms
+chipwise-cam timing: STEP mesh 35.445 ms
+chipwise-cam timing: stock replay cache cap 4294967296 bytes
+chipwise-cam timing: setup geometry 184.680 ms
+chipwise-cam timing: top-roughing-94b94e787248beee operation path cache miss
+S5TIME schedule_ms 942.2 stock_model_ms 0.0
+S5TIME level 0 level_ms 0.2 plan_ms 5103.6 bridge_ms 0.0 certify_ms 156.8 append_ms 0.1
+S5TIME level 1 level_ms 0.1 plan_ms 3679.0 bridge_ms 0.0 certify_ms 191.0 append_ms 0.2
+S5TIME level 2 level_ms 0.1 plan_ms 3632.3 bridge_ms 0.0 certify_ms 212.9 append_ms 0.5
+S5TIME level 3 level_ms 0.1 plan_ms 663.4 bridge_ms 0.0 certify_ms 51.7 append_ms 0.1
+S5TIME level 4 level_ms 0.1 plan_ms 688.1 bridge_ms 0.0 certify_ms 53.5 append_ms 0.1
+S5TIME level 5 level_ms 0.1 plan_ms 614.5 bridge_ms 0.0 certify_ms 52.0 append_ms 0.1
+S5TIME level 6 level_ms 0.1 plan_ms 292.5 bridge_ms 0.0 certify_ms 27.2 append_ms 0.0
+S5FEED Cut PerMinute(4999.995202677086) moves 12903 length_mm 13905.8
+S5FEED Link PerMinute(4999.995202677086) moves 162 length_mm 679.9
+S5FEED Link PerMinute(714.1415624331206) moves 24 length_mm 73.8
+S5FEED Rapid Rapid moves 174 length_mm 9447.8
+S5FEED Retract PerMinute(4999.995202677086) moves 35 length_mm 373.6
+S5TIME generate_ms 16363.1 assemble_ms 1.6 validate_ms 2.9 audit_ms 8914.7 legs 13298
+chipwise-cam timing: top-roughing-94b94e787248beee plan 25311.779 ms
+chipwise-cam timing: top-roughing-94b94e787248beee stock commit 129.977 ms
+chipwise-cam timing: top-roughing-94b94e787248beee commit cache miss (1 entries, 30501889 bytes, 30501889 before eviction)
+chipwise-cam timing: top-spot-f0fad318c0566cea operation path cache miss
+chipwise-cam timing: hole target preparation 0.030 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 52.483 ms
+chipwise-cam timing: top-spot-f0fad318c0566cea plan 52.775 ms
+### default-commit
+chipwise-cam timing: STEP parse 15.871 ms
+chipwise-cam timing: STEP analysis 519.016 ms
+chipwise-cam timing: STEP mesh 19.322 ms
+chipwise-cam timing: stock replay cache cap 4294967296 bytes
+chipwise-cam timing: setup geometry 109.290 ms
+chipwise-cam timing: top-roughing-94b94e787248beee operation path cache miss
+chipwise-cam timing: top-roughing-94b94e787248beee resolve PlanTimings { pattern_ms: 504.51823100000007, axis_ms: 0.38497000000000003, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.12876400000000002, clearance_ms: 213.365547, selection_ms: 0.0, smoothing_ms: 0.098927, linking_ms: 0.0, validation_ms: 0.0 }
+chipwise-cam timing: top-roughing-94b94e787248beee link PlanTimings { pattern_ms: 0.0, axis_ms: 0.0, accessibility_ms: 0.0, accessibility_map_ms: 0.0, contact_ms: 0.0, clearance_ms: 0.0, selection_ms: 0.0, smoothing_ms: 0.0, linking_ms: 115.015535, validation_ms: 0.950578 }
+chipwise-cam timing: top-roughing-94b94e787248beee plan 846.445 ms
+chipwise-cam timing: top-roughing-94b94e787248beee stock commit 187.384 ms
+chipwise-cam timing: top-roughing-94b94e787248beee commit cache miss (1 entries, 41014765 bytes, 41014765 before eviction)
+chipwise-cam timing: top-spot-f0fad318c0566cea operation path cache miss
+chipwise-cam timing: hole target preparation 0.030 ms
+chipwise-cam timing: hole mouth selection 0.000 ms
+chipwise-cam timing: hole strategy 53.634 ms
+chipwise-cam timing: top-spot-f0fad318c0566cea plan 53.883 ms

@@ -1,0 +1,4 @@
+kind	feed_mode	F	moves	length_mm
+G0	rapid	-	175	9457.783371
+G1	per_minute	714.141562	24	73.800000
+G1	per_minute	4999.995203	13100	14959.268953
