@@ -1,0 +1,2979 @@
+From a574347343e780dc034fd4517d97f4540fee48be Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 09:54:11 -0500
+Subject: [PATCH] Prepared connectors for experimental wavefront roughing,
+ audited after assembly
+
+Opt-in for the experimental wavefront pattern only. The planner supplies a
+typed PreparedStream of its ordered, already-certified connector legs with
+feeds, source IDs and explicit removal/travel intent. The linker assembles
+continuity and provenance only; it makes no route choices for supplied legs.
+A production audit replays every move against independently updated
+chronological dexel stock and decides contact exhaustively from the dexel
+columns under each swept cutter footprint (the boundary lattice only orders
+candidates), at the caller's posted tolerance, plus the shank, holder,
+fixed-scene and gouge checks. Any contact or undecidable column refuses the
+whole operation with a PlanError naming the move. Lowering and posting follow
+only a passing audit. The operation chain seeds replayable rolling dexel stock
+for it. Every other strategy is unchanged; adaptive and pocket outputs are
+byte-identical on the samples.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/chipwise-cam/src/engine.rs             |  11 +-
+ crates/chipwise-camcore/src/link/mod.rs       |   4 +
+ crates/chipwise-camcore/src/link/prepared.rs  | 241 +++++++++++
+ crates/chipwise-camcore/src/pattern.rs        |  21 +
+ crates/chipwise-camcore/src/pipeline/mod.rs   |  10 +
+ .../chipwise-camcore/src/pipeline/prepared.rs | 337 +++++++++++++++
+ .../chipwise-camcore/src/pipeline/resolve.rs  |   6 +
+ .../chipwise-camcore/tests/link/prepared.rs   | 362 ++++++++++++++++
+ crates/chipwise-camcore/tests/link_audit.rs   |   3 +
+ crates/chipwise-sim/src/stock.rs              | 395 +++++++++++++-----
+ crates/chipwise-sim/src/stock/planning.rs     | 289 +++++++++----
+ .../src/stock/planning/boundary.rs            |   3 -
+ .../src/stock/planning/clearance.rs           |  20 +-
+ .../src/stock/planning/cutter_contact.rs      | 251 +++++++++++
+ .../chipwise-sim/src/stock/planning/sparse.rs | 216 ++++++++++
+ crates/chipwise-sim/src/stock/replay_vec.rs   | 113 ++++-
+ crates/chipwise-stockview/src/commit.rs       |  65 ++-
+ crates/chipwise-stockview/src/lib.rs          |  44 ++
+ 18 files changed, 2152 insertions(+), 239 deletions(-)
+ create mode 100644 crates/chipwise-camcore/src/link/prepared.rs
+ create mode 100644 crates/chipwise-camcore/src/pipeline/prepared.rs
+ create mode 100644 crates/chipwise-camcore/tests/link/prepared.rs
+ create mode 100644 crates/chipwise-sim/src/stock/planning/cutter_contact.rs
+ create mode 100644 crates/chipwise-sim/src/stock/planning/sparse.rs
+
+diff --git a/crates/chipwise-cam/src/engine.rs b/crates/chipwise-cam/src/engine.rs
+index 52ba9ef5..07431ef6 100644
+--- a/crates/chipwise-cam/src/engine.rs
++++ b/crates/chipwise-cam/src/engine.rs
+@@ -564,6 +564,10 @@ pub(crate) fn run(
+                 .map_err(|message| input_error(operation, message))?;
+         }
+         let planned = operation_chain.with_input(op, link_options, |input| {
++            if op.pattern.prepared_posted_step().is_some() {
++                let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
++                return Ok(PlannedOperation::with_path(planned.path, op.allowance));
++            }
+             #[cfg(test)]
+             if tests::stock_timing::measure_rest(operation) {
+                 return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
+@@ -594,7 +598,7 @@ pub(crate) fn run(
+             }
+         });
+         match (planned, &milling_heights) {
+-            (Ok(mut planned), Some(heights)) => {
++            (Ok(mut planned), Some(heights)) if op.pattern.prepared_posted_step().is_none() => {
+                 if let Some(path) = &mut planned.path {
+                     heights.feed(path, op.feeds.plunge);
+                 }
+@@ -673,8 +677,9 @@ impl OperationChain<'_> {
+         let rolling_blank;
+         let stock: &dyn StockView = match self.stock {
+             Some(stock) => stock,
+-            None if self.seeds_rolling_stock
+-                && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
++            None if op.pattern.prepared_posted_step().is_some()
++                || (self.seeds_rolling_stock
++                    && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling) =>
+             {
+                 rolling_blank = self
+                     .job_stock
+diff --git a/crates/chipwise-camcore/src/link/mod.rs b/crates/chipwise-camcore/src/link/mod.rs
+index 1d62fbda..54bf6733 100644
+--- a/crates/chipwise-camcore/src/link/mod.rs
++++ b/crates/chipwise-camcore/src/link/mod.rs
+@@ -10,6 +10,7 @@ mod in_piece;
+ mod links;
+ mod options;
+ mod order;
++mod prepared;
+ mod stock;
+ 
+ pub use clearance::{ContactPoseClearance, lowering_clearance};
+@@ -18,6 +19,9 @@ pub use options::{
+     ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadSide, LeadStyle, LiftProfile,
+     LinkOptions, OrderingMode, StockLinking, WindingBalance,
+ };
++pub use prepared::{
++    DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
++};
+ 
+ use std::{
+     borrow::Cow,
+diff --git a/crates/chipwise-camcore/src/link/prepared.rs b/crates/chipwise-camcore/src/link/prepared.rs
+new file mode 100644
+index 00000000..0bf50a33
+--- /dev/null
++++ b/crates/chipwise-camcore/src/link/prepared.rs
+@@ -0,0 +1,241 @@
++//! Ordered, fixed-axis motion supplied by a planner and assembled without routing.
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use chipwise_geom::{Curve3, Point3, Unit3};
++use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, OpId, Span, ToolId, Toolpath};
++use serde::{Deserialize, Serialize};
++
++use crate::pipeline::{PlanError, PlanErrorKind, Stage};
++
++/// Provenance of an arriving planner chord.
++#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
++pub struct PreparedSource {
++    /// Planner level in execution order.
++    pub level: u32,
++    /// Operation-local pass identity.
++    pub pass: u32,
++    /// Arriving chord identity within the planner level.
++    pub chord: u32,
++}
++
++/// Stock intent independent of the requested feed and motion label.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
++pub enum PreparedIntent {
++    /// The cutter may remove stock while making this move.
++    Remove,
++    /// The move must remove no stock.
++    Travel,
++}
++
++/// One straight tip chord at the stream's constant tool axis.
++#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
++pub struct PreparedLeg {
++    /// Start point in part-frame millimetres.
++    pub from: Point3,
++    /// End point in part-frame millimetres.
++    pub to: Point3,
++    /// Planner's move label.
++    pub kind: MoveKind,
++    /// Programmed feed.
++    pub feed: Feed,
++    /// Allowed stock interaction.
++    pub intent: PreparedIntent,
++    /// Identity used in diagnostics and posted coverage.
++    pub source: PreparedSource,
++}
++
++/// Complete part-frame program for one operation, in schedule order.
++#[derive(Debug, Clone, Deserialize, Serialize)]
++pub struct PreparedStream {
++    /// Owning operation.
++    pub op: OpId,
++    /// Tool used throughout the program.
++    pub tool: ToolId,
++    /// Constant part-frame spindle direction.
++    pub axis: Unit3,
++    /// Complete ordered motion with no implicit transitions.
++    pub legs: Vec<PreparedLeg>,
++}
++
++/// Audit counts for one supplied planner level.
++#[derive(Debug, Clone, Default, Serialize)]
++pub struct PreparedLevelAudit {
++    /// Moves attempted.
++    pub audited: usize,
++    /// Moves certified.
++    pub clear: usize,
++    /// Moves with a contact witness.
++    pub contacts: usize,
++    /// Moves whose clearance could not be proved.
++    pub unresolved: usize,
++    /// Native ray columns examined by the cutter audit.
++    pub columns_tested: usize,
++}
++
++/// Independent audit results, including the attempted prefix on failure.
++#[derive(Debug, Clone, Default, Serialize)]
++pub struct PreparedAudit {
++    /// Attempted moves and verdicts by planner level.
++    pub levels: BTreeMap<u32, PreparedLevelAudit>,
++    /// Wall duration of the chronological audit in milliseconds.
++    pub audit_ms: f64,
++    /// Diagnostic for the first refusal, if any.
++    pub failure: Option<String>,
++}
++
++/// A decoded NC chord with its canonical span provenance, in part-frame mm.
++pub struct DecodedPreparedLeg {
++    /// Canonical span index reported by independent readback.
++    pub span: usize,
++    /// Decoded start point.
++    pub from: Point3,
++    /// Decoded end point.
++    pub to: Point3,
++}
++
++impl PreparedLeg {
++    pub(crate) fn error(
++        &self,
++        op: &OpId,
++        index: usize,
++        at: Point3,
++        kind: PlanErrorKind,
++        reason: impl std::fmt::Display,
++    ) -> PlanError {
++        let PreparedSource { level, pass, chord } = self.source;
++        PlanError::new(
++            op,
++            Stage::Linking,
++            Some(at),
++            kind,
++            format!(
++                "Prepared level {level} pass {pass}, source chord {chord}, move {index} ({:?}): {reason}",
++                self.kind
++            ),
++        )
++    }
++
++    fn canonical_kind(self) -> MoveKind {
++        if self.intent == PreparedIntent::Travel && self.kind == MoveKind::Plunge {
++            MoveKind::Link
++        } else {
++            self.kind
++        }
++    }
++}
++
++impl PreparedStream {
++    /// Assemble supplied moves exactly, retaining a one-to-one span/source mapping.
++    pub(crate) fn assemble(&self, op: &OpId, tool: &ToolId) -> Result<Toolpath, PlanError> {
++        if &self.op != op || &self.tool != tool || self.legs.is_empty() {
++            return Err(PlanError::new(
++                op,
++                Stage::Linking,
++                None,
++                PlanErrorKind::InvalidInput,
++                "The prepared stream must supply motion for this operation and tool.",
++            ));
++        }
++        let mut sources = BTreeSet::new();
++        let mut previous = None;
++        let mut spans = Vec::with_capacity(self.legs.len());
++        for (index, leg) in self.legs.iter().enumerate() {
++            let label = (leg.source.level, leg.source.pass, leg.source.chord);
++            let kind = leg.canonical_kind();
++            if kind.is_cutting() != (leg.intent == PreparedIntent::Remove)
++                || (leg.feed == Feed::Rapid && kind != MoveKind::Rapid)
++                || !sources.insert(label)
++                || previous.is_some_and(|tip| tip != leg.from)
++            {
++                return Err(leg.error(
++                    op,
++                    index,
++                    leg.from,
++                    PlanErrorKind::InvalidInput,
++                    "Invalid stock intent or feed, duplicate provenance, or discontinuous motion.",
++                ));
++            }
++            spans.push(Span::ConstantAxis {
++                axis: self.axis,
++                moves: vec![Move {
++                    curve: Curve3::Line {
++                        from: leg.from,
++                        to: leg.to,
++                    },
++                    kind,
++                    feed: leg.feed,
++                    tag: MoveTag {
++                        pass: Some(leg.source.pass),
++                        ..MoveTag::default()
++                    },
++                }],
++            });
++            previous = Some(leg.to);
++        }
++        Ok(Toolpath {
++            op: op.clone(),
++            tool: tool.clone(),
++            spans,
++            tolerance: Default::default(),
++        })
++    }
++
++    /// Refuse a posted result whose decoded, source-tagged segments omit any
++    /// supplied motion or depart from its straight chord by more than the post step.
++    pub fn verify_decoded_coverage(
++        &self,
++        decoded: &[DecodedPreparedLeg],
++        posted_step: f64,
++    ) -> Result<(), PlanError> {
++        let mut decoded = decoded.iter().peekable();
++        for (index, leg) in self.legs.iter().enumerate() {
++            let fail = || {
++                leg.error(
++                    &self.op,
++                    index,
++                    leg.from,
++                    PlanErrorKind::Validation,
++                    "Decoded NC does not cover the supplied source chord.",
++                )
++            };
++            let delta = leg.to - leg.from;
++            let length = delta.length();
++            if !(posted_step.is_finite() && posted_step > 0.0 && length.is_finite() && length > 0.0)
++            {
++                return Err(fail());
++            }
++            let direction = delta / length;
++            let near_chord = |p: Point3| {
++                let t = (p - leg.from).dot(direction).clamp(0.0, length);
++                p.distance(leg.from + direction * t) <= posted_step
++            };
++            let mut end = leg.from;
++            let mut found = false;
++            while let Some(piece) = decoded.next_if(|piece| piece.span == index) {
++                if !(piece.from.distance(end) <= posted_step
++                    && near_chord(piece.from)
++                    && near_chord(piece.to)
++                    && (piece.to - piece.from).dot(direction) > 0.0)
++                {
++                    return Err(fail());
++                }
++                end = piece.to;
++                found = true;
++            }
++            if !found || !(end.distance(leg.to) <= posted_step) {
++                return Err(fail());
++            }
++        }
++        if decoded.next().is_some() {
++            return Err(PlanError::new(
++                &self.op,
++                Stage::Validation,
++                None,
++                PlanErrorKind::Validation,
++                "Decoded NC has motion without a prepared source chord.",
++            ));
++        }
++        Ok(())
++    }
++}
+diff --git a/crates/chipwise-camcore/src/pattern.rs b/crates/chipwise-camcore/src/pattern.rs
+index 4da72112..3b724d91 100644
+--- a/crates/chipwise-camcore/src/pattern.rs
++++ b/crates/chipwise-camcore/src/pattern.rs
+@@ -183,6 +183,27 @@ pub trait Pattern: Send + Sync {
+     /// Generate the passes for the operation.
+     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
+ 
++    /// Opt into an ordered prepared stream and supply its linear posting step in mm.
++    fn prepared_posted_step(&self) -> Option<f64> {
++        None
++    }
++
++    /// Supply the complete part-frame motion, including its connectors.
++    fn generate_prepared(
++        &self,
++        ctx: &PatternCtx<'_>,
++    ) -> Result<crate::link::PreparedStream, PlanError> {
++        Err(ctx.error(
++            PlanErrorKind::InvalidInput,
++            "Prepared motion was not supplied.",
++        ))
++    }
++
++    /// Receive the chronological audit receipt, including on whole-operation refusal.
++    fn record_prepared_audit(&self, _report: &crate::link::PreparedAudit) -> Result<(), PlanError> {
++        Ok(())
++    }
++
+     /// Optionally generate passes using the part and tool assembly. The pattern
+     /// handles face selection itself for check-only guides. Explicit pose
+     /// passes can supply surface witnesses for the resolver's face filters.
+diff --git a/crates/chipwise-camcore/src/pipeline/mod.rs b/crates/chipwise-camcore/src/pipeline/mod.rs
+index d9137ca0..fc303bcd 100644
+--- a/crates/chipwise-camcore/src/pipeline/mod.rs
++++ b/crates/chipwise-camcore/src/pipeline/mod.rs
+@@ -12,6 +12,7 @@ mod orientation;
+ mod phong;
+ mod policy_normal;
+ mod precedence;
++mod prepared;
+ mod resolve;
+ mod selection;
+ mod smoothing;
+@@ -125,6 +126,9 @@ pub fn plan_with_fixture_leftovers(
+     linker: &dyn Linker,
+     options: &PlanOptions,
+ ) -> Result<(Toolpath, Vec<String>), PlanError> {
++    if let Some(posted_step) = job.pattern.prepared_posted_step() {
++        return prepared::finish(job, env, posted_step).map(|path| (path, Vec::new()));
++    }
+     stats::log_timings(&job.op, "pipeline", |mut stats| {
+         let resolved = resolve::resolve_inner(
+             job,
+@@ -164,6 +168,12 @@ pub fn plan_with_stats(
+     options: &PlanOptions,
+ ) -> Result<(Toolpath, PlanStats), PlanError> {
+     let mut stats = PlanStats::default();
++    if let Some(posted_step) = job.pattern.prepared_posted_step() {
++        let start = Instant::now();
++        let path = prepared::finish(job, env, posted_step)?;
++        stats.timings.linking_ms = start.elapsed().as_secs_f64() * 1_000.0;
++        return Ok((path, stats));
++    }
+     let resolved = resolve::resolve_inner(
+         job,
+         env,
+diff --git a/crates/chipwise-camcore/src/pipeline/prepared.rs b/crates/chipwise-camcore/src/pipeline/prepared.rs
+new file mode 100644
+index 00000000..d95b9b9e
+--- /dev/null
++++ b/crates/chipwise-camcore/src/pipeline/prepared.rs
+@@ -0,0 +1,337 @@
++//! Audit the assembled prepared path against the operation's chronological stock.
++
++use std::time::Instant;
++
++use chipwise_contact::{
++    ClearanceChecker, ClearanceScene, Contact, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
++};
++use chipwise_cutter::CutterShape;
++use chipwise_geom::Point3;
++use chipwise_stockview::{
++    CommitOptions, CutterColumnVerdict, FlatCutterSweep, StockView, ToolTable, swept_stock_clear,
++};
++use chipwise_toolpath::Toolpath;
++
++use crate::link::{PreparedAudit, PreparedIntent, PreparedLeg, PreparedStream};
++use crate::pattern::PatternCtx;
++
++use super::{FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, Stage};
++
++pub(super) fn finish(
++    job: &OpInput<'_>,
++    env: &PlanEnv<'_>,
++    step: f64,
++) -> Result<Toolpath, PlanError> {
++    let invalid = |message| {
++        PlanError::new(
++            &job.op,
++            Stage::Pattern,
++            None,
++            PlanErrorKind::InvalidInput,
++            message,
++        )
++    };
++    if !matches!(job.projection, Projection::CheckOnly)
++        || job.region.is_some()
++        || job.selection().has_filters()
++        || !job.selection().avoid.is_empty()
++        || job.fit_located_arcs
++        || !(step.is_finite() && step > 0.0 && step <= env.tolerance.total())
++    {
++        return Err(invalid(
++            "Prepared motion needs check-only fixed-axis input, no clipping, and a valid posting step.",
++        ));
++    }
++    let incoming = env
++        .stock
++        .ok_or_else(|| invalid("Prepared motion needs replayable incoming stock."))?;
++    env.cancellation.check(&job.op, Stage::Pattern)?;
++    let stream = job.pattern.generate_prepared(&PatternCtx {
++        op: &job.op,
++        chart: job.chart,
++        region: None,
++        cutter: env.assembly.cutter(),
++        tolerance: &env.tolerance,
++        stock: env.stock,
++        depth: job.depth,
++        cancellation: &env.cancellation,
++    })?;
++    let path = stream.assemble(&job.op, &job.tool)?;
++    let validation = super::validation_options(env);
++    path.validate(&validation).map_err(|errors| {
++        let first = &errors[0];
++        PlanError::new(
++            &job.op,
++            Stage::Validation,
++            first.location,
++            PlanErrorKind::Validation,
++            first.to_string(),
++        )
++    })?;
++    if !env
++        .admissible
++        .contains(stream.axis, validation.axis_continuity)
++    {
++        return Err(invalid("The machine cannot reach the prepared tool axis."));
++    }
++    let mut report = PreparedAudit::default();
++    for leg in &stream.legs {
++        report.levels.entry(leg.source.level).or_default();
++    }
++    let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
++    if timing {
++        eprintln!("prepared audit: start");
++    }
++    let start = Instant::now();
++    let verdict = audit(env, incoming, &path, &stream, step, &mut report);
++    report.audit_ms = start.elapsed().as_secs_f64() * 1_000.0;
++    if timing {
++        eprintln!("prepared audit: end");
++    }
++    report.failure = verdict.as_ref().err().map(ToString::to_string);
++    job.pattern.record_prepared_audit(&report)?;
++    verdict?;
++    Ok(path)
++}
++
++struct Witness {
++    at: Point3,
++    detail: String,
++    depth: Option<f64>,
++    contact: Option<Contact>,
++}
++
++impl Witness {
++    fn unknown(at: Point3, detail: impl ToString) -> Self {
++        Self {
++            at,
++            detail: detail.to_string(),
++            depth: None,
++            contact: None,
++        }
++    }
++
++    fn report<T>(
++        curve: &dyn PoseCurve,
++        label: &str,
++        status: SweepStatus<T>,
++        contact: impl FnOnce(T) -> (f64, Option<Contact>),
++    ) -> Result<(), Self> {
++        match status {
++            SweepStatus::Clear => Ok(()),
++            SweepStatus::Violation { s, report } => {
++                let (depth, contact) = contact(report);
++                Err(Self {
++                    at: curve.pose(s).tip,
++                    detail: label.into(),
++                    depth: Some(depth.max(0.0)),
++                    contact,
++                })
++            }
++            SweepStatus::Unknown { s_range } => Err(Self::unknown(
++                curve.pose(s_range[0].midpoint(s_range[1])).tip,
++                format!("{label} unresolved on {s_range:?}"),
++            )),
++        }
++    }
++}
++
++fn audit(
++    env: &PlanEnv<'_>,
++    incoming: &dyn StockView,
++    path: &Toolpath,
++    stream: &PreparedStream,
++    step: f64,
++    report: &mut PreparedAudit,
++) -> Result<(), PlanError> {
++    let init_error = |detail: &str| {
++        PlanError::new(
++            &path.op,
++            Stage::Linking,
++            None,
++            PlanErrorKind::InvalidInput,
++            detail,
++        )
++    };
++    let sweep = SweepOptions {
++        tolerance: step,
++        ..SweepOptions::default()
++    };
++    let checker = ClearanceChecker::new(env.scene, env.assembly, sweep)
++        .map_err(|e| init_error(&e.to_string()))?;
++    let mut tools = ToolTable::new();
++    tools.insert(path.tool.clone(), env.assembly.clone());
++    let commit = CommitOptions {
++        budget: env
++            .tolerance
++            .scaled_to(step)
++            .map_err(|e| init_error(&e.to_string()))?,
++        ..CommitOptions::default()
++    };
++    let mut successor = None;
++    for (index, (leg, span)) in stream.legs.iter().zip(&path.spans).enumerate() {
++        env.cancellation.check(&path.op, Stage::Linking)?;
++        let row = report.levels.entry(leg.source.level).or_default();
++        row.audited += 1;
++        let stock = successor.as_deref().unwrap_or(incoming);
++        let curve = FixedAxisCurve::new(
++            chipwise_geom::Curve3::Line {
++                from: leg.from,
++                to: leg.to,
++            },
++            stream.axis,
++        );
++        let result = (|| {
++            certify_scene(leg, &curve, &checker, sweep)?;
++            if let Some(hit) = env
++                .pose_obstacles
++                .and_then(|machine| machine.motion_hit(curve.pose(0.0), curve.pose(1.0)))
++            {
++                return Err(Witness::unknown(hit.location, hit));
++            }
++            if !swept_stock_clear(stock, &curve, env.assembly, true, 0.0) {
++                let mut local = ClearanceScene::with_backend(env.scene.backend());
++                let source = stock
++                    .distance_source()
++                    .map_err(|e| Witness::unknown(leg.from, e))?;
++                local
++                    .add_source("replayed stock", ObstacleKind::Stock, source, 0.0, 0.0)
++                    .map_err(|e| Witness::unknown(leg.from, e))?;
++                let checker = ClearanceChecker::new(&local, env.assembly, sweep)
++                    .map_err(|e| Witness::unknown(leg.from, e))?;
++                certify_clearance(leg, &curve, &checker, sweep, "stock assembly contact")?;
++            }
++            let travel = leg.intent == PreparedIntent::Travel;
++            if travel {
++                let cutter = env.assembly.cutter();
++                let CutterShape::Flat { diameter } = cutter.shape() else {
++                    return Err(Witness::unknown(
++                        leg.from,
++                        "Dexel cutter audit needs a flat cylindrical cutter",
++                    ));
++                };
++                let check = stock.audit_flat_cutter(FlatCutterSweep {
++                    from: leg.from.to_array(),
++                    to: leg.to.to_array(),
++                    axis: stream.axis.get().to_array(),
++                    radius_mm: diameter / 2.0,
++                    flute_mm: cutter.flute_length(),
++                    tolerance_mm: step,
++                });
++                row.columns_tested += check.columns_tested;
++                match check.verdict {
++                    CutterColumnVerdict::Clear => {}
++                    CutterColumnVerdict::Contact { point, depth_mm } => {
++                        return Err(Witness {
++                            at: Point3::from_array(point),
++                            detail: "dexel stock cutter contact (depth is a certified lower bound)"
++                                .into(),
++                            depth: Some(depth_mm),
++                            contact: None,
++                        });
++                    }
++                    CutterColumnVerdict::Unresolved => {
++                        return Err(Witness::unknown(
++                            leg.from,
++                            "Dexel stock cutter contact unresolved",
++                        ));
++                    }
++                }
++            }
++            let single = Toolpath {
++                spans: vec![span.clone()],
++                op: path.op.clone(),
++                tool: path.tool.clone(),
++                tolerance: path.tolerance,
++            };
++            let next = stock
++                .commit_prepared(&single, &tools, commit)
++                .map_err(|e| Witness::unknown(leg.from, e))?;
++            let actual = next
++                .last_commit()
++                .ok_or_else(|| Witness::unknown(leg.from, "Stock replay returned no record"))?;
++            let collision = if travel {
++                actual.non_cutting_collision()
++            } else {
++                actual.collisions.first()
++            };
++            if let Some(hit) = collision {
++                return Err(Witness::unknown(
++                    Point3::from_array(hit.location),
++                    format!("stock replay collision {hit:?}"),
++                ));
++            }
++            // The simulator's travel replay includes zero-tolerance cutter
++            // collisions. Its provisional removals must never enter the stock
++            // used by the next move. The column audit decides cutter contact.
++            Ok((!travel && actual.removed_mm3 > 0.0).then_some(next))
++        })();
++        match result {
++            Ok(next) => {
++                row.clear += 1;
++                if next.is_some() {
++                    successor = next;
++                }
++            }
++            Err(witness) => {
++                let depth = witness.depth.map_or_else(
++                    || "contact depth unavailable".into(),
++                    |depth| format!("contact depth {depth:.9} mm"),
++                );
++                if witness.depth.is_some() {
++                    row.contacts += 1;
++                } else {
++                    row.unresolved += 1;
++                }
++                let mut error = leg.error(
++                    &path.op,
++                    index,
++                    witness.at,
++                    PlanErrorKind::CollisionUnresolved,
++                    format!("{}, {depth}", witness.detail),
++                );
++                error.assembly_contact = witness.contact.map(Box::new);
++                return Err(error);
++            }
++        }
++    }
++    Ok(())
++}
++
++fn certify_clearance(
++    leg: &PreparedLeg,
++    curve: &dyn PoseCurve,
++    checker: &ClearanceChecker<'_>,
++    sweep: SweepOptions,
++    label: &str,
++) -> Result<(), Witness> {
++    let result = checker
++        .swept_clearance(curve, sweep)
++        .map_err(|e| Witness::unknown(leg.from, e))?;
++    Witness::report(curve, label, result.status, |report| {
++        (-report.min_margin, report.worst)
++    })
++}
++
++fn certify_gouge(
++    leg: &PreparedLeg,
++    curve: &dyn PoseCurve,
++    checker: &ClearanceChecker<'_>,
++    sweep: SweepOptions,
++    label: &str,
++) -> Result<(), Witness> {
++    let result = checker
++        .swept_gouge(curve, sweep)
++        .map_err(|e| Witness::unknown(leg.from, e))?;
++    Witness::report(curve, label, result.status, |report| (report.depth, None))
++}
++
++fn certify_scene(
++    leg: &PreparedLeg,
++    curve: &dyn PoseCurve,
++    checker: &ClearanceChecker<'_>,
++    sweep: SweepOptions,
++) -> Result<(), Witness> {
++    certify_clearance(leg, curve, checker, sweep, "fixed scene assembly contact")?;
++    certify_gouge(leg, curve, checker, sweep, "part gouge")
++}
+diff --git a/crates/chipwise-camcore/src/pipeline/resolve.rs b/crates/chipwise-camcore/src/pipeline/resolve.rs
+index 336701d1..d8882496 100644
+--- a/crates/chipwise-camcore/src/pipeline/resolve.rs
++++ b/crates/chipwise-camcore/src/pipeline/resolve.rs
+@@ -206,6 +206,12 @@ pub(super) fn resolve_inner(
+ ) -> Result<ResolvedOperation, PlanError> {
+     let error =
+         |stage, message| PlanError::new(&job.op, stage, None, PlanErrorKind::InvalidInput, message);
++    if job.pattern.prepared_posted_step().is_some() {
++        return Err(error(
++            Stage::Pattern,
++            "Prepared motion requires the assembled-path audit.",
++        ));
++    }
+     env.progress(0.0, Stage::Pattern);
+     env.cancellation.check(&job.op, Stage::Pattern)?;
+     if !std::ptr::eq(env.part, env.part_bvh.mesh()) || env.part.triangles().is_empty() {
+diff --git a/crates/chipwise-camcore/tests/link/prepared.rs b/crates/chipwise-camcore/tests/link/prepared.rs
+new file mode 100644
+index 00000000..8e4dcd47
+--- /dev/null
++++ b/crates/chipwise-camcore/tests/link/prepared.rs
+@@ -0,0 +1,362 @@
++use std::sync::Mutex;
++
++use chipwise_camcore::{
++    link::{
++        DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource,
++        PreparedStream,
++    },
++    pipeline::{DirectRetractLinker, Projection, plan},
++};
++use chipwise_tools::{Holder, HolderSegment};
++
++use super::*;
++
++// One chosen output step for these synthetic audit tests.
++const STEP: f64 = 0.001;
++
++struct Prepared {
++    stream: PreparedStream,
++    report: Mutex<Option<PreparedAudit>>,
++}
++
++impl Pattern for Prepared {
++    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
++        panic!("prepared motions must not go through the default resolver")
++    }
++
++    fn prepared_posted_step(&self) -> Option<f64> {
++        Some(STEP)
++    }
++
++    fn generate_prepared(&self, _: &PatternCtx<'_>) -> Result<PreparedStream, PlanError> {
++        Ok(self.stream.clone())
++    }
++
++    fn record_prepared_audit(&self, report: &PreparedAudit) -> Result<(), PlanError> {
++        *self.report.lock().unwrap() = Some(report.clone());
++        Ok(())
++    }
++}
++
++fn pattern(legs: Vec<PreparedLeg>) -> Prepared {
++    Prepared {
++        stream: PreparedStream {
++            op: OpId("prepared".into()),
++            tool: ToolId("cutter".into()),
++            axis: Unit3::Z,
++            legs,
++        },
++        report: Mutex::new(None),
++    }
++}
++
++fn leg(
++    from: Point3,
++    to: Point3,
++    kind: MoveKind,
++    intent: PreparedIntent,
++    chord: u32,
++) -> PreparedLeg {
++    PreparedLeg {
++        from,
++        to,
++        kind,
++        intent,
++        source: PreparedSource {
++            level: 0,
++            pass: 0,
++            chord,
++        },
++        feed: Feed::PerMinute(100.0),
++    }
++}
++
++fn run(
++    pattern: &Prepared,
++    stock: &DexelStock,
++    tool: &Assembly,
++    fixture: Option<&TriMesh>,
++) -> Result<Toolpath, PlanError> {
++    let part = box_mesh(Point3::new(8.0, 8.0, -3.0), Point3::new(9.0, 9.0, -2.0));
++    let bvh = Bvh::new(&part);
++    let chart = plane(DQuat::IDENTITY);
++    let mut scene = part_scene(&part);
++    if let Some(mesh) = fixture {
++        scene
++            .add_mesh("test fixture", ObstacleKind::Fixture, mesh, 0.0)
++            .unwrap();
++    }
++    let mut env = env(&bvh, &scene, tool);
++    env.stock = Some(stock);
++    let mut job = job("prepared", &chart, pattern);
++    job.projection = Projection::CheckOnly;
++    plan(&job, &mut env, &DirectRetractLinker)
++}
++
++fn lane() -> (DexelStock, Point3, Point3) {
++    (
++        box_stock(Point3::new(-0.5, -0.15, 0.0), Point3::new(0.5, 0.15, 0.3)),
++        Point3::new(-2.0, 0.0, -0.25),
++        Point3::new(2.0, 0.0, -0.25),
++    )
++}
++
++#[test]
++fn prepared_audit_replays_enabling_cut_before_fed_travel() {
++    let (stock, left, right) = lane();
++    let cut = leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 1);
++    let back = leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2);
++    let path = run(&pattern(vec![cut, back]), &stock, &flat(1.0, 4.0), None).unwrap();
++    assert_eq!(path.spans.len(), 2);
++    let error = run(&pattern(vec![back]), &stock, &flat(1.0, 4.0), None).unwrap_err();
++    assert!(error.message.contains("stock cutter contact"), "{error}");
++    assert!(error.message.contains("source chord 2"), "{error}");
++}
++
++#[test]
++fn prepared_audit_refuses_whole_path_after_a_clear_prefix() {
++    let (stock, left, right) = lane();
++    let before = stock.remaining_mm3();
++    let air = leg(
++        right + Vec3::X,
++        right,
++        MoveKind::Link,
++        PreparedIntent::Travel,
++        1,
++    );
++    let blocked = leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2);
++    let pattern = pattern(vec![air, blocked]);
++    let error = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap_err();
++    assert!(
++        error.message.contains("source chord 2, move 1 (Link)"),
++        "{error}"
++    );
++    let report = pattern.report.lock().unwrap();
++    let report = report.as_ref().unwrap();
++    assert_eq!(report.levels[&0].clear, 1);
++    assert_eq!(report.levels[&0].contacts, 1);
++    assert_eq!(stock.remaining_mm3(), before);
++}
++
++#[test]
++fn prepared_assembly_refuses_corrupted_connector() {
++    let (stock, left, right) = lane();
++    let cut = leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 1);
++    let detached = leg(
++        right + Vec3::Y,
++        left,
++        MoveKind::Link,
++        PreparedIntent::Travel,
++        2,
++    );
++    let error = run(&pattern(vec![cut, detached]), &stock, &flat(1.0, 4.0), None).unwrap_err();
++    assert!(error.message.contains("discontinuous motion"), "{error}");
++}
++
++#[test]
++fn prepared_audit_sweeps_holder_and_fixture_between_clear_endpoints() {
++    let stock = box_stock(Point3::new(9., 9., 0.), Point3::new(10., 10., 1.));
++    let from = Point3::new(-4., 0., 0.);
++    let to = Point3::new(4., 0., 0.);
++    let leg = leg(from, to, MoveKind::Link, PreparedIntent::Travel, 1);
++    let fixture = box_mesh(Point3::new(-0.2, -0.2, 0.3), Point3::new(0.2, 0.2, 0.7));
++    let error = run(&pattern(vec![leg]), &stock, &flat(1., 4.), Some(&fixture)).unwrap_err();
++    assert!(
++        error.message.contains("fixed scene assembly contact"),
++        "{error}"
++    );
++    let holder = Holder {
++        segments: vec![HolderSegment {
++            height: 2.,
++            lower_diameter: 4.,
++            upper_diameter: 4.,
++        }],
++        ..Holder::default()
++    };
++    let tool = Assembly::new(
++        Cutter::new(CutterShape::Flat { diameter: 1. }, 4.).unwrap(),
++        AssemblyGeometry {
++            stickout: 7.,
++            shank_diameter: 1.,
++            neck: None,
++            gauge_length: None,
++            spindle_nose: None,
++        },
++        Some(&holder),
++    )
++    .unwrap();
++    let high_fixture = box_mesh(Point3::new(-0.2, 1.2, 7.4), Point3::new(0.2, 1.4, 8.));
++    let error = run(&pattern(vec![leg]), &stock, &tool, Some(&high_fixture)).unwrap_err();
++    let witness = error.assembly_contact.unwrap();
++    assert!(format!("{:?}", witness.tool_component).contains("Holder"));
++    assert!(witness.distance < 0.);
++}
++
++#[test]
++fn prepared_decoded_coverage_refuses_a_lost_source_chord() {
++    let a = Point3::ZERO;
++    let b = Point3::X;
++    let c = b + Point3::Y;
++    let pattern = pattern(vec![
++        leg(a, b, MoveKind::Ramp, PreparedIntent::Remove, 1),
++        leg(b, c, MoveKind::Cut, PreparedIntent::Remove, 2),
++    ]);
++    let first = DecodedPreparedLeg {
++        span: 0,
++        from: a,
++        to: b,
++    };
++    let second = DecodedPreparedLeg {
++        span: 1,
++        from: b,
++        to: c,
++    };
++    pattern
++        .stream
++        .verify_decoded_coverage(&[first, second], STEP)
++        .unwrap();
++    let second = DecodedPreparedLeg {
++        span: 1,
++        from: b,
++        to: c,
++    };
++    let error = pattern
++        .stream
++        .verify_decoded_coverage(&[second], STEP)
++        .unwrap_err();
++    assert!(error.message.contains("source chord 1"), "{error}");
++}
++
++#[test]
++fn prepared_audit_clears_the_column_at_a_terminal_cut_station() {
++    let stock = box_stock(Point3::new(-0.5, -1.0, 0.0), Point3::new(0.5, 1.0, 0.3));
++    let entry = Point3::new(0.8, 2.0, 0.0);
++    let station = Point3::new(0.8, 0.0, 0.0);
++    let exit = station + Vec3::Z;
++    let pattern = pattern(vec![
++        leg(entry, station, MoveKind::Cut, PreparedIntent::Remove, 1),
++        leg(station, exit, MoveKind::Link, PreparedIntent::Travel, 2),
++    ]);
++    let path = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap();
++    assert_eq!(path.spans.len(), 2);
++    let report = pattern.report.lock().unwrap();
++    let counts = &report.as_ref().unwrap().levels[&0];
++    assert_eq!(counts.clear, 2);
++    assert!(counts.columns_tested > 0);
++
++    // This top-plane point is inside the cutter and the old blank, so a
++    // coarse contour at the top cannot certify contact. The terminal cut
++    // cleared its column before the lift.
++    let witness = Point3::new(0.4, 0.0, 0.3);
++    // Query just inside the original top face to avoid classifying the
++    // blank's boundary itself as solid.
++    assert!(stock.occupied(witness - STEP * Vec3::Z).unwrap().inside);
++    let mut tools = ToolTable::new();
++    tools.insert(path.tool.clone(), flat(1.0, 4.0));
++    let prefix = Toolpath {
++        spans: vec![path.spans[0].clone()],
++        ..path
++    };
++    let replay = stock
++        .commit(
++            &prefix,
++            &tools,
++            CommitOptions {
++                budget: BUDGET.scaled_to(STEP).unwrap(),
++                ..CommitOptions::default()
++            },
++        )
++        .unwrap();
++    assert!(!replay.occupied(witness - STEP * Vec3::Z).unwrap().inside);
++}
++
++#[test]
++fn prepared_audit_refuses_a_thin_live_dexel_column() {
++    // Both transverse dimensions are narrower than the native sampling pitch.
++    // The blank still contains a live dexel and must not disappear between
++    // centres on a coarser clearance lattice.
++    let thin = PITCH / 2.0;
++    let stock = box_stock(Point3::new(-thin, -thin, 0.0), Point3::new(0.0, 0.0, 0.3));
++    let leg = leg(
++        Point3::new(-2.0, -thin / 2.0, -0.25),
++        Point3::new(2.0, -thin / 2.0, -0.25),
++        MoveKind::Link,
++        PreparedIntent::Travel,
++        1,
++    );
++    let pattern = pattern(vec![leg]);
++    let error = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap_err();
++    assert!(
++        error.message.contains("dexel stock cutter contact"),
++        "{error}"
++    );
++    let report = pattern.report.lock().unwrap();
++    let counts = &report.as_ref().unwrap().levels[&0];
++    assert_eq!(counts.contacts, 1);
++    assert!(counts.columns_tested > 0);
++}
++
++fn thin_strip_after_cut() -> (DexelStock, Prepared) {
++    // Narrower than one native pitch and entirely inside a coarse replay
++    // bin. Only the prefix is cut, so the untouched rays must survive.
++    let half_width = PITCH / 4.0;
++    let stock = box_stock(
++        Point3::new(-1.0, -half_width, 0.0),
++        Point3::new(1.0, half_width, 0.3),
++    );
++    let a = Point3::new(-2.0, 0.0, -0.25);
++    let b = Point3::new(0.0, 0.0, -0.25);
++    let c = Point3::new(2.0, 0.0, -0.25);
++    let pattern = pattern(vec![
++        leg(a, b, MoveKind::Cut, PreparedIntent::Remove, 1),
++        leg(b, c, MoveKind::Link, PreparedIntent::Travel, 2),
++    ]);
++    (stock, pattern)
++}
++
++#[test]
++fn prepared_sparse_bins_preserve_a_thin_live_column_after_a_cut() {
++    let (stock, pattern) = thin_strip_after_cut();
++    let error = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap_err();
++    assert!(error.message.contains("source chord 2"), "{error}");
++    assert!(
++        error.message.contains("dexel stock cutter contact"),
++        "{error}"
++    );
++    let receipt = pattern.report.lock().unwrap();
++    let level = &receipt.as_ref().unwrap().levels[&0];
++    assert_eq!((level.clear, level.contacts, level.unresolved), (1, 1, 0));
++}
++
++#[test]
++fn prepared_sparse_audit_reports_the_same_contact_across_thread_counts() {
++    let (stock, pattern) = thin_strip_after_cut();
++    let tool = flat(1.0, 4.0);
++    let measure = |threads| {
++        let pool = rayon::ThreadPoolBuilder::new()
++            .num_threads(threads)
++            .build()
++            .unwrap();
++        pool.install(|| {
++            let error = run(&pattern, &stock, &tool, None).unwrap_err();
++            let receipt = pattern.report.lock().unwrap();
++            let receipt = receipt.as_ref().unwrap();
++            let level = &receipt.levels[&0];
++            (
++                error,
++                level.audited,
++                level.clear,
++                level.contacts,
++                level.unresolved,
++                level.columns_tested,
++            )
++        })
++    };
++    let single = measure(1);
++    assert!(
++        single.0.message.contains("dexel stock cutter contact"),
++        "{}",
++        single.0
++    );
++    assert_eq!(single, measure(4));
++}
+diff --git a/crates/chipwise-camcore/tests/link_audit.rs b/crates/chipwise-camcore/tests/link_audit.rs
+index d2e4c51b..dbde1168 100644
+--- a/crates/chipwise-camcore/tests/link_audit.rs
++++ b/crates/chipwise-camcore/tests/link_audit.rs
+@@ -1193,3 +1193,6 @@ fn link_mold_window_timing() {
+         });
+     }
+ }
++
++#[path = "link/prepared.rs"]
++mod prepared;
+diff --git a/crates/chipwise-sim/src/stock.rs b/crates/chipwise-sim/src/stock.rs
+index b99748e6..cb8a1bcd 100644
+--- a/crates/chipwise-sim/src/stock.rs
++++ b/crates/chipwise-sim/src/stock.rs
+@@ -686,6 +686,95 @@ impl Ray {
+     }
+ }
+ 
++// Snap tiny end remnants with the same rule in both replay representations.
++const RAY_SNAP_MM: f64 = 1e-9;
++
++fn clipped_removal(live: Range, range: Range) -> Option<Range> {
++    let mut removed = live.intersect(range)?;
++    if removed.low - live.low < RAY_SNAP_MM {
++        removed.low = live.low;
++    }
++    if live.high - removed.high < RAY_SNAP_MM {
++        removed.high = live.high;
++    }
++    Some(removed)
++}
++
++fn compare_intervals(a: &Interval, b: &Interval) -> std::cmp::Ordering {
++    // Signed zeros compare as equal coordinates. The upper endpoint orders
++    // any zero-length transferred slots before a longer slot.
++    let compare = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0));
++    compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
++}
++
++impl Ray {
++    /// A single sweep can splice one sorted interval archive in place order.
++    /// Keep all first-removal sources and the regular replay's bound cache.
++    fn after_single_removal(&self, range: Range, source: u32, compact: bool) -> Self {
++        // Disjoint live intervals can add at most two boundary fragments.
++        let mut intervals = Vec::with_capacity(self.intervals.len() + 2);
++        let mut first_live = None::<Range>;
++        let mut last_live = None::<Range>;
++        let mut live_count = 0;
++        let mut append = |range: Range, source| {
++            if source == UNCUT {
++                first_live.get_or_insert(range);
++                last_live = Some(range);
++                live_count += 1;
++            }
++            intervals.push(Interval { range, source });
++        };
++        let mut changed = false;
++        for interval in self.intervals.iter() {
++            let live = interval.range;
++            if live.low == live.high {
++                // Transferred placeholders can tie with slots emitted by
++                // both sides of the split. Preserve the general stable order.
++                let mut updated = RaySweep::from_ray(self);
++                updated.remove(range, source);
++                return updated.finish(compact);
++            }
++            if interval.source != UNCUT || live.high <= range.low || live.low >= range.high {
++                append(live, interval.source);
++                continue;
++            }
++            let Some(removed) = clipped_removal(live, range) else {
++                append(live, UNCUT);
++                continue;
++            };
++            changed = true;
++            if removed.low > live.low + RAY_SNAP_MM {
++                append(Range::new(live.low, removed.low), UNCUT);
++            }
++            append(removed, source);
++            if removed.high < live.high - RAY_SNAP_MM {
++                append(Range::new(removed.high, live.high), UNCUT);
++            }
++        }
++        let material = if changed
++            && self
++                .material
++                .is_some_and(|m| range.low <= m.low || range.high >= m.high)
++        {
++            first_live
++                .zip(last_live)
++                .map(|(first, last)| Range::new(first.low, last.high))
++        } else {
++            self.material
++        };
++        // Preserve the general archive order even at snapped endpoints.
++        if !intervals.is_sorted_by(|a, b| !compare_intervals(a, b).is_gt()) {
++            intervals.sort_by(compare_intervals);
++        }
++        let exact_envelope = live_count == 1
++            && first_live
++                .zip(material)
++                .is_some_and(|(live, bounds)| bounds.low == live.low && bounds.high == live.high);
++        let live_check = LiveCheck::new(&intervals, live_count, exact_envelope);
++        Ray::new(Archive::new(intervals, compact), material, live_check)
++    }
++}
++
+ /// Temporary sweep state. Only live material participates in clipping.
+ /// Archived intervals keep their first-removal source through finalization.
+ struct RaySweep {
+@@ -726,29 +815,23 @@ impl RaySweep {
+             if live.low >= range.high {
+                 break;
+             }
+-            let Some(mut removed) = live.intersect(range) else {
++            let Some(removed) = clipped_removal(live, range) else {
+                 i += 1;
+                 continue;
+             };
+-            if removed.low - live.low < 1e-9 {
+-                removed.low = live.low;
+-            }
+-            if live.high - removed.high < 1e-9 {
+-                removed.high = live.high;
+-            }
+             changed = true;
+             self.removed.push(Interval {
+                 range: removed,
+                 source,
+             });
+-            if removed.low > live.low + 1e-9 {
++            if removed.low > live.low + RAY_SNAP_MM {
+                 self.live[i].high = removed.low;
+                 i += 1;
+-                if removed.high < live.high - 1e-9 {
++                if removed.high < live.high - RAY_SNAP_MM {
+                     self.live.insert(i, Range::new(removed.high, live.high));
+                     break;
+                 }
+-            } else if removed.high < live.high - 1e-9 {
++            } else if removed.high < live.high - RAY_SNAP_MM {
+                 self.live[i].low = removed.high;
+                 break;
+             } else {
+@@ -782,12 +865,7 @@ impl RaySweep {
+                 range,
+                 source: UNCUT,
+             }));
+-        self.removed.sort_by(|a, b| {
+-            // Signed zeros compare as equal coordinates. The upper endpoint
+-            // orders any zero-length transferred slots before a longer slot.
+-            let compare = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0));
+-            compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
+-        });
++        self.removed.sort_by(compare_intervals);
+         let live_check = LiveCheck::new(&self.removed, live_count, exact_envelope);
+         Ray::new(
+             Archive::new(self.removed, compact),
+@@ -812,10 +890,16 @@ struct RecordedSweep {
+ struct Tile {
+     begin: [usize; 2],
+     end: [usize; 2],
+-    rays: Vec<Ray>,
++    rays: TileRays,
+     sweeps: Vec<u32>,
+ }
+ 
++#[derive(Debug)]
++enum TileRays {
++    Dense(Vec<Ray>),
++    Changed(Vec<(usize, Ray)>),
++}
++
+ fn axes(axis: usize) -> (usize, usize) {
+     ((axis + 1) % 3, (axis + 2) % 3)
+ }
+@@ -1325,24 +1409,95 @@ fn sweep_grid(
+     interval_budget: Option<&AtomicUsize>,
+     canceled: &AtomicBool,
+ ) -> Result<Vec<Ray>, String> {
++    let tiles = sweep_tiles(
++        grid,
++        axis,
++        limits,
++        initial,
++        sweeps,
++        source_offset,
++        interval_budget,
++        canceled,
++        false,
++    )?;
+     let (u, v) = axes(axis);
+     let ntu = grid.dims[u].div_ceil(TILE);
+-    let ntv = grid.dims[v].div_ceil(TILE);
+-    let mut tiles: Vec<Tile> = (0..ntu * ntv)
+-        .map(|id| {
+-            let begin = [id % ntu * TILE, id / ntu * TILE];
+-            let end = [
+-                (begin[0] + TILE).min(grid.dims[u]),
+-                (begin[1] + TILE).min(grid.dims[v]),
+-            ];
+-            Tile {
+-                begin,
+-                end,
+-                rays: Vec::new(),
+-                sweeps: Vec::new(),
+-            }
++    let mut tiles: Vec<_> = tiles
++        .into_iter()
++        .map(|tile| {
++            let TileRays::Dense(rays) = tile.rays else {
++                unreachable!("dense sweep")
++            };
++            (tile.begin[0]..tile.end[0], rays.into_iter())
+         })
+         .collect();
++    let mut rays = Vec::with_capacity(grid.dims[u] * grid.dims[v]);
++    for (band, tile_row) in tiles.chunks_mut(ntu).enumerate() {
++        let first = band * TILE;
++        for row in first..(first + TILE).min(grid.dims[v]) {
++            let offset = row * grid.dims[u];
++            for (columns, tile_rays) in tile_row.iter_mut() {
++                if let InitialStock::Continued(previous) = initial
++                    && tile_rays.len() == 0
++                {
++                    rays.extend(
++                        columns
++                            .clone()
++                            .map(|column| previous[offset + column].clone()),
++                    );
++                } else {
++                    rays.extend(tile_rays.by_ref().take(columns.len()));
++                }
++            }
++        }
++    }
++    Ok(rays)
++}
++
++// Both full snapshots and prepared replay deltas use these exact same bins
++// and per-ray solvers. A continued tile without a sweep keeps no local copy.
++#[allow(clippy::too_many_arguments)]
++fn sweep_tiles(
++    grid: Grid,
++    axis: usize,
++    limits: Range,
++    initial: InitialStock<'_>,
++    sweeps: &[RecordedSweep],
++    source_offset: u32,
++    interval_budget: Option<&AtomicUsize>,
++    canceled: &AtomicBool,
++    sparse_bins: bool,
++) -> Result<Vec<Tile>, String> {
++    let sparse_predecessor = match initial {
++        InitialStock::Continued(previous) if sparse_bins => Some(previous),
++        _ => None,
++    };
++    let (u, v) = axes(axis);
++    let ntu = grid.dims[u].div_ceil(TILE);
++    let ntv = grid.dims[v].div_ceil(TILE);
++    let tile_at = |id: usize| {
++        let begin = [id % ntu * TILE, id / ntu * TILE];
++        let end = [
++            (begin[0] + TILE).min(grid.dims[u]),
++            (begin[1] + TILE).min(grid.dims[v]),
++        ];
++        Tile {
++            begin,
++            end,
++            rays: if sparse_bins {
++                TileRays::Changed(Vec::new())
++            } else {
++                TileRays::Dense(Vec::new())
++            },
++            sweeps: Vec::new(),
++        }
++    };
++    let mut tiles: Vec<_> = if sparse_bins {
++        Vec::new()
++    } else {
++        (0..ntu * ntv).map(tile_at).collect()
++    };
++    let mut active_tiles = BTreeMap::new();
+     let footprints: Vec<_> = sweeps
+         .iter()
+         .map(|record| {
+@@ -1441,7 +1596,13 @@ fn sweep_grid(
+         if !columns.is_empty() && !rows.is_empty() {
+             for b in rows.start / TILE..rows.end.div_ceil(TILE) {
+                 for a in columns.start / TILE..columns.end.div_ceil(TILE) {
+-                    tiles[a + b * ntu].sweeps.push(index as u32);
++                    let bin = a + b * ntu;
++                    let tile = if sparse_bins {
++                        active_tiles.entry(bin).or_insert_with(|| tile_at(bin))
++                    } else {
++                        &mut tiles[bin]
++                    };
++                    tile.sweeps.push(index as u32);
+                 }
+             }
+         }
+@@ -1458,30 +1619,33 @@ fn sweep_grid(
+         // Keep the shared box ray local to the tile so workers do not
+         // contend on one reference count when seeding the blank.
+         let blank_ray = matches!(initial, InitialStock::Box).then(|| Ray::uncut(Some(limits)));
+-        let mut rays = Vec::with_capacity(width * (b1 - b0));
+-        for b in b0..b1 {
+-            for a in a0..a1 {
+-                let ray = match initial {
+-                    InitialStock::Box => blank_ray.as_ref().expect("box ray").clone(),
+-                    InitialStock::Cylinder(cylinder) => cylinder
+-                        .ray(ray_point(grid, axis, a, b), axis, limits)
+-                        .map_or_else(|| empty.clone(), |range| Ray::uncut(Some(range))),
+-                    InitialStock::Mesh(mesh) => {
+-                        let point = ray_point(grid, axis, a, b);
+-                        mesh_stock_ray(
+-                            mesh,
+-                            axis,
+-                            [point[u], point[v]],
+-                            [grid.pitch[u], grid.pitch[v]],
+-                        )
+-                        .unwrap_or_else(|| empty.clone())
+-                    }
+-                    InitialStock::Transferred(transfer) => {
+-                        transfer.ray(axis, ray_point(grid, axis, a, b))
+-                    }
+-                    InitialStock::Continued(rays) => rays[a + b * grid.dims[u]].clone(),
+-                };
+-                rays.push(ray);
++        let mut rays = Vec::new();
++        if sparse_predecessor.is_none() {
++            rays.reserve_exact(width * (b1 - b0));
++            for b in b0..b1 {
++                for a in a0..a1 {
++                    let ray = match initial {
++                        InitialStock::Box => blank_ray.as_ref().expect("box ray").clone(),
++                        InitialStock::Cylinder(cylinder) => cylinder
++                            .ray(ray_point(grid, axis, a, b), axis, limits)
++                            .map_or_else(|| empty.clone(), |range| Ray::uncut(Some(range))),
++                        InitialStock::Mesh(mesh) => {
++                            let point = ray_point(grid, axis, a, b);
++                            mesh_stock_ray(
++                                mesh,
++                                axis,
++                                [point[u], point[v]],
++                                [grid.pitch[u], grid.pitch[v]],
++                            )
++                            .unwrap_or_else(|| empty.clone())
++                        }
++                        InitialStock::Transferred(transfer) => {
++                            transfer.ray(axis, ray_point(grid, axis, a, b))
++                        }
++                        InitialStock::Continued(rays) => rays[a + b * grid.dims[u]].clone(),
++                    };
++                    rays.push(ray);
++                }
+             }
+         }
+         let seeded_bytes = if interval_budget.is_none() {
+@@ -1493,12 +1657,27 @@ fn sweep_grid(
+         };
+         if sources.is_empty() {
+             charge_archive(interval_budget, seeded_bytes)?;
+-            return Ok(Some(rays));
++            return Ok(Some(TileRays::Dense(rays)));
+         }
+         // Most sweeps only reach a subset of the binned rays. Keep the
+         // original archived intervals until a ray actually loses material.
+-        let mut changed = Vec::with_capacity(rays.len());
+-        changed.resize_with(rays.len(), || None::<RaySweep>);
++        let single = sparse_predecessor.is_some() && sources.len() == 1;
++        let mut changed_rays = Vec::new();
++        let mut shared = (!track_intervals)
++            .then(|| HashSet::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3)));
++        let mut intern = |mut ray: Ray| {
++            if let Some(shared) = &mut shared {
++                if let Some(existing) = shared.get(&ray) {
++                    ray = Ray::clone(existing);
++                } else {
++                    shared.insert(ray.clone());
++                }
++            }
++            ray
++        };
++        let count = if single { 0 } else { width * (b1 - b0) };
++        let mut changed = Vec::with_capacity(count);
++        changed.resize_with(count, || None::<RaySweep>);
+         let mut axial_rows = BTreeMap::<[u64; 2], [u32; TILE]>::new();
+         let mut tile_intervals = 0;
+         for (i, &source) in sources.iter().enumerate() {
+@@ -1555,9 +1734,15 @@ fn sweep_grid(
+                     let a = a0 + bit as usize;
+                     pending &= pending - 1;
+                     let index = (a - a0) + (b - b0) * width;
+-                    let original = &rays[index];
+-                    let ray = &mut changed[index];
+-                    let material = ray.as_ref().map_or(original.material, |ray| ray.material);
++                    let original = match sparse_predecessor {
++                        Some(previous) => &previous[a + b * grid.dims[u]],
++                        None => &rays[index],
++                    };
++                    let ray = changed.get_mut(index);
++                    let material = ray
++                        .as_deref()
++                        .and_then(Option::as_ref)
++                        .map_or(original.material, |ray| ray.material);
+                     let Some(limits) = material.and_then(|range| range.intersect(caps)) else {
+                         completed |= 1 << bit;
+                         continue;
+@@ -1574,12 +1759,20 @@ fn sweep_grid(
+                         }
+                     };
+                     if let Some(removed) = removed
+-                        && ray.as_ref().map_or_else(
++                        && ray.as_deref().and_then(Option::as_ref).map_or_else(
+                             || original.has_material(removed),
+                             |ray| ray.has_material(removed),
+                         )
+                     {
+-                        let updated = ray.get_or_insert_with(|| {
++                        let source = source + source_offset;
++                        if single {
++                            let ray =
++                                intern(original.after_single_removal(removed, source, compact));
++                            changed_rays.push((a + b * grid.dims[u], ray));
++                            completed |= 1 << bit;
++                            continue;
++                        }
++                        let updated = ray.expect("general sweep ray").get_or_insert_with(|| {
+                             // Keep the archived allocation charged while a
+                             // changed ray is being rebuilt.
+                             if track_intervals {
+@@ -1589,13 +1782,13 @@ fn sweep_grid(
+                         });
+                         if track_intervals {
+                             let before = updated.removed.len() + updated.live.len();
+-                            updated.remove(removed, source + source_offset);
++                            updated.remove(removed, source);
+                             tile_intervals += updated.removed.len() + updated.live.len() - before;
+                             if tile_intervals > MAX_TILE_INTERVALS {
+                                 return Ok(None);
+                             }
+                         } else {
+-                            updated.remove(removed, source + source_offset);
++                            updated.remove(removed, source);
+                         }
+                     }
+                     if removed.is_some() {
+@@ -1609,36 +1802,37 @@ fn sweep_grid(
+         }
+         check_canceled(canceled)?;
+         let mut bytes = 0;
+-        let mut shared = (!track_intervals)
+-            .then(|| HashSet::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3)));
+-        for (original, updated) in rays.iter_mut().zip(changed) {
++        for (index, updated) in changed.into_iter().enumerate() {
+             if let Some(updated) = updated {
+-                let mut ray = updated.finish(compact);
++                let ray = intern(updated.finish(compact));
+                 if track_intervals {
+                     bytes += ray.intervals.bytes();
+                 }
+-                // Intern identical geometry and first-removal provenance
+-                // inside this tile, without contended global lookups.
+-                if let Some(shared) = &mut shared {
+-                    if let Some(existing) = shared.get(&ray) {
+-                        ray = Ray::clone(existing);
+-                    } else {
+-                        shared.insert(ray.clone());
+-                    }
++                if sparse_predecessor.is_some() {
++                    let ray_index = (b0 + index / width) * grid.dims[u] + a0 + index % width;
++                    changed_rays.push((ray_index, ray));
++                } else {
++                    rays[index] = ray;
+                 }
+-                *original = ray;
+             }
+         }
+         charge_archive(interval_budget, seeded_bytes + bytes)?;
+-        Ok::<_, String>(Some(rays))
++        Ok::<_, String>(Some(if sparse_predecessor.is_some() {
++            TileRays::Changed(changed_rays)
++        } else {
++            TileRays::Dense(rays)
++        }))
+     };
+-    tiles.par_iter_mut().try_for_each(|tile| {
++    if sparse_bins {
++        tiles.extend(active_tiles.into_values());
++    }
++    let sweep_one_tile = |tile: &mut Tile| {
+         if interval_budget.is_none()
+             && matches!(initial, InitialStock::Continued(_))
+             && tile.sweeps.is_empty()
+         {
+             check_canceled(canceled)?;
+-            // Copy untouched planning rays directly into the output grid.
++            // The caller retains untouched planning rays.
+             return Ok(());
+         }
+         let [[a0, b0], [a1, b1]] = [tile.begin, tile.end];
+@@ -1665,38 +1859,23 @@ fn sweep_grid(
+         split(b0, b1, &mut pending)?;
+         while let Some((low, high)) = pending.pop() {
+             if let Some(rays) = sweep_tile([a0, low], [a1, high], &tile.sweeps)? {
+-                tile.rays.extend(rays);
++                let (TileRays::Dense(tile_rays), TileRays::Dense(rays)) = (&mut tile.rays, rays)
++                else {
++                    unreachable!("a sparse tile has no archive budget")
++                };
++                tile_rays.extend(rays);
+             } else {
+                 split(low, high, &mut pending)?;
+             }
+         }
+         Ok::<(), String>(())
+-    })?;
+-    let mut tiles: Vec<_> = tiles
+-        .into_iter()
+-        .map(|tile| (tile.begin[0]..tile.end[0], tile.rays.into_iter()))
+-        .collect();
+-    let mut rays = Vec::with_capacity(grid.dims[u] * grid.dims[v]);
+-    for (band, tile_row) in tiles.chunks_mut(ntu).enumerate() {
+-        let first = band * TILE;
+-        for row in first..(first + TILE).min(grid.dims[v]) {
+-            let offset = row * grid.dims[u];
+-            for (columns, tile_rays) in tile_row.iter_mut() {
+-                if let InitialStock::Continued(previous) = initial
+-                    && tile_rays.len() == 0
+-                {
+-                    rays.extend(
+-                        columns
+-                            .clone()
+-                            .map(|column| previous[offset + column].clone()),
+-                    );
+-                } else {
+-                    rays.extend(tile_rays.by_ref().take(columns.len()));
+-                }
+-            }
+-        }
++    };
++    if sparse_bins {
++        tiles.iter_mut().try_for_each(sweep_one_tile)?;
++    } else {
++        tiles.par_iter_mut().try_for_each(sweep_one_tile)?;
+     }
+-    Ok(rays)
++    Ok(tiles)
+ }
+ 
+ fn mesh_stock_ray(mesh: &PartMesh, axis: usize, origin: [f64; 2], pitch: [f64; 2]) -> Option<Ray> {
+diff --git a/crates/chipwise-sim/src/stock/planning.rs b/crates/chipwise-sim/src/stock/planning.rs
+index 96c1f480..2f78868a 100644
+--- a/crates/chipwise-sim/src/stock/planning.rs
++++ b/crates/chipwise-sim/src/stock/planning.rs
+@@ -26,7 +26,10 @@ fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
+ 
+ mod boundary;
+ mod clearance;
++mod cutter_contact;
++pub use cutter_contact::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
+ mod engagement;
++mod sparse;
+ pub use engagement::{CuttingReplay, EngagementReplay};
+ 
+ /// Radial law of one axial slab. All dimensions are in millimetres.
+@@ -149,6 +152,47 @@ pub fn sweep_with_cutting_inset(
+     settings: Settings,
+     previous: Option<&PlanningStock>,
+     cutting_inset_mm: Option<f64>,
++) -> Result<PlanningSweep, String> {
++    sweep_continuation(
++        moves,
++        shape,
++        slabs,
++        settings,
++        previous,
++        cutting_inset_mm,
++        false,
++    )
++}
++
++/// Continue a private prepared audit snapshot using sparse ray updates.
++/// The dense and sparse paths use the same exact ray solver and archive.
++pub fn sweep_prepared_with_cutting_inset(
++    moves: &[PoseMove],
++    shape: StockShape,
++    slabs: &BTreeMap<u32, Vec<ProfileSlab>>,
++    settings: Settings,
++    previous: &PlanningStock,
++    cutting_inset_mm: Option<f64>,
++) -> Result<PlanningSweep, String> {
++    sweep_continuation(
++        moves,
++        shape,
++        slabs,
++        settings,
++        Some(previous),
++        cutting_inset_mm,
++        true,
++    )
++}
++
++fn sweep_continuation(
++    moves: &[PoseMove],
++    shape: StockShape,
++    slabs: &BTreeMap<u32, Vec<ProfileSlab>>,
++    settings: Settings,
++    previous: Option<&PlanningStock>,
++    cutting_inset_mm: Option<f64>,
++    prepared: bool,
+ ) -> Result<PlanningSweep, String> {
+     if cutting_inset_mm.is_some_and(|inset| !inset.is_finite() || inset < 0.0) {
+         return Err("Planning cutting inset must be finite and nonnegative".into());
+@@ -160,6 +204,7 @@ pub fn sweep_with_cutting_inset(
+     let box_blank = previous.map_or(matches!(shape, StockShape::Box { .. }), |stock| {
+         stock.box_blank
+     });
++    let planning_predecessor = previous;
+     let previous = previous.map(|stock| &stock.stock);
+     let (min, max) = shape.bounds()?;
+     let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
+@@ -224,89 +269,79 @@ pub fn sweep_with_cutting_inset(
+         return Err("Planning history exceeds the sweep index budget".into());
+     }
+     let offset = previous_sweep_count as u32;
+-    // The axes read the same immutable input but own disjoint ray grids.
+-    // Leave aggregation in axis and ray order to preserve the exact sum,
+-    // collision tie-breaking, and the first error when several axes fail.
+-    let mut swept_rays = [Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+-    swept_rays
+-        .par_iter_mut()
+-        .enumerate()
+-        .for_each(|(axis, output)| {
+-            let initial = previous.map_or_else(
+-                || {
+-                    shape
+-                        .cylinder()
+-                        .map_or(InitialStock::Box, InitialStock::Cylinder)
+-                },
+-                |stock| InitialStock::Continued(&stock.rays[axis]),
+-            );
+-            let start = std::time::Instant::now();
+-            *output = sweep_grid(
+-                grid,
+-                axis,
+-                Range::new(min[axis], max[axis]),
+-                initial,
+-                &sweeps,
+-                offset,
+-                None,
+-                &NEVER_CANCELED,
+-            );
+-            if profiling && let Ok(output) = output {
+-                eprintln!(
+-                    "planning stock: axis {axis}, {} rays swept in {:.3} ms",
+-                    output.len(),
+-                    start.elapsed().as_secs_f64() * 1000.0,
++    let mut totals = ReplayTotals {
++        moves,
++        sweeps: &sweeps,
++        offset,
++        grid,
++        remaining_mm3: 0.0,
++        removed_mm3: 0.0,
++        collisions: BTreeMap::new(),
++    };
++    let (rays, sparse_remaining) = if prepared {
++        let predecessor =
++            planning_predecessor.ok_or("Prepared replay requires predecessor stock")?;
++        let (rays, summary) = sparse::continue_rays(predecessor, &mut totals)?;
++        (rays, Some(summary))
++    } else {
++        // The axes read the same immutable input but own disjoint ray grids.
++        // Leave aggregation in axis and ray order to preserve the exact sum,
++        // collision tie-breaking, and the first error when several axes fail.
++        let mut swept_rays = [Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
++        swept_rays
++            .par_iter_mut()
++            .enumerate()
++            .for_each(|(axis, output)| {
++                let initial = previous.map_or_else(
++                    || {
++                        shape
++                            .cylinder()
++                            .map_or(InitialStock::Box, InitialStock::Cylinder)
++                    },
++                    |stock| InitialStock::Continued(&stock.rays[axis]),
+                 );
+-            }
+-        });
+-    let [x, y, z] = swept_rays;
+-    let rays = [x?, y?, z?];
+-    let mut remaining_mm3 = 0.0;
+-    let mut removed_mm3 = 0.0;
+-    let mut collisions = BTreeMap::new();
+-    for (axis, output) in rays.iter().enumerate() {
+-        let (u, v) = axes(axis);
+-        let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
+-        for (index, ray) in output.iter().enumerate() {
+-            for interval in ray.intervals.iter() {
+-                let volume = (interval.range.high - interval.range.low) * ray_area;
+-                if interval.source == UNCUT {
+-                    remaining_mm3 += volume;
+-                    continue;
+-                }
+-                if interval.source < offset {
+-                    continue;
+-                }
+-                removed_mm3 += volume;
+-                let record = &sweeps[(interval.source - offset) as usize];
+-                if !record.collision {
+-                    continue;
+-                }
+-                let m = &moves[record.motion];
+-                let mut location =
+-                    ray_point(grid, axis, index % grid.dims[u], index / grid.dims[u]);
+-                location[axis] = interval.range.low.midpoint(interval.range.high);
+-                let time = contact_time(record, &recorded(m), location);
+-                let collision = collisions
+-                    .entry((record.motion, record.component))
+-                    .or_insert(Collision {
+-                        t: time,
+-                        line: m.line,
+-                        source: None,
+-                        op: m.op,
+-                        rotary: record.rotary,
+-                        component: record.component,
+-                        location,
+-                        volume_mm3: 0.0,
+-                    });
+-                collision.volume_mm3 += volume;
+-                if time < collision.t {
+-                    collision.t = time;
+-                    collision.location = location;
++                let start = std::time::Instant::now();
++                *output = sweep_grid(
++                    grid,
++                    axis,
++                    Range::new(min[axis], max[axis]),
++                    initial,
++                    &sweeps,
++                    offset,
++                    None,
++                    &NEVER_CANCELED,
++                );
++                if profiling && let Ok(output) = output {
++                    eprintln!(
++                        "planning stock: axis {axis}, {} rays swept in {:.3} ms",
++                        output.len(),
++                        start.elapsed().as_secs_f64() * 1000.0,
++                    );
+                 }
++            });
++        let [x, y, z] = swept_rays;
++        let dense = [x?, y?, z?];
++        for (axis, rays) in dense.iter().enumerate() {
++            for (index, ray) in rays.iter().enumerate() {
++                totals.add_ray(axis, index, ray, true);
+             }
+         }
+-    }
++        let mut dense = dense.into_iter();
++        let shared = std::array::from_fn(|axis| {
++            ReplayVec::share(
++                dense.next().expect("three ray grids"),
++                previous.map(|stock| &stock.rays[axis]),
++                |a, b| Arc::ptr_eq(&a.0, &b.0),
++            )
++        });
++        (shared, None)
++    };
++    let ReplayTotals {
++        remaining_mm3,
++        removed_mm3,
++        collisions,
++        ..
++    } = totals;
+     let collisions: Vec<_> = collisions.into_values().collect();
+     let stock = Simulation {
+         summary: Summary {
+@@ -317,16 +352,7 @@ pub fn sweep_with_cutting_inset(
+         collisions: Vec::new(),
+         regions: Vec::new(),
+         grid,
+-        rays: {
+-            let mut axes = rays.into_iter();
+-            std::array::from_fn(|axis| {
+-                ReplayVec::share(
+-                    axes.next().expect("three ray grids"),
+-                    previous.map(|stock| &stock.rays[axis]),
+-                    |a, b| Arc::ptr_eq(&a.0, &b.0),
+-                )
+-            })
+-        },
++        rays,
+         sweeps: ReplayVec::append(
+             previous_sweeps,
+             sweeps.into_iter().map(|mut sweep| {
+@@ -359,12 +385,79 @@ pub fn sweep_with_cutting_inset(
+             geometry,
+             box_blank,
+             uncut_box,
++            sparse_remaining,
+         },
+         removed_mm3,
+         collisions,
+     })
+ }
+ 
++struct ReplayTotals<'a> {
++    moves: &'a [PoseMove],
++    sweeps: &'a [RecordedSweep],
++    offset: u32,
++    grid: Grid,
++    remaining_mm3: f64,
++    removed_mm3: f64,
++    collisions: BTreeMap<(usize, Component), Collision>,
++}
++
++fn ray_area(grid: Grid, axis: usize) -> f64 {
++    let (u, v) = axes(axis);
++    grid.pitch[u] * grid.pitch[v] / 3.0
++}
++
++impl ReplayTotals<'_> {
++    fn add_ray(&mut self, axis: usize, index: usize, ray: &Ray, sum_remaining: bool) {
++        let area = ray_area(self.grid, axis);
++        let (u, _) = axes(axis);
++        for interval in ray.intervals.iter() {
++            if interval.source == UNCUT {
++                if sum_remaining {
++                    self.remaining_mm3 += (interval.range.high - interval.range.low) * area;
++                }
++                continue;
++            }
++            if interval.source < self.offset {
++                continue;
++            }
++            let volume = (interval.range.high - interval.range.low) * area;
++            self.removed_mm3 += volume;
++            let record = &self.sweeps[(interval.source - self.offset) as usize];
++            if !record.collision {
++                continue;
++            }
++            let m = &self.moves[record.motion];
++            let mut location = ray_point(
++                self.grid,
++                axis,
++                index % self.grid.dims[u],
++                index / self.grid.dims[u],
++            );
++            location[axis] = interval.range.low.midpoint(interval.range.high);
++            let time = contact_time(record, &recorded(m), location);
++            let collision = self
++                .collisions
++                .entry((record.motion, record.component))
++                .or_insert(Collision {
++                    t: time,
++                    line: m.line,
++                    source: None,
++                    op: m.op,
++                    rotary: record.rotary,
++                    component: record.component,
++                    location,
++                    volume_mm3: 0.0,
++                });
++            collision.volume_mm3 += volume;
++            if time < collision.t {
++                collision.t = time;
++                collision.location = location;
++            }
++        }
++    }
++}
++
+ fn recorded(movement: &PoseMove) -> RecordedMove {
+     RecordedMove {
+         op: movement.op,
+@@ -383,6 +476,7 @@ pub struct PlanningStock {
+     geometry: Option<Arc<MotionBlock>>,
+     box_blank: bool,
+     uncut_box: bool,
++    sparse_remaining: Option<sparse::Remaining>,
+ }
+ 
+ struct MotionBlock {
+@@ -418,7 +512,7 @@ impl PlanningStock {
+         hash.update([
+             u8::from(self.box_blank),
+             u8::from(self.uncut_box),
+-            u8::from(self.remaining_mm3() == 0.0),
++            u8::from(self.is_empty()),
+         ]);
+         for ray in sim.rays.iter().flat_map(ReplayVec::iter) {
+             if let Some(material) = ray.material {
+@@ -530,7 +624,17 @@ impl PlanningStock {
+     }
+ 
+     pub fn remaining_mm3(&self) -> f64 {
+-        self.stock.summary.remaining_mm3
++        self.sparse_remaining
++            .as_ref()
++            .map_or(self.stock.summary.remaining_mm3, |summary| {
++                summary.volume(&self.stock)
++            })
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.sparse_remaining
++            .as_ref()
++            .map_or_else(|| self.remaining_mm3() == 0.0, |summary| summary.is_empty())
+     }
+ 
+     /// Center of volume using the same three ray grids as the volume estimate.
+@@ -795,6 +899,9 @@ impl PlanningStock {
+     /// part/deviation labels. Returns an error if the boundary would exceed
+     /// the planning mesh budget.
+     pub fn mesh(&self) -> Result<StockMesh, String> {
++        if self.is_empty() {
++            return Ok(StockMesh::default());
++        }
+         boundary::mesh(&self.stock, self.box_blank)
+     }
+ 
+diff --git a/crates/chipwise-sim/src/stock/planning/boundary.rs b/crates/chipwise-sim/src/stock/planning/boundary.rs
+index 9782848f..3b3865a1 100644
+--- a/crates/chipwise-sim/src/stock/planning/boundary.rs
++++ b/crates/chipwise-sim/src/stock/planning/boundary.rs
+@@ -12,9 +12,6 @@ use super::{
+ const MAX_TRIANGLES: usize = 2_000_000;
+ 
+ pub(super) fn mesh(sim: &Simulation, box_blank: bool) -> Result<StockMesh, String> {
+-    if sim.summary.remaining_mm3 == 0.0 {
+-        return Ok(StockMesh::default());
+-    }
+     if let Some(rectangle) = retained_box(sim) {
+         return Ok(contour_box(sim.grid, rectangle));
+     }
+diff --git a/crates/chipwise-sim/src/stock/planning/clearance.rs b/crates/chipwise-sim/src/stock/planning/clearance.rs
+index b3f78575..04a0dc74 100644
+--- a/crates/chipwise-sim/src/stock/planning/clearance.rs
++++ b/crates/chipwise-sim/src/stock/planning/clearance.rs
+@@ -24,14 +24,7 @@ impl PlanningStock {
+ 
+         let sim = &self.stock;
+         let grid = sim.grid;
+-        let scale = [start, end, grid.min, grid.max]
+-            .into_iter()
+-            .flatten()
+-            .map(f64::abs)
+-            .fold(radius.max(1.0), f64::max);
+-        // Expand the original closed cylinder to account for rounded cell
+-        // coordinates and the open interval test on each ray.
+-        let pad = scale * (64.0 * f64::EPSILON);
++        let pad = cylinder_roundoff(grid, start, end, radius);
+         let radius = radius + pad;
+         let radius_sq = radius * radius;
+         let mut min = start.map(|coordinate| coordinate - radius);
+@@ -92,3 +85,14 @@ fn cell_distance(grid: Grid, axis: usize, cell: usize, center: f64) -> f64 {
+     };
+     (low - center).max(center - high).max(0.0)
+ }
++
++pub(super) fn cylinder_roundoff(grid: Grid, start: Point, end: Point, radius: f64) -> f64 {
++    let scale = [start, end, grid.min, grid.max]
++        .into_iter()
++        .flatten()
++        .map(f64::abs)
++        .fold(radius.max(1.0), f64::max);
++    // Expand the original closed cylinder to account for rounded cell
++    // coordinates and the open interval test on each ray.
++    scale * (64.0 * f64::EPSILON)
++}
+diff --git a/crates/chipwise-sim/src/stock/planning/cutter_contact.rs b/crates/chipwise-sim/src/stock/planning/cutter_contact.rs
+new file mode 100644
+index 00000000..122e912e
+--- /dev/null
++++ b/crates/chipwise-sim/src/stock/planning/cutter_contact.rs
+@@ -0,0 +1,251 @@
++//! Intersection of translated flat cutters with the native dexel intervals.
++
++use super::{PlanningStock, Point, Range, UNCUT, axes, ray_point};
++
++/// A fixed Cartesian flat cutter swept between two part-frame tips.
++#[derive(Clone, Copy, Debug)]
++pub struct FlatCutterSweep {
++    pub from: Point,
++    pub to: Point,
++    pub axis: Point,
++    pub radius_mm: f64,
++    pub flute_mm: f64,
++    /// Allowed penetration, applied equally to the cylindrical side and caps.
++    pub tolerance_mm: f64,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub struct CutterColumnAudit {
++    pub columns_tested: usize,
++    pub verdict: CutterColumnVerdict,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub enum CutterColumnVerdict {
++    Clear,
++    Contact {
++        /// A native dexel point within both live material and the cutter sweep.
++        point: Point,
++        /// Certified lower bound on penetration at this column, in mm.
++        depth_mm: f64,
++    },
++    Unresolved,
++}
++
++impl CutterColumnAudit {
++    pub fn unresolved() -> Self {
++        Self {
++            columns_tested: 0,
++            verdict: CutterColumnVerdict::Unresolved,
++        }
++    }
++}
++
++impl PlanningStock {
++    /// Check every native ray in the sweep's projected bounds, on all three
++    /// grids. Only uncut ray intervals decide contact; no boundary is meshed.
++    pub fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
++        let Some(spindle) = motion.axis.iter().position(|v| v.abs() == 1.0) else {
++            return CutterColumnAudit::unresolved();
++        };
++        let FlatCutterSweep {
++            from,
++            to,
++            axis,
++            radius_mm,
++            flute_mm,
++            tolerance_mm,
++        } = motion;
++        if (0..3).any(|i| i != spindle && axis[i] != 0.0)
++            || !from.into_iter().chain(to).all(f64::is_finite)
++            || !radius_mm.is_finite()
++            || radius_mm <= 0.0
++            || !flute_mm.is_finite()
++            || flute_mm <= 0.0
++            || !tolerance_mm.is_finite()
++            || tolerance_mm <= 0.0
++        {
++            return CutterColumnAudit::unresolved();
++        }
++        let grid = self.stock.grid;
++        let cap = flute_mm * axis[spindle];
++        let axial = Range::new(cap.min(0.0), cap.max(0.0));
++        let pad = super::clearance::cylinder_roundoff(grid, from, to, radius_mm + flute_mm);
++        let lo = std::array::from_fn(|i| {
++            from[i].min(to[i]) - pad + if i == spindle { axial.low } else { -radius_mm }
++        });
++        let hi = std::array::from_fn(|i| {
++            from[i].max(to[i]) + pad + if i == spindle { axial.high } else { radius_mm }
++        });
++        let delta = std::array::from_fn(|i| to[i] - from[i]);
++        if !lo.into_iter().chain(hi).chain(delta).all(f64::is_finite) || pad >= tolerance_mm {
++            return CutterColumnAudit::unresolved();
++        }
++        let mut result = CutterColumnAudit {
++            columns_tested: 0,
++            verdict: CutterColumnVerdict::Clear,
++        };
++        if (0..3).any(|i| lo[i] > grid.max[i] || hi[i] < grid.min[i]) {
++            return result;
++        }
++        let first = grid.coord_index(lo);
++        let last = grid.coord_index(hi);
++        for axis in 0..3 {
++            let (u, v) = axes(axis);
++            for row in first[v]..=last[v] {
++                for col in first[u]..=last[u] {
++                    result.columns_tested += 1;
++                    let ray = &self.stock.rays[axis][col + grid.dims[u] * row];
++                    let Some(material) = ray.material else {
++                        continue;
++                    };
++                    if material.high < lo[axis] || material.low > hi[axis] {
++                        continue;
++                    }
++                    let mut point = ray_point(grid, axis, col, row);
++                    let relative = std::array::from_fn(|i| point[i] - from[i]);
++                    let section = |inset| {
++                        let r = radius_mm - inset;
++                        let slab = Range::new(axial.low + inset, axial.high - inset);
++                        if r <= 0.0 || slab.low >= slab.high {
++                            return None;
++                        }
++                        let range = cylinder_section(spindle, axis, relative, delta, r, slab)?;
++                        Some(Range::new(range.low + from[axis], range.high + from[axis]))
++                    };
++                    let Some(outer) = section(tolerance_mm - pad) else {
++                        continue;
++                    };
++                    if !ray.has_material(outer) {
++                        continue;
++                    }
++                    if let Some(mut inner) =
++                        section(tolerance_mm + pad).filter(|range| ray.has_material(*range))
++                    {
++                        // Tighten the lower bound at this first witnessed
++                        // column. Keep the interval that certified that bound.
++                        let mut low = tolerance_mm;
++                        let mut high = radius_mm.min(flute_mm / 2.0);
++                        while high - low > tolerance_mm {
++                            let depth = low.midpoint(high);
++                            if depth <= low || depth >= high {
++                                break;
++                            }
++                            if let Some(range) =
++                                section(depth + pad).filter(|range| ray.has_material(*range))
++                            {
++                                low = depth;
++                                inner = range;
++                            } else {
++                                high = depth;
++                            }
++                        }
++                        let first = ray.intervals.partition_upper(|end| end <= inner.low);
++                        if let Some(overlap) = ray
++                            .intervals
++                            .from(first)
++                            .take_while(|interval| interval.range.low < inner.high)
++                            .find(|interval| interval.source == UNCUT)
++                        {
++                            point[axis] = inner
++                                .low
++                                .max(overlap.range.low)
++                                .midpoint(inner.high.min(overlap.range.high));
++                            result.verdict = CutterColumnVerdict::Contact {
++                                point,
++                                depth_mm: low,
++                            };
++                            return result;
++                        }
++                    }
++                    // A column between the two roundoff bounds cannot certify
++                    // clearance. Keep searching for a definite contact.
++                    result.verdict = CutterColumnVerdict::Unresolved;
++                }
++            }
++        }
++        result
++    }
++}
++
++/// Sweep time for which a translated interval contains a query coordinate.
++/// No small-motion cutoff: a nonzero translation can cross a thin interval.
++fn times(query: f64, speed: f64, band: Range) -> Option<Range> {
++    if speed == 0.0 {
++        return (query >= band.low && query <= band.high).then_some(Range::new(0.0, 1.0));
++    }
++    let a = (query - band.low) / speed;
++    let b = (query - band.high) / speed;
++    let lo = a.min(b).max(0.0);
++    let hi = a.max(b).min(1.0);
++    (lo <= hi).then_some(Range::new(lo, hi))
++}
++
++/// Intersect a dexel centreline with a Cartesian swept cylinder. Use local
++/// coordinates at the first tip. The axial dexel clips travel to the disk.
++/// A transverse dexel clips travel to its height, then slices the resulting
++/// planar capsule into its two end disks and straight sides.
++fn cylinder_section(
++    spindle: usize,
++    ray: usize,
++    p: Point,
++    d: Point,
++    radius: f64,
++    slab: Range,
++) -> Option<Range> {
++    if ray == spindle {
++        let (u, v) = axes(spindle);
++        let length = d[u].hypot(d[v]);
++        let (a, b) = if length == 0.0 {
++            (p[u].hypot(p[v]) <= radius).then_some((0.0, 1.0))?
++        } else {
++            let ux = d[u] / length;
++            let uy = d[v] / length;
++            let radial = p[u].mul_add(uy, -p[v] * ux).abs();
++            if radial > radius {
++                return None;
++            }
++            let along = p[u].mul_add(ux, p[v] * uy);
++            let half = ((radius - radial) * (radius + radial)).sqrt();
++            let first = ((along - half) / length).max(0.0);
++            let last = ((along + half) / length).min(1.0);
++            if first > last {
++                return None;
++            }
++            (first, last)
++        };
++        let z = d[spindle];
++        return Some(Range::new(
++            (a * z).min(b * z) + slab.low,
++            (a * z).max(b * z) + slab.high,
++        ));
++    }
++    let across = (0..3).find(|&i| i != spindle && i != ray)?;
++    let t = times(p[spindle], d[spindle], slab)?;
++    let y = p[across];
++    let mut low = f64::INFINITY;
++    let mut high = f64::NEG_INFINITY;
++    for t_end in [t.low, t.high] {
++        let gap = (d[across] * t_end - y).abs();
++        if gap <= radius {
++            let x = d[ray] * t_end;
++            let half = ((radius - gap) * (radius + gap)).sqrt();
++            low = low.min(x - half);
++            high = high.max(x + half);
++        }
++    }
++    if d[across] != 0.0 {
++        let length = d[ray].hypot(d[across]);
++        let nx = -radius * (d[across] / length);
++        let ny = radius * (d[ray] / length);
++        for (ox, oy) in [(nx, ny), (-nx, -ny)] {
++            let f = (y - oy) / d[across];
++            if f >= t.low && f <= t.high {
++                let x = d[ray].mul_add(f, ox);
++                low = low.min(x);
++                high = high.max(x);
++            }
++        }
++    }
++    (low <= high).then_some(Range::new(low, high))
++}
+diff --git a/crates/chipwise-sim/src/stock/planning/sparse.rs b/crates/chipwise-sim/src/stock/planning/sparse.rs
+new file mode 100644
+index 00000000..22211cc2
+--- /dev/null
++++ b/crates/chipwise-sim/src/stock/planning/sparse.rs
+@@ -0,0 +1,216 @@
++//! Chronological replay of prepared moves on shared native ray pages.
++
++use super::*;
++
++pub(super) struct Remaining {
++    live_rays: usize,
++    volume: OnceLock<f64>,
++}
++
++impl Remaining {
++    pub(super) fn is_empty(&self) -> bool {
++        self.live_rays == 0
++    }
++
++    // Preserve the dense replay's floating-point sum and traversal order on
++    // demand. Clearance only needs the exact zero test.
++    pub(super) fn volume(&self, stock: &Simulation) -> f64 {
++        *self.volume.get_or_init(|| {
++            let mut total = 0.0;
++            for (axis, rays) in stock.rays.iter().enumerate() {
++                let area = ray_area(stock.grid, axis);
++                for ray in rays.iter() {
++                    for interval in ray.intervals.iter().filter(|r| r.source == UNCUT) {
++                        total += (interval.range.high - interval.range.low) * area;
++                    }
++                }
++            }
++            total
++        })
++    }
++}
++
++fn has_live_volume(ray: &Ray, area: f64) -> bool {
++    ray.material.is_some_and(|material| {
++        (material.high - material.low) * area > 0.0
++            && ray.intervals.iter().any(|interval| {
++                interval.source == UNCUT && (interval.range.high - interval.range.low) * area > 0.0
++            })
++    })
++}
++
++pub(super) fn continue_rays(
++    predecessor: &PlanningStock,
++    totals: &mut ReplayTotals<'_>,
++) -> Result<([ReplayVec<Ray>; 3], Remaining), String> {
++    let stock = &predecessor.stock;
++    let grid = stock.grid;
++    let live_rays = predecessor.sparse_remaining.as_ref().map_or_else(
++        || {
++            stock
++                .rays
++                .iter()
++                .enumerate()
++                .map(|(axis, rays)| {
++                    let area = ray_area(grid, axis);
++                    rays.iter().filter(|ray| has_live_volume(ray, area)).count()
++                })
++                .sum()
++        },
++        |summary| summary.live_rays,
++    );
++    let mut remaining = Remaining {
++        live_rays,
++        volume: OnceLock::new(),
++    };
++
++    // Each worker reads the same predecessor and owns one projected grid.
++    // Merge in original axis and ray order, independent of worker count.
++    let gather = |axis| changed_rays(grid, axis, &stock.rays[axis], totals.sweeps, totals.offset);
++    let (x, (y, z)) = if rayon::current_num_threads() == 1 {
++        (gather(0), (gather(1), gather(2)))
++    } else {
++        rayon::join(|| gather(0), || rayon::join(|| gather(1), || gather(2)))
++    };
++    let [x, y, z] = [x?, y?, z?];
++    let rays = [x, y, z].into_iter().enumerate().map(|(axis, changes)| {
++        let previous = &stock.rays[axis];
++        let area = ray_area(grid, axis);
++        for (index, ray) in &changes {
++            remaining.live_rays -= usize::from(has_live_volume(&previous[*index], area));
++            remaining.live_rays += usize::from(has_live_volume(ray, area));
++            totals.add_ray(axis, *index, ray, false);
++        }
++        previous.replace_sorted(changes)
++    });
++    let mut rays = rays.into_iter();
++    Ok((
++        std::array::from_fn(|_| rays.next().expect("three ray grids")),
++        remaining,
++    ))
++}
++
++fn changed_rays(
++    grid: Grid,
++    axis: usize,
++    previous: &ReplayVec<Ray>,
++    sweeps: &[RecordedSweep],
++    offset: u32,
++) -> Result<Vec<(usize, Ray)>, String> {
++    let tiles = sweep_tiles(
++        grid,
++        axis,
++        Range::new(grid.min[axis], grid.max[axis]),
++        InitialStock::Continued(previous),
++        sweeps,
++        offset,
++        None,
++        &NEVER_CANCELED,
++        true,
++    )?;
++    let mut changes = tiles
++        .into_iter()
++        .flat_map(|tile| {
++            let TileRays::Changed(changes) = tile.rays else {
++                unreachable!("sparse sweep")
++            };
++            changes
++        })
++        .collect::<Vec<_>>();
++    changes.sort_unstable_by_key(|(index, _)| *index);
++    Ok(changes)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn prepared_deltas_match_dense_intervals_and_collision_order() {
++        let shape = StockShape::Box {
++            min: [-4.0; 3],
++            max: [4.0; 3],
++        };
++        let settings = Settings {
++            spacing: Some(0.25),
++            ..Settings::default()
++        };
++        let slabs = BTreeMap::from([(
++            1,
++            vec![
++                ProfileSlab {
++                    z: [0.0, 2.0],
++                    radius: SlabRadius::Linear {
++                        low: 0.75,
++                        high: 0.75,
++                    },
++                    component: Component::Cutter,
++                },
++                ProfileSlab {
++                    z: [2.0, 3.0],
++                    radius: SlabRadius::Linear {
++                        low: 1.0,
++                        high: 1.0,
++                    },
++                    component: Component::Holder,
++                },
++            ],
++        )]);
++        let start = || sweep(&[], shape, &slabs, settings, None).unwrap().stock;
++        let mut dense = start();
++        let mut sparse = start();
++        let cuts = [
++            ([-4.5, -1.0, 2.0], [4.5, 1.0, 2.0], false),
++            ([-4.5, -1.0, 2.0], [4.5, 1.0, 2.0], false),
++            ([0.0, 0.0, 4.5], [0.0, 0.0, -2.0], true),
++            ([0.0, 0.0, -2.0], [1.0, 0.0, -2.0], false),
++            ([0.0, 0.0, 6.0], [1.0, 0.0, 6.0], true),
++        ];
++        let mut collisions = 0;
++        for (i, (from, to, rapid)) in cuts.into_iter().enumerate() {
++            let pose = |tip| Pose {
++                tip,
++                axis: [0.0, 0.0, 1.0],
++            };
++            let motion = [PoseMove {
++                from: pose(from),
++                to: pose(to),
++                rapid,
++                tool: Some(1),
++                op: Some(i),
++                line: i,
++                t0: i as f64,
++                t1: (i + 1) as f64,
++            }];
++            let full =
++                sweep_with_cutting_inset(&motion, shape, &slabs, settings, Some(&dense), Some(0.0))
++                    .unwrap();
++            let delta = sweep_prepared_with_cutting_inset(
++                &motion,
++                shape,
++                &slabs,
++                settings,
++                &sparse,
++                Some(0.0),
++            )
++            .unwrap();
++            assert_eq!(full.removed_mm3.to_bits(), delta.removed_mm3.to_bits());
++            assert_eq!(
++                format!("{:?}", full.collisions),
++                format!("{:?}", delta.collisions)
++            );
++            collisions += full.collisions.len();
++            for (full, delta) in full.stock.stock.rays.iter().zip(&delta.stock.stock.rays) {
++                assert!(full.iter().eq(delta.iter()));
++            }
++            assert_eq!(
++                full.stock.remaining_mm3().to_bits(),
++                delta.stock.remaining_mm3().to_bits()
++            );
++            assert_eq!(full.stock.is_empty(), delta.stock.is_empty());
++            dense = full.stock;
++            sparse = delta.stock;
++        }
++        assert!(collisions > 0);
++    }
++}
+diff --git a/crates/chipwise-sim/src/stock/replay_vec.rs b/crates/chipwise-sim/src/stock/replay_vec.rs
+index 5e412740..56f8bed4 100644
+--- a/crates/chipwise-sim/src/stock/replay_vec.rs
++++ b/crates/chipwise-sim/src/stock/replay_vec.rs
+@@ -3,10 +3,20 @@
+ use std::{ops::Index, sync::Arc};
+ 
+ const PAGE_LEN: usize = 64;
++// A directory entry covers this many existing ray pages.
++const GROUP_PAGES: usize = PAGE_LEN;
++type PageGroup<T> = Arc<[Arc<[T]>]>;
+ 
+ pub(super) enum ReplayVec<T> {
+     Flat(Vec<T>),
+-    Shared { pages: Vec<Arc<[T]>>, len: usize },
++    Shared {
++        pages: Vec<Arc<[T]>>,
++        len: usize,
++    },
++    Indexed {
++        groups: Arc<[PageGroup<T>]>,
++        len: usize,
++    },
+ }
+ 
+ impl<T> From<Vec<T>> for ReplayVec<T> {
+@@ -19,25 +29,27 @@ impl<T> ReplayVec<T> {
+     pub(super) fn len(&self) -> usize {
+         match self {
+             Self::Flat(items) => items.len(),
+-            Self::Shared { len, .. } => *len,
++            Self::Shared { len, .. } | Self::Indexed { len, .. } => *len,
+         }
+     }
+ 
+     pub(super) fn last(&self) -> Option<&T> {
+-        match self {
+-            Self::Flat(items) => items.last(),
+-            Self::Shared { pages, .. } => pages.last()?.last(),
+-        }
++        self.len().checked_sub(1).map(|index| &self[index])
+     }
+ 
+     pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
+-        let (flat, pages) = match self {
+-            Self::Flat(items) => (Some(items.as_slice()), &[][..]),
+-            Self::Shared { pages, .. } => (None, pages.as_slice()),
++        let (flat, pages, groups) = match self {
++            Self::Flat(items) => (items.as_slice(), &[][..], &[][..]),
++            Self::Shared { pages, .. } => (&[][..], pages.as_slice(), &[][..]),
++            Self::Indexed { groups, .. } => (&[][..], &[][..], groups.as_ref()),
+         };
+-        flat.into_iter()
+-            .chain(pages.iter().map(AsRef::as_ref))
+-            .flatten()
++        flat.iter()
++            .chain(pages.iter().flat_map(AsRef::as_ref))
++            .chain(
++                groups
++                    .iter()
++                    .flat_map(|group| group.iter().flat_map(AsRef::as_ref)),
++            )
+     }
+ 
+     pub(super) fn share(
+@@ -70,6 +82,43 @@ impl<T> ReplayVec<T> {
+         Self::Shared { pages, len }
+     }
+ 
++    /// Update sorted, unique ray indices, cloning only the touched pages and
++    /// their small index groups. The ordinary replay keeps its flat directory.
++    pub(super) fn replace_sorted(&self, replacements: Vec<(usize, T)>) -> Self
++    where
++        T: Clone,
++    {
++        let mut groups = match self {
++            Self::Indexed { groups, .. } => groups.clone(),
++            Self::Shared { pages, .. } => pages.chunks(GROUP_PAGES).map(Arc::from).collect(),
++            Self::Flat(items) => items
++                .chunks(PAGE_LEN * GROUP_PAGES)
++                .map(|group| group.chunks(PAGE_LEN).map(Arc::from).collect())
++                .collect(),
++        };
++        let mut replacements = replacements.into_iter().peekable();
++        while let Some(&(index, _)) = replacements.peek() {
++            let group_index = index / (PAGE_LEN * GROUP_PAGES);
++            let group = Arc::make_mut(&mut Arc::make_mut(&mut groups)[group_index]);
++            while let Some(&(index, _)) = replacements.peek() {
++                let page_index = index / PAGE_LEN;
++                if page_index / GROUP_PAGES != group_index {
++                    break;
++                }
++                let page = Arc::make_mut(&mut group[page_index % GROUP_PAGES]);
++                while let Some((i, value)) =
++                    replacements.next_if(|&(i, _)| i / PAGE_LEN == page_index)
++                {
++                    page[i % PAGE_LEN] = value;
++                }
++            }
++        }
++        Self::Indexed {
++            groups,
++            len: self.len(),
++        }
++    }
++
+     pub(super) fn append(previous: Option<&Self>, appended: impl Iterator<Item = T>) -> Self
+     where
+         T: Clone,
+@@ -80,6 +129,16 @@ impl<T> ReplayVec<T> {
+                 _ => (pages, &[]),
+             },
+             Some(Self::Flat(items)) => (&[], items.as_slice()),
++            Some(Self::Indexed { groups, len }) => {
++                let previous = Self::Shared {
++                    pages: groups
++                        .iter()
++                        .flat_map(|group| group.iter().cloned())
++                        .collect(),
++                    len: *len,
++                };
++                return Self::append(Some(&previous), appended);
++            }
+             None => (&[], &[]),
+         };
+         let mut pages = complete.to_vec();
+@@ -100,6 +159,7 @@ impl<T> ReplayVec<T> {
+         match self {
+             Self::Flat(items) => items.capacity() * size_of::<T>(),
+             Self::Shared { pages, .. } => pages.capacity() * size_of::<Arc<[T]>>(),
++            Self::Indexed { .. } => 0,
+         }
+     }
+ 
+@@ -108,14 +168,29 @@ impl<T> ReplayVec<T> {
+         visit: &mut impl FnMut(usize, usize) -> bool,
+         mut children: impl FnMut(&[T], &mut dyn FnMut(usize, usize) -> bool),
+     ) {
++        let mut page = |page: &Arc<[T]>, visit: &mut dyn FnMut(usize, usize) -> bool| {
++            let bytes = size_of_val(page.as_ref()) + 2 * size_of::<usize>();
++            if visit(Arc::as_ptr(page).cast::<()>() as usize, bytes) {
++                children(page, visit);
++            }
++        };
+         match self {
+             Self::Flat(items) => children(items, visit),
+             Self::Shared { pages, .. } => {
+-                for page in pages {
+-                    let address = Arc::as_ptr(page).cast::<()>() as usize;
+-                    let bytes = size_of_val(page.as_ref()) + 2 * size_of::<usize>();
+-                    if visit(address, bytes) {
+-                        children(page, visit);
++                for item in pages {
++                    page(item, visit);
++                }
++            }
++            Self::Indexed { groups, .. } => {
++                let bytes = size_of_val(groups.as_ref()) + 2 * size_of::<usize>();
++                if visit(Arc::as_ptr(groups).cast::<()>() as usize, bytes) {
++                    for group in groups.iter() {
++                        let bytes = size_of_val(group.as_ref()) + 2 * size_of::<usize>();
++                        if visit(Arc::as_ptr(group).cast::<()>() as usize, bytes) {
++                            for item in group.iter() {
++                                page(item, visit);
++                            }
++                        }
+                     }
+                 }
+             }
+@@ -131,6 +206,10 @@ impl<T> Index<usize> for ReplayVec<T> {
+         match self {
+             Self::Flat(items) => &items[index],
+             Self::Shared { pages, .. } => &pages[index / PAGE_LEN][index % PAGE_LEN],
++            Self::Indexed { groups, .. } => {
++                let page = index / PAGE_LEN;
++                &groups[page / GROUP_PAGES][page % GROUP_PAGES][index % PAGE_LEN]
++            }
+         }
+     }
+ }
+diff --git a/crates/chipwise-stockview/src/commit.rs b/crates/chipwise-stockview/src/commit.rs
+index 50551696..5f1105a7 100644
+--- a/crates/chipwise-stockview/src/commit.rs
++++ b/crates/chipwise-stockview/src/commit.rs
+@@ -75,6 +75,15 @@ pub struct CommitRecord {
+     pub profile_bound_mm: f64,
+ }
+ 
++impl CommitRecord {
++    /// First simulator finding on the shank or holder.
++    pub fn non_cutting_collision(&self) -> Option<&Collision> {
++        self.collisions
++            .iter()
++            .find(|hit| hit.component != Component::Cutter)
++    }
++}
++
+ #[derive(Clone)]
+ pub struct DexelStock {
+     state: Arc<State>,
+@@ -412,6 +421,16 @@ impl DexelStock {
+         path: &Toolpath,
+         tools: &ToolTable,
+         options: CommitOptions,
++    ) -> Result<(Self, Replay)> {
++        self.apply_with_replay(path, tools, options, false)
++    }
++
++    fn apply_with_replay(
++        &self,
++        path: &Toolpath,
++        tools: &ToolTable,
++        options: CommitOptions,
++        prepared: bool,
+     ) -> Result<(Self, Replay)> {
+         let op = self.history.as_ref().map_or(0, |h| h.index + 1);
+         let assembly = tools
+@@ -448,14 +467,28 @@ impl DexelStock {
+             let cutting_inset = (!path.uses_wear_compensation())
+                 .then(|| replay.chord_bound + bound + options.budget.share(ToleranceStage::Post));
+             let result = timed("sweep", || {
+-                planning::sweep_with_cutting_inset(
+-                    &replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>(),
+-                    shape(self.state.blank),
+-                    &BTreeMap::from([(1, slabs)]),
+-                    self.state.settings,
+-                    Some(&self.state.sim),
+-                    cutting_inset,
+-                )
++                let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
++                let shape = shape(self.state.blank);
++                let slabs = BTreeMap::from([(1, slabs)]);
++                if prepared {
++                    planning::sweep_prepared_with_cutting_inset(
++                        &poses,
++                        shape,
++                        &slabs,
++                        self.state.settings,
++                        &self.state.sim,
++                        cutting_inset,
++                    )
++                } else {
++                    planning::sweep_with_cutting_inset(
++                        &poses,
++                        shape,
++                        &slabs,
++                        self.state.settings,
++                        Some(&self.state.sim),
++                        cutting_inset,
++                    )
++                }
+             })
+             .map_err(StockError::Simulation)?;
+             removed_mm3 = result.removed_mm3;
+@@ -513,6 +546,10 @@ impl DexelStock {
+ }
+ 
+ impl Model for DexelStock {
++    fn audit_flat_cutter(&self, motion: crate::FlatCutterSweep) -> crate::CutterColumnAudit {
++        self.state.sim.audit_flat_cutter(motion)
++    }
++
+     fn bounds(&self) -> Aabb3 {
+         self.state.bounds
+     }
+@@ -574,7 +611,7 @@ impl Model for DexelStock {
+     }
+ 
+     fn is_empty(&self) -> bool {
+-        self.remaining_mm3() == 0.0
++        self.state.sim.is_empty()
+     }
+ 
+     fn excludes_box(&self, bounds: Aabb3) -> bool {
+@@ -660,6 +697,16 @@ impl Model for DexelStock {
+             .map(|next| Arc::new(next) as Arc<dyn crate::StockView>)
+     }
+ 
++    fn commit_prepared(
++        &self,
++        path: &Toolpath,
++        tools: &ToolTable,
++        options: CommitOptions,
++    ) -> Result<Arc<dyn crate::StockView>> {
++        self.apply_with_replay(path, tools, options, true)
++            .map(|(next, _)| Arc::new(next) as Arc<dyn crate::StockView>)
++    }
++
+     fn last_commit(&self) -> Option<&CommitRecord> {
+         DexelStock::last_commit(self)
+     }
+diff --git a/crates/chipwise-stockview/src/lib.rs b/crates/chipwise-stockview/src/lib.rs
+index efe72caa..01ff353f 100644
+--- a/crates/chipwise-stockview/src/lib.rs
++++ b/crates/chipwise-stockview/src/lib.rs
+@@ -94,6 +94,8 @@ impl fmt::Display for StockError {
+ impl std::error::Error for StockError {}
+ type Result<T> = std::result::Result<T, StockError>;
+ 
++pub use chipwise_sim::stock::planning::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
++
+ /// Part-frame planning queries. Returned views share immutable cached data.
+ pub trait StockView: Send + Sync {
+     fn occupied(&self, point: Point3) -> Result<Occupancy>;
+@@ -321,10 +323,26 @@ pub trait StockView: Send + Sync {
+         options: CommitOptions,
+     ) -> Result<Arc<dyn StockView>>;
+ 
++    /// Replay a prepared audit move. Native dexel snapshots update only
++    /// pages with changed columns. Other stock models use ordinary replay.
++    fn commit_prepared(
++        &self,
++        toolpath: &Toolpath,
++        tools: &ToolTable,
++        options: CommitOptions,
++    ) -> Result<Arc<dyn StockView>> {
++        self.commit(toolpath, tools, options)
++    }
++
+     /// The replay record for the commit that produced this snapshot, if available.
+     fn last_commit(&self) -> Option<&CommitRecord> {
+         None
+     }
++
++    /// Audit cutter contact against the native dexel intervals, when available.
++    fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
++        CutterColumnAudit::unresolved()
++    }
+ }
+ 
+ const MAX_CELLS: usize = 64_000_000;
+@@ -403,9 +421,22 @@ trait Model: Sync + Sized {
+         Err(StockError::AnalyticCommit)
+     }
+ 
++    fn commit_prepared(
++        &self,
++        path: &Toolpath,
++        tools: &ToolTable,
++        options: CommitOptions,
++    ) -> Result<Arc<dyn StockView>> {
++        Model::commit(self, path, tools, options)
++    }
++
+     fn last_commit(&self) -> Option<&CommitRecord> {
+         None
+     }
++
++    fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
++        CutterColumnAudit::unresolved()
++    }
+ }
+ 
+ #[derive(Default)]
+@@ -498,6 +529,19 @@ fn native_point_batches(
+ }
+ 
+ impl<M: Model + Send> StockView for M {
++    fn commit_prepared(
++        &self,
++        path: &Toolpath,
++        tools: &ToolTable,
++        options: CommitOptions,
++    ) -> Result<Arc<dyn StockView>> {
++        Model::commit_prepared(self, path, tools, options)
++    }
++
++    fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
++        Model::audit_flat_cutter(self, motion)
++    }
++
+     fn occupied(&self, point: Point3) -> Result<Occupancy> {
+         checked_occupancy(point, || self.occupancy(point))
+     }
+-- 
+2.56.0
+
