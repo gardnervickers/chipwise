@@ -2037,14 +2037,15 @@ fn normalize_operations(
     }
     let standalone_bottom = setups.len() == 1 && setups[0]["side"] == "bottom";
     // Turned operations resolve their targets in their own index frame.
-    let rotary_model = job
-        .operations
-        .iter()
-        .chain(authored.values())
-        .any(|operation| operation.orientation.is_some())
-        .then(|| catalogs::rotary_machine_model(&job.machine))
-        .and_then(Result::ok)
-        .filter(|model| !model.rotaries().is_empty());
+    let rotary_model = (rotary_plan::carries_bar(job, part)?
+        || job
+            .operations
+            .iter()
+            .chain(authored.values())
+            .any(|operation| operation.orientation.is_some()))
+    .then(|| catalogs::rotary_machine_model(&job.machine))
+    .and_then(Result::ok)
+    .filter(|model| !model.rotaries().is_empty());
     let mut normalized_setups = Vec::new();
     for (setup_index, document) in setups.iter_mut().enumerate() {
         let id = document["id"]
@@ -2174,12 +2175,15 @@ fn normalize_operations(
                 op["kind"] != strategy_targets::PARALLEL_FINISH
                     && op["kind"] != strategy_targets::WATERLINE_FINISH
             });
-            let wrapped = rotary_plan::wrapped_floors(job, part)?;
+            let mut turned = rotary_plan::wrapped_floors(job, part)?;
+            let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
+                .map_err(|error| format!("setup rotation: {error}"))?;
+            turned.extend(rotary_plan::indexed_flats(job, part, rows[2])?);
             let at = templates
                 .iter()
                 .position(|op| op["kind"] == strategy_targets::ROUGHING)
                 .map_or(0, |index| index + 1);
-            templates.splice(at..at, wrapped);
+            templates.splice(at..at, turned);
         }
         let templates = templates;
         let surface = operation_targets::SurfaceTargets::new(part, document);
@@ -2282,6 +2286,35 @@ fn normalize_operations(
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
+            // A default cut at an index names its orientation and the faces
+            // it picks, resolved as the tool sees them there.
+            let picked = geometry
+                .get("picked_faces")
+                .and_then(|faces| serde_json::from_value::<Vec<u64>>(faces.clone()).ok());
+            if let Some(faces) = picked {
+                if operation.orientation.is_none() {
+                    operation.orientation =
+                        serde_json::from_value(geometry["orientation"].clone()).ok();
+                }
+                let mut scoped = operation.clone();
+                scoped.targets = Some(OperationTargets {
+                    faces,
+                    ..OperationTargets::default()
+                });
+                geometry = match index_templates(&scoped) {
+                    Some(Ok(turned)) => {
+                        let surface = operation_targets::SurfaceTargets::new(part, &turned.setup);
+                        operation_targets::geometry(&scoped, &turned.templates, &surface)
+                            .unwrap_or_else(|refusal| json!({"refusal": refusal}))
+                    }
+                    Some(Err(refusal)) => json!({"refusal": refusal}),
+                    None => json!({"refusal": "This cut needs the machine's rotary"}),
+                };
+                operation_metadata::name_operation(&mut operation, &geometry);
+                bind_operation(&mut geometry, &operation);
+                entries.push((operation, geometry));
+                continue;
+            }
             match index_templates(&operation) {
                 Some(Ok(turned)) => {
                     let mut turned_geometry = turned.templates[index].clone();

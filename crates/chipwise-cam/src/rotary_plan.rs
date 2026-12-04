@@ -314,6 +314,8 @@ const FLOOR_DEPTH_MM: f64 = 0.01;
 /// Angle and offset within which a cylinder shares the bar's axis.
 const AXIS_TOLERANCE: f64 = 1e-6;
 const AXIS_OFFSET_MM: f64 = 1e-3;
+/// How closely a flat must face straight out from the bar's axis.
+const FLAT_TOLERANCE: f64 = 1e-3;
 
 /// One wrapped pocket template per coaxial cylindrical floor below the bar's
 /// surface, such as a groove, a turned step or a pocket with radial walls.
@@ -372,4 +374,48 @@ pub(crate) fn carries_bar(job: &Job, part: &Part) -> Result<bool, String> {
             .ok()
             .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
             .is_some_and(|side| side == RotarySide::Table))
+}
+
+/// A roughing template for each flat face of a bar that faces across the
+/// rotary rather than up, cut at the index that turns it toward the
+/// spindle. Its floor finish waits on #58: on a bar blank the finishing
+/// depth check cannot yet certify the stock the roughing leaves.
+pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
+    let Some(bar) = bar_line(job, part)? else {
+        return Ok(Vec::new());
+    };
+    if !carries_bar(job, part)? {
+        return Ok(Vec::new());
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    Ok(part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|face| face["kind"] == "plane")
+        .filter_map(|face| {
+            let id = face["id"].as_u64()?;
+            let normal: [f64; 3] = serde_json::from_value(face["direction"].clone()).ok()?;
+            let centroid: [f64; 3] = serde_json::from_value(face["centroid"].clone()).ok()?;
+            // A flat faces away from the axis through its middle; a pocket's
+            // radial wall faces around it instead.
+            let on = bar.nearest(centroid);
+            let outward = crate::RotaryLine::new(on, std::array::from_fn(|i| centroid[i] - on[i]))
+                .ok()?
+                .direction;
+            // Across the rotary, facing out from it, and not already facing
+            // the spindle.
+            (dot(normal, bar.direction).abs() <= AXIS_TOLERANCE
+                && dot(normal, outward) >= 1.0 - FLAT_TOLERANCE
+                && dot(normal, up) < 1.0 - AXIS_TOLERANCE)
+                .then(|| {
+                    json!({
+                        "kind": targets::ROUGHING,
+                        "orientation": {"kind":"tool_axis", "axis": normal},
+                        "picked_faces": [id],
+                        "target_key": format!("indexed-flat-{id}"),
+                    })
+                })
+        })
+        .collect())
 }
