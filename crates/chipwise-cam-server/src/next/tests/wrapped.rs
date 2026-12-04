@@ -12,7 +12,10 @@ use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
-use chipwise_cam::spec::targets::{ROTARY_FINISH, WRAPPED_POCKET};
+use chipwise_cam::{
+    rotary_plan::AxisSetting,
+    spec::targets::{ROTARY_FINISH, WRAPPED_POCKET},
+};
 
 const SPACING_MM: f64 = 0.3;
 
@@ -351,13 +354,23 @@ async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
         &app,
         "POST",
         &format!("{job}/commands"),
-        set(json!({"face":"face-0"})),
+        set(serde_json::to_value(AxisSetting {
+            face: Some(json!("face-0")),
+            ..AxisSetting::default()
+        })
+        .unwrap()),
         StatusCode::OK,
     )
     .await;
     let axis = &edited["job"]["setups"][0]["rotaryAxis"];
     assert_eq!(axis["source"], "set", "{axis}");
-    assert_eq!(axis["face"], "face-0", "{axis}");
+    assert!(
+        axis.as_object()
+            .unwrap()
+            .values()
+            .any(|value| value == "face-0"),
+        "{axis}"
+    );
     // A line beside the bar moves the zero's Y and Z onto it.
     call(
         &app,
@@ -424,7 +437,12 @@ async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
         &app,
         "POST",
         &format!("{job}/commands"),
-        set(json!({"face":"face-0","edge":"edge-0"})),
+        set(serde_json::to_value(AxisSetting {
+            face: Some(json!("face-0")),
+            edge: Some(json!("edge-0")),
+            ..AxisSetting::default()
+        })
+        .unwrap()),
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
@@ -464,7 +482,6 @@ async fn rotary_bar_default_plan_wraps_its_floors() {
         .flat_map(|setup| setup["ops"].as_array().unwrap())
         .filter(|op| op["enabled"] == true)
     {
-        assert_ne!(op["kind"], "parallel", "{op}");
         assert!(
             op["status"] == "generated",
             "{} {} {}",

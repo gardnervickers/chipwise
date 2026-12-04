@@ -1283,22 +1283,7 @@ impl Draft {
                     string(value, "note")?;
                 }
                 "rotaryAxis" if !value.is_null() => {
-                    let fields = object(value, "rotaryAxis")?;
-                    let picked = ["face", "edge"]
-                        .iter()
-                        .filter(|key| fields.contains_key(**key))
-                        .count();
-                    let line = fields.contains_key("point") || fields.contains_key("direction");
-                    if picked + usize::from(line) != 1
-                        || fields.keys().any(|key| {
-                            !["face", "edge", "point", "direction"].contains(&key.as_str())
-                        })
-                    {
-                        return Err(
-                            "rotaryAxis is a picked face, a picked edge, or a point and direction"
-                                .into(),
-                        );
-                    }
+                    chipwise_cam::rotary_plan::AxisSetting::parse(value)?;
                 }
                 "origin" | "wcs" | "fixture" | "note" | "rotaryAxis" => {}
                 _ => return Err(format!("unknown setup setting {key}")),
@@ -1352,7 +1337,7 @@ pub(crate) fn settable(setup: &Setup) -> (Vec<&'static str>, Map<String, Value>)
             "fixture".into(),
             json!("The automatic flip is always held in the vise. Add a manual setup on this side to choose its fixture."),
         );
-        (vec!["origin", "wcs", "note", "rotaryAxis"], refused)
+        (vec!["origin", "wcs", "note"], refused)
     } else {
         (
             vec!["origin", "wcs", "fixture", "note", "rotaryAxis"],

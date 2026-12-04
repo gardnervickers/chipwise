@@ -762,7 +762,7 @@ async fn automatic_flip_takes_its_own_origin_and_offset() {
     // The snapshot states what each setup accepts, with the command's reason.
     assert_eq!(
         planned["setups"][0]["settable"],
-        json!(["origin", "wcs", "fixture", "note"])
+        json!(["origin", "wcs", "fixture", "note", "rotaryAxis"])
     );
     assert!(planned["setups"][0]["settableReasons"].is_null());
     assert_eq!(moved["settable"], json!(["origin", "wcs", "note"]));

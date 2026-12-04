@@ -1,6 +1,7 @@
 //! Rotary operations on round bar held on a rotary that carries the part.
 
 use chipwise_tools::RotarySide;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{Job, Part, catalogs, spec::targets};
@@ -114,44 +115,58 @@ pub(crate) fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
     Ok(())
 }
 
-/// A setup's rotary line from its setting: `{point, direction}` in model
-/// coordinates, `{face}` for a picked cylindrical face's axis, or `{edge}`
-/// for a picked straight edge's line or a round edge's axis.
-pub fn rotary_line(part: &Part, value: &Value) -> Result<crate::RotaryLine, String> {
-    let triple = |key: &str| -> Result<[f64; 3], String> {
-        serde_json::from_value(value[key].clone())
-            .map_err(|_| format!("rotaryAxis {key} must be three numbers"))
-    };
-    let index = |key: &str, prefix: &str| -> Result<Option<usize>, String> {
-        match &value[key] {
-            Value::Null => Ok(None),
-            Value::String(id) => id
-                .strip_prefix(prefix)
-                .unwrap_or(id)
-                .parse()
-                .map(Some)
-                .map_err(|_| format!("rotaryAxis {key} must be a {prefix}N ID")),
-            Value::Number(n) => Ok(n.as_u64().map(|n| n as usize)),
-            _ => Err(format!("rotaryAxis {key} must be a {prefix}N ID")),
+/// A setup's rotaryAxis setting: a picked face, a picked edge, or a point
+/// and direction in model coordinates. Exactly one form is given.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxisSetting {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[f64; 3]>,
+}
+
+impl AxisSetting {
+    /// Read a setting, refusing any shape but one of the three forms.
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        let refuse = || "rotaryAxis is a picked face, a picked edge, or a point and direction";
+        let setting: Self = serde_json::from_value(value.clone()).map_err(|_| refuse())?;
+        let line = setting.point.is_some() && setting.direction.is_some();
+        let partial = setting.point.is_some() != setting.direction.is_some();
+        let forms = usize::from(setting.face.is_some())
+            + usize::from(setting.edge.is_some())
+            + usize::from(line);
+        if forms != 1 || partial {
+            return Err(refuse().into());
         }
-    };
-    if let Some(face) = index("face", "face-")? {
-        let record = part.analysis["faces"]
-            .as_array()
-            .and_then(|faces| faces.iter().find(|f| f["id"].as_u64() == Some(face as u64)))
-            .ok_or_else(|| format!("Face {face} is not in the part"))?;
-        if record["kind"] != "cylinder" && record["kind"] != "cone" {
-            return Err(format!(
-                "Face {face} is not round. Pick a cylindrical face or an edge to turn about."
-            ));
-        }
-        let read = |key: &str| {
-            serde_json::from_value::<[f64; 3]>(record[key].clone())
-                .map_err(|_| format!("Face {face} has no {key}"))
-        };
-        return crate::RotaryLine::new(read("origin")?, read("direction")?);
+        Ok(setting)
     }
-    if let Some(edge) = index("edge", "edge-")? {
+}
+
+/// The number in a picked ID such as `face-3`, or a bare number.
+fn picked(id: &Value, prefix: &str) -> Result<usize, String> {
+    match id {
+        Value::String(text) => text.strip_prefix(prefix).unwrap_or(text).parse().ok(),
+        Value::Number(n) => n.as_u64().map(|n| n as usize),
+        _ => None,
+    }
+    .ok_or_else(|| format!("rotaryAxis picks must be {prefix}N IDs"))
+}
+
+/// A setup's rotary line from its setting: a picked cylindrical or conical
+/// face's axis, a picked straight edge's line or round edge's axis, or a
+/// point and direction in model coordinates.
+pub fn rotary_line(part: &Part, value: &Value) -> Result<crate::RotaryLine, String> {
+    let setting = AxisSetting::parse(value)?;
+    if let Some(face) = &setting.face {
+        return face_line(part, picked(face, "face-")?);
+    }
+    if let Some(edge) = &setting.edge {
+        let edge = picked(edge, "edge-")?;
         let points: Vec<[f64; 3]> = part.mesh["edges"]
             .get(edge)
             .and_then(Value::as_array)
@@ -163,7 +178,28 @@ pub fn rotary_line(part: &Part, value: &Value) -> Result<crate::RotaryLine, Stri
             format!("Edge {edge} is neither straight nor round. Pick another edge or a face.")
         });
     }
-    crate::RotaryLine::new(triple("point")?, triple("direction")?)
+    match (setting.point, setting.direction) {
+        (Some(point), Some(direction)) => crate::RotaryLine::new(point, direction),
+        _ => Err("rotaryAxis needs a point and a direction".into()),
+    }
+}
+
+/// A round face's axis.
+fn face_line(part: &Part, face: usize) -> Result<crate::RotaryLine, String> {
+    let record = part.analysis["faces"]
+        .as_array()
+        .and_then(|faces| faces.iter().find(|f| f["id"].as_u64() == Some(face as u64)))
+        .ok_or_else(|| format!("Face {face} is not in the part"))?;
+    if record["kind"] != "cylinder" && record["kind"] != "cone" {
+        return Err(format!(
+            "Face {face} is not round. Pick a cylindrical face or an edge to turn about."
+        ));
+    }
+    let read = |key: &str| {
+        serde_json::from_value::<[f64; 3]>(record[key].clone())
+            .map_err(|_| format!("Face {face} has no {key}"))
+    };
+    crate::RotaryLine::new(read("origin")?, read("direction")?)
 }
 
 /// A straight edge's line, or the axis of a round edge through its centre.
@@ -233,12 +269,26 @@ fn bar_line(job: &Job, part: &Part) -> Result<Option<crate::RotaryLine>, String>
     })
 }
 
-/// The rotary line suggested for a part, and what it was taken from: the
-/// bar stock's axis, the axis of the largest cylindrical face, or the
-/// longest side of the part's box through its centre.
-pub fn suggested_line(job: &Job, part: &Part) -> Result<(crate::RotaryLine, Value), String> {
+/// Where a suggested rotary line comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SuggestedFrom {
+    /// The bar stock's axis.
+    Bar,
+    /// The axis of the part's largest cylindrical face.
+    Cylinder,
+    /// The longest side of the part's box, through its centre.
+    LongestAxis,
+}
+
+/// The rotary line suggested for a part, what it was taken from and, for a
+/// cylinder, which face.
+pub fn suggested_line(
+    job: &Job,
+    part: &Part,
+) -> Result<(crate::RotaryLine, SuggestedFrom, Option<String>), String> {
     if let Some(line) = bar_line(job, part)? {
-        return Ok((line, json!({"from":"bar"})));
+        return Ok((line, SuggestedFrom::Bar, None));
     }
     let largest = part.analysis["faces"]
         .as_array()
@@ -248,14 +298,12 @@ pub fn suggested_line(job: &Job, part: &Part) -> Result<(crate::RotaryLine, Valu
         .max_by(|a, b| {
             let area = |f: &Value| f["area"].as_f64().unwrap_or(0.0);
             area(a).total_cmp(&area(b))
-        });
+        })
+        .and_then(|face| face["id"].as_u64());
     if let Some(face) = largest
-        && let Ok(line) = rotary_line(part, &json!({"face":face["id"]}))
+        && let Ok(line) = face_line(part, face as usize)
     {
-        return Ok((
-            line,
-            json!({"from":"cylinder", "face":format!("face-{}", face["id"])}),
-        ));
+        return Ok((line, SuggestedFrom::Cylinder, Some(format!("face-{face}"))));
     }
     let (min, max) = (part.bbox.min, part.bbox.max);
     let longest = (0..3)
@@ -265,48 +313,76 @@ pub fn suggested_line(job: &Job, part: &Part) -> Result<(crate::RotaryLine, Valu
     let direction = std::array::from_fn(|i| f64::from(u8::from(i == longest)));
     Ok((
         crate::RotaryLine::new(centre, direction)?,
-        json!({"from":"longestAxis"}),
+        SuggestedFrom::LongestAxis,
+        None,
     ))
 }
 
-/// The snapshot echo of a setup's rotary line on a machine whose table
-/// rotary carries the part: the line, whether it was set or suggested and
-/// what it came from, and whether the work zero sits on it. None on other
-/// machines.
+/// Whether a rotary line was set on the setup or suggested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AxisSource {
+    Set,
+    Suggested,
+}
+
+/// The snapshot echo of a setup's rotary line.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxisView {
+    pub point: [f64; 3],
+    pub direction: [f64; 3],
+    pub source: AxisSource,
+    /// The picks a set line was made from, or a suggested cylinder's face.
+    #[serde(flatten)]
+    pub picked: AxisSetting,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_from: Option<SuggestedFrom>,
+    /// The planner seats the zero on a set line, and on a bar's own axis.
+    pub zero_on_axis: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zero_note: Option<&'static str>,
+}
+
+/// The echo of a setup's rotary line on a machine whose table rotary
+/// carries the part: the line, whether it was set or suggested and what it
+/// came from, and whether the work zero sits on it. None on other machines.
 pub fn axis_view(job: &Job, part: &Part, setting: &Value) -> Option<Value> {
     let machine = catalogs::rotary_machine_model(&job.machine).ok()?;
     machine
         .rotaries()
         .first()
         .filter(|rotary| rotary.side == RotarySide::Table)?;
-    let (line, mut view) = if setting.is_null() {
-        let (line, from) = suggested_line(job, part).ok()?;
-        let mut view = json!({"source":"suggested", "suggestedFrom":from["from"]});
-        if let Some(face) = from.get("face") {
-            view["face"] = face.clone();
-        }
-        (line, view)
+    let (line, source, picked, suggested_from) = if setting.is_null() {
+        let (line, from, face) = suggested_line(job, part).ok()?;
+        let picked = AxisSetting {
+            face: face.map(Value::String),
+            ..AxisSetting::default()
+        };
+        (line, AxisSource::Suggested, picked, Some(from))
     } else {
         let line = rotary_line(part, setting).ok()?;
-        let mut view = json!({"source":"set"});
-        for key in ["face", "edge"] {
-            if !setting[key].is_null() {
-                view[key] = setting[key].clone();
-            }
-        }
-        (line, view)
+        let parsed = AxisSetting::parse(setting).ok()?;
+        let picked = AxisSetting {
+            face: parsed.face,
+            edge: parsed.edge,
+            ..AxisSetting::default()
+        };
+        (line, AxisSource::Set, picked, None)
     };
-    view["point"] = json!(line.point);
-    view["direction"] = json!(line.direction);
-    // The planner seats the zero on a set line, and on a bar's own axis.
-    let on_axis = !setting.is_null() || matches!(job.stock.bar(part.bbox), Ok(Some(_)));
-    view["zeroOnAxis"] = json!(on_axis);
-    if on_axis {
-        view["zeroNote"] = json!(
-            "The work zero sits on this axis, where a rotary is touched off. Its position along the axis is yours to choose."
-        );
-    }
-    Some(view)
+    let zero_on_axis = !setting.is_null() || matches!(job.stock.bar(part.bbox), Ok(Some(_)));
+    serde_json::to_value(AxisView {
+        point: line.point,
+        direction: line.direction,
+        source,
+        picked,
+        suggested_from,
+        zero_on_axis,
+        zero_note: zero_on_axis.then_some(
+            "The work zero sits on this axis, where a rotary is touched off. Its position along the axis is yours to choose.",
+        ),
+    })
+    .ok()
 }
 
 /// Radius below the bar's at which a coaxial cylinder is a floor to cut, in mm.
