@@ -301,6 +301,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "reaming",
             "rest",
             "rest_rough",
+            chipwise_cam::spec::targets::ROTARY_FINISH,
             "roughing",
             "scallop_finish",
             "slot",

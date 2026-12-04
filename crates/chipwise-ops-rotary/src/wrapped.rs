@@ -166,6 +166,14 @@ impl WrapFrame {
         self.axis
     }
 
+    /// A part-frame point's position along the axis from the frame's origin
+    /// and its distance from the axis, in millimetres.
+    pub fn cylindrical(&self, point: Point3) -> (f64, f64) {
+        let offset = point - self.origin;
+        let along = offset.dot(self.axis.get());
+        (along, (offset - self.axis.get() * along).length())
+    }
+
     /// Certify that the machine can hold the tool radial over a chart arc
     /// range, given in continuous arc millimetres at the reference radius.
     ///

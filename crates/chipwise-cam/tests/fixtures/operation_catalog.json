@@ -483,5 +483,17 @@
       "stepdown_mm",
       "stepover_mm"
     ]
+  },
+  {
+    "id": "rotary_finish",
+    "display_name": "Rotary finish",
+    "editable_params": [
+      "spindle_rpm",
+      "feed_mm_min",
+      "stickout_mm",
+      "tool",
+      "plunge_mm_min",
+      "stepover_mm"
+    ]
   }
 ]

@@ -42,6 +42,7 @@ pub(crate) mod refusal;
 mod rest;
 mod roughing;
 // The declarations share access to the engine's private planner adapters.
+mod rotary_finish;
 pub mod spec;
 mod spindle;
 pub(crate) mod stock;

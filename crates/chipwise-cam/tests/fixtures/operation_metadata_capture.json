@@ -1,5 +1,5 @@
 {
-  "caseCount": 339,
+  "caseCount": 341,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
@@ -33,6 +33,7 @@
     {"case":"name/restRough/missing-geometry","input":{"kind":"restRough","geometry":null},"result":"RestRough"},
     {"case":"name/rest_pocket/missing-geometry","input":{"kind":"rest_pocket","geometry":null},"result":"Rest pocket"},
     {"case":"name/rest_rough/missing-geometry","input":{"kind":"rest_rough","geometry":null},"result":"Rest rough"},
+    {"case":"name/rotary_finish/missing-geometry","input":{"kind":"rotary_finish","geometry":null},"result":"Rotary finish"},
     {"case":"name/rough3d/missing-geometry","input":{"kind":"rough3d","geometry":null},"result":"Rough3d"},
     {"case":"name/roughing/missing-geometry","input":{"kind":"roughing","geometry":null},"result":"Rough stock"},
     {"case":"name/scallop/missing-geometry","input":{"kind":"scallop","geometry":null},"result":"Scallop"},
@@ -222,6 +223,7 @@
     {"case":"name_operation/restRough/override-dispatch","input":{"kind":"restRough","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"restRough","name":"RestRough"}},
     {"case":"name_operation/rest_pocket/override-dispatch","input":{"kind":"rest_pocket","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"rest_pocket","name":"Rest pocket"}},
     {"case":"name_operation/rest_rough/override-dispatch","input":{"kind":"rest_rough","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"rest_rough","name":"Rest rough"}},
+    {"case":"name_operation/rotary_finish/override-dispatch","input":{"kind":"rotary_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"rotary_finish","name":"Rotary finish"}},
     {"case":"name_operation/rough3d/override-dispatch","input":{"kind":"rough3d","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"rough3d","name":"Rough3d"}},
     {"case":"name_operation/roughing/override-dispatch","input":{"kind":"roughing","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"roughing","name":"Rough stock"}},
     {"case":"name_operation/scallop/override-dispatch","input":{"kind":"scallop","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"scallop","name":"Scallop"}},

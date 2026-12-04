@@ -89,6 +89,8 @@ pub(super) const PENCIL: CuttingSpec =
     CuttingSpec::new(CutModel::Smallest(CutKind::Parallel), &["ball_mill"]);
 pub(super) const TRACE: CuttingSpec =
     CuttingSpec::new(CutModel::Fixed(CutKind::Contour), PROFILE_MILLS);
+pub(super) const ROTARY_FINISH: CuttingSpec =
+    CuttingSpec::new(CutModel::Fixed(CutKind::Parallel), SURFACE_MILLS);
 pub(super) const WRAPPED_POCKET: CuttingSpec =
     CuttingSpec::new(CutModel::Fixed(CutKind::Roughing), FLAT_MILLS);
 pub(super) const BORE: CuttingSpec = CuttingSpec::new(CutModel::Bore, &["boring_bar", "end_mill"]);

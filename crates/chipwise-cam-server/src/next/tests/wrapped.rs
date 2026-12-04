@@ -12,6 +12,7 @@ use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
+use chipwise_cam::spec::targets::{ROTARY_FINISH, WRAPPED_POCKET};
 
 const SPACING_MM: f64 = 0.3;
 
@@ -19,7 +20,7 @@ const SPACING_MM: f64 = 0.3;
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
-    shaft_wrapped(10.0, "wrapped/shaft").await;
+    shaft_wrapped(WRAPPED_POCKET, 10.0, "em3", "wrapped/shaft").await;
 }
 
 /// The groove around the shaft: rows and walls turn full circles.
@@ -27,10 +28,20 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_groove_runs_all_the_way_around() {
     // The groove floor is the 10.5 mm radius cylinder.
-    shaft_wrapped(10.5, "wrapped/shaft-groove").await;
+    shaft_wrapped(WRAPPED_POCKET, 10.5, "em3", "wrapped/shaft-groove").await;
 }
 
-async fn shaft_wrapped(floor_radius: f64, case_id: &str) {
+/// Rotary finishing of the bar's outside: rings around the bar, the ball
+/// dropped radially onto whatever surface lies under it.
+#[tokio::test]
+#[ignore = "STEP sample and whole-stock posted replay"]
+async fn shaft_rotary_finish_rings_the_bar() {
+    shaft_wrapped(ROTARY_FINISH, 12.0, "bm3", "rotary/shaft-finish").await;
+}
+
+/// Plan one operation of `kind` on the cylinder face of `floor_radius`
+/// with `tool`, then verify, post with pivot math and replay the post.
+async fn shaft_wrapped(kind: &str, floor_radius: f64, tool: &str, case_id: &str) {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let created = call(
@@ -79,7 +90,7 @@ async fn shaft_wrapped(floor_radius: f64, case_id: &str) {
         &app,
         "POST",
         &format!("{job}/ops"),
-        json!({"kind":chipwise_cam::spec::targets::WRAPPED_POCKET,"setup":setup,"targets":{"faces":[format!("face-{floor_face}")]}}),
+        json!({"kind":kind,"setup":setup,"targets":{"faces":[format!("face-{floor_face}")]}}),
         StatusCode::OK,
     )
     .await;
@@ -88,7 +99,7 @@ async fn shaft_wrapped(floor_radius: f64, case_id: &str) {
         &app,
         "PATCH",
         &format!("{job}/ops/{pocket}"),
-        json!({"toolId":"em3"}),
+        json!({"toolId":tool}),
         StatusCode::OK,
     )
     .await;
