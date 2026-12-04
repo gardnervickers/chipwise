@@ -687,6 +687,7 @@ fn prepare_spans(
         let count = if body.closed { n } else { n - i - 1 };
         let approaches: Vec<_> =
             leads(planner, &planner.material, at, scale(tangent, -1.0), -1.0).collect();
+        let mut prefix = None;
         for (mut route, start) in approaches {
             mark("closed.span_approach");
             route.reverse();
@@ -696,15 +697,23 @@ fn prepare_spans(
             if lead_chords == 1 && prior.crosses(route[0], route[1], planner.step) {
                 continue;
             }
-            let mut previous = at;
-            for p in body.points.iter().copied().cycle().skip(i + 1).take(count) {
-                if prior.crosses(previous, p, planner.step) {
-                    mark("closed.span_clipped_at_crossing");
-                    break;
-                }
-                route.push(p);
-                previous = p;
+            // Only the lead varies between these approaches. Prior-body
+            // clipping of the shared contour suffix uses the committed path.
+            let kept = *prefix.get_or_insert_with(|| {
+                body.points
+                    .iter()
+                    .copied()
+                    .cycle()
+                    .skip(i)
+                    .zip(body.points.iter().copied().cycle().skip(i + 1))
+                    .take(count)
+                    .take_while(|&(a, b)| !prior.crosses(a, b, planner.step))
+                    .count()
+            });
+            if kept < count {
+                mark("closed.span_clipped_at_crossing");
             }
+            route.extend(body.points.iter().copied().cycle().skip(i + 1).take(kept));
             let mut trial = match certify_span(planner, route, finishing, wall) {
                 Ok(trial) => trial,
                 Err(block) => {
@@ -1046,10 +1055,11 @@ fn finish_pocket_walls(planner: &mut Planner<'_>, frame: Frame, budget: &mut usi
         }
         let prior = prior_bodies(planner, PassFamily::WallOffset);
         mark("closed.wall_wedge");
-        let mut outcome = super::wedge::certify(planner, &span.points, false);
+        let run = super::wedge::PreparedRun::new(planner, &span.points);
+        let mut outcome = run.certify(planner, false, super::wedge::GapReport::WithTrial);
         if outcome.trial.is_none() {
             mark("closed.wall_wedge_allowance");
-            outcome = super::wedge::certify(planner, &span.points, true);
+            outcome = run.certify(planner, true, super::wedge::GapReport::All);
         }
         if let Some(gap) = outcome.leftover.filter(|gap| gap.area_mm2 > 0.0) {
             planner.stops.push(Block {

@@ -190,7 +190,7 @@ fn rim_span(
         return best;
     }
     for run in inset_runs(planner, span) {
-        let outcome = certify_run(planner, &run, false, true);
+        let outcome = certify_with_leads(planner, &run, false, GapReport::Ignore);
         if let Some(trial) = outcome.trial
             && let Some(after) = remaining_after_pass(remaining, &trial.material)
             && best.as_ref().is_none_or(|(old, _, _)| after < *old)
@@ -258,7 +258,14 @@ pub(super) fn recover_wall(
     let mut left_at_allowance = None;
     for run in inset_runs(planner, &span.points) {
         mark("wedge.split_inset");
-        let outcome = certify_run(planner, &run, true, true);
+        let report = if trace {
+            GapReport::All
+        } else if left_at_allowance.is_none() {
+            GapReport::Allowance
+        } else {
+            GapReport::Ignore
+        };
+        let outcome = certify_with_leads(planner, &run, true, report);
         if trace {
             eprintln!(
                 "wedge trial {:?} to {:?}: peak {:?}, leftover {:?}",
@@ -376,7 +383,7 @@ pub(super) fn scheduled_wall(
         if minimum_body > 0.0 {
             continue;
         }
-        let outcome = certify_run(planner, run, true, true);
+        let outcome = certify_with_leads(planner, run, true, GapReport::Ignore);
         if let Some(retry) = outcome.trial
             && remaining_after_pass(remaining, &retry.material).is_some()
         {
@@ -545,45 +552,100 @@ pub(super) struct Leftover {
     pub(super) reason: &'static str,
 }
 
-/// The caller supplies the wall or front piece in climb order, starting on
-/// the cleared side. It owns pass tags and the withdrawal after the last cut.
-/// Finishing may spend only the planner's existing finishing allowance.
-pub(super) fn certify(planner: &mut Planner<'_>, run: &[Point], finishing: bool) -> Outcome {
-    certify_run(planner, run, finishing, false)
+#[derive(Clone, Copy)]
+pub(super) enum GapReport {
+    Ignore,
+    All,
+    WithTrial,
+    Allowance,
+}
+
+impl GapReport {
+    fn wants(self, has_trial: bool, reason: &'static str) -> bool {
+        match self {
+            Self::Ignore => false,
+            Self::All => true,
+            Self::WithTrial => has_trial,
+            Self::Allowance => reason == ENGAGEMENT_AT_ALLOWANCE,
+        }
+    }
+}
+
+/// Stations and their initial swept-start test for a directed wall run.
+/// Reuse this only while the planner's committed stock and field are unchanged.
+/// Certifying one candidate changes its trial stock, so normal and allowance
+/// trials can share these stations before either one is committed.
+pub(super) struct PreparedRun {
+    points: Vec<Point>,
+    start: Option<usize>,
+}
+
+impl PreparedRun {
+    pub(super) fn new(planner: &Planner<'_>, run: &[Point]) -> Self {
+        let Some(&first) = run.first().filter(|_| run.len() >= 2) else {
+            return Self {
+                points: Vec::new(),
+                start: None,
+            };
+        };
+        let clearance = passes::travel_radius(planner);
+        let pitch = planner.material.pitch;
+        let points: Vec<_> = std::iter::once(first)
+            .chain(run.windows(2).flat_map(|chord| {
+                let [a, b] = [chord[0], chord[1]];
+                let count = (distance(a, b) / (2.0 * pitch)).ceil().max(1.0) as usize;
+                (1..=count).map(move |i| lerp(a, b, i as f64 / count as f64))
+            }))
+            .collect();
+        let clear = |p| planner.legal(p, p) && planner.material.clear_capsule(p, p, clearance);
+        let loaded = |a, b| !planner.material.clear_capsule(a, b, planner.radius);
+        let start = points
+            .windows(2)
+            .rposition(|chord| loaded(chord[0], chord[1]))
+            .and_then(|last_loaded| points[..=last_loaded].iter().rposition(|&p| clear(p)));
+        Self { points, start }
+    }
+
+    pub(super) fn certify(
+        &self,
+        planner: &mut Planner<'_>,
+        finishing: bool,
+        report: GapReport,
+    ) -> Outcome {
+        certify_run(planner, self, finishing, false, report)
+    }
+}
+
+fn certify_with_leads(
+    planner: &mut Planner<'_>,
+    run: &[Point],
+    finishing: bool,
+    report: GapReport,
+) -> Outcome {
+    let prepared = PreparedRun::new(planner, run);
+    certify_run(planner, &prepared, finishing, true, report)
 }
 
 fn certify_run(
     planner: &mut Planner<'_>,
-    run: &[Point],
+    prepared: &PreparedRun,
     finishing: bool,
     search_leads: bool,
+    report: GapReport,
 ) -> Outcome {
-    let clearance = passes::travel_radius(planner);
     mark(if finishing {
         "wedge.run_allowance"
     } else {
         "wedge.run_normal"
     });
-    let Some(&first) = run.first().filter(|_| run.len() >= 2) else {
+    let points = &prepared.points;
+    let Some(&first) = points.first() else {
         return Outcome {
             trial: None,
             leftover: None,
         };
     };
-    let pitch = planner.material.pitch;
-    let points: Vec<_> = std::iter::once(first)
-        .chain(run.windows(2).flat_map(|chord| {
-            let [a, b] = [chord[0], chord[1]];
-            let count = (distance(a, b) / (2.0 * pitch)).ceil().max(1.0) as usize;
-            (1..=count).map(move |i| lerp(a, b, i as f64 / count as f64))
-        }))
-        .collect();
-    let clear = |p| planner.legal(p, p) && planner.material.clear_capsule(p, p, clearance);
-    let loaded = |a, b| !planner.material.clear_capsule(a, b, planner.radius);
-    let start = points
-        .windows(2)
-        .rposition(|chord| loaded(chord[0], chord[1]))
-        .and_then(|last_loaded| points[..=last_loaded].iter().rposition(|&p| clear(p)));
+    let start = prepared.start;
     let failure = Block {
         at: first,
         reason: "wedge wall run has no cleared start on its climb side",
@@ -621,29 +683,27 @@ fn certify_run(
             }
         }
     }
-    match checked {
+    let (trial, reason) = match checked {
         Ok(trial) => {
             mark("wedge.run_accepted");
-            let leftover = trial.blocked.map_or_else(
-                || {
-                    measure(
-                        &trial.material,
-                        &points,
-                        "stock remains beside the certified wedge run",
-                    )
-                },
-                |block| measure(&trial.material, &points, stop_reason(block, finishing)),
-            );
-            Outcome {
-                trial: Some(trial),
-                leftover,
-            }
+            let reason = trial
+                .blocked
+                .map_or("stock remains beside the certified wedge run", |block| {
+                    stop_reason(block, finishing)
+                });
+            (Some(trial), reason)
         }
-        Err(block) => Outcome {
-            trial: None,
-            leftover: measure(&planner.material, &points, stop_reason(block, finishing)),
-        },
-    }
+        Err(block) => (None, stop_reason(block, finishing)),
+    };
+    let leftover = if report.wants(trial.is_some(), reason) {
+        let material = trial
+            .as_ref()
+            .map_or(&planner.material, |trial| &trial.material);
+        measure(material, points, reason)
+    } else {
+        None
+    };
+    Outcome { trial, leftover }
 }
 
 /// Find clear stations bordering the fine stock bank even when the field
