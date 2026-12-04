@@ -1,0 +1,189 @@
+--- a/cam/spikes/s5-front/src/main.rs
++++ b/cam/spikes/s5-front/src/main.rs
+@@ -162,9 +162,15 @@
+         .map(|file| read_json::<ReplayModel>(Path::new(&file)).map(|m| m.planner_model))
+         .transpose()?;
+     mode.schedule_arrivals = mode.inspect_incomplete && model.is_some();
++    let mut wall_experiment =
++        env::var_os("S5_OFFLINE_WALL_PREFIX").map(|dir| WallExperiment::new(PathBuf::from(dir)));
++    if wall_experiment.is_some() && model.is_none() {
++        return Err("the offline wall comparison requires S5_POST_MODEL".into());
++    }
+     let mut stock = None;
+     let mut preceding_departure = None;
+     let mut deepest_prior = f64::INFINITY;
++    let mut completed = 0;
+     for (index, file) in &files {
+         let mut dump = read_level(*index, file)?;
+         if stock.is_none()
+@@ -175,6 +181,15 @@
+                     .ok_or("posted stock model exceeds the clearance raster limits")?,
+             );
+         }
++        if let Some(experiment) = &mut wall_experiment {
++            let Some((prior, departure, depth)) = experiment.advance(*index, &dump.level, model)?
++            else {
++                continue;
++            };
++            stock = Some(prior);
++            preceding_departure = departure;
++            deepest_prior = depth;
++        }
+         let preparation = std::time::Instant::now();
+         let transfer_stock = preceding_departure.and(stock.as_ref()).cloned();
+         let unswept_entry_cavities =
+@@ -314,7 +329,8 @@
+                 discarded_plan_ms += retry_ms;
+             }
+         }
+-        if mode.tracks_levels()
++        if wall_experiment.is_none()
++            && mode.tracks_levels()
+             && !planned.has_floor_cut()
+             && !dump.level.section.centre_domain_polylines.is_empty()
+         {
+@@ -349,7 +365,7 @@
+                     fallback.add_preparation_time(
+                         (fallback_started.elapsed().as_secs_f64() * 1000.0
+                             - fallback.plan_wall_ms())
+-                            .max(0.0),
++                        .max(0.0),
+                     );
+                     planned = fallback;
+                     link_checks = checks;
+@@ -410,12 +426,98 @@
+                 discarded_plan_ms,
+             },
+         )?;
++        completed += 1;
+         println!("Planned level {index}");
+     }
+-    println!("Wrote {} level plans to {}", files.len(), out.display());
++    println!("Wrote {completed} level plans to {}", out.display());
+     Ok(())
+ }
+
++#[derive(Deserialize)]
++struct FrozenLevel {
++    after_path: Vec<PathPoint>,
++    fallbacks: Vec<FrozenNotice>,
++}
++
++#[derive(Deserialize)]
++struct FrozenNotice {
++    kind: String,
++}
++
++struct WallExperiment {
++    reference: PathBuf,
++    stock: Option<clearance::ClearedColumns>,
++    departure: Option<(usize, PathPoint)>,
++    deepest: f64,
++}
++
++impl WallExperiment {
++    fn new(reference: PathBuf) -> Self {
++        Self {
++            reference,
++            stock: None,
++            departure: None,
++            deepest: f64::INFINITY,
++        }
++    }
++
++    fn advance(
++        &mut self,
++        level: usize,
++        dump: &Level,
++        model: Option<clearance::PostedModel>,
++    ) -> Result<Option<(clearance::ClearedColumns, Option<(usize, PathPoint)>, f64)>, Box<dyn Error>>
++    {
++        let frozen: FrozenLevel = read_json(&after_file(&self.reference, level))?;
++        if self.stock.is_none() {
++            self.stock = model.and_then(|model| clearance::ClearedColumns::new(dump, model));
++        }
++        let stock = self
++            .stock
++            .as_mut()
++            .ok_or("cannot build frozen-prefix stock")?;
++        let measure = frozen
++            .fallbacks
++            .iter()
++            .any(|notice| notice.kind == "tracker_wall_fallback");
++        let prefix = measure.then(|| (stock.clone(), self.departure, self.deepest));
++        for (offset, pair) in frozen.after_path.windows(2).enumerate() {
++            let [a, b] = [pair[0], pair[1]];
++            if b.kind.is_cut_pass() || b.kind.is_entry() {
++                stock.stamp(a, b);
++            }
++            if b.kind.is_entry()
++                && frozen
++                    .after_path
++                    .get(offset + 2)
++                    .is_none_or(|next| !next.kind.is_entry())
++            {
++                let endpoint = PathPoint {
++                    kind: MoveKind::Cut,
++                    ..b
++                };
++                stock.stamp(endpoint, endpoint);
++            }
++        }
++        for point in &frozen.after_path {
++            if point.kind.is_cut_pass() || point.kind.is_entry() {
++                self.deepest = self.deepest.min(point.z_chart_depth);
++            }
++        }
++        if let Some((index, &last)) = frozen.after_path.iter().enumerate().next_back() {
++            self.departure = index
++                .checked_sub(1)
++                .filter(|&prior| {
++                    last.kind == MoveKind::Retract && last.xy() == frozen.after_path[prior].xy()
++                })
++                .map_or(Some((index, last)), |prior| {
++                    Some((prior, frozen.after_path[prior]))
++                });
++        }
++        Ok(prefix)
++    }
++}
++
+ #[derive(Serialize)]
+ struct PlanArtifact {
+     #[serde(flatten)]
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -250,6 +250,7 @@
+         let mut stepper = self.wavefront_stepper.take();
+         let mut stats = Stats::default();
+         let tracking = tracks_levels(self.front_mode);
++        let recovery_enabled = std::env::var_os("S5_OFFLINE_WALL_PREFIX").is_none();
+         if tracking {
+             stats.level_track = Some(level_track::Counts::default());
+         }
+@@ -604,7 +605,8 @@
+                             },
+                         });
+                         bite_counts.retire(refusal);
+-                        if let Some(scope) = &mut coverage
++                        if recovery_enabled
++                            && let Some(scope) = &mut coverage
+                             && scope.below_floor(
+                                 &mut grid,
+                                 &component,
+@@ -815,10 +817,13 @@
+             }
+         }
+         if !tracking {
+-            stats.exterior_rim = closed::finish_walls(self, grid.frame);
++            if recovery_enabled {
++                stats.exterior_rim = closed::finish_walls(self, grid.frame);
++            }
+             closed_entry::recover_thin_floor(self);
+         } else {
+-            if let Some(scope) = &coverage
++            if recovery_enabled
++                && let Some(scope) = &coverage
+                 && scope.wall_scope_below_floor(self)
+             {
+                 let block = tracker_wall_refusal.unwrap_or(Block {
