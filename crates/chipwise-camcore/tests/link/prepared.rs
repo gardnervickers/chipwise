@@ -1,0 +1,362 @@
+use std::sync::Mutex;
+
+use chipwise_camcore::{
+    link::{
+        DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource,
+        PreparedStream,
+    },
+    pipeline::{DirectRetractLinker, Projection, plan},
+};
+use chipwise_tools::{Holder, HolderSegment};
+
+use super::*;
+
+// One chosen output step for these synthetic audit tests.
+const STEP: f64 = 0.001;
+
+struct Prepared {
+    stream: PreparedStream,
+    report: Mutex<Option<PreparedAudit>>,
+}
+
+impl Pattern for Prepared {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        panic!("prepared motions must not go through the default resolver")
+    }
+
+    fn prepared_posted_step(&self) -> Option<f64> {
+        Some(STEP)
+    }
+
+    fn generate_prepared(&self, _: &PatternCtx<'_>) -> Result<PreparedStream, PlanError> {
+        Ok(self.stream.clone())
+    }
+
+    fn record_prepared_audit(&self, report: &PreparedAudit) -> Result<(), PlanError> {
+        *self.report.lock().unwrap() = Some(report.clone());
+        Ok(())
+    }
+}
+
+fn pattern(legs: Vec<PreparedLeg>) -> Prepared {
+    Prepared {
+        stream: PreparedStream {
+            op: OpId("prepared".into()),
+            tool: ToolId("cutter".into()),
+            axis: Unit3::Z,
+            legs,
+        },
+        report: Mutex::new(None),
+    }
+}
+
+fn leg(
+    from: Point3,
+    to: Point3,
+    kind: MoveKind,
+    intent: PreparedIntent,
+    chord: u32,
+) -> PreparedLeg {
+    PreparedLeg {
+        from,
+        to,
+        kind,
+        intent,
+        source: PreparedSource {
+            level: 0,
+            pass: 0,
+            chord,
+        },
+        feed: Feed::PerMinute(100.0),
+    }
+}
+
+fn run(
+    pattern: &Prepared,
+    stock: &DexelStock,
+    tool: &Assembly,
+    fixture: Option<&TriMesh>,
+) -> Result<Toolpath, PlanError> {
+    let part = box_mesh(Point3::new(8.0, 8.0, -3.0), Point3::new(9.0, 9.0, -2.0));
+    let bvh = Bvh::new(&part);
+    let chart = plane(DQuat::IDENTITY);
+    let mut scene = part_scene(&part);
+    if let Some(mesh) = fixture {
+        scene
+            .add_mesh("test fixture", ObstacleKind::Fixture, mesh, 0.0)
+            .unwrap();
+    }
+    let mut env = env(&bvh, &scene, tool);
+    env.stock = Some(stock);
+    let mut job = job("prepared", &chart, pattern);
+    job.projection = Projection::CheckOnly;
+    plan(&job, &mut env, &DirectRetractLinker)
+}
+
+fn lane() -> (DexelStock, Point3, Point3) {
+    (
+        box_stock(Point3::new(-0.5, -0.15, 0.0), Point3::new(0.5, 0.15, 0.3)),
+        Point3::new(-2.0, 0.0, -0.25),
+        Point3::new(2.0, 0.0, -0.25),
+    )
+}
+
+#[test]
+fn prepared_audit_replays_enabling_cut_before_fed_travel() {
+    let (stock, left, right) = lane();
+    let cut = leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 1);
+    let back = leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2);
+    let path = run(&pattern(vec![cut, back]), &stock, &flat(1.0, 4.0), None).unwrap();
+    assert_eq!(path.spans.len(), 2);
+    let error = run(&pattern(vec![back]), &stock, &flat(1.0, 4.0), None).unwrap_err();
+    assert!(error.message.contains("stock cutter contact"), "{error}");
+    assert!(error.message.contains("source chord 2"), "{error}");
+}
+
+#[test]
+fn prepared_audit_refuses_whole_path_after_a_clear_prefix() {
+    let (stock, left, right) = lane();
+    let before = stock.remaining_mm3();
+    let air = leg(
+        right + Vec3::X,
+        right,
+        MoveKind::Link,
+        PreparedIntent::Travel,
+        1,
+    );
+    let blocked = leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2);
+    let pattern = pattern(vec![air, blocked]);
+    let error = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap_err();
+    assert!(
+        error.message.contains("source chord 2, move 1 (Link)"),
+        "{error}"
+    );
+    let report = pattern.report.lock().unwrap();
+    let report = report.as_ref().unwrap();
+    assert_eq!(report.levels[&0].clear, 1);
+    assert_eq!(report.levels[&0].contacts, 1);
+    assert_eq!(stock.remaining_mm3(), before);
+}
+
+#[test]
+fn prepared_assembly_refuses_corrupted_connector() {
+    let (stock, left, right) = lane();
+    let cut = leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 1);
+    let detached = leg(
+        right + Vec3::Y,
+        left,
+        MoveKind::Link,
+        PreparedIntent::Travel,
+        2,
+    );
+    let error = run(&pattern(vec![cut, detached]), &stock, &flat(1.0, 4.0), None).unwrap_err();
+    assert!(error.message.contains("discontinuous motion"), "{error}");
+}
+
+#[test]
+fn prepared_audit_sweeps_holder_and_fixture_between_clear_endpoints() {
+    let stock = box_stock(Point3::new(9., 9., 0.), Point3::new(10., 10., 1.));
+    let from = Point3::new(-4., 0., 0.);
+    let to = Point3::new(4., 0., 0.);
+    let leg = leg(from, to, MoveKind::Link, PreparedIntent::Travel, 1);
+    let fixture = box_mesh(Point3::new(-0.2, -0.2, 0.3), Point3::new(0.2, 0.2, 0.7));
+    let error = run(&pattern(vec![leg]), &stock, &flat(1., 4.), Some(&fixture)).unwrap_err();
+    assert!(
+        error.message.contains("fixed scene assembly contact"),
+        "{error}"
+    );
+    let holder = Holder {
+        segments: vec![HolderSegment {
+            height: 2.,
+            lower_diameter: 4.,
+            upper_diameter: 4.,
+        }],
+        ..Holder::default()
+    };
+    let tool = Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter: 1. }, 4.).unwrap(),
+        AssemblyGeometry {
+            stickout: 7.,
+            shank_diameter: 1.,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        Some(&holder),
+    )
+    .unwrap();
+    let high_fixture = box_mesh(Point3::new(-0.2, 1.2, 7.4), Point3::new(0.2, 1.4, 8.));
+    let error = run(&pattern(vec![leg]), &stock, &tool, Some(&high_fixture)).unwrap_err();
+    let witness = error.assembly_contact.unwrap();
+    assert!(format!("{:?}", witness.tool_component).contains("Holder"));
+    assert!(witness.distance < 0.);
+}
+
+#[test]
+fn prepared_decoded_coverage_refuses_a_lost_source_chord() {
+    let a = Point3::ZERO;
+    let b = Point3::X;
+    let c = b + Point3::Y;
+    let pattern = pattern(vec![
+        leg(a, b, MoveKind::Ramp, PreparedIntent::Remove, 1),
+        leg(b, c, MoveKind::Cut, PreparedIntent::Remove, 2),
+    ]);
+    let first = DecodedPreparedLeg {
+        span: 0,
+        from: a,
+        to: b,
+    };
+    let second = DecodedPreparedLeg {
+        span: 1,
+        from: b,
+        to: c,
+    };
+    pattern
+        .stream
+        .verify_decoded_coverage(&[first, second], STEP)
+        .unwrap();
+    let second = DecodedPreparedLeg {
+        span: 1,
+        from: b,
+        to: c,
+    };
+    let error = pattern
+        .stream
+        .verify_decoded_coverage(&[second], STEP)
+        .unwrap_err();
+    assert!(error.message.contains("source chord 1"), "{error}");
+}
+
+#[test]
+fn prepared_audit_clears_the_column_at_a_terminal_cut_station() {
+    let stock = box_stock(Point3::new(-0.5, -1.0, 0.0), Point3::new(0.5, 1.0, 0.3));
+    let entry = Point3::new(0.8, 2.0, 0.0);
+    let station = Point3::new(0.8, 0.0, 0.0);
+    let exit = station + Vec3::Z;
+    let pattern = pattern(vec![
+        leg(entry, station, MoveKind::Cut, PreparedIntent::Remove, 1),
+        leg(station, exit, MoveKind::Link, PreparedIntent::Travel, 2),
+    ]);
+    let path = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap();
+    assert_eq!(path.spans.len(), 2);
+    let report = pattern.report.lock().unwrap();
+    let counts = &report.as_ref().unwrap().levels[&0];
+    assert_eq!(counts.clear, 2);
+    assert!(counts.columns_tested > 0);
+
+    // This top-plane point is inside the cutter and the old blank, so a
+    // coarse contour at the top cannot certify contact. The terminal cut
+    // cleared its column before the lift.
+    let witness = Point3::new(0.4, 0.0, 0.3);
+    // Query just inside the original top face to avoid classifying the
+    // blank's boundary itself as solid.
+    assert!(stock.occupied(witness - STEP * Vec3::Z).unwrap().inside);
+    let mut tools = ToolTable::new();
+    tools.insert(path.tool.clone(), flat(1.0, 4.0));
+    let prefix = Toolpath {
+        spans: vec![path.spans[0].clone()],
+        ..path
+    };
+    let replay = stock
+        .commit(
+            &prefix,
+            &tools,
+            CommitOptions {
+                budget: BUDGET.scaled_to(STEP).unwrap(),
+                ..CommitOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(!replay.occupied(witness - STEP * Vec3::Z).unwrap().inside);
+}
+
+#[test]
+fn prepared_audit_refuses_a_thin_live_dexel_column() {
+    // Both transverse dimensions are narrower than the native sampling pitch.
+    // The blank still contains a live dexel and must not disappear between
+    // centres on a coarser clearance lattice.
+    let thin = PITCH / 2.0;
+    let stock = box_stock(Point3::new(-thin, -thin, 0.0), Point3::new(0.0, 0.0, 0.3));
+    let leg = leg(
+        Point3::new(-2.0, -thin / 2.0, -0.25),
+        Point3::new(2.0, -thin / 2.0, -0.25),
+        MoveKind::Link,
+        PreparedIntent::Travel,
+        1,
+    );
+    let pattern = pattern(vec![leg]);
+    let error = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap_err();
+    assert!(
+        error.message.contains("dexel stock cutter contact"),
+        "{error}"
+    );
+    let report = pattern.report.lock().unwrap();
+    let counts = &report.as_ref().unwrap().levels[&0];
+    assert_eq!(counts.contacts, 1);
+    assert!(counts.columns_tested > 0);
+}
+
+fn thin_strip_after_cut() -> (DexelStock, Prepared) {
+    // Narrower than one native pitch and entirely inside a coarse replay
+    // bin. Only the prefix is cut, so the untouched rays must survive.
+    let half_width = PITCH / 4.0;
+    let stock = box_stock(
+        Point3::new(-1.0, -half_width, 0.0),
+        Point3::new(1.0, half_width, 0.3),
+    );
+    let a = Point3::new(-2.0, 0.0, -0.25);
+    let b = Point3::new(0.0, 0.0, -0.25);
+    let c = Point3::new(2.0, 0.0, -0.25);
+    let pattern = pattern(vec![
+        leg(a, b, MoveKind::Cut, PreparedIntent::Remove, 1),
+        leg(b, c, MoveKind::Link, PreparedIntent::Travel, 2),
+    ]);
+    (stock, pattern)
+}
+
+#[test]
+fn prepared_sparse_bins_preserve_a_thin_live_column_after_a_cut() {
+    let (stock, pattern) = thin_strip_after_cut();
+    let error = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap_err();
+    assert!(error.message.contains("source chord 2"), "{error}");
+    assert!(
+        error.message.contains("dexel stock cutter contact"),
+        "{error}"
+    );
+    let receipt = pattern.report.lock().unwrap();
+    let level = &receipt.as_ref().unwrap().levels[&0];
+    assert_eq!((level.clear, level.contacts, level.unresolved), (1, 1, 0));
+}
+
+#[test]
+fn prepared_sparse_audit_reports_the_same_contact_across_thread_counts() {
+    let (stock, pattern) = thin_strip_after_cut();
+    let tool = flat(1.0, 4.0);
+    let measure = |threads| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let error = run(&pattern, &stock, &tool, None).unwrap_err();
+            let receipt = pattern.report.lock().unwrap();
+            let receipt = receipt.as_ref().unwrap();
+            let level = &receipt.levels[&0];
+            (
+                error,
+                level.audited,
+                level.clear,
+                level.contacts,
+                level.unresolved,
+                level.columns_tested,
+            )
+        })
+    };
+    let single = measure(1);
+    assert!(
+        single.0.message.contains("dexel stock cutter contact"),
+        "{}",
+        single.0
+    );
+    assert_eq!(single, measure(4));
+}

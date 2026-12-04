@@ -183,6 +183,27 @@ pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError>;
 
+    /// Opt into an ordered prepared stream and supply its linear posting step in mm.
+    fn prepared_posted_step(&self) -> Option<f64> {
+        None
+    }
+
+    /// Supply the complete part-frame motion, including its connectors.
+    fn generate_prepared(
+        &self,
+        ctx: &PatternCtx<'_>,
+    ) -> Result<crate::link::PreparedStream, PlanError> {
+        Err(ctx.error(
+            PlanErrorKind::InvalidInput,
+            "Prepared motion was not supplied.",
+        ))
+    }
+
+    /// Receive the chronological audit receipt, including on whole-operation refusal.
+    fn record_prepared_audit(&self, _report: &crate::link::PreparedAudit) -> Result<(), PlanError> {
+        Ok(())
+    }
+
     /// Optionally generate passes using the part and tool assembly. The pattern
     /// handles face selection itself for check-only guides. Explicit pose
     /// passes can supply surface witnesses for the resolver's face filters.

@@ -24,14 +24,7 @@ impl PlanningStock {
 
         let sim = &self.stock;
         let grid = sim.grid;
-        let scale = [start, end, grid.min, grid.max]
-            .into_iter()
-            .flatten()
-            .map(f64::abs)
-            .fold(radius.max(1.0), f64::max);
-        // Expand the original closed cylinder to account for rounded cell
-        // coordinates and the open interval test on each ray.
-        let pad = scale * (64.0 * f64::EPSILON);
+        let pad = cylinder_roundoff(grid, start, end, radius);
         let radius = radius + pad;
         let radius_sq = radius * radius;
         let mut min = start.map(|coordinate| coordinate - radius);
@@ -91,4 +84,15 @@ fn cell_distance(grid: Grid, axis: usize, cell: usize, center: f64) -> f64 {
         grid.min[axis] + grid.pitch[axis] * (cell + 1) as f64
     };
     (low - center).max(center - high).max(0.0)
+}
+
+pub(super) fn cylinder_roundoff(grid: Grid, start: Point, end: Point, radius: f64) -> f64 {
+    let scale = [start, end, grid.min, grid.max]
+        .into_iter()
+        .flatten()
+        .map(f64::abs)
+        .fold(radius.max(1.0), f64::max);
+    // Expand the original closed cylinder to account for rounded cell
+    // coordinates and the open interval test on each ray.
+    scale * (64.0 * f64::EPSILON)
 }
