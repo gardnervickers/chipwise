@@ -5,8 +5,9 @@ import { $, $$, h, set, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
+import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { accepts, aimAt, changeKind, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
@@ -31,12 +32,15 @@ const S = {
   selected:null, current:null, hover:null, card:null,
   sceneKey:null, planKey:null, controller:null,
   phase:null, offline:null, post:{}, firstPlan:true,
-  gen:null,     // the revision being planned: {rev, paths:Map(op → path), guess, scale}
+  gen:null,     // the revision being planned: {rev, paths:Map(op → path), guess, scale, playing}
+  published:null, // the newest revision whose plan this page has loaded (or is loading)
+  prints:new Map(), // op → print of its path in that plan, to see what the next plan changed
   anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
   focus:null,   // the one setup being worked in, or null for the whole job
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
   live:null,    // {op, key}: the open toolpath's field that clicks on the part feed, when not Cuts
+  items:null,   // keep-out items with edits not yet in a snapshot
 };
 
 const viewport = new Viewport($('#gl'), $('#cube'));
@@ -106,7 +110,8 @@ async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, anchor:null, focus:null, progress:null, sel:null});
+    gen:null, published:null, anchor:null, focus:null, progress:null, sel:null, items:null});
+  S.prints.clear();
   S.pending.clear();
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
@@ -148,6 +153,8 @@ function onEvent(event) {
 // the one before it has finished. A new revision or pass starts over.
 function track(event) {
   if (event.phase !== 'planning' || typeof event.op !== 'string') return;
+  // Progress can arrive after its plan came back with the edit.
+  if (!planningIsNews(event.rev, S.published)) return;
   let p = S.progress;
   if (!p || p.rev !== event.rev || p.pass !== event.pass) p = S.progress = {rev:event.rev, pass:event.pass, done:new Set()};
   beginGen(event.rev);
@@ -177,7 +184,7 @@ function planning() {
 // toolpath joins the sim as soon as the planner has it. The rest of the job
 // waits behind a fence on the scrubber until it is made.
 function beginGen(rev) {
-  if (!S.doc || S.gen?.rev >= rev) return;
+  if (!S.doc || S.gen?.rev >= rev || !planningIsNews(rev, S.published)) return;
   // Old times keep the clock steady: a toolpath not made yet keeps its old
   // length, and a made one is timed like its old self was.
   const guess = new Map(), scale = new Map();
@@ -188,7 +195,8 @@ function beginGen(rev) {
     if (!span.pending && est > 0) scale.set(span.op, d/est);
     else if (S.gen?.scale.has(span.op)) scale.set(span.op, S.gen.scale.get(span.op));
   }
-  S.gen = {rev, paths:new Map(), placed:new Set(), guess, scale};
+  // Playback that a plan interrupts picks up again once the sim is new.
+  S.gen = {rev, paths:new Map(), placed:new Set(), guess, scale, playing:S.playing || Boolean(S.gen?.playing)};
   S.playing = false;
   S.planKey = null;
   S.controller?.abort();
@@ -207,7 +215,7 @@ async function builtSoFar(rev) {
 }
 
 async function built(event) {
-  if (!S.doc) return;
+  if (!S.doc || !planningIsNews(event.rev, S.published)) return;
   if (!(S.gen?.rev >= event.rev)) beginGen(event.rev);
   if (S.gen?.rev !== event.rev) return;
   try {
@@ -263,6 +271,9 @@ function showWorking() {
 
 function apply(job) {
   if (!job || (S.job && job.jobId === S.job.jobId && job.rev < S.job.rev)) return;
+  // A snapshot taken while the plan was still being made, arriving after the
+  // plan itself: it would start the sim waiting for a plan that is done.
+  if (S.job?.jobId === job.jobId && S.published >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
@@ -319,13 +330,16 @@ async function loadPlan(job) {
   const key = `${job.jobId}:${job.rev}`;
   if (key === S.planKey) return;
   S.planKey = key;
+  S.published = Math.max(S.published ?? -1, job.rev);
   S.controller?.abort();
   const controller = S.controller = new AbortController();
   const {signal} = controller;
   const setups = job.setups.map((s) => s.id);
+  const prints = new Map();
   await Promise.all(setups.map(async (id) => {
     try {
       const ops = await api.toolpaths(job.jobId, id, job.rev, signal);
+      for (const op of ops) prints.set(op.id, pathPrint(op));
       if (!signal.aborted) viewport.setPaths(id, ops);
     } catch (error) { if (!signal.aborted && error.status !== 409) console.warn('toolpaths', id, error); }
   }));
@@ -346,12 +360,31 @@ async function loadPlan(job) {
       S.volumes = volumes;
       rebuildTimeline();
     }, signal);
-  if (!signal.aborted && S.gen?.rev <= job.rev) {
+  if (signal.aborted) return;
+  const gen = S.gen?.rev <= job.rev ? S.gen : null;
+  if (gen) {
     S.gen = null;
     // A setup with nothing to simulate has no new timeline to end its wait.
     for (const id of setups) if (!S.sims.has(id) || S.sims.get(id).rev !== job.rev) viewport.setTimeline(id, null);
     rebuildTimeline();
   }
+  restartAtChange(prints, gen?.playing);
+}
+
+// The sim starts again at the first toolpath the new plan changed, so what
+// plays is the new path, and plays on if a replan stopped it.
+function restartAtChange(prints, playing) {
+  const order = S.timeline.spans.map((s) => s.op);
+  const changed = firstChanged(order, S.prints, prints);
+  S.prints = prints;
+  const span = changed && S.timeline.span(changed);
+  if (!span) {
+    if (playing && S.timeline.total) { S.playing = true; seek(S.t, S.t > S.timeline.limit, false); }
+    return;
+  }
+  S.anchor = {op:changed, t:span.t0, f:0};
+  if (playing) S.playing = true;
+  seek(span.t0, false, false);
 }
 
 function rebuildTimeline() {
@@ -568,11 +601,14 @@ function changeItems(el, change) {
   const target = inspector.target;
   if (target?.type !== 'setup') return;
   const setup = target.entity.record;
-  const {items, error} = itemsAfter(S.job.fixtures?.items, setup, change);
+  // Quick edits build on the ones still on their way, not on the last
+  // snapshot, so a second edit never puts the first one back (#50).
+  const {items, error} = itemsAfter(S.items ?? S.job.fixtures?.items, setup, change);
   if (error) { toast(error, true); el?.focus(); return; }
   const body = {...structuredClone(S.job.fixtures ?? {}), items};
+  S.items = items;
   enqueue(change.op === 'add' ? 'Add a keep-out block' : change.op === 'remove' ? 'Remove a keep-out block' : 'Change a keep-out block',
-    (id) => api.fixtures(id, body));
+    (id) => api.fixtures(id, body)).then(() => { if (S.items === items) S.items = null; });
 }
 $('#rbody').addEventListener('change', (e) => {
   const part = e.target.dataset.itemPart;
@@ -659,7 +695,7 @@ function renderPane() {
   if (S.sel && S.doc && !S.selected) return renderSelection();
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
-  const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
+  const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
@@ -919,10 +955,19 @@ function action(target, name, data) {
     const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, data.kind, S.features.get(setup));
     const to = S.manifest.kindLabel(data.kind);
     enqueue(`Change to ${to}`, async (id) => {
-      const result = await api.commands(id, commands);
+      let result, carried = kept, lost = '';
+      try { result = await api.commands(id, commands); } catch (error) {
+        // The new kind cannot reach what the old one cut: it keeps the kind
+        // and cuts what it would by default, rather than the change failing.
+        const bare = error.status === 422 && withoutCarriedTargets(commands);
+        if (!bare) throw error;
+        result = await api.commands(id, bare);
+        carried = kept.filter((k) => !/^what it/.test(k));
+        lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
+      }
       const added = result?.op?.id;
       if (added) { S.selected = added; S.fresh = added; }
-      toast(`Now ${to}.${kept.length ? ` Kept ${list(kept)}.` : ''}${dropped.length ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 8000);
+      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 9000);
       return result;
     });
     return;
@@ -1537,5 +1582,5 @@ drop.addEventListener('drop', (e) => {
 $('#start').addEventListener('click', (e) => { if (e.target.id === 'start' && S.job) $('#start').hidden = true; });
 
 if (innerWidth < 760) { $('#left').classList.add('fold'); $('#lfold').setAttribute('aria-expanded','false'); }
-window.__workbench = {S, viewport, select, seek, pickFree, featureById};
+window.__workbench = {S, viewport, select, seek, pickFree, featureById, onEvent, apply};
 boot();

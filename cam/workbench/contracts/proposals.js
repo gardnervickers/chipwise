@@ -118,6 +118,17 @@ export function changeKind(manifest, setupId, op, kind, features = []) {
   return {commands:[{action:'add', body}, {action:'delete', target:op.id}], kept, reset, dropped};
 }
 
+// The same change of kind without the carried picks, for when the new kind
+// cannot reach them (Finish walls cannot cut the outside walls an Outside
+// profile picked, for one): it then cuts what it would by default. Null when
+// nothing was carried.
+export function withoutCarriedTargets(commands) {
+  const add = commands.find((c) => c.action === 'add');
+  if (!add?.body.targets) return null;
+  const {targets, ...body} = add.body;
+  return commands.map((c) => c === add ? {...c, body} : c);
+}
+
 // Whether a toolpath of this kind can take the feature: only a spec that
 // leaves the feature out says no.
 export function accepts(manifest, kind, feature) {
