@@ -1,0 +1,8 @@
+case,plan_exit,nc_exit,strict_pass_link_on,strict_pass_link_off,link_choices,scheduled_cut_omissions,scheduled_entry_omissions,source_cuts,model_after_path_equals_archived_link_off,model_cut_chords_equal_archived_link_off
+r-boss-wall-corner/base,0,0,True,True,16,0,0,1862,False,True
+e-one-boss/wall-minus,0,0,True,True,27,0,0,3814,False,True
+p-island-funnel/wall-plus,0,0,True,True,85,0,0,20863,False,True
+t-wall-wedge-30/base,0,0,True,True,20,0,0,4899,False,True
+f-two-bosses/base,0,0,True,True,41,0,0,3534,False,True
+u-wall-wedge-60/wall-plus,0,0,True,True,47,0,0,9297,False,True
+i-funnel/dump,0,0,True,True,32,0,0,2684,False,True
