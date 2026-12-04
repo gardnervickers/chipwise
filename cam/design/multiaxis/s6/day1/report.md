@@ -30,9 +30,9 @@ The spike uses `clipper2-rust = 1.2.0`, the same pure-Rust library pinned by S5.
 
 Each level starts from frozen chart sections. The stock model is planar and uses the circular footprint of a flat cutter. An open target that intersects an exterior blank component starts from that physical stock boundary. This lets a supplemental floor start in air even when its removable target is inset from the blank. At each emitted pass the planner subtracts the swept disc from the live polygon. Chronological axial stock, rapid contacts and decoded climb direction are checked on the linked, posted motion. The geometry planner emits plain cut points. The existing S5 chooser decides transfers by motion time and its own stock checks.
 
-Leading-half contact with a small hysteresis band determines which offset stretches remove stock. The planner selects each stretch's direction from its stock side and places tangent leads toward cleared material. For an overloaded rough join it retreats the centre line with a tapered local step reduction and revisits the remaining material from the next swept-stock offset. For tight wall turns, short circular peels with tangent approaches advance from air before the final wall sweep. The final wall sweep can round the tip of a tight turn to control engagement. The last-band look-ahead takes a band of up to 1.25 stepovers whole and splits a wider terminal width evenly when each resulting band is at least R/4. Roughing reserves R/4 along the wall. The look-ahead estimates width across the front, while overloaded turns are prepared locally against the swept stock. The local corner peels overlap sweeps in the recess instead of deliberately leaving a separate narrow strip.
+Leading-half contact with a small hysteresis band determines which offset stretches remove stock. The planner selects each stretch's direction from its stock side and places tangent leads toward cleared material. For an overloaded rough join it retreats the centre line with a tapered local step reduction and revisits the remaining material from the next swept-stock offset. For tight wall turns, short circular peels with tangent approaches advance from air before the final wall sweep. The final wall sweep can round the tip of a tight turn to control engagement. The last-band look-ahead takes a band of up to 1.25 stepovers whole and splits a wider terminal width evenly when each resulting band is at least R/4. Roughing reserves R/4 along the wall. The look-ahead estimates width across the front, while overloaded turns are prepared locally against the swept stock. The local corner peels overlap sweeps in the recess.
 
-Remaining raster slivers are concentrated at the narrow mouth on L0–L2. The four deeper levels have no evaluator reachable residue or slivers. The evaluator counts 5 at L0, 5 at L1, 5 at L2. The first candidate also left single-cell specks along repeated wall rails. Those disappeared from L3–L6 after reducing the normal rail margin from 0.064 mm to 0.040 mm and moving the wall into the final sweep.
+Remaining raster slivers are concentrated at the narrow mouth on L0–L2. The four deeper levels have no evaluator reachable residue or slivers. The evaluator counts five each on L0, L1 and L2. The load-limited rounding leaves a crescent at the recess entrance. The first candidate also left single-cell specks along repeated wall rails. Those disappeared from L3–L6 after reducing the normal rail margin from 0.064 mm to 0.040 mm and moving the wall into the final sweep.
 
 The planner removes near-duplicate chords with a 0.020 mm floor and coalesces almost-collinear samples with a 0.001 mm tolerance before export. The shortest planned cut chord measured 0.0461 mm against the 0.0001 mm post increment. The raw dump retains a separate dense sample trace with leading-arc angle and radial-depth estimates associated with the incoming sample interval. The plotting and engagement data have no effect on feed.
 
@@ -53,7 +53,20 @@ The retained construction uses fixed-radius polygon rounding and clearance-side 
 
 ## Prepared-native audit
 
-The prepared-native audit is staged for this candidate.
+The Run 58 sparse exact dexel audit, using the prepared-connector chain from runs 57 and 58, exited 0 at one Rayon thread. All **13,311** supplied moves cleared and decoded. It recorded zero contacts, unresolved verdicts, omitted cuts, omitted entries, validation errors, gouge, collisions and rapids through stock. Audit wall time was 20.505 s. [Run 57 audit](../../s5/iter4/run57-verify/report.md), [Run 58 audit](https://github.com/gardnervickers/chipwise/blob/133e3e14/cam/design/multiaxis/s5/iter4/run58-verify/report.md)
+
+| Level | Audited and clear | Columns tested |
+|---|---:|---:|
+| L0 | 3,118 | 388,354 |
+| L1 | 3,094 | 572,627 |
+| L2 | 3,124 | 664,690 |
+| L3 | 1,054 | 262,248 |
+| L4 | 1,096 | 352,740 |
+| L5 | 1,090 | 369,851 |
+| L6 | 735 | 12,219 |
+| **Total** | **13,311** | **2,622,729** |
+
+Native cutting took 592.362 s. Native non-cutting took 103.296 s, including 31.090 s in fed links and 72.206 s in rapids. The prepared chain uses its own clearance transfers. Maximum decoded tip deviation was 0.000070711 mm with zero axis deviation. The native NC SHA-256 is `5fa24e776ae4bf979821b438c7daba8712836396f121e9fc4b3c33a6f39ca368`.
 
 ## Reproduction and adapter handoff
 
@@ -66,5 +79,4 @@ Build the standalone CLI in the project Nix shell with `cargo build --release --
 - Pin Bracket with `S5_SAMPLE=bracket S5_AFTER_DIR=AFTER S5_AFTER_CAMCHECK=AFTER/after-camcheck.json` and run `s5_after_camcheck --ignored --nocapture --test-threads=1` using `/tmp/s5-run49v/receipts/production/release/deps/chipwise_cam`.
 - Copy the seven linked receipts into a fresh native output directory and run `s5 post-flow STEP NATIVE` using the Bracket STEP from the scratch app. Replay uses `RAYON_NUM_THREADS=1`.
 
-The Run 59 adapter can map its `Level` to the same section input and use its chronological incoming `ClearedColumns` for access. Its flow implementation should return `Planned::from_path(points, pass_tags, lead_tags)` and let the adapter own prepared sources and links. The spike exports the same ordered chord geometry and tags through the S5 receipt bridge. App registration remains in the Run 59 slot. Only Bracket was exercised. [Run 59 flow planner handoff](https://github.com/gardnervickers/chipwise/blob/9cb546d6/cam/design/multiaxis/s5/run59-mac/slot.md#flow-planner-handoff)
-
+For the Run 59 slot, add `cam/spikes/s5-front/src/plan/flow.rs` in the headless adapter and export its `PolygonFlow` implementation of `LevelPlanner`. Map the adapter level section to the spike input and seed the motion-time linker from the adapter’s incoming `ClearedColumns`. Return `Planned::from_path(points, pass_tags, lead_tags)` and let the native adapter own the prepared sources and inter-level transfers. The spike already exports the ordered cut geometry and tags through the S5 receipt bridge. The slot to register is `application_registry` in `crates/chipwise-cam-server/src/sessions.rs`. This run exercised Bracket through the scratch bridge. [Run 59 flow planner handoff](https://github.com/gardnervickers/chipwise/blob/9cb546d6/cam/design/multiaxis/s5/run59-mac/slot.md#flow-planner-handoff)
