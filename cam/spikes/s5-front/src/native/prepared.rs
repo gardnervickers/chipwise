@@ -1,6 +1,6 @@
 //! Preserve the spike's certified connectors at the prepared native boundary.
 
-use chipwise_cam::engine::OperationFrame;
+use chipwise_cam::engine::{AdaptiveGap, OperationFrame};
 use chipwise_camcore::link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream};
 use chipwise_geom::{Point3, PointIn, Unit3};
 use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
@@ -8,12 +8,13 @@ use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
 use crate::{
     certification::uses_entry_feed,
     clearance::{ClearedColumns, PostedModel},
-    plan::{Certified, lifted_path, path_seconds},
+    plan::{Certified, LevelGap, lifted_path, path_seconds},
     section::{MoveKind, PathPoint},
 };
 
 pub(super) struct Schedule {
     pub(super) stream: PreparedStream,
+    pub(super) gaps: Vec<AdaptiveGap>,
     tail: Option<(PathPoint, PreparedSource)>,
 }
 
@@ -26,6 +27,7 @@ impl Schedule {
                 axis,
                 legs: Vec::new(),
             },
+            gaps: Vec::new(),
             tail: None,
         }
     }
@@ -85,6 +87,7 @@ impl Schedule {
         certified: &Certified,
         frame: &OperationFrame,
         model: PostedModel,
+        gaps: impl Iterator<Item = LevelGap>,
     ) -> Result<(), String> {
         let mut pass = first_pass;
         let mut ends = certified.pass_ends.iter().copied().peekable();
@@ -116,6 +119,28 @@ impl Schedule {
                 },
             ));
         }
+        self.gaps.extend(gaps.map(|gap| {
+            AdaptiveGap {
+                reason: gap.reason,
+                area_mm2: gap.area_mm2,
+                level_depth_mm: gap.depth,
+                rings: gap
+                    .rings
+                    .into_iter()
+                    .map(|ring| {
+                        ring.into_iter()
+                            .map(|[x, y]| {
+                                frame
+                                    .frame
+                                    .apply_point(PointIn::new(Point3::new(x, y, gap.depth)))
+                                    .into_inner()
+                                    .to_array()
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            }
+        }));
         Ok(())
     }
 

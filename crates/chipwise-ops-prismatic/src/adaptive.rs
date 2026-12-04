@@ -10,6 +10,7 @@ pub use entry::DEFAULT_RAMP_ANGLE;
 pub use levels::{
     AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
 };
+pub use refinement::refined_sections;
 
 use std::{
     f64::consts::{FRAC_PI_2, PI},
@@ -162,11 +163,8 @@ impl Pattern for Adaptive<'_> {
                         .collect();
                     let sections: Vec<_> =
                         sections.into_iter().collect::<Result<_, PlanError>>()?;
-                    let refined = if self.levels.refines_sloping_pockets() {
-                        refinement::levels(ctx, self, &schedule, &sections).map(generate_additional)
-                    } else {
-                        Ok(Vec::new())
-                    };
+                    let refined = refined_sections(ctx, self.levels, &params, &schedule, &sections)
+                        .map(generate_additional);
                     Ok::<_, PlanError>((refined, sections))
                 })
             },

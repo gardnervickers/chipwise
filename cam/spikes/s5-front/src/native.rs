@@ -2,9 +2,14 @@
 mod inputs;
 mod prepared;
 
+use std::sync::Mutex;
+
 use chipwise_cam::{
     Operation,
-    engine::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation},
+    engine::{
+        AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
+        PlannedOperation,
+    },
 };
 use chipwise_camcore::{
     link::{OrderingMode, PreparedStream, StockLinking},
@@ -97,6 +102,7 @@ impl NextPlanner for NativeAdapter {
             tool: ToolId(tool.into()),
             clearance_margin,
             rapid_floor,
+            gaps: Mutex::new(None),
         };
         let operation = OpInput {
             op: OpId(op.id.clone()),
@@ -122,8 +128,29 @@ impl NextPlanner for NativeAdapter {
             clearance_margin,
             parameters: Default::default(),
         };
-        chain(&operation, options).map(|planned| planned.with_spindle_rpm(rpm))
+        let result = chain(&operation, options);
+        let gaps = pattern.gaps.into_inner().expect("prepared gap collection");
+        match (result, gaps) {
+            (Err(_), Some(GapReport::NoCuts(gaps))) if !gaps.is_empty() => {
+                Err(NextPlanError::NoAdaptiveCuts {
+                    operation: op.id.clone(),
+                    gaps,
+                })
+            }
+            (result, gaps) => result.map(|planned| {
+                let planned = planned.with_spindle_rpm(rpm);
+                match gaps {
+                    Some(GapReport::Generated(gaps)) => planned.with_adaptive_gaps(gaps),
+                    _ => planned,
+                }
+            }),
+        }
     }
+}
+
+enum GapReport {
+    Generated(Vec<AdaptiveGap>),
+    NoCuts(Vec<AdaptiveGap>),
 }
 
 struct LivePattern<'a> {
@@ -132,6 +159,9 @@ struct LivePattern<'a> {
     tool: ToolId,
     clearance_margin: f64,
     rapid_floor: f64,
+    // The synchronous chain receives motion through Pattern and hands the
+    // operation's certified level sidecars back to the caller here.
+    gaps: Mutex<Option<GapReport>>,
 }
 
 impl Pattern for LivePattern<'_> {
@@ -181,8 +211,15 @@ impl LivePattern<'_> {
             let stock = incoming
                 .as_mut()
                 .ok_or("Live stock enclosure exceeds adapter limits")?;
-            let plan = self.planner.plan(&level, stock)?;
-            prepared.bridge(
+            let mut plan = self.planner.plan(&level, stock)?;
+            let gaps = plan.take_gaps().filter(|gap| {
+                // Refinement limits the centre domain to the selected pocket.
+                // Material outside that scope belongs to the base levels.
+                scheduled.source != "additional"
+                    || gap.reason != AdaptiveGapReason::OutsideToolReach
+            });
+            let bridge_start = prepared.stream.legs.len();
+            let bridge = prepared.bridge(
                 index,
                 pass_count,
                 plan.anchor(),
@@ -190,17 +227,34 @@ impl LivePattern<'_> {
                 stock,
                 self.clearance_margin,
                 self.rapid_floor,
+            );
+            let mut certified = plan.certify(&level, stock, self.rapid_floor)?;
+            if certified.path.is_empty() {
+                prepared.stream.legs.truncate(bridge_start);
+            } else {
+                bridge?;
+            }
+            let skipped = std::mem::take(&mut certified.skipped);
+            prepared.append(
+                index,
+                pass_count,
+                &certified,
+                &self.recipe.frame,
+                model,
+                gaps.chain(skipped),
             )?;
-            let certified = plan.certify(&level, stock, self.rapid_floor)?;
-            prepared.append(index, pass_count, &certified, &self.recipe.frame, model)?;
             pass_count += certified.pass_ends.len();
         }
         if pass_count == 0 {
+            *self.gaps.lock().expect("prepared gap collection") =
+                Some(GapReport::NoCuts(prepared.gaps));
             return Err("Native adapter did not generate a cutting pass".into());
         }
         if let Some(stock) = incoming.as_ref() {
             prepared.retract(&self.recipe.frame, stock, self.clearance_margin)?;
         }
+        *self.gaps.lock().expect("prepared gap collection") =
+            Some(GapReport::Generated(prepared.gaps));
         Ok(prepared.stream)
     }
 }

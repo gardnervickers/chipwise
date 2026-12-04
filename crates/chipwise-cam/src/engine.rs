@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
 
+mod adaptive_gap;
 pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
@@ -52,6 +53,8 @@ mod wrapped_pocket;
 mod wrapped_trace;
 
 use spec::Chain;
+
+pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
 
 use environment::{
     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
@@ -156,6 +159,10 @@ pub enum NextPlanError {
         operation: String,
         readouts: Value,
     },
+    NoAdaptiveCuts {
+        operation: String,
+        gaps: Vec<AdaptiveGap>,
+    },
     Index {
         operation: String,
         source: std::sync::Arc<chipwise_ops_rotary::indexed::IndexError>,
@@ -205,6 +212,19 @@ impl fmt::Display for NextPlanError {
             ),
             Self::NoRest { operation, .. } => {
                 write!(f, "{operation}: No rest cuts in the selected region.")
+            }
+            Self::NoAdaptiveCuts { operation, gaps } => {
+                write!(
+                    f,
+                    "{operation}: Native adapter did not generate a cutting pass"
+                )?;
+                if let Some(gap) = gaps.first() {
+                    write!(f, ". {}", gap.note())?;
+                    if gaps.len() > 1 {
+                        write!(f, "; {} more stock regions", gaps.len() - 1)?;
+                    }
+                }
+                Ok(())
             }
             Self::Index { operation, source } => write!(f, "{operation} (Orientation): {source}"),
             Self::Pipeline {
@@ -260,6 +280,8 @@ pub struct PlannedOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution: Option<OperationExecution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) adaptive_gaps: Vec<AdaptiveGap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
     /// Spindle speed the strategy chose. Dispatch emits the start events.
     #[serde(skip)]
@@ -277,6 +299,19 @@ impl PlannedOperation {
     /// Record the native spindle speed for a registered adapter's path.
     pub fn with_spindle_rpm(mut self, rpm: f64) -> Self {
         self.spindle_rpm = Some(rpm);
+        self
+    }
+
+    /// Record the stock a prepared adaptive path deliberately leaves behind.
+    pub fn with_adaptive_gaps(mut self, gaps: Vec<AdaptiveGap>) -> Self {
+        if !gaps.is_empty() {
+            let execution = self.execution.get_or_insert_with(|| OperationExecution {
+                readouts: Value::Null,
+                notes: Vec::new(),
+            });
+            execution.notes.extend(gaps.iter().map(AdaptiveGap::note));
+            self.adaptive_gaps = gaps;
+        }
         self
     }
 

@@ -7,18 +7,28 @@ use chipwise_camcore::{
 use chipwise_geom::{Aabb2, Region2};
 use rayon::prelude::*;
 
-use super::{Adaptive, AdaptiveSection, RoughingLevel, error};
+use super::{AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams, error};
 
-pub(super) fn levels(
+/// Insert local sections where an enclosed pocket narrows with depth.
+/// Pass the ordered base schedule and its corresponding sections.
+pub fn refined_sections(
     ctx: &PatternCtx<'_>,
-    strategy: &Adaptive<'_>,
+    family: &dyn LevelFamily,
+    params: &RoughingParams,
     schedule: &[RoughingLevel],
     sections: &[&AdaptiveSection],
 ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
+    if schedule.len() != sections.len() {
+        return Err(error(
+            ctx,
+            PlanErrorKind::InvalidInput,
+            "Cavity refinement needs a section for each base level.",
+        ));
+    }
     let tolerance = ctx.tolerance.total();
     let radius = ctx.cutter.profile().max_radius();
     let spacing = (radius / 10.0).max(tolerance);
-    if strategy.params.stepdown <= spacing || schedule.len() < 2 {
+    if !family.refines_sloping_pockets() || params.stepdown <= spacing || schedule.len() < 2 {
         return Ok(Vec::new());
     }
 
@@ -51,10 +61,7 @@ pub(super) fn levels(
             if midpoint.is_none() {
                 let top = schedule[upper].depth;
                 let depth = top.midpoint(schedule[upper + 1].depth);
-                let section =
-                    strategy
-                        .levels
-                        .section(ctx, RoughingLevel { top, depth }, &strategy.params)?;
+                let section = family.section(ctx, RoughingLevel { top, depth }, params)?;
                 midpoint = Some(enclosed_bounds(&section, radius));
             }
             let tapers = midpoint.as_ref().unwrap().iter().any(|&middle| {
@@ -115,7 +122,7 @@ pub(super) fn levels(
     let results: Vec<_> = work
         .par_iter()
         .map(|&(level, pockets)| {
-            let mut section = strategy.levels.section(ctx, level, &strategy.params)?;
+            let mut section = family.section(ctx, level, params)?;
             let contours = section
                 .centre_domain
                 .components()
