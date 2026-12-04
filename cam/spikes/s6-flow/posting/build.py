@@ -121,7 +121,9 @@ def build(repo, scratch, app_ref, vendor, jobs):
         },
     )
     for local, upstream in [
-        ("s5_link.rs", "plan/s6_link.rs"), ("s5_native.rs", "native/s6_replay.rs")
+        ("s5_link.rs", "plan/s6_link.rs"),
+        ("s5_bay_link.rs", "plan/s5_bay_link.rs"),
+        ("s5_native.rs", "native/s6_replay.rs"),
     ]:
         (spike / "src" / upstream).write_bytes((here / local).read_bytes())
     env = {**os.environ, "CARGO_TARGET_DIR": str(scratch / "target"), "CARGO_BUILD_JOBS": str(jobs)}

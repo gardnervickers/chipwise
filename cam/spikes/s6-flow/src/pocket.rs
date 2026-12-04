@@ -19,7 +19,7 @@ pub struct Gap {
 }
 
 impl Gap {
-    fn new(reason: &'static str, paths: &Paths64) -> Self {
+    pub(super) fn new(reason: &'static str, paths: &Paths64) -> Self {
         Self {
             reason,
             area_mm2: area_paths(paths) / GRID.powi(2),
@@ -222,18 +222,17 @@ pub(super) fn helix(component: &Paths64, tool_radius: f64, before_pass: usize) -
 
 /// Offset the actual cleared footprint and retain only rail stretches that
 /// meet the load target. Advance is bisected when the current front pinches.
-pub(super) fn grow(
+pub(super) fn grow_open_wall(
     flow: &mut Flow<'_>,
     mut cleared: Paths64,
     mut position: Point64,
     step: f64,
-    prefer_complete_offsets: bool,
 ) -> Result<usize, String> {
     let radius = flow.level.tool_radius;
     let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
         .floor() as usize;
     let domain = Region::new(&flow.domain);
-    let min_advance = 4.0 * SAG;
+    let min_advance = (step / 4.0).max(4.0 * SAG);
     for band in 0..256 {
         let mut advance = step;
         let mut offers = Vec::new();
@@ -281,33 +280,20 @@ pub(super) fn grow(
                 selected_advance = advance;
             }
             if !cuts.is_empty() {
-                if !prefer_complete_offsets {
-                    if commit_band(flow, &mut cleared, &mut position, cuts) {
-                        break;
-                    }
-                    // A sampled arc can touch stock without removing a
-                    // representable polygon. Try the next smaller offset.
-                    advance /= 2.0;
-                    continue;
-                }
                 offers.push((score, cuts));
                 if offered_length >= 0.85 * requested_length {
                     break;
                 }
             }
-            if prefer_complete_offsets && selected_advance > 2.0 * advance {
+            if selected_advance > 2.0 * advance {
                 break;
             }
             advance /= 2.0;
         }
         offers.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let committed = if prefer_complete_offsets {
-            offers
-                .into_iter()
-                .any(|(_, cuts)| commit_band(flow, &mut cleared, &mut position, cuts))
-        } else {
-            advance >= min_advance
-        };
+        let committed = offers
+            .into_iter()
+            .any(|(_, cuts)| commit_band(flow, &mut cleared, &mut position, cuts));
         if !committed {
             return Ok(band);
         }
@@ -352,23 +338,23 @@ fn commit_band(
     advanced
 }
 
-fn length(path: &Path64) -> f64 {
+pub(super) fn length(path: &Path64) -> f64 {
     path.windows(2)
         .map(|edge| distance(mm(edge[0]), mm(edge[1])))
         .sum()
 }
 
-struct PocketPass<'a, 'level> {
-    flow: &'a Flow<'level>,
-    available: &'a Region,
-    domain: &'a Region,
-    live: &'a Region,
-    limit: usize,
-    position: Point64,
+pub(super) struct PocketPass<'a, 'level> {
+    pub(super) flow: &'a Flow<'level>,
+    pub(super) available: &'a Region,
+    pub(super) domain: &'a Region,
+    pub(super) live: &'a Region,
+    pub(super) limit: usize,
+    pub(super) position: Point64,
 }
 
 impl PocketPass<'_, '_> {
-    fn edge_bounded(&self, edge: &[Point64]) -> bool {
+    pub(super) fn edge_bounded(&self, edge: &[Point64]) -> bool {
         let radius = self.flow.level.tool_radius;
         let (a, b) = (mm(edge[0]), mm(edge[1]));
         let heading = direction(a, b);
@@ -388,7 +374,7 @@ impl PocketPass<'_, '_> {
         path.windows(2).all(|edge| self.edge_bounded(edge))
     }
 
-    fn split(&self, mut path: Path64) -> Paths64 {
+    pub(super) fn split(&self, mut path: Path64) -> Paths64 {
         let mut bounded: Vec<_> = path
             .windows(2)
             .map(|edge| self.edge_bounded(edge))
@@ -417,7 +403,7 @@ impl PocketPass<'_, '_> {
         output
     }
 
-    fn approach(&self, mut path: Path64) -> Option<Path64> {
+    pub(super) fn approach(&self, mut path: Path64) -> Option<Path64> {
         let closed = path.first() == path.last();
         let mut indices: Vec<_> = (0..path.len() - 1).collect();
         if closed {
