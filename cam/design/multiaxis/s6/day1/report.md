@@ -1,65 +1,70 @@
 # S6 day 1 · Bracket
 
-**Blocked at the pinned production check.** The linked schedule reached the post, which reported 162 wrong-direction moves covering 4.409 mm and 871 exported cut chords missing from posted motion.
+The Bracket candidate at `770b5bda` passes the pinned production camcheck on all seven levels. It posts 12,908 of 12,908 exported cut chords. Wrong-direction cutting, engaged fed links, rapid stock collisions, entry violations, linker-omitted cuts and linker-omitted entries are all zero. [Production pin from run 49](../../s5/iter4/run49-verify/report.md)
 
-The first Bracket L0 and L3 pictures were committed at `fc5418e7` before the posting build and checks. Colours show the estimated angle divided by the section aim of 45.6°. The yellow area is all stock left in the section model.
-
-- [Bracket L0, first offsets](bracket-l0-first.svg)
-- [Bracket L3, first offsets](bracket-l3-first.svg)
-
-## Polygon model
-
-The spike uses `clipper2-rust = 1.2.0`, the same pure-Rust port pinned by S5. Its sources and dependencies were cached and the standalone crate built offline under the Nix shell. The port uses the Boost Software License 1.0. Its integer booleans work on a 0.00001 mm grid and carry oriented outer and hole rings. Round joins and round-ended cutter sweeps use polygonal arc samples at a nominal 0.008 mm sag. Round transitions reach the post as tessellated arcs.
-
-Each level starts from its S5 section dump. The stock state is a 2D removable polygon and the planner subtracts the swept cutter footprint after each pass. Protected solids constrain the centre paths. This model assumes the frozen section and a circular footprint at the selected depth. Axial entry, incoming stock from prior levels, and 3D cut direction are judged using the existing S5 linking and posted replay. The planner emits no chord certificates. It plans on one thread with a single parameter set and constant feed.
-
-The first candidate clips offsets of the original stock envelope at the centre domain and follows the wall separately. A clipped run can start in stock and its far end can cut across a residual shoulder. Several L0 roughing runs start inside isolated band ends with sampled initial exposure above 100°. L0 and L3 respectively have about 30.4 and 3.3 mm of travel above 1.25× aim in the 2D dump. The first geometric residue totals are 539.94 mm² and 23.78 mm². L0 includes narrow recesses whose openings are smaller than the cutter, so its all-residue total uses a different definition from the S5 reachable-residue metric.
-
-## Candidate sent to posting
-
-[Bracket L0](bracket-l0.svg) and [Bracket L3](bracket-l3.svg) use the revised planner at `d3bfdfcb`. It offsets the union of the remaining removable stock and the protected solids, then joins that offset to a wall rail. The wall join is rounded on the cleared side. The closed loops address blocked approach points at the ends of clipped runs. A look-ahead estimates the remaining band width with polygon containment. It takes a whole final band at up to 1.25 stepovers and only schedules a split if each estimated strip is at least R/4. This is a whole-front estimate. Local overload-specific loops and minimum strip width at individual wall joins remain unfinished.
-
-| Level | First passes | Revised passes | Revised section residue, mm² | Revised geometric reachable residue, mm² | Travel above 1.25× aim, first → revised |
-|---|---:|---:|---:|---:|---:|
-| L0 | 27 | 17 | 549.98 | 20.75 | 30.38 → 81.40 mm |
-| L3 | 13 | 6 | 24.05 | 12.01 | 3.30 → 15.41 mm |
-
-Reachability in this table is the 2D centre domain expanded by the cutter footprint. The revised candidate closes the runs at the cost of traversing the finished wall again on successive bands. Across all seven levels, the two candidates produced 9.50 and 27.04 metres of cut chords respectively. About 18.92 metres of the revised chords had zero sampled contact in the planner dump. Its length-weighted positive-contact p50/p95/max was 47.5° / 52.5° / 130.0°. Red in the pictures clusters at the wall joins and near the L0 recess entrance. The geometric change improved continuity and made engagement and air travel worse.
-
-The S5 chooser linked all seven revised levels with 46 motion-time substitutions, two S5 staged leads and no omitted cut or entry chords. It reported zero intra-level lifts. It wrote ordinary `level-N-after.json` receipts, including the original cut samples, pass tags, lead tags and link tags. Both S5 tools read that format unchanged. The bridge is under `cam/spikes/s6-flow/posting/` and builds into a new scratch tree from S5 adapter `3c1a318a` and patched app `3433b29e`. The repository's existing files and the run 58 verification worktrees were read-only inputs. The standalone SVG renderer follows the S5 path plot layout and reads the engagement dump directly. The project Nix Python environment did not include Matplotlib.
+[Bracket L0](bracket-l0-final.svg) and [Bracket L3](bracket-l3-final.svg) show engagement relative to the 45.6° aim. Yellow shows all remaining section stock, including the recesses too narrow for the cutter. There are 51 passes on L0 and 14 on L3.
 
 ## Bracket comparison
 
-Archived kernel and 22L10 tracker baselines come from the [22L10 whole-operation report](../../s5/iter4/run22L10/report.md) and the corresponding S5 evaluator receipts. Exact-stop non-cutting time includes fed links and rapids. Entry is tracked separately. Blended times, reachability, slivers, cleanup, short removing passes and engagement use the S5 evaluator definitions. A short removing pass is shorter than three tool diameters.
+The exact-stop clock comes from decoded production motion. Non-cutting sums fed links and rapids. Entry is counted separately and was zero here. The S5 evaluator supplies blended time, reachable residue, slivers, cleanup, short removing passes, lifts and the length-weighted engagement distribution over positive-contact samples. A short removing pass has positive raster removal and is shorter than three diameters. Baseline plan times are archived minima. Flow geometry time is the sum of the seven calls from this candidate. [22L10 whole-operation report](../../s5/iter4/run22L10/report.md)
 
 | Metric | Kernel | 22L10 tracker, link choice on | Flow |
 |---|---:|---:|---:|
-| Exact-stop cutting, s | 718.956 | 307.420 | 2,995.958 |
-| Exact-stop non-cutting, s | 622.367 | 135.125 | 20.885 |
-| Blended cutting, s | 301.879 | 219.735 | 703.905 |
-| Blended non-cutting, s | 526.470 | 112.019 | 15.997 |
-| Reachable residue, mm² | 46.195 | 38.153 | 36.615 |
-| Slivers | 0 | 7 | 231 |
-| Cleanup passes | 150 | 4 | 1 |
-| Removing passes under 3 diameters | 1,463 | 49 | 0 |
-| Lifts | 424 | 84 | 0 |
-| Engagement p50 / p95 / max, degrees | 38.5 / 44.5 / 49.5 | 43.5 / 47.5 / 56.0 | 1.0 / 47.0 / 122.5 |
-| Plan wall time, s | 1.818 | 137.899 | 11.585 |
+| Exact-stop cutting, s | 718.956 | 307.420 | 592.362 |
+| Exact-stop non-cutting, s | 622.367 | 135.125 | 98.793 |
+| Blended cutting, s | 301.879 | 219.735 | 283.259 |
+| Blended non-cutting, s | 526.470 | 112.019 | 79.217 |
+| Reachable residue, mm² | 46.195 | 38.153 | 15.557 |
+| Slivers | 0 | 7 | 15 |
+| Cleanup passes | 150 | 4 | 54 |
+| Removing passes under 3 diameters | 1,463 | 49 | 104 |
+| Lifts | 424 | 84 | 55 |
+| Engagement p50 / p95 / max, degrees | 38.5 / 44.5 / 49.5 | 43.5 / 47.5 / 56.0 | 42.0 / 47.0 / 56.5 |
+| Plan wall time, s | 1.818 | 137.899 | 21.811 |
 
-Baseline planning times are the archived minima. Flow planning is the sum of the seven measured geometry calls, with another 4.515 s in linking. The Flow column describes a rejected candidate. The evaluator succeeded and based its blended numbers and section metrics on the linked receipt. The exact-stop numbers describe the decoded program written by the production pin. The pin identifies 18.63 m and 2,094.78 s of air cutting. The low non-cutting time therefore comes with much more time classified as cutting. The zero short-pass count also reflects the choice to keep entire contour loops as passes.
+The previous session's rejected candidate traversed 18.63 m of air in 2,094.78 s of cutting-feed time. Flow now posts 1.142 m of air in 107.91 s. The motion-time linker took 1.315 s. Feed is constant throughout cut passes. Cut time is below the kernel in exact-stop and blended replay and above the tracker. The separate dense flow dump measures a peak of 57.5° with 0.402 mm sampled above the nominal cap. The independent S5 evaluator finds zero distance above the cap and a 56.5° peak. The flow dump reports angles in 2.5° bins.
 
-## Production stop
+## Geometry
 
-The single Bracket run of the production pin from [run 49](../../s5/iter4/run49-verify/report.md) exited 101. It recorded zero engaged fed links, rapid stock collisions, entry violations, linker-omitted cuts and linker-omitted entries. The first wrong-direction witness is on the first L0 sweep, in chart coordinates (9.340775, −5.817000, −4.2) mm. Winding the closed contour with stock on the right was insufficient at the tangent approach and transitions. The first witness falls on the tangent lead as it first engages stock.
+The spike uses `clipper2-rust = 1.2.0`, the same pure-Rust library pinned by S5. It built offline under Nix. The port uses the Boost Software License 1.0. Integer booleans work on a 0.00001 mm grid and preserve oriented outer and hole rings. Swept discs, round joins and circular leads are polygonal with a nominal 0.008 mm arc sag.
 
-The pin matched 119,276 of 120,147 exported cut chords to actual posted moves. The 871 misses comprised 212 / 264 / 144 / 75 / 46 / 72 / 58 from L0 to L6. Of these, 851 were shorter than the 0.0001 mm post increment. The longest missing chord was 0.0001082 mm. This points to a separate resolution problem in the tessellated output. Near-constant load has also failed at the wall joins.
+Each level starts from frozen chart sections. The stock model is planar and uses the circular footprint of a flat cutter. An open target that intersects an exterior blank component starts from that physical stock boundary. This lets a supplemental floor start in air even when its removable target is inset from the blank. At each emitted pass the planner subtracts the swept disc from the live polygon. Chronological axial stock, rapid contacts and decoded climb direction are checked on the linked, posted motion. The geometry planner emits plain cut points. The existing S5 chooser decides transfers by motion time and its own stock checks.
 
-The revised source uses generic polygon offsets, round joins, wall-envelope closure and tangent approaches. Local overload-specific loops remain unfinished. The prepared-native bridge compiled and its input was staged separately. Following the stop-on-blocker rule, the day ended at the failed pin and the run 58 exact dexel audit remains unmeasured for S6. App integration and work on other samples remain gated on an acceptable Bracket result. The trait in the pinned branch is local to `cam/spikes/s5-front/src/native.rs` at `3c1a318a`.
+Leading-half contact with a small hysteresis band determines which offset stretches remove stock. The planner selects each stretch's direction from its stock side and places tangent leads toward cleared material. For an overloaded rough join it retreats the centre line with a tapered local step reduction and revisits the remaining material from the next swept-stock offset. For tight wall turns, short circular peels with tangent approaches advance from air before the final wall sweep. The final wall sweep can round the tip of a tight turn to control engagement. The last-band look-ahead takes a band of up to 1.25 stepovers whole and splits a wider terminal width evenly when each resulting band is at least R/4. Roughing reserves R/4 along the wall. The look-ahead estimates width across the front, while overloaded turns are prepared locally against the swept stock. The local corner peels overlap sweeps in the recess instead of deliberately leaving a separate narrow strip.
 
-## Reproduction
+Remaining raster slivers are concentrated at the narrow mouth on L0–L2. The four deeper levels have no evaluator reachable residue or slivers. The evaluator counts 5 at L0, 5 at L1, 5 at L2. The first candidate also left single-cell specks along repeated wall rails. Those disappeared from L3–L6 after reducing the normal rail margin from 0.064 mm to 0.040 mm and moving the wall into the final sweep.
 
-The planning CLI takes an output directory followed by section JSON paths. The raw receipts contain per-point angle and radial depth in the same order as the pass points. The figure script accepts a section, a raw receipt, a title and a destination. All jobs ran in the main project Nix shell with a four-job build cap. No full check ran.
+The planner removes near-duplicate chords with a 0.020 mm floor and coalesces almost-collinear samples with a 0.001 mm tolerance before export. The shortest planned cut chord measured 0.0461 mm against the 0.0001 mm post increment. The raw dump retains a separate dense sample trace with leading-arc angle and radial-depth estimates associated with the incoming sample interval. The plotting and engagement data have no effect on feed.
 
-The scratch receipts on this host are in `/tmp/s6-flow-day1-first` and `/tmp/s6-flow-day1-final`. The linked and evaluated candidate is in `/tmp/s6-flow-day1-after`, including `pinned.log`, `after-camcheck.json` and `metrics.json`. The bridge executable built by `cam/spikes/s6-flow/posting/build.py` is `/tmp/s6-flow-posting/target/release/s5`.
+The retained construction uses fixed-radius polygon rounding and clearance-side circular peels selected against the live stock. The ellipse experiment is retained only as pictures at `14035081`. Elliptical trochoidal moves are described in the Profit Milling patent. The current bends come from the cutter radius, and the spike has no pre-machined transition lanes or grouped-offset backfill. [High performance milling](https://patents.google.com/patent/US8295972B2/en), [Profit milling](https://patents.google.com/patent/US9778649B2/en), [Delcam cutting paths](https://patents.google.com/patent/US9489339B2/en)
 
-Run the bridge's `link-flow DUMPS RAW AFTER` with `S5_LINK_CHOICE=1`. Evaluate the same linked directory with `S5_SLIVER_GATES=1 /tmp/s5-run22L10/s5-final compare DUMPS AFTER --levels 0,3`. The production test is `s5_after_camcheck --ignored --nocapture --test-threads=1` in `/tmp/s5-run49v/receipts/production/release/deps/chipwise_cam`, with `S5_SAMPLE=bracket`, `S5_AFTER_DIR=AFTER` and `S5_AFTER_CAMCHECK=AFTER/after-camcheck.json`. The staged native command is `s5 post-flow STEP /tmp/s6-flow-day1-native` with the Bracket STEP from the scratch app. Replay processes use `RAYON_NUM_THREADS=1`.
+## Checkpoints
+
+| Commit | Bracket result |
+|---|---|
+| `fc5418e7` | First offsets and first L0 and L3 pictures |
+| `816ccab0` | Repeated walls, 4.409 mm of wrong-direction motion and 871 missing posted cut chords |
+| `166710ea` | Contact stretches removed most air and exposed the supplemental floor approach problem |
+| `c94c8fcd` | First passing pin. The final recess still overloaded |
+| `7f973d1f` | Compacted export cut chords. The pin passed again |
+| `802b6167` | Recess slices improved geometric load but their arrivals failed the pin |
+| `3c3d0979` | Circular peels and a rounded wall passed the pin and lowered the load peak |
+| `770b5bda` | Endpoint-aware load probes and the final resequenced wall pass |
+
+## Prepared-native audit
+
+The prepared-native audit is staged for this candidate.
+
+## Reproduction and adapter handoff
+
+The accepted scratch receipts are under `/tmp/s6-flow-d1i2k`. The linked directory contains `after-camcheck.json`, `metrics.json`, the pin log and the decoded path. The prepared-native directory contains its stream, audit, coverage, replay and posted program.
+
+Build the standalone CLI in the project Nix shell with `cargo build --release --offline --locked --manifest-path cam/spikes/s6-flow/Cargo.toml`. Run it with `RAW DUMPS/level-0.json ... DUMPS/level-6.json`. Render L0 and L3 with `cam/spikes/s6-flow/render_engagement.py`. Use the scratch bridge from `cam/spikes/s6-flow/posting/build.py`. The staged build uses S5 adapter `3c1a318a` and the Run 58 patched app at `3433b29e`.
+
+- Link with `S5_LINK_CHOICE=1 s5 link-flow DUMPS RAW AFTER`.
+- Evaluate with `S5_SLIVER_GATES=1 /tmp/s5-run22L10/s5-final compare DUMPS AFTER --levels 0,3`.
+- Pin Bracket with `S5_SAMPLE=bracket S5_AFTER_DIR=AFTER S5_AFTER_CAMCHECK=AFTER/after-camcheck.json` and run `s5_after_camcheck --ignored --nocapture --test-threads=1` using `/tmp/s5-run49v/receipts/production/release/deps/chipwise_cam`.
+- Copy the seven linked receipts into a fresh native output directory and run `s5 post-flow STEP NATIVE` using the Bracket STEP from the scratch app. Replay uses `RAYON_NUM_THREADS=1`.
+
+The Run 59 adapter can map its `Level` to the same section input and use its chronological incoming `ClearedColumns` for access. Its flow implementation should return `Planned::from_path(points, pass_tags, lead_tags)` and let the adapter own prepared sources and links. The spike exports the same ordered chord geometry and tags through the S5 receipt bridge. App registration remains in the Run 59 slot. Only Bracket was exercised. [Run 59 flow planner handoff](https://github.com/gardnervickers/chipwise/blob/9cb546d6/cam/design/multiaxis/s5/run59-mac/slot.md#flow-planner-handoff)
+

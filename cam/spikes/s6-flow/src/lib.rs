@@ -1,7 +1,8 @@
 use clipper2_rust::{
     ClipType, Clipper64, EndType, FillRule, JoinType, Path64, Paths64, Point64,
     PointInPolygonResult, PolyTree64, area, area_paths, boolean_op_tree_64, difference_64,
-    inflate_paths_64, intersect_64, point_in_polygon, simplify_path, union_64, union_subjects_64,
+    inflate_paths_64, intersect_64, point_in_polygon, ramer_douglas_peucker, simplify_path,
+    union_64, union_subjects_64,
 };
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
@@ -39,6 +40,8 @@ pub struct Section {
 pub struct Pass {
     pub points: Vec<Point>,
     pub wall: bool,
+    pub cleanup: bool,
+    pub sample_points: Vec<Point>,
     pub engagement_rad: Vec<f64>,
     pub radial_depth_mm: Vec<f64>,
 }
@@ -298,6 +301,19 @@ fn edge_contact(live: &Region, directions: &[Point], edge: &[Point64], radius: f
     contact(live, directions, mix(a, b, 0.5), direction(a, b), radius)
 }
 
+fn turn_contacts(
+    live: &Region,
+    directions: &[Point],
+    edge: &[Point64],
+    radius: f64,
+) -> impl Iterator<Item = Contact> {
+    let (a, b) = (mm(edge[0]), mm(edge[1]));
+    let heading = direction(a, b);
+    [0.0, 0.25, 0.50, 0.75, 1.0].into_iter().flat_map(move |t| {
+        [radius, radius + 2.0 * SAG].map(|r| contact(live, directions, mix(a, b, t), heading, r))
+    })
+}
+
 fn active_stretches(path: &Path64, live: &Region, directions: &[Point], radius: f64) -> Paths64 {
     let mut path = path.clone();
     let mut counts: Vec<_> = path
@@ -362,7 +378,7 @@ fn ease_rough_front(
 ) -> Path64 {
     let aim = aim * directions.len() as f64 / (TAU / 2.0);
     let closed = path.first() == path.last();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let mut lengths = vec![0.0];
         for edge in path.windows(2) {
             lengths.push(lengths.last().unwrap() + distance(mm(edge[0]), mm(edge[1])));
@@ -372,18 +388,23 @@ fn ease_rough_front(
         for (index, edge) in path.windows(2).enumerate() {
             let (a, b) = (mm(edge[0]), mm(edge[1]));
             let heading = direction(a, b);
-            let midpoint = mix(a, b, 0.5);
             let load = |amount| {
-                contact(
-                    live,
-                    directions,
-                    shifted(midpoint, heading, amount),
-                    heading,
-                    radius,
-                )
-                .total() as f64
+                [0.0, 0.5, 1.0]
+                    .into_iter()
+                    .map(|t| {
+                        contact(
+                            live,
+                            directions,
+                            shifted(mix(a, b, t), heading, amount),
+                            heading,
+                            radius,
+                        )
+                        .total()
+                    })
+                    .max()
+                    .unwrap_or(0) as f64
             };
-            if load(0.0) <= 1.23 * aim {
+            if load(0.0) <= 1.17 * aim {
                 continue;
             }
             let mut lo = 0.0;
@@ -511,8 +532,11 @@ fn sample_pass(
     directions: &[Point],
     radius: f64,
     wall: bool,
+    cleanup: bool,
 ) -> Pass {
     let points: Vec<_> = path.iter().copied().map(mm).collect();
+    let path = sampled(path);
+    let sample_points = path.iter().copied().map(mm).collect();
     let mut engagement_rad = vec![0.0];
     let mut radial_depth_mm = vec![0.0];
     for edge in path.windows(2) {
@@ -523,9 +547,76 @@ fn sample_pass(
     Pass {
         points,
         wall,
+        cleanup,
+        sample_points,
         engagement_rad,
         radial_depth_mm,
     }
+}
+
+fn turn_peel(pivot: Point, tangent: Point, size: f64, angle: f64) -> Path64 {
+    let chord_angle = 2.0 * (1.0 - SAG / size).acos();
+    let steps = (angle / chord_angle).ceil().max(2.0) as usize;
+    (0..=2 * steps)
+        .map(|i| {
+            let theta = (i as f64 / steps as f64 - 1.0) * angle;
+            let p = shifted(pivot, tangent, size * (1.0 - theta.cos()));
+            let along = size * theta.sin();
+            scaled([p[0] + along * tangent[0], p[1] + along * tangent[1]])
+        })
+        .collect()
+}
+
+fn extend_to_clear(
+    mut arc: Path64,
+    domain: &Region,
+    blocked: &Region,
+    radius: f64,
+) -> Option<Path64> {
+    let extend = |a: Point64, b: Point64| {
+        let start = mm(a);
+        let heading = direction(mm(b), start);
+        let steps = (radius / SAMPLE).ceil() as usize;
+        for i in 0..=steps {
+            let point = [
+                start[0] + heading[0] * i as f64 * SAMPLE,
+                start[1] + heading[1] * i as f64 * SAMPLE,
+            ];
+            if !domain.contains(point) {
+                return None;
+            }
+            if !blocked.contains(point) {
+                return Some(scaled(point));
+            }
+        }
+        None
+    };
+    let start = extend(arc[0], arc[1])?;
+    let end = extend(arc[arc.len() - 1], arc[arc.len() - 2])?;
+    if start != arc[0] {
+        arc.insert(0, start);
+    }
+    if end != *arc.last().unwrap() {
+        arc.push(end);
+    }
+    Some(arc)
+}
+
+fn peak_load(paths: &Paths64, live: &Region, directions: &[Point], radius: f64) -> usize {
+    paths
+        .iter()
+        .filter(|path| path.len() >= 2)
+        .filter_map(|path| {
+            let mut probe = sampled(path);
+            remove_short_chords(&mut probe);
+            probe
+                .windows(2)
+                .flat_map(|edge| turn_contacts(live, directions, edge, radius))
+                .map(|contact| contact.total())
+                .max()
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 struct Flow<'a> {
@@ -542,7 +633,7 @@ impl Flow<'_> {
             return;
         }
         let radius = self.level.tool_radius;
-        let limit = (1.25 * self.level.max_engagement_rad * self.directions.len() as f64
+        let limit = (1.20 * self.level.max_engagement_rad * self.directions.len() as f64
             / (TAU / 2.0)) as usize;
         let live = Region::new(&self.live);
         let domain = Region::new(&self.domain);
@@ -623,18 +714,163 @@ impl Flow<'_> {
             ) {
                 stretch.extend(departure.into_iter().skip(1));
             }
-            remove_short_chords(&mut stretch);
-            if stretch.len() < 2 {
-                continue;
-            }
-            let remaining = difference_64(&self.live, &sweep(&stretch, radius), FillRule::NonZero);
-            if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
-                continue;
-            }
-            self.passes
-                .push(sample_pass(&stretch, &live, &self.directions, radius, wall));
-            self.live = remaining;
+            self.commit_pass(stretch, wall, false);
         }
+    }
+
+    fn commit_pass(&mut self, mut path: Path64, wall: bool, cleanup: bool) -> bool {
+        path = ramer_douglas_peucker(&path, MIN_CHORD * GRID / 20.0);
+        remove_short_chords(&mut path);
+        if path.len() < 2 {
+            return false;
+        }
+        let radius = self.level.tool_radius;
+        let remaining = difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero);
+        if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
+            return false;
+        }
+        self.passes.push(sample_pass(
+            &path,
+            &Region::new(&self.live),
+            &self.directions,
+            radius,
+            wall,
+            cleanup,
+        ));
+        self.live = remaining;
+        true
+    }
+
+    fn finish_wall(&mut self, wall: &Paths64) -> Result<(), String> {
+        let radius = self.level.tool_radius;
+        let aim = self.level.max_engagement_rad;
+        let limit = 1.20 * aim * self.directions.len() as f64 / (TAU / 2.0);
+        let rail = cuttable_contours(wall.clone(), &self.domain)?;
+        let samples: Vec<_> = rail
+            .iter()
+            .filter(|path| path.len() >= 2)
+            .map(|path| {
+                let mut path = sampled(path);
+                remove_short_chords(&mut path);
+                path
+            })
+            .collect();
+        let domain = Region::new(&self.domain);
+
+        // Peel a tight turn from a cleared approach. The rail on both sides
+        // of peak load sets the tangent and the direction of stock advance.
+        for _ in 0..24 {
+            let live = Region::new(&self.live);
+            let worst = samples
+                .iter()
+                .filter_map(|path| {
+                    let (index, load) = path
+                        .windows(2)
+                        .enumerate()
+                        .map(|(index, edge)| {
+                            (
+                                index,
+                                edge_contact(&live, &self.directions, edge, radius).total(),
+                            )
+                        })
+                        .max_by_key(|&(_, load)| load)?;
+                    Some((path, index, load))
+                })
+                .max_by_key(|&(_, _, load)| load);
+            let Some((path, index, load)) = worst else {
+                break;
+            };
+            if load as f64 <= limit {
+                break;
+            }
+            let witness = mix(mm(path[index]), mm(path[index + 1]), 0.5);
+            let mut start = index;
+            let mut end = index + 1;
+            while start > 0 && distance(mm(path[start]), witness) < radius / 3.0 {
+                start -= 1;
+            }
+            while end + 1 < path.len() && distance(mm(path[end]), witness) < radius / 3.0 {
+                end += 1;
+            }
+            let tangent = direction(mm(path[start]), mm(path[end]));
+            let right = [tangent[1], -tangent[0]];
+            let pivot = path[start..=end]
+                .iter()
+                .copied()
+                .map(mm)
+                .max_by(|&a, &b| dot(a, right).total_cmp(&dot(b, right)))
+                .unwrap();
+            let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+            let mut best = None;
+            let mut best_reserve = radius;
+            for scale in [0.05, 0.10, 0.18, 0.30, 0.45, 0.68, 1.0] {
+                for angle in [60.0_f64, 75.0, 85.0, 90.0, 120.0, 150.0] {
+                    let mut closest = MIN_CHORD;
+                    let mut farthest = best_reserve;
+                    while farthest - closest > 2.0 * SAG {
+                        let reserve = (closest + farthest) / 2.0;
+                        let curve = turn_peel(
+                            shifted(pivot, tangent, reserve),
+                            tangent,
+                            radius * scale,
+                            angle.to_radians(),
+                        );
+                        let mut peak = 0;
+                        let trial = extend_to_clear(curve, &domain, &blocked, radius);
+                        if let Some(curve) = trial.filter(|curve| {
+                            curve.iter().all(|&point| domain.contains(mm(point)))
+                                && sampled(curve).windows(2).all(|edge| {
+                                    turn_contacts(&live, &self.directions, edge, radius).all(|c| {
+                                        peak = peak.max(c.total());
+                                        c.right >= c.left && c.total() as f64 <= limit - 2.0
+                                    })
+                                })
+                        }) {
+                            farthest = reserve;
+                            if peak > CONTACT_ON {
+                                best_reserve = reserve;
+                                best = Some(curve);
+                            }
+                        } else {
+                            closest = reserve;
+                        }
+                    }
+                }
+            }
+            let Some(curve) = best else { break };
+            if !self.commit_pass(curve, false, true) {
+                break;
+            }
+        }
+        let live = Region::new(&self.live);
+        let mut finish = rail;
+        let mut best_peak = peak_load(&finish, &live, &self.directions, radius);
+        if best_peak as f64 > limit {
+            let mut lo = 0.0;
+            let mut hi = radius / 5.0;
+            while hi - lo > SAG {
+                let mid = (lo + hi) / 2.0;
+                let round = offset(&offset(wall, mid, EndType::Polygon), -mid, EndType::Polygon);
+                let envelope = union_64(wall, &round, FillRule::NonZero);
+                let candidate = cuttable_contours(envelope, &self.domain)?;
+                let load = peak_load(&candidate, &live, &self.directions, radius);
+                if load as f64 <= limit {
+                    hi = mid;
+                    finish = candidate;
+                    best_peak = load;
+                } else {
+                    lo = mid;
+                    if best_peak as f64 > limit && load < best_peak {
+                        finish = candidate;
+                        best_peak = load;
+                    }
+                }
+            }
+        }
+        for cut in finish {
+            self.add(cut, true);
+        }
+        Ok(())
     }
 }
 
@@ -772,35 +1008,22 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
     loop {
         let solid = union_64(&flow.live, &protected, FillRule::NonZero);
         let band = next_band(&solid, &wall, radius, step);
-        let envelope = if band.wall {
-            wall.clone()
-        } else {
-            union_64(&band.front, &rough_wall, FillRule::NonZero)
-        };
-        // Closing the envelope rounds re-entrant joins on the cleared side.
-        // Keep the original envelope wherever the sampled arc falls inside it.
-        let blend = if band.wall { step / 2.0 } else { radius };
-        let round = offset(
-            &offset(&envelope, blend, EndType::Polygon),
-            -blend,
-            EndType::Polygon,
-        );
-        let frontier = if band.wall {
-            envelope
-        } else {
-            union_64(&envelope, &round, FillRule::NonZero)
-        };
-        let before = flow.passes.len();
-        for cut in cuttable_contours(frontier, &flow.domain)? {
-            flow.add(cut, band.wall);
-        }
         if band.wall {
             break;
         }
+        let envelope = union_64(&band.front, &rough_wall, FillRule::NonZero);
+        // Closing the envelope rounds re-entrant joins on the cleared side.
+        let round = offset(
+            &offset(&envelope, radius, EndType::Polygon),
+            -radius,
+            EndType::Polygon,
+        );
+        let frontier = union_64(&envelope, &round, FillRule::NonZero);
+        let before = flow.passes.len();
+        for cut in cuttable_contours(frontier, &flow.domain)? {
+            flow.add(cut, false);
+        }
         if flow.passes.len() == before {
-            for cut in cuttable_contours(wall.clone(), &flow.domain)? {
-                flow.add(cut, true);
-            }
             break;
         }
         bands += 1;
@@ -808,6 +1031,7 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
             return Err("flow reached the band limit without exhausting the open front".into());
         }
     }
+    flow.finish_wall(&wall)?;
     let reach = offset(&flow.domain, radius, EndType::Polygon);
     let reachable_remaining_mm2 = area_paths(&clipper2_rust::intersect_64(
         &flow.live,
