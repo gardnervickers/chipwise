@@ -5,8 +5,8 @@ use chipwise_contact::ContactBackend;
 
 use super::{
     NextPlanError, NextPlanner, PlannedOperation, chamfer, contour, facing, holes, next_floor,
-    next_slot, next_surface, next_swarf, next_wall, rest, rotary_finish, roughing, trace,
-    wrapped_pocket, wrapped_trace,
+    next_slot, next_surface, next_swarf, next_wall, rest, rotary_finish, rotary_rough, roughing,
+    trace, wrapped_pocket, wrapped_trace,
 };
 use crate::chain::{PlanInput, plan_roughing};
 
@@ -517,6 +517,7 @@ pub(crate) fn turns_during_cut(kind: &str) -> bool {
     kind == targets::WRAPPED_POCKET
         || kind == targets::ROTARY_FINISH
         || kind == targets::WRAPPED_TRACE
+        || kind == targets::ROTARY_ROUGH
 }
 
 /// Geometry supplied directly by an authored operation.
@@ -1245,6 +1246,19 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         targets: targets::ROTARY_SURFACE,
+        cutting: cutting::ROTARY_ROUGH,
+        naming: naming::NamingSpec::Fixed("Rotary rough"),
+        client_kinds: client_aliases!(targets::ROTARY_ROUGH => ClientDisplay::named("Rotary rough")),
+        app_supported: capabilities::WRAPPED_APP,
+        ..StrategySpec::new(
+            ui_kinds!("Rotary rough", Other, targets::ROTARY_ROUGH),
+            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER, &LEAVE]),
+            capabilities::UNMAPPED,
+            || Box::new(rotary_rough::Planner),
+        )
+    },
+    StrategySpec {
+        targets: targets::ROTARY_SURFACE,
         cutting: cutting::ROTARY_FINISH,
         naming: naming::NamingSpec::Fixed("Rotary finish"),
         client_kinds: client_aliases!(targets::ROTARY_FINISH => ClientDisplay::named("Rotary finish")),
@@ -1376,7 +1390,7 @@ mod tests {
     #[test]
     fn production_registry_preserves_kind_order_and_planner_families() {
         let registry = NextRegistry::production();
-        assert_eq!(registry.planners.len(), 26);
+        assert_eq!(registry.planners.len(), 27);
         let former_registry = [
             ("bore", type_name::<holes::Planner>()),
             ("counterbore", type_name::<holes::Planner>()),
@@ -1395,6 +1409,7 @@ mod tests {
             ("rest", type_name::<rest::RestPlanner>()),
             ("rest_rough", type_name::<rest::RestPlanner>()),
             ("rotary_finish", type_name::<rotary_finish::Planner>()),
+            ("rotary_rough", type_name::<rotary_rough::Planner>()),
             ("roughing", type_name::<roughing::Planner>()),
             (
                 "scallop_finish",
@@ -1446,7 +1461,7 @@ mod tests {
 
     #[test]
     fn native_and_ui_kinds_are_unique() {
-        assert_eq!(specs().len(), 26);
+        assert_eq!(specs().len(), 27);
         let mut native = BTreeSet::new();
         let mut ui = BTreeSet::new();
         for strategy in specs() {

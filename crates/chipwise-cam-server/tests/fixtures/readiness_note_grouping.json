@@ -1349,6 +1349,36 @@
       ]
     ]
   ],
+  "rotary_rough": [
+    [
+      [
+        "rotary_rough: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 rotary rough notes",
+        "rotary_rough: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 rotary rough notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 rotary rough notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
   "rotary_finish": [
     [
       [
