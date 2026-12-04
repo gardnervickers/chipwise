@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument } from '../contracts/document.js';
-import { axisBody, describeAxis, describeZero, firstUnzeroed, routeOf, gateStep, routeHtml, stepCard, stepSummary, zeroBody, zeroOf } from '../ui/route.js';
+import { axisBody, describeAxis, describeZero, firstUnzeroed, routeOf, setupChips, gateStep, routeHtml, stepCard, stepSummary, zeroBody, zeroOf } from '../ui/route.js';
 
 const manifest = new Manifest({
   toolpathKinds:[], featureKinds:[],
@@ -63,9 +63,8 @@ test('the route lists the steps, marks what needs doing and says what unlocks', 
   assert.match(html, /Setup 2 · Bottom/);
   assert.match(html, /class="step open" data-step="stock"/);
   assert.match(html, /class="step needs" data-step="zero"/);
-  assert.match(html, /Toolpaths · unlock at zero/);
   assert.match(html, /data-route-setup="top"/);
-  assert.doesNotMatch(routeHtml({manifest, doc, job, setupId:'top', open:null}), /unlock at zero/);
+  assert.match(html, /data-stage="toolpaths">Toolpaths</);
 });
 
 test('a step card routes each field to the entity that owns it', () => {
@@ -112,4 +111,11 @@ test('a rotary axis step shows only for a setup that carries an axis, picked fro
   const onAxis = {...turned, setups:[{...turned.setups[0], zero:{set:false, suggested:suggested('G54')},
     rotaryAxis:{...axis, zeroOnAxis:true, zeroNote:'The work zero sits on this axis.'}}, turned.setups[1]]};
   assert.match(stepCard({manifest:rotary, doc:buildDocument(rotary, onAxis), job:onAxis, setupId:'top', step:'zero'}).html, /The work zero sits on this axis/);
+});
+
+test('each setup shows its steps as chips over its toolpaths, an unset zero as an error', () => {
+  const unset = setupChips({manifest, doc, job, setupId:'bottom'});
+  assert.match(unset, /class="schip err" data-route-step="bottom" data-step-id="zero"[^>]*>Zero not set</);
+  assert.match(unset, /data-step-id="stock" title="Stock: 2 mm">Stock</);
+  assert.doesNotMatch(setupChips({manifest, doc, job, setupId:'top'}), /err/);
 });
