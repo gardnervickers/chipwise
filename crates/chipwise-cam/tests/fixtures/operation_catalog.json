@@ -497,6 +497,20 @@
     ]
   },
   {
+    "id": "rotary_rough",
+    "display_name": "Rotary rough",
+    "editable_params": [
+      "spindle_rpm",
+      "feed_mm_min",
+      "stickout_mm",
+      "tool",
+      "plunge_mm_min",
+      "stepdown_mm",
+      "stepover_mm",
+      "leave"
+    ]
+  },
+  {
     "id": "rotary_finish",
     "display_name": "Rotary finish",
     "editable_params": [

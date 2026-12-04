@@ -70,7 +70,9 @@ async fn request(
         .await
         .unwrap();
     let actual = result.status();
-    let bytes = to_bytes(result.into_body(), 2 * 1024 * 1024).await.unwrap();
+    let bytes = to_bytes(result.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap();
     assert_eq!(actual, status, "{}", String::from_utf8_lossy(&bytes));
     bytes
 }
@@ -302,6 +304,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "rest",
             "rest_rough",
             chipwise_cam::spec::targets::ROTARY_FINISH,
+            chipwise_cam::spec::targets::ROTARY_ROUGH,
             "roughing",
             "scallop_finish",
             "slot",

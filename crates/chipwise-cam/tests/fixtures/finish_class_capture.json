@@ -1,5 +1,5 @@
 {
-  "caseCount": 57,
+  "caseCount": 58,
   "cases": [
     {"kind":"","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"Parallel_finish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
@@ -36,6 +36,7 @@
     {"kind":"rest_pocket","supportsKind":false,"restKind":false,"canonicalRestKind":true,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"rest_rough","supportsKind":false,"restKind":true,"canonicalRestKind":true,"supportedSettings":["containment","avoid","height","slope_from_deg","slope_to_deg"],"userGeometry":{"Ok":{"floor_z":-5}},"userGeometryWithoutRoughing":{"Ok":{"floor_z":-5}}},
     {"kind":"rotary_finish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
+    {"kind":"rotary_rough","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"rough3d","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"roughing","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Ok":{"floor_z":-5,"target_faces":[1]}},"userGeometryWithoutRoughing":{"Err":"no qualified setup surface is available"}},
     {"kind":"scallop","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},

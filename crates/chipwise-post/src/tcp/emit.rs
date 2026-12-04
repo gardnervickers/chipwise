@@ -33,6 +33,10 @@ use super::{
 use crate::PathMode;
 use crate::numbers::NumberFormat;
 
+/// Largest inverse-time F word: blocks per minute. A shorter block is
+/// given this rate, which only slows it.
+const MAX_INVERSE_PER_MINUTE: f64 = 99_999.0;
+
 pub(super) const SYNC_PITCH_FORMAT: NumberFormat = NumberFormat { decimals: 9 };
 const PATH_FORMAT: NumberFormat = NumberFormat { decimals: 9 };
 
@@ -1699,9 +1703,12 @@ impl<'a> Writer<'a> {
                     return Err(self.bad("A turning feed move has no positive duration"));
                 }
                 // Round F down, never up: a block at a joint's rate limit
-                // must not be told to finish sooner than it can.
+                // must not be told to finish sooner than it can. A vanishing
+                // block, such as the join where a cut rides onto the part,
+                // takes at least the shortest time the F word can say.
                 let scale = 10_f64.powi(self.feed.decimals as i32);
-                let per_minute = (60.0 / seconds * scale).floor() / scale;
+                let per_minute =
+                    ((60.0 / seconds).min(MAX_INVERSE_PER_MINUTE) * scale).floor() / scale;
                 if per_minute <= 0.0 {
                     return Err(
                         self.bad("A turning block is too slow for the inverse-time feed word")
