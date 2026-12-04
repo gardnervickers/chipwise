@@ -1,7 +1,7 @@
 //! Compare floor connections on the committed stock without stamping travel.
 
 use crate::{
-    certification::{SectionTravelStock, TravelDomain, posted_block_seconds, posted_rapid_seconds},
+    certification::{SectionTravelStock, TravelDomain, posted_block_seconds},
     clearance::ClearedColumns,
     section::{MoveKind, PathPoint, Point},
     tolerance::posted_coordinate,
@@ -11,7 +11,7 @@ use super::{
     super::{
         EPS, LINK_MARGIN,
         geometry::{add, distance, left, scale, sub, unit},
-        link::{at, lifted_path},
+        link::{at, lifted_path, path_seconds},
     },
     stock_route::{Router, Search},
 };
@@ -31,6 +31,7 @@ pub(super) struct Request<'a> {
     pub to: PathPoint,
     pub depth: f64,
     pub radius: f64,
+    pub rapid_floor: f64,
     pub stock: &'a ClearedColumns,
     pub section: &'a SectionTravelStock,
     pub domain: &'a TravelDomain,
@@ -58,15 +59,16 @@ impl Request<'_> {
 
     fn price(&self, points: Vec<PathPoint>, stays_down: bool) -> Choice {
         let mut from = self.from;
-        let mut seconds = 0.0;
         let mut fed_air_mm = 0.0;
-        for &to in &points {
-            seconds += posted_block_seconds(from, to, self.stock.model);
-            if stays_down && to.kind == MoveKind::Link {
-                fed_air_mm += distance(from.xy(), to.xy());
+        if stays_down {
+            for &to in &points {
+                if to.kind == MoveKind::Link && !self.stock.outside_blank(from.xy(), to.xy()) {
+                    fed_air_mm += distance(from.xy(), to.xy());
+                }
+                from = to;
             }
-            from = to;
         }
+        let seconds = path_seconds(self.from, &points, self.stock);
         Choice {
             points,
             seconds,
@@ -114,12 +116,14 @@ impl Request<'_> {
                 .find(|&i| a == route[i] || self.fed_air(a, route[i]))?;
             let b = route[next];
             if a != b {
-                let kind =
-                    if self.stock.outside_blank(a, b) && self.stock.clear_link(a, b, self.depth) {
-                        MoveKind::Rapid
-                    } else {
-                        MoveKind::Link
-                    };
+                let kind = if self.depth >= self.rapid_floor
+                    && self.stock.outside_blank(a, b)
+                    && self.stock.clear_link(a, b, self.depth)
+                {
+                    MoveKind::Rapid
+                } else {
+                    MoveKind::Link
+                };
                 points.push(at(b, self.depth, kind));
             }
             a = b;
@@ -129,53 +133,47 @@ impl Request<'_> {
     }
 }
 
-/// Find the least exact-stop cost among certified same-floor travel options.
-/// Pass the existing connection's cost to retain it when none of the offered
-/// options improves it. Both poses must be at the exact certificate depth.
-/// Each returned floor chord is proved removal-free.
-pub(super) fn choose(query: Request<'_>, existing_seconds: f64) -> Option<Vec<PathPoint>> {
+/// Pick the fastest certified transfer using the feed each block will emit.
+/// At equal cost, keep the earlier candidate: floor, minimum lift, full retract.
+pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<PathPoint>> {
     let Request {
         from,
         to,
         depth,
         radius,
+        rapid_floor,
         stock,
         domain,
         ..
     } = query;
     let [a, b] = [from.xy(), to.xy()];
-    if from.z_chart_depth != depth
-        || to.z_chart_depth != depth
-        || a == b
-        || !domain.legal(a, a)
-        || !domain.legal(b, b)
-    {
-        return None;
-    }
     let max_fed_mm = MAX_FED_AIR_DIAMETERS * 2.0 * radius;
     let mut best: Option<Choice> = None;
     let mut offer = |choice: Option<Choice>| {
         if let Some(choice) = choice
             && choice.fed_air_mm <= max_fed_mm
-            && choice.seconds + EPS < best.as_ref().map_or(existing_seconds, |best| best.seconds)
+            && best
+                .as_ref()
+                .is_none_or(|best| choice.seconds + EPS < best.seconds)
         {
             best = Some(choice);
         }
     };
-    let mut router = Router::default();
-    let direct = distance(a, b) <= max_fed_mm && query.fed_air(a, b);
-    if direct {
-        offer(Some(query.price(vec![at(b, depth, MoveKind::Link)], true)));
-    }
-    if posted_rapid_seconds(from, to) < existing_seconds {
-        if !direct {
+    let at_floor = from.z_chart_depth == depth && to.z_chart_depth == depth && a != b;
+    if at_floor && domain.legal(a, a) && domain.legal(b, b) {
+        let near = distance(a, b) <= max_fed_mm;
+        let exterior = stock.outside_blank(a, b);
+        let direct = (near || exterior) && query.fed_air(a, b);
+        if direct {
+            offer(query.floor_route(&[b]));
+        } else {
             if let Search::Found(route) = router.with_retrace(stock, domain, a, b, depth, radius) {
                 offer(query.floor_route(&route));
             }
             for route in router.around_blank(stock, domain, a, b, depth, radius) {
                 offer(query.floor_route(&route));
             }
-            if distance(a, b) <= max_fed_mm {
+            if near {
                 let first = query.portals(a, b);
                 let last = query.portals(b, a);
                 for &start in &first {
@@ -194,39 +192,32 @@ pub(super) fn choose(query: Request<'_>, existing_seconds: f64) -> Option<Vec<Pa
                     }
                 }
             }
-        } else if stock.outside_blank(a, b) && stock.clear_link(a, b, depth) {
-            offer(query.floor_route(&[b]));
         }
     }
-    if stock.clear_arrival(b, depth) {
-        let full_height = stock.model.blank_max[2] + LINK_MARGIN;
-        let clear_height = stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN;
-        let minimum = if clear_height > depth || !query.section.clear(a, b) {
-            clear_height.max(depth + 1.0)
+    if stock.clear_arrival(b, to.z_chart_depth) {
+        let end_height = from.z_chart_depth.max(to.z_chart_depth);
+        let minimum_lift = if at_floor {
+            end_height + 1.0
         } else {
-            depth
+            end_height
         };
-        // A zero-height lift would bypass the floor domain and air-length
-        // checks. Floor chords only enter through the floor candidates above.
-        if minimum > depth + EPS {
-            let path = lifted_path(from, to, stock, minimum, [b]);
-            offer(Some(query.price(path, false)));
-        }
+        let minimum = (stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN).max(minimum_lift);
+        let lift = |height, route| lifted_path(from, to, stock, height, rapid_floor, route);
+        offer(Some(query.price(lift(minimum, vec![b]), false)));
         let shelf = (stock
             .clear_height(a, a, LINK_MARGIN)
             .max(stock.clear_height(b, b, LINK_MARGIN))
             + LINK_MARGIN)
-            .max(depth + 1.0);
+            .max(minimum_lift);
         if shelf + 0.2 < minimum
             && let Search::Found(route) =
                 router.search(stock, domain, a, b, shelf - LINK_MARGIN, radius)
         {
-            let path = lifted_path(from, to, stock, shelf, route);
-            offer(Some(query.price(path, false)));
+            offer(Some(query.price(lift(shelf, route), false)));
         }
-        if full_height > depth + EPS {
-            let path = lifted_path(from, to, stock, full_height, [b]);
-            offer(Some(query.price(path, false)));
+        let full_height = rapid_floor.max(stock.model.blank_max[2] + LINK_MARGIN);
+        if a != b && full_height > minimum + EPS {
+            offer(Some(query.price(lift(full_height, vec![b]), false)));
         }
     }
     best.map(|choice| choice.points)

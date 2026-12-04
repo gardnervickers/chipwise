@@ -91,19 +91,15 @@ fn lerp(a: Point, b: Point, t: f64) -> Point {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
-fn rapid(kind: MoveKind) -> bool {
-    matches!(kind, MoveKind::Rapid | MoveKind::Retract)
-}
-
 /// Exact-stop block cost for the bundled XYZ machine profile.
 pub(crate) fn posted_block_seconds(
     a: PathPoint,
     b: PathPoint,
     model: crate::clearance::PostedModel,
 ) -> f64 {
-    let feed = if rapid(b.kind) {
+    let feed = if b.kind == MoveKind::Rapid {
         f64::INFINITY
-    } else if b.kind.is_entry() {
+    } else if uses_entry_feed(a, b) {
         model.entry_feed_mm_min
     } else {
         model.cut_feed_mm_min
@@ -111,8 +107,9 @@ pub(crate) fn posted_block_seconds(
     exact_stop_block_seconds(a, b, feed)
 }
 
-pub(crate) fn posted_rapid_seconds(a: PathPoint, b: PathPoint) -> f64 {
-    exact_stop_block_seconds(a, b, f64::INFINITY)
+pub(crate) fn uses_entry_feed(a: PathPoint, b: PathPoint) -> bool {
+    b.kind.is_entry()
+        || (b.kind == MoveKind::Link && a.xy() == b.xy() && b.z_chart_depth < a.z_chart_depth)
 }
 
 fn exact_stop_block_seconds(a: PathPoint, b: PathPoint, feed_mm_min: f64) -> f64 {

@@ -6,8 +6,9 @@ use chipwise_geom::{Point3, PointIn, Unit3};
 use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
 
 use crate::{
+    certification::uses_entry_feed,
     clearance::{ClearedColumns, PostedModel},
-    plan::Certified,
+    plan::{Certified, lifted_path, path_seconds},
     section::{MoveKind, PathPoint},
 };
 
@@ -37,6 +38,7 @@ impl Schedule {
         frame: &OperationFrame,
         stock: &ClearedColumns,
         clearance: f64,
+        rapid_floor: f64,
     ) -> Result<(), String> {
         let (Some((from, _)), Some(to)) = (self.tail, anchor) else {
             return Ok(());
@@ -51,24 +53,18 @@ impl Schedule {
         let high = (stock.model.blank_max[2] + clearance)
             .max(from.z_chart_depth)
             .max(to.z_chart_depth);
-        let left = PathPoint {
-            z_chart_depth: high,
-            kind: MoveKind::Link,
-            ..from
-        };
-        let right = PathPoint {
-            z_chart_depth: high,
-            kind: MoveKind::Rapid,
-            ..to
-        };
-        let descent = PathPoint {
-            kind: MoveKind::Link,
-            ..to
-        };
-        for (j, pair) in [from, left, right, descent].windows(2).enumerate() {
+        let mut transfer = lifted_path(from, to, stock, high, rapid_floor, [to.xy()]);
+        if rapid_floor > high && from.xy() != to.xy() {
+            let full = lifted_path(from, to, stock, rapid_floor, rapid_floor, [to.xy()]);
+            if path_seconds(from, &full, stock) < path_seconds(from, &transfer, stock) {
+                transfer = full;
+            }
+        }
+        let mut previous = from;
+        for (j, point) in transfer.into_iter().enumerate() {
             self.push(
-                pair[0],
-                pair[1],
+                previous,
+                point,
                 frame,
                 stock.model,
                 PreparedSource {
@@ -77,6 +73,7 @@ impl Schedule {
                     chord: id(j)?,
                 },
             );
+            previous = point;
         }
         Ok(())
     }
@@ -105,7 +102,7 @@ impl Schedule {
                 PreparedSource {
                     level: id(level)?,
                     pass: id(pass)?,
-                    chord: id(chord + 2)?,
+                    chord: id(chord + 3)?,
                 },
             );
         }
@@ -175,7 +172,7 @@ impl Schedule {
         let (kind, feed, intent) = match to.kind {
             MoveKind::Rapid => (Kind::Rapid, Feed::Rapid, PreparedIntent::Travel),
             MoveKind::Retract => (Kind::Retract, cut_feed, PreparedIntent::Travel),
-            MoveKind::Link if from.xy() == to.xy() && to.z_chart_depth < from.z_chart_depth => {
+            MoveKind::Link if uses_entry_feed(from, to) => {
                 (Kind::Plunge, entry_feed, PreparedIntent::Travel)
             }
             MoveKind::Link => (Kind::Link, cut_feed, PreparedIntent::Travel),

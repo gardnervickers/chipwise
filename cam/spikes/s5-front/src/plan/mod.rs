@@ -4,6 +4,8 @@ mod arrival;
 mod geometry;
 mod link;
 
+pub(super) use link::{lifted_path, path_seconds};
+
 use crate::{
     certification::TravelDomain,
     clearance::ClearedColumns,
@@ -47,6 +49,7 @@ impl Planned {
         self,
         level: &Level,
         stock: &mut ClearedColumns,
+        rapid_floor: f64,
     ) -> Result<Certified, String> {
         level.validate(&self.points)?;
         if self.lead_tags.iter().any(|tag| {
@@ -57,7 +60,7 @@ impl Planned {
             return Err("Invalid level lead chord range".into());
         }
         let domain = TravelDomain::new(&level.section, level.tool_radius);
-        let mut connections = link::Connections::new(level, &domain)?;
+        let mut connections = link::Connections::new(level, &domain, rapid_floor)?;
         let mut path = Vec::new();
         let mut pass_ends = Vec::new();
         let mut cursor = 1;
