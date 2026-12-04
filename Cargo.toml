@@ -1,8 +1,7 @@
 [workspace]
 # The Python source distribution ships a subset of these crates.
-members = ["crates/chipwise-*"]
+members = ["crates/chipwise-*", "cam/spikes/s5-front"]
 exclude = [
-    "cam/spikes/s5-front",
     "cam/vendor/specify-core",
     "cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd",
     "cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd/crates/haecceity",
