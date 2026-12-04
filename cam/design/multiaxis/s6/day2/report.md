@@ -64,6 +64,12 @@ The frozen camcheck passes on Bracket. Bracket L0 and L3 were rerendered after t
 
 The Mold and Manifold camchecks exit 101 at candidate `5e12676a`. They reject the moved ramp endpoints on both samples. Mold also exceeds the L14 entry budget, and the freeze expects horizontal floor cutting at L14 and a posted scope at L15. Manifold exceeds the L4 entry budget. The motion and coverage counts above are from the same frozen checks.
 
+## Narrow-bay trial
+
+A scratch continuation from the helix used translated circular peels where the centre domain is long and too narrow for a tangent approach to a wider offset. It joined those peels into two continuous passes per bay. At Mold L13 and L14, evaluated reachable residue fell from 173.531 and 171.589 mm² to 2.681 and 2.136 mm². The independent engagement peaks were 53.5° and 44.5°. The whole-sample evaluator measured 339.970 mm² reachable residue and 472.674 s blended cutting. The continuation emitted approximately 62,000 additional cut chords across the two levels. The pinned trial ran for over ten minutes before it was stopped. The trial figures are evaluator results for the linked path.
+
+The trial's translated circles resemble the circular trochoidal motion discussed in the Profit Milling disclosure. Claim applicability remains unresolved. The committed planner reports reachable stock where the bounded front stalls. [US 9,778,649 B2](https://patents.google.com/patent/US9778649B2/en#claims)
+
 ## Reproduction and slot handoff
 
 The candidate planner is under `cam/spikes/s6-flow`. Build it in the project shell with `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 cargo build --release --offline --locked -j 4 --manifest-path cam/spikes/s6-flow/Cargo.toml`. Run it against each sample's frozen section dumps to generate `level-N-passes.json`. Use [the scratch bridge](../../../../spikes/s6-flow/posting/build.py) to build the S5 adapter and link with `S5_LINK_CHOICE=1 s5 link-flow DUMPS RAW AFTER`. Evaluate with `S5_SLIVER_GATES=1 /tmp/s5-run22L10/s5-final compare DUMPS AFTER --levels 11` for Mold or `--levels 2,5` for Manifold.
