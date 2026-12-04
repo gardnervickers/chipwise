@@ -35,6 +35,13 @@ test('a row picks its own height on the part, keeping its offset', () => {
   assert.match(html, /Click the part where the bottom should be/);
 });
 
+test('a box snap sets a row from the named level there, keeping its offset', () => {
+  const parts = {...control.parts({value:null}, ctx), 'clearance.offset':'5'};
+  assert.deepEqual(control.pickFrom(parts, {value:null}, ctx, 'stockTop', 'clearance').value, {clearance:{from:'stockTop', offset:5}});
+  const saved = {value:{clearance:{from:'stockTop', offset:5}}};
+  assert.deepEqual(control.pickFrom(control.parts(saved, ctx), saved, ctx, 'stockTop', 'clearance'), {same:true});
+});
+
 test('a height is a reference plus an offset; Automatic everywhere resets', () => {
   const parts = {...control.parts({value:null}, ctx), 'clearance.from':'stockTop', 'clearance.offset':'15', retraction:'full'};
   assert.deepEqual(control.read(parts, {value:null}, ctx), {value:{clearance:{from:'stockTop', offset:15}, retraction:'full'}});

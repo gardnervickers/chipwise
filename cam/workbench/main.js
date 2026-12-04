@@ -862,6 +862,8 @@ function zeroSnaps() {
 }
 
 function syncSnaps() {
+  const op = heightPicking();
+  if (op) { viewport.setSnaps(heightSnaps(op), S.snapHot); return; }
   if (!zeroPicking()) { viewport.setSnaps([]); return; }
   const setup = S.job.setups.find((x) => x.id === S.zeroPick);
   const box = S.snapBox ?? 'stock';
@@ -1019,18 +1021,50 @@ viewport.addEventListener('render', () => { if (S.planeTags?.length) placeTags()
 
 // While a height is being picked, the level under the cursor with the
 // height's offset, and what the lens says about it.
-function heightHover(op, hit) {
+function heightHover(op, hit, detail) {
   const info = heightsOf(op);
   const chart = info?.readout?.chart;
-  if (!chart || !hit) { S.heightGhost = null; syncPlanes(); return null; }
+  const aim = chart && detail ? heightSnapAt(op, info, detail) : null;
+  const hot = aim?.index ?? null;
+  if (hot !== S.snapHot) { S.snapHot = hot; syncSnaps(); }
+  if (!chart || !hit && !aim) { S.heightGhost = null; syncPlanes(); return null; }
   const key = S.live.slot;
   const draft = inspector.drafts.get(`${op.id}:${info.field.key}`)?.parts?.[`${key}.offset`];
   const offset = Number(draft ?? info.value?.[key]?.offset ?? 0) || 0;
-  const {at, what} = snapHeight(info, hit);
+  const {at, what} = aim ?? snapHeight(info, hit);
   S.heightGhost = {op:op.id, key, z:at + offset};
   syncPlanes();
   const row = heightLevels(info.block, info.value, info.readout).find((r) => r.key === key);
   return `${row?.label ?? 'Height'} · ${what} · Z ${levelText({z:at})}${offset ? ` ${offset > 0 ? '+' : '−'} ${levelText({z:Math.abs(offset)})} → ${levelText({z:at + offset})}` : ''} · Click to use`;
+}
+
+// While a height is being picked, the corners, top and bottom centres and
+// middles of the stock and model boxes snap too.
+function heightPicking() {
+  const op = S.live?.slot && openOp();
+  return op && S.live.op === op.id && heightsOf(op)?.readout?.chart ? op : null;
+}
+
+function heightSnaps(op) {
+  const setup = S.job.setups.find((x) => x.id === S.doc.opSetup.get(op.id));
+  return setupSnaps(setup).filter((x) => x.kind === 'corner' || x.kind === 'boxCentre' || x.kind === 'faceCentre' && x.origin.z !== 'center');
+}
+
+// The box snap under the cursor, with the level it gives and the named
+// reference at that level, when the height can come from one (stock top,
+// model bottom...), so the height follows the box.
+function heightSnapAt(op, info, detail) {
+  const snaps = heightSnaps(op);
+  const r = viewport.canvas.getBoundingClientRect();
+  const index = nearestSnap(snaps, viewport.projectAll(snaps.map((x) => x.point)), {x:detail.x - r.left, y:detail.y - r.top});
+  if (index == null) return null;
+  const snap = snaps[index];
+  const model = toModel(info.frame, snap.point);
+  const at = levelAt(info.readout.chart, model);
+  const slot = info.block?.heights?.find((x) => x.key === S.live.slot);
+  const levels = info.readout.levels ?? {};
+  const ref = slot?.references.find((x) => levels[x.value] != null && Math.abs(levels[x.value] - at) < 1e-3) ?? null;
+  return {index, snap, model, at, ref, what:ref ? ref.label : `${snap.label} (a fixed point)`};
 }
 
 // The level a click on the part sets. A flat face gives its own level. A
@@ -1438,7 +1472,7 @@ function hover(detail) {
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {
     const hit = viewport.pick(detail.x, detail.y);
-    const text = heightHover(open, hit);
+    const text = heightHover(open, hit, detail);
     const lens = $('#lens');
     lens.hidden = !text;
     if (text) {
@@ -1484,8 +1518,15 @@ function click(detail) {
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
   const live = op && liveField(op);
+  const info = live?.control.pick && S.live?.slot && heightsOf(op);
+  const aim = info?.readout?.chart ? heightSnapAt(op, info, detail) : null;
+  if (aim) {
+    if (aim.ref) pickFrom(op, live, aim.ref.value);
+    else pickPoint(op, live, aim.snap.point);
+    S.snapHot = null;
+    return;
+  }
   if (live?.control.pick && hit) {
-    const info = S.live?.slot && heightsOf(op);
     pickPoint(op, live, info?.readout?.chart ? snapHeight(info, hit).point : hit.point.toArray());
     return;
   }
@@ -1568,6 +1609,20 @@ function pickPoint(op, live, point) {
   inspector.drafts.delete(draft);
   S.live = null;
   S.heightGhost = null;
+  enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
+}
+
+// A height set from a named reference at the picked level, keeping its offset.
+function pickFrom(op, live, from) {
+  const draft = `${op.id}:${live.field.key}`;
+  const ctx = {kind:S.manifest.kind(op.kind), readouts:op.readouts};
+  const parts = inspector.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
+  const result = live.control.pickFrom(parts, live.state, ctx, from, S.live?.slot);
+  inspector.drafts.delete(draft);
+  S.live = null;
+  S.heightGhost = null;
+  if (result.same) { renderInspector(); return; }
+  if (!result.value) { if (result.error) toast(result.error, true); return; }
   enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
 }
 
