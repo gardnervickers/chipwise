@@ -821,7 +821,8 @@ impl State {
     ) -> Result<Option<Connection>, PlanError> {
         let from = previous.pose();
         let to = access.start;
-        let margin = checks.options.stock_margin + 4.0 * CURVE_EPS;
+        let margin =
+            checks.options.stock_margin + checks.options.min_lift_stock_gap + 4.0 * CURVE_EPS;
         let height = checks.options.min_lift_height;
         let axis = from.axis.get();
         // A common local height covers both endpoints and the linear
