@@ -1370,6 +1370,7 @@ struct Connections<'a> {
     travel_stock: Option<crate::eval::SectionTravelStock>,
     travel_stock_cursor: usize,
     require_clear_capsule: bool,
+    link_choice: Option<bool>,
     planar_transfer: Option<super::wavefront::PlanarTransfer>,
     radius: f64,
     depth: f64,
@@ -1760,6 +1761,15 @@ impl super::Planned {
         level: &crate::section::Level,
         stock: &mut crate::clearance::ClearedColumns,
     ) -> Result<LinkChecks, String> {
+        self.certify_links_with_choice(level, stock, None)
+    }
+
+    pub(crate) fn certify_links_with_choice(
+        &mut self,
+        level: &crate::section::Level,
+        stock: &mut crate::clearance::ClearedColumns,
+        link_choice: Option<bool>,
+    ) -> Result<LinkChecks, String> {
         let started = std::time::Instant::now();
         let mut stats = LinkChecks::default();
         let source_path = std::mem::take(&mut self.after_path);
@@ -1816,6 +1826,7 @@ impl super::Planned {
         let domain = crate::eval::TravelDomain::new(&level.section, level.tool_radius);
         let mut connections = Connections {
             domain: &domain,
+            link_choice,
             travel_stock: self
                 .wavefront
                 .as_ref()

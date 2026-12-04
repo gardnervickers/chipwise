@@ -3,6 +3,8 @@ mod clearance;
 mod compare;
 mod coupons;
 mod eval;
+#[cfg(feature = "native-adapter")]
+mod native;
 mod plan;
 mod render;
 mod section;
@@ -72,6 +74,8 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
     match args.as_slice() {
+        #[cfg(feature = "native-adapter")]
+        [command, step, out] if command == Path::new("plan-native") => native::run(step, out),
         [command, options @ ..] if command == Path::new("coupons") => coupons::run(options),
         [command, input] if command == Path::new("eval") => {
             let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("out");

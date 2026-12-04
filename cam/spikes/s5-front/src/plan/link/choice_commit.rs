@@ -35,7 +35,10 @@ pub(super) fn connect(
     stock: &ClearedColumns,
     source_chord: usize,
 ) -> bool {
-    let saved = choice::enabled().then(|| connections.checkpoint(output));
+    let saved = connections
+        .link_choice
+        .unwrap_or_else(choice::enabled)
+        .then(|| connections.checkpoint(output));
     let connected = connections.choose_connection(output, target, stock, source_chord);
     if connected && let Some(saved) = saved {
         connections.improve_floor_connection(output, target, stock, source_chord, saved);
