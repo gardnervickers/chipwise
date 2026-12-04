@@ -81,6 +81,35 @@ function toolModel(tool) {
   return model;
 }
 
+// Snap marker colours: the stock box orange, the model box blue.
+const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff};
+const snapTextures = new Map();
+// One marker picture per kind, box and state: a square corner, a diamond
+// edge middle, a ring for a face or box centre; the hot one ringed in white.
+function snapTexture(kind, ref, on) {
+  const key = `${kind}:${ref}:${on}`;
+  if (snapTextures.has(key)) return snapTextures.get(key);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const g = canvas.getContext('2d');
+  const color = `#${SNAP_COLORS[ref].toString(16).padStart(6, '0')}`;
+  const r = on ? 14 : 20;
+  g.translate(32, 32);
+  g.lineWidth = 6;
+  g.fillStyle = color; g.strokeStyle = 'rgba(8,18,36,.9)';
+  g.beginPath();
+  if (kind === 'corner') g.rect(-r, -r, 2*r, 2*r);
+  else if (kind === 'edgeMid') { g.moveTo(0, -r*1.25); g.lineTo(r*1.25, 0); g.lineTo(0, r*1.25); g.lineTo(-r*1.25, 0); g.closePath(); }
+  else g.arc(0, 0, r, 0, Math.PI*2);
+  g.stroke();
+  if (kind === 'faceCentre' || kind === 'boxCentre') { g.lineWidth = 7; g.strokeStyle = color; g.stroke(); if (kind === 'boxCentre') { g.beginPath(); g.arc(0, 0, 5, 0, Math.PI*2); g.fill(); } }
+  else g.fill();
+  if (on) { g.beginPath(); g.arc(0, 0, 28, 0, Math.PI*2); g.lineWidth = 4; g.strokeStyle = '#ffffff'; g.stroke(); }
+  const texture = new THREE.CanvasTexture(canvas);
+  snapTextures.set(key, texture);
+  return texture;
+}
+
 export class Viewport extends EventTarget {
   constructor(canvas, cube) {
     super();
@@ -145,6 +174,8 @@ export class Viewport extends EventTarget {
     this.work.add(this.ghost);
     this.planes = new THREE.Group();
     this.work.add(this.planes);
+    this.snaps = new THREE.Group();
+    this.work.add(this.snaps);
     this.marker = new THREE.Mesh(new THREE.SphereGeometry(1.6,16,10),
       new THREE.MeshBasicMaterial({color:0xffc567,depthTest:false,transparent:true}));
     this.marker.renderOrder = 12;
@@ -789,6 +820,41 @@ export class Viewport extends EventTarget {
       edge.renderOrder = 9;
       this.planes.add(sheet, edge);
     }
+    this.dirty();
+  }
+
+  // Snap points for picking a zero, in the active setup's frame: [{point,
+  // kind ('corner'|'edgeMid'|'faceCentre'|'boxCentre'), ref ('stock'|'part')}], and the
+  // index of the one under the cursor. Each box is outlined dashed; markers
+  // keep one size on screen and draw over the part.
+  setSnaps(snaps = [], hot = null, boxes = []) {
+    for (const child of [...this.snaps.children]) { this.snaps.remove(child); child.geometry?.dispose(); child.material?.dispose(); }
+    for (const {box, ref} of boxes) {
+      if (!box?.min || !box?.max) continue;
+      const [a, b] = [box.min, box.max];
+      const c = [[a[0],a[1]],[b[0],a[1]],[b[0],b[1]],[a[0],b[1]]];
+      const pts = [];
+      for (let i = 0; i < 4; i++) {
+        const [p, q] = [c[i], c[(i+1)%4]];
+        for (const z of [a[2], b[2]]) pts.push(new V3(p[0],p[1],z), new V3(q[0],q[1],z));
+        pts.push(new V3(p[0],p[1],a[2]), new V3(p[0],p[1],b[2]));
+      }
+      const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineDashedMaterial({color:SNAP_COLORS[ref],dashSize:2.5,gapSize:2,transparent:true,opacity:.85,depthTest:false}));
+      lines.computeLineDistances();
+      lines.renderOrder = 10;
+      this.snaps.add(lines);
+    }
+    snaps.forEach((snap, i) => {
+      const on = i === hot;
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({map:snapTexture(snap.kind, snap.ref, on),
+        depthTest:false,transparent:true,sizeAttenuation:false}));
+      const size = on ? .03 : snap.kind === 'corner' ? .015 : .013;
+      sprite.scale.set(size,size,1);
+      sprite.position.fromArray(snap.point);
+      sprite.renderOrder = on ? 13 : 12;
+      this.snaps.add(sprite);
+    });
     this.dirty();
   }
 

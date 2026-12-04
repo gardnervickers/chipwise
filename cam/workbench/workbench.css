@@ -505,3 +505,14 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .toolpick em{font-style:normal;font-size:12.5px;color:var(--cyan)}
 .toolpick:hover:not(:disabled){border-color:var(--cyan)}
 @media (max-width:640px){#drawer{max-height:calc(100% - 74px - 16px)}}
+
+/* Picking a setup's zero: where it is now, and the snaps in the view. */
+.zpick .zcur{display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--hair);border-radius:9px}
+.zpick .zcur span{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.zpick .zcur small{color:var(--ink-2);font-size:12px}
+.zpick.live .zcur{border-color:var(--cyan);background:color-mix(in srgb,var(--cyan) 8%,transparent)}
+.zpick .note{margin-top:8px}
+.sw{display:inline-block;width:9px;height:9px;margin:0 4px 0 2px;border-radius:2px;vertical-align:-1px}
+.sw.stock{background:#f5a524}
+.sw.part{background:#6cc4ff}
+.zpick .snapfrom{margin-top:8px;width:max-content}

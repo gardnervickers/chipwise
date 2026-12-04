@@ -16,6 +16,7 @@ import { adderHtml } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
+import { nearestSnap, setupSnaps, snapOrigin } from './ui/snaps.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
 import { STAGES, axisBody, firstUnzeroed, gateStep, routeHtml, routeOf, setupChips, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
@@ -740,6 +741,7 @@ function withPending(op) {
 function renderInspector() {
   renderPane();
   syncPlanes();
+  syncSnaps();
 }
 
 function renderPane() {
@@ -791,6 +793,7 @@ function setStage(stage, {setup, step} = {}) {
   if (stage === 'check') { setStage('toolpaths'); openMenu('issues'); return; }
   if (stage === 'post') { setStage('toolpaths'); openMenu('post'); return; }
   S.stage = stage;
+  if (stage !== 'setup' || setup && setup !== S.zeroPick) S.zeroPick = null;
   if (stage === 'setup') {
     S.adding = null;
     S.sel?.abort.abort();
@@ -813,7 +816,7 @@ function renderStep() {
   syncAxis();
   if (!S.step) { inspector.close(); return; }
   const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:S.routeSetup, step:S.step, items:S.items,
-    picking:S.axisPick === S.routeSetup});
+    picking:S.axisPick === S.routeSetup, zeroPicking:S.zeroPick === S.routeSetup, snapBox:S.snapBox ?? 'stock'});
   inspector.showStep(card, S.routeSetup, S.step);
 }
 
@@ -841,6 +844,77 @@ function pickAxis(setupId, aim) {
   renderInspector();
 }
 
+// ---------- picking a zero ----------
+
+// Whether a click in the view picks the open setup's zero.
+function zeroPicking() {
+  return Boolean(S.zeroPick) && S.stage === 'setup' && viewport.active === S.zeroPick;
+}
+
+// The snaps of the setup being zeroed. Mid-height snaps only when the
+// server's Z zero offers a middle.
+function zeroSnaps() {
+  const setup = S.job?.setups.find((x) => x.id === S.zeroPick);
+  if (!setup) return [];
+  const z = S.manifest.entity('setup').fields.find((f) => f.write?.path === 'origin.z');
+  const box = S.snapBox ?? 'stock';
+  return setupSnaps(setup, {middle:Boolean(z?.choices?.some((c) => c.value === 'center'))}).filter((x) => x.ref === box);
+}
+
+function syncSnaps() {
+  if (!zeroPicking()) { viewport.setSnaps([]); return; }
+  const setup = S.job.setups.find((x) => x.id === S.zeroPick);
+  const box = S.snapBox ?? 'stock';
+  viewport.setSnaps(zeroSnaps(), S.snapHot, box === 'point' ? [] : [{box:box === 'stock' ? setup.stockBounds : setup.partBounds, ref:box}]);
+}
+
+// What is under the cursor while picking a zero: the nearest snap on screen,
+// or else the point on the part.
+function zeroAim(detail) {
+  const snaps = zeroSnaps();
+  const r = viewport.canvas.getBoundingClientRect();
+  const at = nearestSnap(snaps, viewport.projectAll(snaps.map((s) => s.point)), {x:detail.x - r.left, y:detail.y - r.top});
+  if (at != null) return {index:at, snap:snaps[at]};
+  if ((S.snapBox ?? 'stock') !== 'point') return {};
+  const hit = viewport.pick(detail.x, detail.y);
+  return hit ? {hit} : {};
+}
+
+function zeroHover(detail) {
+  const aim = zeroAim(detail);
+  const hot = aim.index ?? null;
+  if (hot !== S.snapHot) { S.snapHot = hot; syncSnaps(); }
+  viewport.setMarker(aim.hit ? aim.hit.point : null);
+  const lens = $('#lens');
+  const text = aim.snap ? aim.snap.label : aim.hit ? 'Point on the part' : '';
+  lens.hidden = !text;
+  S.hover = null;
+  viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
+  if (!text) return;
+  const r = viewport.canvas.getBoundingClientRect();
+  lens.className = '';
+  lens.innerHTML = `<div class="what">${h(text)}</div><div>Click to put the zero here</div>`;
+  lens.style.left = `${detail.x - r.left + 16}px`;
+  lens.style.top = `${detail.y - r.top + 14}px`;
+}
+
+// Puts the zero where the click aims: a snap writes its box point, so the
+// zero follows the box; a point on the part writes that model point.
+function pickZero(detail) {
+  const aim = zeroAim(detail);
+  const setup = S.job.setups.find((x) => x.id === S.zeroPick);
+  if (!setup || !aim.snap && !aim.hit) return;
+  const origin = aim.snap ? snapOrigin(aim.snap)
+    : {custom:toModel(setup.frame, aim.hit.point.toArray()).map((v) => Math.round(v*1e4)/1e4)};
+  S.zeroPick = null;
+  S.snapHot = null;
+  viewport.setMarker(null);
+  $('#lens').hidden = true;
+  const n = S.job.setups.indexOf(setup) + 1;
+  enqueue(`Set Setup ${n}'s zero`, (id) => api.commands(id, [{action:'setupSettings', target:setup.id, body:{origin}}]));
+  renderInspector();
+}
+
 // Sets a setup's zero, then goes on to its toolpaths.
 function acceptZero(setupId, {go = true} = {}) {
   const setup = S.job.setups.find((x) => x.id === setupId);
@@ -856,7 +930,7 @@ function acceptZero(setupId, {go = true} = {}) {
 }
 
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-stage],[data-step],[data-step-go],[data-route-setup],[data-zero-accept],[data-zero-suggest],[data-zero-goto],[data-axis-pick],[data-axis-reset],[data-axis-use],[data-route-step]');
+  const b = e.target.closest('[data-stage],[data-step],[data-step-go],[data-route-setup],[data-zero-accept],[data-zero-suggest],[data-zero-goto],[data-zero-pick],[data-snap-box],[data-axis-pick],[data-axis-reset],[data-axis-use],[data-route-step]');
   if (!b || !S.job) return;
   const d = b.dataset;
   if (d.stage) setStage(d.stage);
@@ -867,7 +941,9 @@ document.addEventListener('click', (e) => {
   else if (d.zeroAccept) acceptZero(d.zeroAccept);
   else if (d.zeroSuggest) acceptZero(d.zeroSuggest, {go:false});
   else if (d.zeroGoto) setStage('setup', {setup:d.zeroGoto, step:gateStep(S.manifest)});
-  else if (d.axisPick) { S.axisPick = S.axisPick === d.axisPick ? null : d.axisPick; renderInspector(); }
+  else if (d.axisPick) { S.axisPick = S.axisPick === d.axisPick ? null : d.axisPick; S.zeroPick = null; renderInspector(); }
+  else if (d.snapBox) { S.snapBox = d.snapBox; S.zeroPick = d.snapSetup; S.snapHot = null; renderInspector(); }
+  else if (d.zeroPick) { S.zeroPick = S.zeroPick === d.zeroPick ? null : d.zeroPick; S.axisPick = null; S.snapHot = null; renderInspector(); }
   else if (d.axisUse) {
     const axis = S.job.setups.find((x) => x.id === d.axisUse)?.rotaryAxis;
     if (axis) enqueue('Set the rotary axis', (id) => api.commands(id, [{action:'setupSettings', target:d.axisUse, body:{rotaryAxis:axisBody(axis)}}]));
@@ -1093,7 +1169,8 @@ function edit(target, field, value, reset) {
   if (!write) return;
   const clear = reset || value?.source === 'calc';
   if (write.route === 'command' && target.type === 'setup') {
-    const setup = target.entity.record;
+    // The latest record: a plan may have landed since the card was drawn.
+    const setup = S.job.setups.find((x) => x.id === target.entity.record.id) ?? target.entity.record;
     enqueue(`Change ${field.label}`, (id) => api.commands(id, [{action:write.action, target:setup.id,
       body:setupSettingsBody(setup, write.path, clear ? null : value)}]));
     return;
@@ -1357,6 +1434,7 @@ function hover(detail) {
   }
   // Picking a rotary axis: any face or edge will do, so no feature tags.
   if (S.axisPick && S.stage === 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
+  if (zeroPicking()) { zeroHover(detail); return; }
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {
     const hit = viewport.pick(detail.x, detail.y);
@@ -1402,6 +1480,7 @@ viewport.addEventListener('click', ({detail}) => {
 
 function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
+  if (zeroPicking()) { pickZero(detail); return; }
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
   const live = op && liveField(op);
@@ -1644,6 +1723,7 @@ window.addEventListener('keydown', (e) => {
   // On an open toolpath, keys 1 to 5 jump to its steps.
   if (S.stage !== 'setup' && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && inspector.openStepAt(e.key - 1)) return;
   if (e.key === 'Escape' && S.axisPick) { S.axisPick = null; renderInspector(); return; }
+  if (e.key === 'Escape' && S.zeroPick) { S.zeroPick = null; S.snapHot = null; $('#lens').hidden = true; renderInspector(); return; }
   if (e.key === 'Escape' && S.stage === 'setup' && S.step && $('#menu').hidden) { S.step = null; renderTree(); renderInspector(); return; }
   if (e.key === 'Escape') {
     if (leaveAdding()) return;

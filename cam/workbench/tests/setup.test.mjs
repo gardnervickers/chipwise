@@ -17,6 +17,19 @@ test('an origin change sends the whole origin with its reference', () => {
   assert.deepEqual(setupSettingsBody(setup, 'note', null), {note:null});
 });
 
+test('a shift goes with the origin and stays through other origin changes', () => {
+  assert.deepEqual(setupSettingsBody(setup, 'origin.offset.2', -1.5),
+    {origin:{x:'min', y:'min', z:'bottom', ref:'part', offset:[0, 0, -1.5]}});
+  const shifted = {...setup, origin:{...setup.origin, offset:[2, 0, 0]}};
+  assert.deepEqual(setupSettingsBody(shifted, 'origin.x', 'max'),
+    {origin:{x:'max', y:'min', z:'bottom', ref:'part', offset:[2, 0, 0]}});
+  // Clearing the last axis of a shift sends no shift at all.
+  assert.deepEqual(setupSettingsBody(shifted, 'origin.offset.0', null), {origin:{x:'min', y:'min', z:'bottom', ref:'part'}});
+  // A picked point on the part keeps its point when shifted.
+  const picked = {id:'top', origin:{custom:[1, 2, 3]}};
+  assert.deepEqual(setupSettingsBody(picked, 'origin.offset.1', 4), {origin:{custom:[1, 2, 3], offset:[0, 4, 0]}});
+});
+
 test('keep-out items belong to their setup and stay valid boxes', () => {
   assert.ok(forSetup({}, 'top') && forSetup({setup:'top'}, 'top') && forSetup({setup:['a', 'top']}, 'top'));
   assert.ok(!forSetup({setup:'bottom'}, 'top'));
