@@ -17,6 +17,8 @@ mod post;
 mod refusals;
 #[path = "api/samples.rs"]
 mod samples;
+#[path = "api/selection.rs"]
+mod selection;
 #[path = "api/setups.rs"]
 mod setups;
 #[path = "api/stock.rs"]

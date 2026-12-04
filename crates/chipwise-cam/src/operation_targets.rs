@@ -24,6 +24,14 @@ impl Operation {
             self.targets = Some(targets);
             self.geometry = None;
             self.geometry_frame = None;
+        } else if targets.faces.is_empty()
+            && targets.edges.is_empty()
+            && targets.features.is_empty()
+            && targets.filter.is_none()
+        {
+            // Taking every pick off a suggested operation returns it to the
+            // geometry the plan suggested.
+            self.overrides.remove(WORKBENCH_TARGETS);
         } else {
             self.overrides
                 .insert(WORKBENCH_TARGETS.into(), json!({"selection": targets}));
@@ -515,6 +523,9 @@ pub(crate) fn geometry(
     match matches.len() {
         0 if no_targets && source_rules.empty_centers => Ok(json!({"centers": []})),
         0 if no_targets && rules.resolution == Resolution::Chamfer => Ok(json!({"regions":[]})),
+        0 if no_targets => {
+            Err("Pick what it should cut: this setup has nothing it can find by itself.".into())
+        }
         0 => Err("no matching reachable geometry for these targets in this setup".into()),
         1 => Ok(matches.remove(0)),
         _ => Ok(json!({"regions":matches})),

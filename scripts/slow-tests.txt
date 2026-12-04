@@ -49,3 +49,4 @@ chipwise-cam-server bracket_adaptive_bore_stock_warnings_are_grouped  # 94
 chipwise-cam-server bracket_default_bore_skips_after_adaptive_clears_it  # 83
 chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
 chipwise-cam-server operations_the_user_disables_are_not_reported_as_switched_off  # 81
+chipwise-cam-server manifold_and_mold_suggested_targets_are_accepted_back  # ~400 capped, plans two samples

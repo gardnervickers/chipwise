@@ -8,6 +8,7 @@ import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
 import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
@@ -40,6 +41,9 @@ const S = {
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
   live:null,    // {op, key}: the open toolpath's field that clicks on the part feed, when not Cuts
+  rung:null,    // {spot, index}: the pick ladder rung chosen with Tab at the spot under the cursor
+  made:new Map(), // id → tangent group or chain made by the ladder, so picks of them resolve
+  grown:null,   // {op, feature}: the latest pick on the open toolpath, for its grow line
   items:null,   // keep-out items with edits not yet in a snapshot
 };
 
@@ -696,7 +700,8 @@ function renderPane() {
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
-    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null};
+    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
+    grow:op && growOffer(op)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -949,6 +954,7 @@ function action(target, name, data) {
   }
   if (name === 'section') { syncPlanes(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
+  if (name === 'grow') { grow(op); return; }
   if (name === 'change-kind') {
     if (!data.kind || data.kind === op.kind) return;
     const setup = S.doc.opSetup.get(op.id);
@@ -1048,16 +1054,49 @@ $('#rfold').addEventListener('click', () => {
 // a feature to what it cuts, or takes a picked one away. With nothing open,
 // clicks build a selection whose toolpath suggestions fill the settings pane.
 
-function featureAt(hit) {
-  const features = S.features.get(viewport.active) ?? [];
-  if (!hit?.face) return null;
-  const owners = features.filter((f) => f.faces?.includes(hit.face));
-  const generic = (f) => S.manifest.feature(f.kind)?.generic ? 1 : 0;
-  owners.sort((a, b) => generic(a) - generic(b) || (a.faces.length - b.faces.length));
-  return owners[0] ?? null;
+// The pick ladder for a setup, built once per feature list.
+function ladderOf(setup) {
+  const features = S.features.get(setup);
+  if (!features) return null;
+  if (S.ladder?.features !== features) S.ladder = new Ladder(S.manifest, features);
+  return S.ladder;
+}
+
+// What a click at the cursor would take: the current rung of the ladder at
+// that spot, among the rungs the open toolpath takes. Near an edge its chain
+// and the edge join the ladder; Alt goes straight to the smallest rung.
+function aimAtCursor(detail) {
+  const hit = viewport.pick(detail.x, detail.y);
+  const ladder = ladderOf(viewport.active);
+  if (!ladder) return {hit};
+  const op = openOp();
+  const edgesOnly = op && !S.live && ['features', 'faces'].every((k) => !S.manifest.kind(op.kind)?.schema?.targets?.[k]?.length);
+  const r = viewport.canvas.getBoundingClientRect();
+  const edge = ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly ? 12 : 6);
+  const all = ladder.rungs(hit?.face, edge);
+  if (!all.length) return {hit};
+  const {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op)) : {rungs:all, start:0};
+  const spot = `${hit?.face}|${edge?.id}|${op?.id}`;
+  if (S.rung?.spot !== spot) S.rung = {spot, index:start};
+  if (detail.alt) S.rung.index = rungs.length - 1;
+  const index = rungs.length ? Math.min(S.rung.index, rungs.length - 1) : -1;
+  const at = rungs[index] ?? {rung:all[0].rung, feature:all[0].feature};
+  for (const r of all) if (r.feature.synthetic) S.made.set(r.feature.id, r.feature);
+  return {hit, feature:at.feature, rung:at.rung, rungs, index};
+}
+
+// Tab steps the ladder at the cursor; Shift-Tab steps back.
+function stepRung(back) {
+  const aim = S.lastHover && aimAtCursor(S.lastHover);
+  if (!aim?.rungs || aim.rungs.length < 2) return false;
+  S.rung.index = (aim.index + (back ? aim.rungs.length - 1 : 1)) % aim.rungs.length;
+  S.hover = null;
+  hover(S.lastHover);
+  return true;
 }
 
 function featureById(id) {
+  if (S.made.has(id)) return S.made.get(id);
   for (const list of S.features.values()) {
     const f = list.find((x) => x.id === id);
     if (f) return f;
@@ -1092,7 +1131,7 @@ function selectionFaces() {
 // The words at the cursor: what it is, and what a click will do.
 function tagFor(feature, shift) {
   const {name, dims} = featureLabel(S.manifest, feature);
-  const what = dims ? `${name} ${dims}` : name;
+  const what = feature.count ? `${name} ×${feature.count}` : dims ? `${name} ${dims}` : name;
   const op = openOp();
   const live = op && liveField(op);
   if (live?.control.pick) return {text:`Click to set the ${live.field.label.toLowerCase()} here`, light:true};
@@ -1110,15 +1149,20 @@ function tagFor(feature, shift) {
   return {text:`${what} · ${S.sel ? 'Click to select · Shift-click to add' : 'Click for toolpaths that cut it'}`, light:true};
 }
 
-function showTag(detail, feature, hit) {
+function showTag(detail, aim) {
+  const {feature, hit} = aim;
   const lens = $('#lens');
   const tag = feature && tagFor(feature, detail.shift);
+  if (tag && aim.rungs?.length > 1) {
+    const next = aim.rungs[(aim.index + 1) % aim.rungs.length];
+    tag.next = `Tab: ${RUNG_WORDS[next.rung]}`;
+  }
   const left = hit && viewport.layers.lens && viewport.layers.stock ? viewport.stockLeft(hit.point, hit.normal) : null;
   if (!tag && left == null) { lens.hidden = true; return tag; }
   const r = viewport.canvas.getBoundingClientRect();
   lens.hidden = false;
   lens.className = '';
-  lens.innerHTML = (tag ? `<div class="what${tag.light ? '' : ' no'}">${h(tag.text)}</div>` : '') +
+  lens.innerHTML = (tag ? `<div class="what${tag.light ? '' : ' no'}">${h(tag.text)}${tag.next ? ` <span class="rung">· ${h(tag.next)}</span>` : ''}</div>` : '') +
     (left == null ? '' : left > .05 ? `<div class="left"><b>${left.toFixed(1)} mm</b> of stock left</div>` : '<div>Finished surface</div>');
   lens.style.left = `${detail.x - r.left + 16}px`;
   lens.style.top = `${detail.y - r.top + 14}px`;
@@ -1133,15 +1177,16 @@ function lightChips(ids) {
 viewport.addEventListener('hover', ({detail}) => hover(detail));
 
 function hover(detail) {
+  S.lastHover = detail;
   if (!detail) {
     $('#lens').hidden = true;
     if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
-    if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
+    if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); viewport.setLines(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
-  const hit = viewport.pick(detail.x, detail.y);
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {
+    const hit = viewport.pick(detail.x, detail.y);
     const text = heightHover(open, hit);
     const lens = $('#lens');
     lens.hidden = !text;
@@ -1156,15 +1201,23 @@ function hover(detail) {
     viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
     return;
   }
-  const feature = featureAt(hit);
-  const tag = showTag(detail, feature, hit);
+  const aim = aimAtCursor(detail);
+  const {feature} = aim;
+  const tag = showTag(detail, aim);
   const key = `${feature?.id}:${tag?.light}`;
   if (key !== S.hover?.key) {
     S.hover = feature ? {id:feature.id, key} : null;
-    viewport.setHighlight(selectionFaces(), tag?.light ? feature.faces ?? [] : []);
+    const edge = feature && S.manifest.feature(feature.kind).address === 'edges';
+    viewport.setHighlight(selectionFaces(), tag?.light && !edge ? feature.faces ?? [] : []);
+    viewport.setLines(tag?.light && edge ? edgeLines(feature) : []);
     viewport.canvas.style.cursor = tag?.light ? 'pointer' : feature ? 'not-allowed' : 'grab';
-    lightChips(feature ? [feature.id] : []);
+    lightChips(feature ? feature.edges ?? [feature.id] : []);
   }
+}
+
+// An edge, or each edge of a chain, as a polyline in the setup frame.
+function edgeLines(feature) {
+  return (feature.edges ?? [feature.id]).map((id) => featureById(id)?.points).filter(Boolean);
 }
 
 viewport.addEventListener('click', ({detail}) => {
@@ -1175,8 +1228,7 @@ viewport.addEventListener('click', ({detail}) => {
 });
 
 function click(detail) {
-  const hit = viewport.pick(detail.x, detail.y);
-  const feature = featureAt(hit);
+  const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
   const live = op && liveField(op);
   if (live?.control.pick && hit) {
@@ -1204,7 +1256,27 @@ function click(detail) {
 // one plan, not one per click.
 function togglePick(op, feature) {
   const before = targetsOf(op);
-  const next = (cutsFeature(before, feature) ? withoutTarget : withTarget)(S.manifest, before, feature);
+  const removing = cutsFeature(before, feature);
+  S.grown = removing ? null : {op:op.id, feature};
+  setTargets(op, (removing ? withoutTarget : withTarget)(S.manifest, before, feature));
+}
+
+// Accept the grow line: everything it offers joins what the toolpath cuts.
+function grow(op) {
+  const offer = growOffer(op);
+  if (!offer) return;
+  let next = targetsOf(op);
+  for (const f of offer.features) next = withTarget(S.manifest, next, f);
+  S.grown = null;
+  setTargets(op, next);
+}
+
+function growOffer(op) {
+  if (S.grown?.op !== op.id) return null;
+  return ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, targetsOf(op), S.grown.feature) ?? null;
+}
+
+function setTargets(op, next) {
   const entry = S.pending.get(op.id);
   if (entry && !entry.sent) { entry.targets = next; refreshPicks(op); return; }
   const pending = {targets:next, sent:false};
@@ -1384,6 +1456,7 @@ window.addEventListener('keydown', (e) => {
   if (shop?.open) return;
   if (e.target.closest('input,select,textarea,#track')) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
+  if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && S.lastHover && stepRung(e.shiftKey)) { e.preventDefault(); return; }
   if (e.key === ']') { stepSpeed(1); return; }
   if (e.key === '[') { stepSpeed(-1); return; }
   // Esc steps back one thing at a time: the add pane, a menu, the

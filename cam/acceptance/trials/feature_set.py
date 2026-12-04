@@ -55,17 +55,21 @@ def capture_feature_set(server_url, server_commit):
     machines = fetch_rows(server_url, "/api/machines")
     posts = fetch_rows(server_url, "/api/posts")
 
-    labels = {}
+    # The picker is the user-facing list: one row per kind, with its label.
+    # Registry IDs only say which native kinds can plan; aliases resolve to
+    # the picker row of their native kind.
+    registered = set(kinds)
+    operations = {}
     for row in picker:
-        native_id = row.get("nativeKind", row["id"])
-        labels.setdefault(native_id, set()).add(row["name"])
+        if row.get("available") is False or row.get("nativeKind", row["id"]) not in registered:
+            continue
+        operations.setdefault(row["id"], row["name"])
     snapshot = {
         "version": 1,
         "server_url": server_url,
         "server_commit": server_commit,
         "fetched_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "operations": [{"id": kind, "label": " / ".join(sorted(labels.get(kind, [kind])))}
-                       for kind in sorted(kinds)],
+        "operations": [{"id": kind, "label": operations[kind]} for kind in sorted(operations)],
         "materials": named_rows(materials),
         "machines": named_rows(machines),
         "axis_modes": axis_modes(machines),
