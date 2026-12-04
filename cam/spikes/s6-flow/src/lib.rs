@@ -301,6 +301,19 @@ fn edge_contact(live: &Region, directions: &[Point], edge: &[Point64], radius: f
     contact(live, directions, mix(a, b, 0.5), direction(a, b), radius)
 }
 
+fn turn_contacts(
+    live: &Region,
+    directions: &[Point],
+    edge: &[Point64],
+    radius: f64,
+) -> impl Iterator<Item = Contact> {
+    let (a, b) = (mm(edge[0]), mm(edge[1]));
+    let heading = direction(a, b);
+    [0.20, 0.50, 0.80].into_iter().flat_map(move |t| {
+        [radius, radius + 2.0 * SAG].map(|r| contact(live, directions, mix(a, b, t), heading, r))
+    })
+}
+
 fn active_stretches(path: &Path64, live: &Region, directions: &[Point], radius: f64) -> Paths64 {
     let mut path = path.clone();
     let mut counts: Vec<_> = path
@@ -386,7 +399,7 @@ fn ease_rough_front(
                 )
                 .total() as f64
             };
-            if load(0.0) <= 1.20 * aim {
+            if load(0.0) <= 1.17 * aim {
                 continue;
             }
             let mut lo = 0.0;
@@ -614,7 +627,7 @@ impl Flow<'_> {
             return;
         }
         let radius = self.level.tool_radius;
-        let limit = (1.25 * self.level.max_engagement_rad * self.directions.len() as f64
+        let limit = (1.20 * self.level.max_engagement_rad * self.directions.len() as f64
             / (TAU / 2.0)) as usize;
         let live = Region::new(&self.live);
         let domain = Region::new(&self.domain);
@@ -725,7 +738,7 @@ impl Flow<'_> {
     fn finish_wall(&mut self, wall: &Paths64) -> Result<(), String> {
         let radius = self.level.tool_radius;
         let aim = self.level.max_engagement_rad;
-        let limit = 1.25 * aim * self.directions.len() as f64 / (TAU / 2.0);
+        let limit = 1.20 * aim * self.directions.len() as f64 / (TAU / 2.0);
         let rail = cuttable_contours(wall.clone(), &self.domain)?;
         let samples: Vec<_> = rail
             .iter()
@@ -801,9 +814,10 @@ impl Flow<'_> {
                         if let Some(curve) = trial.filter(|curve| {
                             curve.iter().all(|&point| domain.contains(mm(point)))
                                 && sampled(curve).windows(2).all(|edge| {
-                                    let c = edge_contact(&live, &self.directions, edge, radius);
-                                    peak = peak.max(c.total());
-                                    c.right >= c.left && c.total() as f64 <= limit - 1.0
+                                    turn_contacts(&live, &self.directions, edge, radius).all(|c| {
+                                        peak = peak.max(c.total());
+                                        c.right >= c.left && c.total() as f64 <= limit - 2.0
+                                    })
                                 })
                         }) {
                             farthest = reserve;
