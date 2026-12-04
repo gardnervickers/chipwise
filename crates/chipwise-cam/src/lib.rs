@@ -20,6 +20,7 @@ pub use operation_settings::{
 };
 pub mod plan;
 mod problems;
+mod rotary_plan;
 mod settings;
 mod stickout;
 mod ties;
@@ -2279,6 +2280,7 @@ fn normalize_operations(
                 Some(Err(refusal)) => geometry = json!({"refusal": refusal}),
                 None => apply_workbench_targets(&mut geometry, &operation, &templates, &surface),
             }
+            rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -2351,6 +2353,7 @@ fn normalize_operations(
                 fields.shift_remove("required_flip_cut");
                 fields.shift_remove("flip_preparation_z");
             }
+            rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -2383,6 +2386,7 @@ fn normalize_operations(
                     fields.shift_remove("required_flip_cut");
                     fields.shift_remove("flip_preparation_z");
                 }
+                rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
                 operation_metadata::name_operation(&mut operation, &geometry);
                 bind_operation(&mut geometry, &operation);
                 entries.push((operation, geometry));

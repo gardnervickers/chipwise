@@ -20,7 +20,7 @@ const SPACING_MM: f64 = 0.3;
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
-    shaft_wrapped(None, WRAPPED_POCKET, 10.0, "em3", "wrapped/shaft").await;
+    shaft_wrapped(None, WRAPPED_POCKET, 10.0, None, "wrapped/shaft").await;
 }
 
 /// The groove around the shaft: rows and walls turn full circles.
@@ -32,7 +32,7 @@ async fn shaft_groove_runs_all_the_way_around() {
         Some(SHAFT_GROOVE),
         WRAPPED_POCKET,
         10.5,
-        "em3",
+        None,
         "wrapped/shaft-groove",
     )
     .await;
@@ -50,7 +50,7 @@ async fn shaft_rotary_finish_rings_the_bar() {
         Some(SHAFT_GROOVE),
         ROTARY_FINISH,
         12.0,
-        "bm3",
+        Some("bm3"),
         "rotary/shaft-finish",
     )
     .await;
@@ -60,13 +60,13 @@ async fn shaft_rotary_finish_rings_the_bar() {
 const SHAFT_GROOVE: &[u8] = include_bytes!("../../../../../cam/samples/shaft-groove.step");
 
 /// Plan one operation of `kind` on the cylinder face of `floor_radius`
-/// with `tool`, then verify, post with pivot math and replay the post. The
+/// with `tool` or the one the job picks, then verify, post with pivot math and replay the post. The
 /// part is the shaft sample, or `step` opened with the sample's settings.
 async fn shaft_wrapped(
     step: Option<&[u8]>,
     kind: &str,
     floor_radius: f64,
-    tool: &str,
+    tool: Option<&str>,
     case_id: &str,
 ) {
     let server = App::open_with_registry(None, None).unwrap();
@@ -122,6 +122,14 @@ async fn shaft_wrapped(
         .unwrap();
     let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
     // The sample opens on round bar stock, on the bar's axis, on the PM728.
+    // The suggested zero keeps that point on the rotary's centreline.
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    assert_eq!(
+        snapshot["setups"][0]["zero"]["suggested"]["origin"]["custom"],
+        json!([0., 0., 0.]),
+        "{}",
+        snapshot["setups"][0]["zero"]
+    );
     assert_eq!(draft["settings"]["stock"]["mode"], "cylinder");
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
     let setup = draft["engine"]["setups"][0]["id"].clone();
@@ -140,17 +148,22 @@ async fn shaft_wrapped(
     )
     .await;
     let pocket = added["op"]["id"].as_str().unwrap().to_owned();
-    let edit = call(
-        &app,
-        "PATCH",
-        &format!("{job}/ops/{pocket}"),
-        json!({"toolId":tool}),
-        StatusCode::OK,
-    )
-    .await;
+    // Without a tool the job picks one that fits the picked floor.
+    let edit = match tool {
+        Some(tool) => call(
+            &app,
+            "PATCH",
+            &format!("{job}/ops/{pocket}"),
+            json!({"toolId":tool}),
+            StatusCode::OK,
+        )
+        .await["job"]
+            .clone(),
+        None => wait_for_plan(&app, &job).await,
+    };
     let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
     let planned = session.lock().unwrap().require_plan().unwrap();
-    let op = edit["job"]["setups"][0]["ops"]
+    let op = edit["setups"][0]["ops"]
         .as_array()
         .unwrap()
         .iter()

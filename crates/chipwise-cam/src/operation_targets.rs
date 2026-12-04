@@ -282,7 +282,14 @@ pub(crate) fn geometry(
             }
         }
         if faces.len() < rules.min_count {
-            return Err("Select one or more swarf wall faces".into());
+            return Err(match kind {
+                spec::targets::WRAPPED_POCKET => {
+                    "Click the pocket's floor: the curved face at the bottom of the pocket or groove"
+                }
+                spec::targets::ROTARY_FINISH => "Click the faces around the rotary axis to finish",
+                _ => "Select one or more swarf wall faces",
+            }
+            .into());
         }
         return Ok(json!({"faces":faces,"target_faces":faces}));
     }

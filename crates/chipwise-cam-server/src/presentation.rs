@@ -548,6 +548,10 @@ pub(crate) fn snapshot(
             let origin = &view["origin"];
             let suggested = if origin.is_object() && origin["custom"].is_null() {
                 json!({"x":origin["x"], "y":origin["y"], "z":origin["z"], "ref":origin["reference"]})
+            } else if let Some(custom) = origin["custom"].as_array().filter(|point| point.len() == 3) {
+                // A zero placed at a model point, such as on a bar's rotary
+                // centreline, stays where it is.
+                json!({"custom":custom, "ref":"stock"})
             } else {
                 json!({"x":"min","y":"min","z":"stockTop","ref":"stock"})
             };

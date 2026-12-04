@@ -417,9 +417,9 @@ impl DexelStock {
         let assembly = tools
             .get(&path.tool)
             .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
-        let profile = assembly.profile();
-        let (low, high) = profile.z_range();
-        let lever = low.abs().max(high.abs()).hypot(profile.max_radius());
+        // The same lever the planner certifies axis interpolation with:
+        // only the cutter below the holder removes stock.
+        let lever = assembly.reach();
         let replay = timed("lowering", || {
             lower(path, options, self.time, self.spindle, op, lever)
         })?;

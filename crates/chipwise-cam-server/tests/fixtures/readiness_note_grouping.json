@@ -1258,5 +1258,65 @@
         2
       ]
     ]
+  ],
+  "wrapped_pocket": [
+    [
+      [
+        "wrapped_pocket: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 wrapped pocket notes",
+        "wrapped_pocket: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 wrapped pocket notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 wrapped pocket notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "rotary_finish": [
+    [
+      [
+        "rotary_finish: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 rotary finish notes",
+        "rotary_finish: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 rotary finish notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 rotary finish notes",
+        "Same reason",
+        2
+      ]
+    ]
   ]
 }
