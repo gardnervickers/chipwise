@@ -4,12 +4,10 @@
 use crate::section::{Level, MoveKind, PathPoint, Point, bounds};
 
 use super::{
-    Frame, Lattice, Mask,
-    grid::CELLS_PER_RADIUS,
-    motion::{DEPTH_TOL, EPS, Motion},
-    sample_count,
-    verify::LINK_MARGIN_FRACTION,
+    CELLS_PER_RADIUS, DEPTH_TOL, EPS, Frame, Lattice, Mask, frame::REFERENCE_RADIUS, lerp,
 };
+
+const LINK_MARGIN_FRACTION: f64 = 1.0 / 120.0;
 
 #[derive(Clone)]
 pub(crate) struct SectionTravelStock {
@@ -25,16 +23,17 @@ impl SectionTravelStock {
     }
 
     pub(crate) fn with_frame(level: &Level, frame: Frame) -> Result<Self, String> {
-        let (local, _) = frame.inputs(level, &[])?;
-        let section = &local.section;
-        let radius = local.tool_radius;
-        let (low, high) = bounds(&section.stock_polylines)
-            .or_else(|| bounds(&section.protected_polylines))
+        let stock = frame.rings(&level.section.stock_polylines);
+        let protected = frame.rings(&level.section.protected_polylines);
+        let removable = frame.rings(&level.section.removable_polylines);
+        let radius = REFERENCE_RADIUS;
+        let (low, high) = bounds(&stock)
+            .or_else(|| bounds(&protected))
             .unwrap_or(([0.0; 2], [0.0; 2]));
         let lattice = Lattice::new(low, high, radius)?;
-        let mut material = Mask::region(lattice, &section.removable_polylines);
-        material.intersect(&Mask::region(lattice, &section.stock_polylines));
-        material.subtract(&Mask::region(lattice, &section.protected_polylines));
+        let mut material = Mask::region(lattice, &removable);
+        material.intersect(&Mask::region(lattice, &stock));
+        material.subtract(&Mask::region(lattice, &protected));
         Ok(Self {
             frame,
             depth: level.depth,
@@ -64,30 +63,38 @@ impl SectionTravelStock {
             .intersects_capsule(self.frame.local(from), self.frame.local(to), radius)
     }
 
-    pub(crate) fn remaining_area_mm2(&self) -> f64 {
-        let pitch = self.radius * self.frame.mm_per_unit / CELLS_PER_RADIUS;
-        self.material.count() as f64 * pitch * pitch
-    }
-
     pub(crate) fn stamp(&mut self, from: PathPoint, to: PathPoint) {
         if !to.kind.is_cut_pass() && !to.kind.is_entry() {
             return;
         }
         let from = self.frame.local_path_point(from, self.depth);
         let to = self.frame.local_path_point(to, self.depth);
-        let Some(motion) = Motion::new(0, &from, &to, self.frame.mm_per_unit.recip()) else {
-            return;
+        let plane = DEPTH_TOL;
+        let a = from.z_chart_depth;
+        let b = to.z_chart_depth;
+        let (start, end) = match (a <= plane, b <= plane) {
+            (true, true) => (0.0, 1.0),
+            (false, false) => return,
+            (true, false) => (0.0, (plane - a) / (b - a)),
+            (false, true) => ((plane - a) / (b - a), 1.0),
         };
-        let Some((start, end)) = motion.active_interval(0.0) else {
+        let planar = (to.x - from.x).hypot(to.y - from.y);
+        if planar.hypot(b - a) <= EPS {
             return;
-        };
-        let lateral = motion.planar * (end - start);
+        }
+        let lateral = planar * (end - start);
         if to.kind == MoveKind::Plunge || lateral <= EPS {
-            self.material.stamp(motion.point(end), self.radius);
-        } else if let Ok(samples) = sample_count(lateral, self.radius / CELLS_PER_RADIUS) {
-            for i in 0..=samples {
-                let t = start + (end - start) * (i as f64 / samples as f64);
-                self.material.stamp(motion.point(t), self.radius);
+            self.material
+                .stamp(lerp(from.xy(), to.xy(), end), self.radius);
+        } else {
+            let samples = (lateral / (self.radius / CELLS_PER_RADIUS)).ceil().max(1.0);
+            if samples <= 1_000_000.0 {
+                let samples = samples as usize;
+                for i in 0..=samples {
+                    let t = start + (end - start) * (i as f64 / samples as f64);
+                    self.material
+                        .stamp(lerp(from.xy(), to.xy(), t), self.radius);
+                }
             }
         }
     }

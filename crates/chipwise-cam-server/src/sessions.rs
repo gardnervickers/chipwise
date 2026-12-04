@@ -1968,18 +1968,6 @@ mod tests {
     }
 }
 
-#[cfg(not(feature = "prepared-native"))]
 pub(crate) fn application_registry() -> &'static NextRegistry {
     NextRegistry::production()
-}
-
-#[cfg(feature = "prepared-native")]
-pub(crate) fn application_registry() -> &'static NextRegistry {
-    use chipwise_s5_adapter::{NativeAdapter, Settings, Wavefront};
-    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register_experimental_adaptive(NativeAdapter::new(Wavefront, Settings::default()));
-        registry
-    })
 }

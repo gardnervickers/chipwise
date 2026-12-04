@@ -1,11 +1,11 @@
 //! A stock-attached lattice in reference-cutter units. The stock seam is
 //! carried by the section transform, including when a mirror restores winding.
 
-use crate::section::{Level, PathPoint, Point};
+use crate::section::{Level, PathPoint, Point, Polylines};
 
-use super::{dot, motion::lerp};
+use super::{dot, lerp};
 
-const REFERENCE_RADIUS: f64 = 6.0;
+pub(super) const REFERENCE_RADIUS: f64 = 6.0;
 // Suppress coordinate roundoff well below both the raster pitch and the
 // geometric verifier's tolerance.
 pub(super) const QUANTUM: f64 = 1.0 / (1_u64 << 26) as f64;
@@ -16,8 +16,7 @@ pub(crate) struct Frame {
     x: Point,
     y: Point,
     pub(super) mm_per_unit: f64,
-    pub(super) reflected: bool,
-    quantum: f64,
+    reflected: bool,
 }
 
 impl Frame {
@@ -125,7 +124,7 @@ impl Frame {
             y = y.map(|v| -v);
         }
         if !(mm_per_unit > 0.0 && x.into_iter().chain(y).all(f64::is_finite)) {
-            return Err("unsupported evaluator chart scale or axis".into());
+            return Err("unsupported link certificate chart scale or axis".into());
         }
         Ok(Self {
             origin,
@@ -133,40 +132,15 @@ impl Frame {
             y,
             mm_per_unit,
             reflected,
-            quantum: QUANTUM,
         })
     }
 
-    pub(crate) fn intrinsic(origin: Point, x: Point, mm_per_unit: f64, quantum: f64) -> Self {
-        Self {
-            origin,
-            x,
-            y: [-x[1], x[0]],
-            mm_per_unit,
-            reflected: false,
-            quantum,
-        }
-    }
-
     pub(crate) fn local(self, p: Point) -> Point {
-        if self.quantum != QUANTUM {
-            let offset = [p[0] - self.origin[0], p[1] - self.origin[1]];
-            return [dot(offset, self.x), dot(offset, self.y)]
-                .map(|value| (value / self.mm_per_unit / self.quantum).round() * self.quantum);
-        }
         let d = [
             (p[0] - self.origin[0]) / self.mm_per_unit,
             (p[1] - self.origin[1]) / self.mm_per_unit,
         ];
         [dot(d, self.x), dot(d, self.y)].map(snap)
-    }
-
-    pub(super) fn world(self, p: Point) -> Point {
-        std::array::from_fn(|i| self.origin[i] + self.mm_per_unit * self.vector(p)[i])
-    }
-
-    pub(super) fn vector(self, p: Point) -> Point {
-        std::array::from_fn(|i| p[0] * self.x[i] + p[1] * self.y[i])
     }
 
     pub(super) fn local_path_point(self, point: PathPoint, depth: f64) -> PathPoint {
@@ -179,48 +153,18 @@ impl Frame {
         }
     }
 
-    pub(super) fn inputs(
-        self,
-        level: &Level,
-        path: &[PathPoint],
-    ) -> Result<(Level, Vec<PathPoint>), String> {
-        let mut local = level.clone();
-        let section = &mut local.section;
-        section.scale_approximation(self.mm_per_unit.recip());
-        for rings in [
-            &mut section.stock_polylines,
-            &mut section.removable_polylines,
-            &mut section.protected_polylines,
-            &mut section.centre_domain_polylines,
-            &mut section.wall_offset_polylines,
-        ]
-        .into_iter()
-        .chain(section.approach_stock_polylines.iter_mut())
-        {
-            for ring in rings {
-                for p in ring.iter_mut() {
-                    *p = self.local(*p);
-                }
-                if self.reflected {
-                    // Match the input winding convention while retaining seam.
-                    ring[1..].reverse();
-                }
-            }
-        }
-        for point in section.edges.iter_mut().flat_map(|edge| &mut edge.points) {
-            *point = self.local(*point);
-        }
-        let path: Vec<_> = path
+    pub(super) fn rings(self, region: &Polylines) -> Polylines {
+        region
             .iter()
-            .map(|&point| self.local_path_point(point, level.depth))
-            .collect();
-        local.before_path.clear();
-        local.top = level.stepdown() / self.mm_per_unit;
-        local.depth = 0.0;
-        local.tool_radius = REFERENCE_RADIUS;
-        local.stepover /= self.mm_per_unit;
-        local.validate(&path)?;
-        Ok((local, path))
+            .map(|ring| {
+                let mut local: Vec<_> = ring.iter().map(|&point| self.local(point)).collect();
+                if self.reflected {
+                    // Restore the input winding, keeping the ring's seam.
+                    local[1..].reverse();
+                }
+                local
+            })
+            .collect()
     }
 }
 

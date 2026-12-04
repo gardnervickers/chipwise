@@ -7,10 +7,9 @@ use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
 
 use crate::{
     clearance::{ClearedColumns, PostedModel},
+    plan::Certified,
     section::{MoveKind, PathPoint},
 };
-
-use super::poses::Mapping;
 
 pub(super) struct Schedule {
     pub(super) stream: PreparedStream,
@@ -34,12 +33,12 @@ impl Schedule {
         &mut self,
         level: usize,
         pass: usize,
-        path: &[PathPoint],
+        anchor: Option<PathPoint>,
         frame: &OperationFrame,
         stock: &ClearedColumns,
         clearance: f64,
     ) -> Result<(), String> {
-        let (Some((from, _)), Some(&to)) = (self.tail, path.first()) else {
+        let (Some((from, _)), Some(to)) = (self.tail, anchor) else {
             return Ok(());
         };
         if !stock.clear_posted_axial(from.xy(), from.z_chart_depth)
@@ -75,7 +74,7 @@ impl Schedule {
                 PreparedSource {
                     level: id(level)?,
                     pass: id(pass)?,
-                    chord: id(path.len() + j)?,
+                    chord: id(j)?,
                 },
             );
         }
@@ -85,16 +84,19 @@ impl Schedule {
     pub(super) fn append(
         &mut self,
         level: usize,
-        path: &[PathPoint],
-        mapping: &Mapping,
+        first_pass: usize,
+        certified: &Certified,
         frame: &OperationFrame,
         model: PostedModel,
     ) -> Result<(), String> {
-        for (j, pair) in path.windows(2).enumerate() {
+        let mut pass = first_pass;
+        let mut ends = certified.pass_ends.iter().copied().peekable();
+        for (j, pair) in certified.path.windows(2).enumerate() {
             let chord = j + 1;
-            let pass = mapping
-                .pass_for(chord)
-                .ok_or("Prepared level lacks cut blocks")?;
+            if ends.peek().is_some_and(|&end| end < chord) {
+                ends.next();
+                pass += 1;
+            }
             self.push(
                 pair[0],
                 pair[1],
@@ -102,21 +104,18 @@ impl Schedule {
                 model,
                 PreparedSource {
                     level: id(level)?,
-                    pass,
-                    chord: id(chord)?,
+                    pass: id(pass)?,
+                    chord: id(chord + 2)?,
                 },
             );
         }
-        if let Some(&tail) = path.last() {
-            let pass = mapping
-                .pass_for(path.len())
-                .ok_or("Prepared level lacks cut blocks")?;
+        if let Some(&tail) = certified.path.last() {
             self.tail = Some((
                 tail,
                 PreparedSource {
                     level: id(level)?,
-                    pass,
-                    chord: id(path.len() + 3)?,
+                    pass: id(pass)?,
+                    chord: u32::MAX,
                 },
             ));
         }
