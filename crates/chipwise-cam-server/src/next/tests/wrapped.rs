@@ -429,3 +429,48 @@ async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
     )
     .await;
 }
+
+/// Bar stock on a rotary opens with a plan that turns the bar: a wrapped
+/// pocket for each coaxial floor, the groove included, no three-axis
+/// surface pass over the bar, and nothing refused.
+#[tokio::test]
+#[ignore = "STEP sample default plan"]
+async fn rotary_bar_default_plan_wraps_its_floors() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = upload(&app, "shaft-groove.step", SHAFT_GROOVE, None).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
+            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setups = snapshot["setups"].as_array().unwrap();
+    let first = setups[0]["ops"].as_array().unwrap();
+    let wrapped: Vec<_> = first
+        .iter()
+        .filter(|op| op["kind"] == WRAPPED_POCKET)
+        .collect();
+    assert_eq!(wrapped.len(), 2, "{first:?}");
+    // The upload kept the setups and operations its first, three-axis plan
+    // found. The surface pass is switched off and nothing enabled refuses.
+    for op in setups
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+        .filter(|op| op["enabled"] == true)
+    {
+        assert_ne!(op["kind"], "parallel", "{op}");
+        assert!(
+            op["status"] == "generated",
+            "{} {} {}",
+            op["name"],
+            op["status"],
+            op["reason"]
+        );
+    }
+}

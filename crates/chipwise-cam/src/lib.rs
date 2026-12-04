@@ -692,10 +692,13 @@ fn plan_with_assemblies(
         })
         .map(|operation| operation.kind == strategy_targets::TAP_KIND)
         .max();
+    // A bar on a rotary is turned to its other sides in the one setup.
+    let rotary_bar = rotary_plan::carries_bar(&job, part)?;
     let options = plan::Options {
         stock: Some(stock),
         rough_from: rough_from.clone(),
-        second_side: implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing),
+        second_side: !rotary_bar
+            && (implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing)),
         setups: settings::effective_setups(&job),
         origin: job.origin,
         finish_outer,
@@ -708,7 +711,7 @@ fn plan_with_assemblies(
         flip_origin: saved_flips.first().map(|setup| setup.origin),
         ..plan::Options::default()
     };
-    let automatic_flip = (implicit_primary && job.prefs.auto_flip).then(|| {
+    let automatic_flip = (implicit_primary && job.prefs.auto_flip && !rotary_bar).then(|| {
         if primary_fixture == Workholding::Vise
             && job.fixtures.supports_automatic_flip_vise(
                 job.setups
@@ -2161,6 +2164,24 @@ fn normalize_operations(
                 _ => None,
             })
             .ok_or("setup has no operations")?;
+        // Round bar on a rotary: floors that are coaxial cylinders are cut
+        // as wrapped pockets, after the stock is roughed.
+        let mut templates = templates;
+        if setup_index == 0 && rotary_plan::carries_bar(job, part)? {
+            // Turning the bar reaches its surfaces; a three-axis surface
+            // pass from above would run into its grooves and pockets.
+            templates.retain(|op| {
+                op["kind"] != strategy_targets::PARALLEL_FINISH
+                    && op["kind"] != strategy_targets::WATERLINE_FINISH
+            });
+            let wrapped = rotary_plan::wrapped_floors(job, part)?;
+            let at = templates
+                .iter()
+                .position(|op| op["kind"] == strategy_targets::ROUGHING)
+                .map_or(0, |index| index + 1);
+            templates.splice(at..at, wrapped);
+        }
+        let templates = templates;
         let surface = operation_targets::SurfaceTargets::new(part, document);
         let index_templates = |operation: &Operation| -> Option<Result<IndexTemplates, String>> {
             let model = rotary_model.as_ref()?;

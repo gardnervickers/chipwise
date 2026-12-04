@@ -308,3 +308,68 @@ pub fn axis_view(job: &Job, part: &Part, setting: &Value) -> Option<Value> {
     }
     Some(view)
 }
+
+/// Radius below the bar's at which a coaxial cylinder is a floor to cut, in mm.
+const FLOOR_DEPTH_MM: f64 = 0.01;
+/// Angle and offset within which a cylinder shares the bar's axis.
+const AXIS_TOLERANCE: f64 = 1e-6;
+const AXIS_OFFSET_MM: f64 = 1e-3;
+
+/// One wrapped pocket template per coaxial cylindrical floor below the bar's
+/// surface, such as a groove, a turned step or a pocket with radial walls.
+/// None unless the job is bar stock on a machine whose table rotary carries it.
+pub(crate) fn wrapped_floors(job: &Job, part: &Part) -> Result<Vec<Value>, String> {
+    let Some(bar) = bar_line(job, part)? else {
+        return Ok(Vec::new());
+    };
+    let Some(radius) = job.stock.bar(part.bbox)?.map(|bar| bar.radius) else {
+        return Ok(Vec::new());
+    };
+    if !carries_bar(job, part)? {
+        return Ok(Vec::new());
+    }
+    let vector = |value: &Value| serde_json::from_value::<[f64; 3]>(value.clone()).ok();
+    Ok(part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|face| face["kind"] == "cylinder")
+        .filter_map(|face| {
+            let id = face["id"].as_u64()?;
+            let direction = crate::RotaryLine::new([0.0; 3], vector(&face["direction"])?)
+                .ok()?
+                .direction;
+            let origin = vector(&face["origin"])?;
+            let parallel: f64 = (0..3).map(|i| direction[i] * bar.direction[i]).sum();
+            let on = bar.nearest(origin);
+            let offset = (0..3)
+                .map(|i| (origin[i] - on[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let coaxial = parallel.abs() >= 1.0 - AXIS_TOLERANCE && offset <= AXIS_OFFSET_MM;
+            (coaxial && face["radius"].as_f64()? < radius - FLOOR_DEPTH_MM).then(|| {
+                let mut template = json!({
+                    "kind": targets::WRAPPED_POCKET,
+                    "floor_face": id,
+                    "target_faces": [id],
+                    "target_key": format!("wrapped-{id}"),
+                });
+                if let Some(limit) = floor_tool_limit(part, id) {
+                    template["max_tool_diameter"] = json!(limit);
+                }
+                template
+            })
+        })
+        .collect())
+}
+
+/// Whether the job is bar stock on a machine whose table rotary carries it.
+/// Such a job is machined by turning the bar: wrapped and indexed cuts in
+/// one setup, rather than three-axis passes and a second setup.
+pub(crate) fn carries_bar(job: &Job, part: &Part) -> Result<bool, String> {
+    Ok(job.stock.bar(part.bbox)?.is_some()
+        && catalogs::rotary_machine_model(&job.machine)
+            .ok()
+            .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
+            .is_some_and(|side| side == RotarySide::Table))
+}
