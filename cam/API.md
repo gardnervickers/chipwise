@@ -284,7 +284,7 @@ Send `"orientation":null` to restore the setup's default orientation.
 The operation snapshot includes the authored `orientation` and the planned
 physical positions in `readouts.rotaryIndex`, keyed by uppercase joint
 letter. When the index resolves, `readouts.selectionFrame` has the same
-`originModel` and row-wise model-to-work `rotation` convention as the setup frame. Rotary machine picker records list their letters in `rotaryAxes`.
+`originModel` and row-wise model-to-work `rotation` convention as the setup frame. Rotary machine picker records list their letters in `rotaryAxes` and say in `tcp` whether the controller has tool centre point control; without it the post does the pivot arithmetic. A job snapshot on such a machine carries the same `rotaryAxes`.
 The Tool axis panel previews a planar STEP face's outward normal, its flipped
 normal, or authored joint angles. The read-only preview returns the exact
 `orientation` for PATCH. The requested `axis` and `nearestAxis` are in model

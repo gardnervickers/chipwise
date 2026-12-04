@@ -81,8 +81,10 @@ pub fn libraries() -> &'static Value {
                     .filter_map(|axis| axis["name"].as_str())
                     .map(str::to_ascii_uppercase)
                     .collect();
-                if !rotaries.is_empty() && machine["tcp"].is_object() {
+                // Without TCP the post does the pivot arithmetic itself.
+                if !rotaries.is_empty() {
                     view["rotaryAxes"] = json!(rotaries);
+                    view["tcp"] = json!(machine["tcp"].is_object());
                 }
                 view
             })
@@ -960,7 +962,7 @@ pub(crate) fn snapshot(
     } else {
         "ready"
     };
-    json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
+    let mut view = json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
         "programMessage":program_empty.then_some(NO_TOOLPATHS),
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
             "modelBounds":part.map(|part| part.bbox),
@@ -970,7 +972,12 @@ pub(crate) fn snapshot(
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
             "leftoverCount":leftover_count, "unfinished":unfinished, "blockedCoverage":blocked_coverage,
             "coverage":{"switchedOff":switched_off, "materialLeft":material_left,
-                "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}})
+                "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
+    // Turning the part is offered only on a machine that can.
+    if let Some(axes) = profile.get("rotaryAxes") {
+        view["rotaryAxes"] = axes.clone();
+    }
+    view
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
@@ -2158,6 +2165,10 @@ mod tests {
             json!(["A", "C"])
         );
         assert!(machine("generic-mill").get("rotaryAxes").is_none());
+        // A 4th axis without TCP still turns; its post uses pivot math.
+        assert_eq!(machine("pm728vt")["rotaryAxes"], json!(["A"]));
+        assert_eq!(machine("pm728vt")["tcp"], json!(false));
+        assert_eq!(machine("xyza-table")["tcp"], json!(true));
     }
 
     #[test]
