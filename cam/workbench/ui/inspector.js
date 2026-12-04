@@ -5,7 +5,11 @@ import { $, clock, get, h, num, sentence, template } from '../format.js';
 import { readField, renderFields, stateOf, widgetOf } from './fields.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
+import { changedFrom, firstOpen, groupSteps, nextNeeding, problemStep, remembered, stepHead, stepLine } from './opsteps.js';
 
+// The field that picks the cutter, drawn with the job's tool list.
+const isTool = (f) => widgetOf(f) === 'tool';
+const isHeights = (f) => compound[widgetOf(f)] === compound.heights;
 const words = (key) => sentence(key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase());
 
 export class Inspector {
@@ -42,7 +46,9 @@ export class Inspector {
     this.body.addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
-      if (b.dataset.cmpOp) this.compound(b.closest('[data-compound]'), b.dataset.cmpOp);
+      if (b.dataset.ostepToggle) this.toggleStep(b.dataset.ostepToggle, e.shiftKey);
+      else if (b.dataset.ostepNext) this.nextStep(b.dataset.ostepNext);
+      else if (b.dataset.cmpOp) this.compound(b.closest('[data-compound]'), b.dataset.cmpOp);
       else if (b.dataset.reset) this.onEdit(this.targetOf(b.dataset.reset), this.fields.get(b.dataset.reset), {source:'calc'}, true);
       else if (b.dataset.suggest) this.onEdit(this.target, this.fields.get(b.dataset.suggest), Number(b.dataset.value));
       else if (b.dataset.feature) this.onFeature(b.dataset.feature);
@@ -71,6 +77,60 @@ export class Inspector {
     if (result.reset) this.onEdit(this.target, field, {source:'calc'}, true);
     else if (result.value !== undefined) this.onEdit(this.target, field, result.value);
     else this.showOp(this.ctx, this.target.op);
+  }
+
+  // Which steps of the open toolpath are open. A newly opened toolpath opens
+  // its problem's step, else the step last used on its type, else the first;
+  // a problem that appears later opens its step too.
+  stepState(op, groups, problem) {
+    if (this.ostep?.op !== op.id) {
+      const first = firstOpen(groups, problem, remembered.get(op.kind));
+      this.ostep = {op:op.id, kind:op.kind, open:new Set(first ? [first] : []), problem, groups};
+      return;
+    }
+    if (problem && problem !== this.ostep.problem) this.ostep.open = new Set([problem]);
+    this.ostep.problem = problem;
+    this.ostep.groups = groups;
+  }
+
+  stepOpen(id) { return this.target?.type === 'toolpath' && Boolean(this.ostep?.open.has(id)); }
+
+  // Opening a step closes the one before it; shift keeps both open.
+  toggleStep(id, keep = false) {
+    if (!this.ostep || this.target?.type !== 'toolpath') return;
+    const open = this.ostep.open;
+    if (open.has(id)) open.delete(id);
+    else {
+      if (!keep) open.clear();
+      open.add(id);
+      remembered.set(this.ostep.kind, id);
+    }
+    this.restep();
+  }
+
+  // Keys 1 to 5 jump straight to a step.
+  openStepAt(index) {
+    const id = this.ostep?.groups?.[index]?.step.id;
+    if (!id || this.target?.type !== 'toolpath') return false;
+    this.ostep.open = new Set([id]);
+    remembered.set(this.ostep.kind, id);
+    this.restep();
+    return true;
+  }
+
+  // A finishing act on a step folds it and opens the next one that still
+  // needs something, or none when the rest are fine as planned.
+  nextStep(id) {
+    if (!this.ostep) return;
+    const next = nextNeeding(this.ostep.groups, id, (step) => step === this.ostep.problem);
+    this.ostep.open.delete(id);
+    if (next) this.ostep.open.add(next);
+    this.restep();
+  }
+
+  restep() {
+    this.showOp(this.ctx, this.target.op);
+    this.onAction(this.target, 'section', {});
   }
 
   // Where an edit to this field goes: the entity that owns it, in a setup
@@ -133,7 +193,6 @@ export class Inspector {
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
-    const tiers = (list) => fields.filter((f) => list.includes(f.tier) && (f.editable || stateOf(values[f.key]).value != null));
     let out = '';
     const {available, why} = manifest.availability(op.kind);
     if (!available) out += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
@@ -155,35 +214,48 @@ export class Inspector {
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
     // At most one quiet way to grow it, from what recognition found.
     const grow = !ctx.live && ctx.grow ? `<div class="acts"><button class="btn quiet" data-action="grow">${h(ctx.grow.text)}</button></div>` : '';
-    out += `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}${grow}
+    let targets = `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}${grow}
       ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
         : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away. Tab picks a bigger or smaller piece.`
         : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
     // Where the plan stopped short of what the settings ask for, and why.
     const stops = op.readouts?.limitNotes ?? [];
-    if (stops.length) out += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
+    if (stops.length) targets += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
     // On a machine that turns the part, what it cuts can be divided among
     // the fewest fixed rotary positions that reach it.
     if (cuts && job.rotaryAxes?.length && indexes(kind)) {
-      out += `<div class="sec"><span class="label">Rotary</span><p class="note">Turn the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>
+      targets += `<div class="sec"><span class="label">Rotary</span><p class="note">Turn the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>
         <div class="acts"><button class="btn quiet" data-action="auto-index">Choose rotary positions</button></div></div>`;
     }
-    const lead = tiers(['panel']).filter((f) => widgetOf(f) === 'tool');
-    if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
-      <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
-    const essential = tiers(['essential']);
-    if (essential.length) out += `<div class="sec"><div class="fields">${renderFields(essential, values, fctx)}</div></div>`;
-    const more = tiers(['standard','advanced']);
-    if (more.length) out += `<div class="sec"><details data-id="more"><summary>More settings</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
-    // Heights get their own section, named the way Fusion names it.
-    const heightFields = tiers(['panel']).filter((f) => compound[widgetOf(f)] === compound.heights);
-    if (heightFields.length) {
-      out += `<div class="sec"><details data-id="height-settings"><summary>Heights</summary><div class="fields">${renderFields(heightFields, values, fctx)}</div></details></div>`;
-    }
+    // The settings, as stacked steps.
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
-    const limits = tiers(['panel']).filter((f) => !lead.includes(f) && !heightFields.includes(f) &&
+    const visible = fields.filter((f) => (f.editable || stateOf(values[f.key]).value != null) &&
       !(widgetOf(f) === 'containment' && hasBoundary && stateOf(values[f.key]).value == null));
-    if (limits.length) out += `<div class="sec"><details data-id="limits"><summary>Cutting area and limits</summary><div class="fields">${renderFields(limits, values, fctx)}</div></details></div>`;
+    const groups = groupSteps(manifest.operationRoute, visible);
+    const problem = problemStep(groups, op, {needsTargets:Boolean(needs)});
+    this.stepState(op, groups, problem);
+    const changed = changedFrom(values);
+    const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
+    const cutCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
+    const cutLine = cutCount ? `${cutCount} ${cutCount === 1 ? what.replace(/s$/, '') : what}` : '';
+    groups.forEach((group, i) => {
+      const {step, core, more} = group;
+      const open = this.ostep.open.has(step.id);
+      const dot = [...core, ...more].some(changed) || core.some(isTool) && op.toolSource === 'override';
+      const head = stepHead(group, i, {open, dot, warn:problem === step.id, line:stepLine(group, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) && op.zMin != null ? `Down to Z ${num(op.zMin, 2)}` : ''})});
+      if (!open) { out += `<section class="ostep" data-ostep="${h(step.id)}">${head}</section>`; return; }
+      let body = step.targets ? targets : '';
+      const lead = core.filter(isTool);
+      if (lead.length) body += `<div class="sec"><div class="fields">${renderFields(lead, values, fctx)}</div>
+        <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
+      const rest = core.filter((f) => !lead.includes(f));
+      if (rest.length) body += `<div class="sec"><div class="fields">${renderFields(rest, values, fctx)}</div></div>`;
+      if (more.length) body += `<div class="sec"><details data-id="more-${h(step.id)}"><summary>More${more.some(changed) ? ' <i class="dot"></i>' : ''}</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
+      const next = nextNeeding(groups, step.id, (id) => id === problem);
+      const label = next ? `Next: ${groups.find((g) => g.step.id === next).step.label} ↓` : 'Done';
+      body += `<div class="sec stepnav"><span></span><button class="btn" data-ostep-next="${h(step.id)}">${h(label)}</button></div>`;
+      out += `<section class="ostep open" data-ostep="${h(step.id)}">${head}<div class="obody">${body}</div></section>`;
+    });
     const readouts = Object.entries(op.readouts ?? {}).filter(([k, v]) => typeof v === 'number' && !k.endsWith('Unit'));
     const notes = [...(op.calculationNotes ?? []), ...(op.readouts?.fixtureNote ? [op.readouts.fixtureNote] : []),
       ...(op.readouts?.operationNotes ?? []).filter((n) => !stops.includes(n))];

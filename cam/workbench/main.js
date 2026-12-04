@@ -847,13 +847,13 @@ function heightsOf(op) {
     readout:op.readouts?.[field.key], frame:setup?.frame};
 }
 
-// While the Heights section of the open toolpath is open, its planes cross
+// While the step holding the open toolpath's heights is open, its planes cross
 // the part: one per height, the hovered or picked one stronger, plus the
 // level under the cursor while picking.
 function syncPlanes() {
   const op = S.doc && S.selected && S.doc.ops.get(S.selected);
-  const open = op && S.doc.opSetup.get(op.id) === viewport.active && $('#rbody details[data-id="height-settings"]')?.open;
-  const info = open && heightsOf(withPending(op));
+  const info = op && S.doc.opSetup.get(op.id) === viewport.active && heightsOf(withPending(op));
+  if (info && !inspector.stepOpen(info.field.step)) { viewport.setPlanes([]); return; }
   const chart = info?.readout?.chart;
   if (!chart) { viewport.setPlanes([]); return; }
   const live = S.live?.op === op.id ? S.live.slot : null;
@@ -1593,6 +1593,8 @@ window.addEventListener('keydown', (e) => {
   if (S.stage === 'setup' && /^[1-9]$/.test(e.key) && S.manifest?.setupRoute?.[e.key - 1]) {
     S.step = S.manifest.setupRoute[e.key - 1].id; renderTree(); renderInspector(); return;
   }
+  // On an open toolpath, keys 1 to 5 jump to its steps.
+  if (S.stage !== 'setup' && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && inspector.openStepAt(e.key - 1)) return;
   if (e.key === 'Escape' && S.stage === 'setup' && S.step && $('#menu').hidden) { S.step = null; renderTree(); renderInspector(); return; }
   if (e.key === 'Escape') {
     if (leaveAdding()) return;

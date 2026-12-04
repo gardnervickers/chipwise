@@ -12,6 +12,7 @@ export class Manifest {
     this.libraries = data.libraries ?? {};
     this.layers = data.layerTypes ?? [];
     this.setupRoute = data.setupRoute ?? [];
+    this.operationRoute = data.operationRoute ?? [];
   }
 
   static async load() {
