@@ -1,0 +1,167 @@
+//! Finishing passes around the rotary axis that carries the part.
+
+use chipwise_camcore::{
+    axis::ChartNormal,
+    pattern::LineDirection,
+    pipeline::{CollisionResponse, MoveFeeds, OpInput},
+};
+use chipwise_geom::{FaceId, Unit3, Vec3};
+use chipwise_ops_rotary::{
+    finish::{self, FinishStyle, RotaryFinish, Stepover},
+    wrapped::WrapFrame,
+};
+use chipwise_toolpath::{OpId, ToolId};
+use serde_json::Value;
+
+use super::spec::params::{FEED, PLUNGE, Param, SPINDLE_RPM, STEPOVER};
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
+
+/// Angular tolerance for holding the tool radial, in radians.
+const REACH_TOLERANCE_RAD: f64 = 1e-6;
+/// Guides start this far inside the lowest point of the picked faces, in
+/// millimetres, so the cutter is always dropped onto the surface.
+const GUIDE_CLEARANCE_MM: f64 = 0.5;
+
+pub(super) struct Planner;
+
+impl NextPlanner for Planner {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let operation = input.operation;
+        let invalid = |message: String| super::input_error(operation, message);
+        let tool = input
+            .tool
+            .and_then(|tool| tool["id"].as_str())
+            .ok_or_else(|| invalid("Select a cutter for this rotary finish".into()))?;
+        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let number = |param: &Param<f64>| {
+            param.first_number([
+                operation.overrides.get(param.key()),
+                param.get_resolved(&operation.params),
+                param.get(calculated),
+            ])
+        };
+        let required = |param: &Param<f64>| {
+            number(param)
+                .ok_or_else(|| invalid(format!("Rotary finish requires a finite {}", param.key())))
+        };
+        let feed = required(&FEED)?;
+        let plunge = required(&PLUNGE)?;
+        let rpm = required(&SPINDLE_RPM)?;
+        let stepover = required(&STEPOVER)?;
+        if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 || stepover <= 0.0 {
+            return Err(invalid(
+                "Rotary finish feeds, spindle speed and stepover must be positive".into(),
+            ));
+        }
+        let geometry = input.geometry;
+        // The finish turns about the rotary that carries the part, so the
+        // machine model includes it even on a controller without TCP.
+        let machine = crate::catalogs::job_machine_model(input.job).map_err(invalid)?;
+        let mount = environment::setup_mount(input.resolved_setup).map_err(invalid)?;
+        // Arc zero faces the spindle at the setup's home orientation.
+        let [x, y, z] = [8, 9, 10].map(|i| mount.work_from_part[i]);
+        let seam = Unit3::new(Vec3::new(x, y, z))
+            .ok_or_else(|| invalid("The setup has no spindle direction".into()))?;
+        let faces: Vec<u32> = geometry["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|face| {
+                face.as_u64()
+                    .and_then(|face| u32::try_from(face).ok())
+                    .ok_or_else(|| invalid(format!("Face {face} is not in the part")))
+            })
+            .collect::<Result<_, _>>()?;
+        if faces.is_empty() {
+            return Err(invalid(
+                "Pick the faces around the rotary axis to finish".into(),
+            ));
+        }
+        // Measure the picked faces about the rotary: where they lie along
+        // it, and how close to and far from it they come.
+        let mesh = input.part_mesh().map_err(invalid)?;
+        let probe = WrapFrame::about_part_rotary(&machine, &mount, 1.0, seam)
+            .map_err(|error| invalid(error.to_string()))?;
+        let (mut axial, mut radial) = ([f64::INFINITY, f64::NEG_INFINITY], [f64::INFINITY, 0.0]);
+        for &face in &faces {
+            let mut any = false;
+            for index in mesh
+                .face_triangle_ranges(FaceId(face))
+                .iter()
+                .cloned()
+                .flatten()
+            {
+                let Some(triangle) = mesh.triangles().get(index as usize) else {
+                    continue;
+                };
+                for &vertex in triangle {
+                    let point = mesh.vertices()[vertex as usize];
+                    let (along, distance) = probe.cylindrical(point);
+                    axial = [axial[0].min(along), axial[1].max(along)];
+                    radial = [radial[0].min(distance), radial[1].max(distance)];
+                    any = true;
+                }
+            }
+            if !any {
+                return Err(invalid(format!("Face {face} has no surface to finish")));
+            }
+        }
+        // The reference cylinder is the smallest one around the picked faces.
+        let envelope = radial[1];
+        let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
+            .map_err(|error| invalid(error.to_string()))?;
+        let turn = std::f64::consts::TAU * envelope;
+        frame
+            .check_reachable(&machine, &mount, 0.0..=turn, REACH_TOLERANCE_RAD)
+            .map_err(|error| invalid(error.to_string()))?;
+        let level = radial[0] - envelope - GUIDE_CLEARANCE_MM;
+        if envelope + level <= 0.0 {
+            return Err(invalid(
+                "The picked faces reach the rotary axis; finish them at an index instead".into(),
+            ));
+        }
+        let pattern = RotaryFinish {
+            style: FinishStyle::Rings,
+            axial,
+            start_arc: 0.0,
+            level,
+            envelope_radius: envelope,
+            stepover: Stepover::Distance(stepover),
+            // Alternating rings keep the rotary from winding up.
+            direction: LineDirection::Zigzag,
+        };
+        let mut planned = chain(
+            &OpInput {
+                op: OpId(operation.id.clone()),
+                tool: ToolId(tool.into()),
+                chart: frame.chart(),
+                region: None,
+                pattern: &pattern,
+                policy: &ChartNormal,
+                projection: Default::default(),
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Fail,
+                allowance: 0.0,
+                depth: level,
+                feeds: MoveFeeds {
+                    cut: feed,
+                    lead: feed,
+                    plunge,
+                    ramp: plunge,
+                    link: feed,
+                    retract: feed,
+                    rapid: None,
+                },
+                clearance_margin: 2.0,
+                parameters: Default::default(),
+            },
+            finish::link_options(),
+        )?;
+        planned.spindle_rpm = Some(rpm);
+        Ok(planned)
+    }
+}
