@@ -15,7 +15,7 @@ use super::{
     Checks, DecodedMove, Error, ErrorKind, OperationHeights, Request, TcpMove, abc,
     curve::{Curve, arc_error_bound, plane_axes},
     emit::{Piece, Plan, Rate, SYNC_PITCH_FORMAT, error, move_semantic},
-    joints, xyz,
+    joints, pivot, xyz,
 };
 
 const NUMERIC: f64 = 1e-8;
@@ -443,7 +443,7 @@ fn check_piece(
             "Controller wear compensation differs from the lowered intent".into(),
         ));
     }
-    if (segment.interpolation == Interpolation::Tcp) != plan.multi {
+    if (segment.interpolation == Interpolation::Tcp) != (plan.multi && !plan.pivot) {
         return Err(fail("Unexpected TCP mode for lowered motion".into()));
     }
     if segment.work_offset != request.work_offset.code()
@@ -511,8 +511,22 @@ fn check_piece(
                 && segment.feed_per_rev.is_none()
                 && time_error <= ROTARY_SECONDS.max(seconds * 1e-6)
         }
+        Rate::Inverse {
+            per_minute,
+            seconds,
+        } => {
+            let actual = segment
+                .inverse_time
+                .map_or(f64::INFINITY, |rate| 60.0 / rate);
+            let time_error = (actual - seconds).abs();
+            checks.max_rotary_time_error_s = checks.max_rotary_time_error_s.max(time_error);
+            valid_feed(segment.inverse_time, per_minute, e)
+                && segment.feed_per_rev.is_none()
+                && time_error <= ROTARY_SECONDS.max(seconds * 1e-6 + e * seconds * seconds / 60.0)
+        }
     };
-    if !feed_ok || segment.inverse_time.is_some() {
+    let inverse = matches!(piece.rate, Rate::Inverse { .. });
+    if !feed_ok || segment.inverse_time.is_some() != inverse {
         return Err(fail(
             "Decoded feed mode, rate or rotary-only duration differs from lowered intent".into(),
         ));
@@ -522,11 +536,15 @@ fn check_piece(
     let actual_angles = [segment.start_rotary(), segment.end_rotary()];
     let mut max_delta_deg: f64 = 0.0;
     let mut delta_sum: f64 = 0.0;
+    // A move written as several blocks turns linearly along its fraction.
+    let expected_angles = piece
+        .fraction
+        .map(|f| pivot::angles_at(abc(motion.from), abc(motion.to), f));
     for (((from, to), expected_from), expected_to) in actual_angles[0]
         .into_iter()
         .zip(actual_angles[1])
-        .zip(abc(motion.from))
-        .zip(abc(motion.to))
+        .zip(expected_angles[0])
+        .zip(expected_angles[1])
     {
         let a = (from - expected_from).abs();
         let b = (to - expected_to).abs();
@@ -556,6 +574,13 @@ fn check_piece(
     checks.max_rotary_error_deg = checks.max_rotary_error_deg.max(max_delta_deg);
     checks.max_axis_error_rad = checks.max_axis_error_rad.max(angle_bound);
 
+    let gauge = plan
+        .posted
+        .gauge_lengths
+        .get(&tool.number)
+        .copied()
+        .unwrap_or_default();
+    let mut pivot_tips = Vec::with_capacity(2);
     let mut maximum: f64 = 0.0;
     if let (Some(expected), Some(actual)) = (piece.spline, segment.spline) {
         maximum = actual.deviation_bound(&expected);
@@ -570,12 +595,40 @@ fn check_piece(
                 },
                 |curve| curve.at(fraction),
             );
+            pivot_tips.push(expected);
+            let expected = if plan.pivot {
+                // The block states the linear axes, not the tip.
+                pivot::carriage(
+                    plan.kin.as_ref(),
+                    expected,
+                    pivot::angles_at(abc(motion.from), abc(motion.to), fraction),
+                    gauge,
+                )
+            } else {
+                expected
+            };
             maximum = maximum.max(norm(sub(
                 plan.frame.part_point(actual),
                 plan.frame.part_point(expected),
             )));
         }
     }
+    let pivot_chord = if let (true, [from, to]) = (plan.pivot, pivot_tips.as_slice()) {
+        let bound = pivot::chord_bound(request.machine, gauge, [*from, *to], expected_angles);
+        let allowed = if segment.is_rapid() {
+            checks.linearization_mm.max(pivot::RAPID_CHORD_MM)
+        } else {
+            checks.linearization_mm
+        };
+        if bound > allowed + NUMERIC {
+            return Err(fail(format!(
+                "A turning block leaves the lowered path by up to {bound:.8} mm"
+            )));
+        }
+        bound
+    } else {
+        0.0
+    };
     let arc = segment.arc.as_ref().map(|arc| actual_arc(segment, arc));
     if let (Some(expected), Some((actual, radius))) = (expected_curve, arc) {
         if dot(actual.normal, expected.normal) <= 0.0 {
@@ -594,8 +647,65 @@ fn check_piece(
         let delta = curve.sweep * (piece.fraction[1] - piece.fraction[0]);
         maximum += curve.radius() * delta.powi(2) / 8.0;
     }
+    // Feed moves count the chord against the tip error. A rapid's wider
+    // chord is an allowance on clearance, not on the cut surface.
+    if !segment.is_rapid() {
+        maximum += pivot_chord;
+    }
     checks.max_tip_error_mm = checks.max_tip_error_mm.max(maximum);
+    if plan.pivot {
+        return check_pivot_travel(request, entry, segment);
+    }
     check_travel(request, plan, entry, segment, arc, blend_mm)
+}
+
+/// Travel of a block whose linear axes are programmed directly. They move
+/// linearly, so their extremes are at the block's ends.
+fn check_pivot_travel(
+    request: &Request<'_>,
+    entry: (usize, &TcpMove),
+    segment: &Segment,
+) -> Result<(), Error> {
+    let fail = |message| {
+        error(
+            request,
+            Some(entry),
+            Some(segment.line),
+            ErrorKind::TravelExceeded,
+            message,
+        )
+    };
+    let a = segment.start_machine_rotary();
+    let b = segment.end_machine_rotary();
+    for axis in request.machine.rotaries() {
+        let i = axis.name.index() - 3;
+        if !axis.travel.contains(a[i]) || !axis.travel.contains(b[i]) {
+            return Err(fail(format!(
+                "{} exceeds physical rotary travel",
+                axis.name.as_str()
+            )));
+        }
+    }
+    let Some((offset, length)) = request
+        .setup
+        .work_offset
+        .zip(request.lowered.tools[entry.1.tool].gauge_length)
+    else {
+        return Ok(());
+    };
+    for end in [segment.start_work, segment.end_work] {
+        let machine = add(add(end, offset), [0.0, 0.0, length]);
+        for limit in request.machine.linear() {
+            let x = machine[limit.name.index()];
+            if !limit.contains(x) {
+                return Err(fail(format!(
+                    "{} at {x:.6} mm exceeds physical linear travel",
+                    limit.name.as_str()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn actual_arc(segment: &Segment, arc: &Arc) -> (Curve, f64) {

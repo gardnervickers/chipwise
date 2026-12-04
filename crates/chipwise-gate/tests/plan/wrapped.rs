@@ -211,6 +211,15 @@ fn pocket_pattern() -> WrappedPocket {
 const TARGET: &[&str] = &["floor-core"];
 
 fn slice<'a>(case: &'a Case, operation: &'a OpInput<'a>, machine: &'a str) -> Slice<'a> {
+    slice_for(case, operation, machine, "iso-tcp")
+}
+
+fn slice_for<'a>(
+    case: &'a Case,
+    operation: &'a OpInput<'a>,
+    machine: &'a str,
+    dialect: &'a str,
+) -> Slice<'a> {
     static FACES: std::sync::LazyLock<Vec<String>> =
         std::sync::LazyLock::new(|| TARGET.iter().map(|face| face.to_string()).collect());
     Slice {
@@ -218,7 +227,7 @@ fn slice<'a>(case: &'a Case, operation: &'a OpInput<'a>, machine: &'a str) -> Sl
         case,
         operation,
         machine,
-        dialect: "iso-tcp",
+        dialect,
         setup: Default::default(),
         assembly: None,
         target_faces: &FACES,
@@ -285,6 +294,35 @@ fn pocket_on(machine_name: &str) {
         let offset = sample.tip.dot(inward);
         assert!((offset - CUTTER).abs() < 0.01, "flank offset {offset}");
     }
+}
+
+/// A controller without TCP gets the same pocket: the post does the pivot
+/// arithmetic and the independent replay of its program still passes.
+#[test]
+fn wrapped_pocket_posts_for_a_controller_without_tcp() {
+    let case = part();
+    let frame = WrapFrame::from_face(&case.part, FaceId(OUTER), Unit3::Z).unwrap();
+    let pattern = pocket_pattern();
+    let mut op = operation(
+        &case,
+        "wrapped-pocket",
+        frame.chart(),
+        &pattern,
+        &ChartNormal,
+    );
+    op.allowance = 0.0;
+    op.depth = FLOOR - RADIUS;
+    let report = GateRun::verify(&slice_for(&case, &op, "xyza-table", "linuxcnc-pivot")).unwrap();
+    let text = report.posted_text.unwrap();
+    // No TCP switching, inverse-time feed on turning blocks, unwrapped A words.
+    assert!(!text.contains("G43.4") && !text.contains("M428"));
+    assert!(
+        text.lines()
+            .any(|line| line.contains("G93") && line.contains(" A"))
+    );
+    assert!(text.lines().any(|line| line.contains("G94")));
+    let preview: Vec<_> = text.lines().take(40).collect();
+    eprintln!("{}", preview.join("\n"));
 }
 
 /// Write the planned pocket as a static Lab case for viewing:

@@ -350,7 +350,19 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
         header_comments: input.header_comments,
         lowering_options: Some(&lowering.options),
     };
-    tcp::post(&request, input.dialect, input.options).map_err(|e| e.to_string())
+    // A rotary machine whose controller has no TCP cannot run a TCP
+    // program. Post the same motion with the pivot arithmetic done here.
+    let pivot;
+    let dialect = if input.dialect.id() == "linuxcnc-tcp"
+        && !lowering.machine.has_tcp()
+        && !lowering.machine.rotaries().is_empty()
+    {
+        pivot = tcp::lookup("linuxcnc-pivot").ok_or("The LinuxCNC pivot post is not registered")?;
+        pivot.as_ref()
+    } else {
+        input.dialect
+    };
+    tcp::post(&request, dialect, input.options).map_err(|e| e.to_string())
 }
 
 /// Bound per-operation blending against the setup's clearance scene.

@@ -46,7 +46,7 @@ impl ProgramGeometry {
         )
         .map_err(|e| e.to_string())?;
         let catalog = crate::catalogs::machine_profile(&job.machine)?;
-        let mut machine = crate::catalogs::machine_model(&job.machine)?;
+        let mut machine = crate::catalogs::job_machine_model(job)?;
         let canned_cycles = catalog
             .additional_fields
             .get("canned_cycles")

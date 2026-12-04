@@ -6,6 +6,7 @@ mod curve;
 mod dialect;
 mod emit;
 mod feed_limit;
+mod pivot;
 mod readback;
 
 pub use dialect::{

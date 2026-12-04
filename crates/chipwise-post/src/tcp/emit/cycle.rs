@@ -227,6 +227,10 @@ impl<'a> Writer<'a> {
         spindle: Option<(f64, SpindleDirection)>,
     ) -> Option<(&'static str, Vec<CannedHole>)> {
         use chipwise_gcode::linuxcnc::PECK_BACKOFF_MM;
+        // Pivot posts write the expanded legs through the kinematics.
+        if self.plan.pivot {
+            return None;
+        }
         let intent = cycle.cycle;
         let canned_cycles = self
             .request
