@@ -135,3 +135,7 @@ Production uses the run 46v 4605c8c2 NixOS camcheck and coupon poster. Its froze
 Parity preserves the serialized bytes of the program-bearing fields and drops measured bite milliseconds. Posted NC and decoded traces are whole-file comparisons. The archived baseline sample plans were reused only after matching their binary, section and posted-model digests.
 
 The target was withheld because the blocking gates above failed.
+
+## Orchestrator decision
+
+Merged as 17bc5828, with the verified tree 5590f9e3 and parents 081f4bba and eaddb2cd. Both failing checks reproduce byte for byte on the 081f4bba baseline. The flags-off coupon postings (u-wall-wedge-60/rotate and t-wall-wedge-30/rotate) miss the same source IDs. The flags-off Manifold camcheck exits 101 on posted non-cutting time, 889.2 s against the kernel's 844.8 s, with matching receipts. The merge changes neither result. Every other check passed or matched byte for byte. The two failures are pre-existing, and they stay open as separate items.
