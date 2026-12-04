@@ -451,3 +451,300 @@ fn excessive_sampling_is_refused_at_the_affected_face() {
         AutoIndexError::SampleLimit { face: FaceId(0), location } if location.is_finite()
     ));
 }
+
+/// A prism along X with `sides` facets. Flat facets get their own planar
+/// faces; otherwise the whole side is one freeform face.
+fn prism(sides: u32, faceted: bool) -> TriMesh {
+    let (radius, length) = (15.0, 30.0);
+    let radial = |i: u32| {
+        let theta = std::f64::consts::TAU * f64::from(i % sides) / f64::from(sides);
+        Vec3::new(0.0, chipwise_trig::cos(theta), chipwise_trig::sin(theta))
+    };
+    let mut vertices = Vec::new();
+    for x in [0.0, length] {
+        vertices.extend((0..sides).map(|i| Vec3::new(x, 0.0, 0.0) + radius * radial(i)));
+    }
+    let (mut triangles, mut face_of, mut faces) = (Vec::new(), Vec::new(), Vec::new());
+    let side_face = |i: u32| FaceId(if faceted { i } else { 0 });
+    let (low_cap, high_cap) = (FaceId(sides), FaceId(sides + 1));
+    for i in 0..sides {
+        let j = (i + 1) % sides;
+        triangles.extend([[i, sides + j, sides + i], [i, j, sides + j]]);
+        face_of.extend([side_face(i); 2]);
+        if faceted {
+            let normal = Unit3::new(radial(i) + radial(j)).unwrap();
+            faces.push(FaceInfo {
+                id: side_face(i),
+                hint: SurfaceHint::Plane {
+                    normal,
+                    offset_mm: normal.get().dot(radius * radial(i)),
+                },
+            });
+        }
+    }
+    if !faceted {
+        faces.push(FaceInfo {
+            id: FaceId(0),
+            hint: SurfaceHint::Freeform,
+        });
+    }
+    for i in 1..sides - 1 {
+        triangles.extend([[0, i + 1, i], [sides, sides + i, sides + i + 1]]);
+        face_of.extend([low_cap, high_cap]);
+    }
+    for (id, normal, offset_mm) in [(low_cap, Unit3::NEG_X, 0.0), (high_cap, Unit3::X, length)] {
+        faces.push(FaceInfo {
+            id,
+            hint: SurfaceHint::Plane { normal, offset_mm },
+        });
+    }
+    let mesh = TriMesh::new(
+        vertices,
+        triangles,
+        face_of,
+        faces,
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    assert!(mesh.is_closed());
+    mesh
+}
+
+fn rotary_angle(visit: &IndexVisit) -> f64 {
+    visit.index.joints[3]
+}
+
+#[test]
+fn facets_go_whole_to_their_best_aligned_orientation_in_travel_order() {
+    const SIDES: u32 = 10;
+    let part = prism(SIDES, true);
+    let machine = profiles::named("xyza-table").unwrap();
+    let options = AutoIndexOptions {
+        allowed_normal_angle_rad: 50.0_f64.to_radians(),
+        angular_resolution_rad: 15.0_f64.to_radians(),
+        sample_spacing_mm: 5.0,
+        max_indexes: 6,
+        tangent_contact: true,
+        ..AutoIndexOptions::default()
+    };
+    let scene = scene(&part);
+    let result = partition(
+        &part,
+        &scene,
+        &assembly(None),
+        &machine,
+        &Setup::default(),
+        &select_faces(0..SIDES),
+        &options,
+        &PartitionOptions::default(),
+    )
+    .unwrap();
+    // Every facet belongs to exactly one visit, whole.
+    let mut owner = std::collections::BTreeMap::new();
+    for (at, visit) in result.visits.iter().enumerate() {
+        assert!(visit.shared_faces.is_empty(), "{visit:?}");
+        for &face in &visit.faces {
+            assert!(
+                owner.insert(face, at).is_none(),
+                "face {face:?} assigned twice"
+            );
+        }
+    }
+    assert_eq!(owner.len(), SIDES as usize);
+    // No other chosen orientation is better aligned with a facet than its owner.
+    let normals: std::collections::BTreeMap<_, _> = part
+        .faces()
+        .iter()
+        .filter_map(|face| match face.hint {
+            SurfaceHint::Plane { normal, .. } => Some((face.id, normal)),
+            _ => None,
+        })
+        .collect();
+    for (face, &at) in &owner {
+        let own = normals[face].angle_to(&result.visits[at].index.axis);
+        assert!(own <= options.allowed_normal_angle_rad + 1e-9);
+        for other in &result.visits {
+            assert!(own <= normals[face].angle_to(&other.index.axis) + 1e-9);
+        }
+    }
+    // The visits sweep the rotary one way, so travel is the span they cover.
+    let angles: Vec<_> = result.visits.iter().map(rotary_angle).collect();
+    assert!(
+        angles.windows(2).all(|pair| pair[1] > pair[0])
+            || angles.windows(2).all(|pair| pair[1] < pair[0]),
+        "{angles:?}"
+    );
+    let span = (angles[angles.len() - 1] - angles[0]).abs() + angles[0].abs();
+    assert!((result.rotary_travel_deg - span).abs() < 1e-9);
+    assert!(result.rotary_travel_deg < 360.0);
+    // The cover's own order and first-come assignment are no better on either count.
+    let mut near = [0.0; 6];
+    let mut greedy_travel = 0.0;
+    let (mut greedy_angle, mut area) = (0.0, 0.0);
+    for suggestion in &result.report.suggestions {
+        let index = indexed::resolve(
+            &machine,
+            &Setup::default(),
+            Some(suggestion.orientation),
+            near,
+        )
+        .unwrap();
+        greedy_travel += (index.joints[3] - near[3]).abs();
+        near = index.joints;
+        for face in &suggestion.faces {
+            greedy_angle += normals[face].angle_to(&index.axis);
+            area += 1.0;
+        }
+    }
+    assert!(result.rotary_travel_deg <= greedy_travel + 1e-9);
+    let assigned: f64 = result
+        .visits
+        .iter()
+        .map(|visit| visit.mean_normal_angle_rad * visit.area_mm2)
+        .sum::<f64>()
+        / result
+            .visits
+            .iter()
+            .map(|visit| visit.area_mm2)
+            .sum::<f64>();
+    assert!(assigned <= greedy_angle / area + 1e-9);
+    eprintln!(
+        "prism: {} visits at {angles:?}, travel {:.1}° (cover order {greedy_travel:.1}°), mean normal angle {:.2}° (first come {:.2}°)",
+        result.visits.len(),
+        result.rotary_travel_deg,
+        assigned.to_degrees(),
+        (greedy_angle / area).to_degrees(),
+    );
+}
+
+#[test]
+fn a_round_face_is_shared_in_contiguous_bands() {
+    let part = prism(72, false);
+    let machine = profiles::named("xyza-table").unwrap();
+    let options = AutoIndexOptions {
+        allowed_normal_angle_rad: 50.0_f64.to_radians(),
+        angular_resolution_rad: 15.0_f64.to_radians(),
+        sample_spacing_mm: 4.0,
+        max_indexes: 6,
+        tangent_contact: true,
+        ..AutoIndexOptions::default()
+    };
+    let scene = scene(&part);
+    let run = |contiguity| {
+        partition(
+            &part,
+            &scene,
+            &assembly(None),
+            &machine,
+            &Setup::default(),
+            &select_faces([0]),
+            &options,
+            &PartitionOptions {
+                contiguity,
+                whole_face_fraction: 1.0,
+                ..PartitionOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let begin = std::time::Instant::now();
+    let smooth = run(0.6);
+    let elapsed = begin.elapsed();
+    let independent = run(0.0);
+    eprintln!(
+        "bar: {} visits at {:?}, boundary {:.3} (independent {:.3}), {} samples, {} queries in the cover, {:.0} ms",
+        smooth.visits.len(),
+        smooth
+            .visits
+            .iter()
+            .map(|visit| rotary_angle(visit).round())
+            .collect::<Vec<_>>(),
+        smooth.boundary_fraction,
+        independent.boundary_fraction,
+        smooth.report.work.surface_samples,
+        smooth.report.work.exact_queries,
+        elapsed.as_secs_f64() * 1e3,
+    );
+    // Balancing spreads the orientations instead of leaving the cover's
+    // close pairs: no two visits are nearer than half the allowed angle.
+    let mut angles: Vec<_> = smooth.visits.iter().map(rotary_angle).collect();
+    angles.sort_by(f64::total_cmp);
+    assert!(
+        angles
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] > 0.5 * options.allowed_normal_angle_rad.to_degrees()),
+        "{angles:?}"
+    );
+    assert!(smooth.visits.len() <= smooth.report.suggestions.len());
+    assert!(smooth.visits.len() >= 4);
+    let shared: f64 = smooth
+        .visits
+        .iter()
+        .map(|visit| {
+            assert!(visit.faces.is_empty());
+            assert_eq!(visit.shared_faces.len(), 1);
+            visit.shared_faces[0].area_mm2
+        })
+        .sum();
+    assert!((shared - smooth.report.covered_area_mm2).abs() < 1e-6 * shared);
+    // A band boundary crosses few neighbour links, and weighting agreement
+    // between neighbours never adds boundary.
+    assert!(
+        smooth.boundary_fraction < 0.15,
+        "{}",
+        smooth.boundary_fraction
+    );
+    assert!(smooth.boundary_fraction <= independent.boundary_fraction + 1e-12);
+    for visit in &smooth.visits {
+        assert!(visit.mean_normal_angle_rad < 0.6 * options.allowed_normal_angle_rad);
+    }
+}
+
+#[test]
+fn five_axis_visits_cover_each_pocket_once_with_no_more_travel_than_the_cover() {
+    let part = pocketed_block();
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup::default();
+    let scene = scene(&part);
+    let result = partition(
+        &part,
+        &scene,
+        &assembly(None),
+        &machine,
+        &setup,
+        &select_faces(0..5),
+        &options(),
+        &PartitionOptions::default(),
+    )
+    .unwrap();
+    let mut faces: Vec<_> = result
+        .visits
+        .iter()
+        .flat_map(|visit| {
+            assert!(visit.shared_faces.is_empty());
+            assert!(visit.mean_normal_angle_rad < 1e-9);
+            visit.faces.iter().copied()
+        })
+        .collect();
+    faces.sort();
+    assert_eq!(faces, (0..5).map(FaceId).collect::<Vec<_>>());
+    let travel = |joints: [f64; 6], near: [f64; 6]| {
+        (joints[3] - near[3]).abs() + (joints[5] - near[5]).abs()
+    };
+    let mut near = [0.0; 6];
+    let mut cover = 0.0;
+    for suggestion in &result.report.suggestions {
+        let index = indexed::resolve(&machine, &setup, Some(suggestion.orientation), near).unwrap();
+        cover += travel(index.joints, near);
+        near = index.joints;
+    }
+    let mut near = [0.0; 6];
+    let mut visited = 0.0;
+    for visit in &result.visits {
+        visited += travel(visit.index.joints, near);
+        near = visit.index.joints;
+    }
+    assert!((visited - result.rotary_travel_deg).abs() < 1e-9);
+    assert!(visited <= cover + 1e-9, "{visited} against {cover}");
+    eprintln!("block: travel {visited:.1}° against the cover's {cover:.1}°");
+}
