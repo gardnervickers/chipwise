@@ -159,6 +159,14 @@ async fn manifold_smoke_wb1_recovery_reports_holder_contact_and_cuts_shallow_poc
     assert_eq!(op["status"], "refused", "{op}");
     let refusal = &op["refusal"];
     assert_eq!(refusal["code"], "tool_clearance", "{refusal}");
+    // The refusal states the length that would clear the holder.
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .unwrap()
+            .contains("would lift it clear; this tool allows 28.0 mm"),
+        "{refusal}"
+    );
     assert_eq!(refusal["component"], "holder", "{refusal}");
     assert_eq!(
         refusal["contactAt"],
