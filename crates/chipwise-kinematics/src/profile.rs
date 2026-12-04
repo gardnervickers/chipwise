@@ -326,6 +326,12 @@ impl MachineModel {
         self.body_profile.table_linear
     }
 
+    /// Gap in mm the profile leaves between its supporting table body and
+    /// the seated work, such as the stock a chuck grips behind the part.
+    pub fn work_standoff_mm(&self) -> f64 {
+        self.body_profile.work_standoff_mm
+    }
+
     /// Whether the profile declares an intentional contact between two bodies.
     pub fn body_pair_excluded(&self, a: &str, b: &str) -> bool {
         self.body_profile.excludes(a, b)

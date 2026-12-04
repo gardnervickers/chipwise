@@ -36,15 +36,45 @@ use chipwise_camcore::{
     chart::StandardChart,
     link::StandardLinker,
     pattern::{Pass, Pattern, PatternCtx},
-    pipeline::{self, OpInput, PlanEnv, PlanError, PlanErrorKind, Projection, Stage},
+    pipeline::{
+        self, OpInput, PlanEnv, PlanError, PlanErrorKind, PoseHit, PoseObstacles, Projection, Stage,
+    },
     select::{AvoidGeometry, Selection},
 };
+use chipwise_contact::ToolPose;
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Aabb3, Point2, Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::{HoleCycle, HoleTarget, Toolpath, ValidateOptions};
 use serde::{Deserialize, Serialize};
 
 use self::{helix::Interpolated, stock::StockLevels};
+
+/// The machine's first finding on the axial strokes and on the lines between
+/// consecutive holes at the initial and R planes. An unresolved query is a
+/// finding, so an unanswerable check refuses the cycle.
+fn machine_cycle_hit(
+    machine: Option<&dyn PoseObstacles>,
+    axis: Unit3,
+    targets: &[(HoleCycle, HoleTarget)],
+    finish_at: Option<Point3>,
+) -> Option<PoseHit> {
+    let machine = machine?;
+    let pose = |tip| ToolPose { tip, axis };
+    let home = |hole: &HoleTarget| hole.top + axis.get() * hole.retract;
+    targets.iter().enumerate().find_map(|(index, (_, hole))| {
+        let stroke = (home(hole), hole.top - axis.get() * hole.depth);
+        let onward = match targets.get(index + 1) {
+            Some((_, next)) => vec![(home(hole), home(next)), (hole.top, next.top)],
+            None => finish_at
+                .map(|finish| (home(hole), finish))
+                .into_iter()
+                .collect(),
+        };
+        std::iter::once(stroke)
+            .chain(onward)
+            .find_map(|(from, to)| machine.motion_hit(pose(from), pose(to)))
+    })
+}
 
 /// Detected hole dimensions measured from the mouth along the inward axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -541,16 +571,20 @@ impl Holes {
                 })
                 .collect::<Vec<_>>();
             let finish_at = interpolated_path.as_ref().and_then(Toolpath::start_pose);
+            let finish_at = finish_at.map(|p| p.tip);
+            // The cycle linker certifies the fixed scene. Check the machine
+            // here, on the same strokes and transfer lines, then link.
+            let machine = env.pose_obstacles.take();
+            let checked = machine_cycle_hit(machine, self.axis, &targets, finish_at)
+                .map_or(Ok(()), |hit| {
+                    Err(PlanError::machine(&job.op, Stage::Linking, hit))
+                })
+                .and_then(|()| linker.link_cycles(self.axis, &targets, finish_at, job, env));
+            env.pose_obstacles = machine;
             Toolpath {
                 op: job.op.clone(),
                 tool: job.tool.clone(),
-                spans: linker.link_cycles(
-                    self.axis,
-                    &targets,
-                    finish_at.map(|p| p.tip),
-                    job,
-                    env,
-                )?,
+                spans: checked?,
                 tolerance: Default::default(),
             }
         };

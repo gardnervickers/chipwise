@@ -1368,6 +1368,9 @@ impl Session {
                             | "stock_too_large"
                             | "stock_section_limit"
                             | "tool_clearance"
+                            | "fixture_clearance"
+                            | "machine_collision"
+                            | "machine_travel"
                             | "empty_region"
                             | "unreachable"),
                         ) => code,

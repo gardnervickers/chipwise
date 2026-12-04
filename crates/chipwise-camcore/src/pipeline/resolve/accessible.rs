@@ -235,6 +235,9 @@ impl PassResolver<'_, '_, '_> {
         if !matches!(projection, GuideCast::CheckOnly) && sample.contact.is_none() {
             return Ok(false);
         }
-        Ok(self.pose_clear(&self.pose_report(sample, Stage::AxisPolicy)?))
+        Ok(
+            self.pose_clear(&self.pose_report(sample, Stage::AxisPolicy)?)
+                && self.machine_pose(sample).is_none(),
+        )
     }
 }

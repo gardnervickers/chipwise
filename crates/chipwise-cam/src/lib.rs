@@ -1372,6 +1372,19 @@ fn plan_with_assemblies(
                     }
                 }
                 if let Some(path) = planned.path {
+                    // What the plan used for each height, beside any heights the user set.
+                    if let Some(report) =
+                        engine::heights::report(operation_setup.as_ref().unwrap_or(setup), &path)
+                    {
+                        let readout = &mut operation.readouts[spec::heights::KEY];
+                        if readout.is_object() {
+                            for (key, value) in report.as_object().into_iter().flatten() {
+                                readout[key] = value.clone();
+                            }
+                        } else {
+                            *readout = report;
+                        }
+                    }
                     if !planned.authorized_removal.is_empty() {
                         authorized_removal.insert(id.clone(), planned.authorized_removal);
                     }
