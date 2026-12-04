@@ -22,10 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{
     input_error,
-    spec::{
-        settings::{STRATEGY_ADAPTIVE, STRATEGY_POCKET},
-        targets::ROUGHING,
-    },
+    spec::{spec, targets::ROUGHING},
 };
 
 use super::super::*;
@@ -483,9 +480,20 @@ impl NextPlanner for RecordingPlanner {
                 "Selected roughing floors require the setup work frame.".into(),
             ));
         }
-        let pocket = match parameter(op, "strategy").and_then(Value::as_str) {
-            Some(STRATEGY_ADAPTIVE | "automatic") => false,
-            Some("offset" | STRATEGY_POCKET) => true,
+        let strategy = spec(ROUGHING).and_then(|spec| {
+            spec.settings
+                .iter()
+                .find(|setting| setting.native == "strategy")
+        });
+        let pocket = match strategy
+            .and_then(|setting| {
+                let value = parameter(op, setting.native).and_then(Value::as_str)?;
+                setting.choices.iter().find(|choice| choice.value == value)
+            })
+            .map(|choice| choice.label)
+        {
+            Some("Adaptive" | "Automatic") => false,
+            Some("Offset" | "Pocket") => true,
             _ => {
                 return Err(invalid(
                     "Select adaptive roughing or pocket clearing.".into(),
