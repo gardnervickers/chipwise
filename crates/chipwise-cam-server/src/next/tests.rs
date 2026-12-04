@@ -311,7 +311,8 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "thread_mill",
             "trace",
             "wall_finish",
-            "waterline_finish"
+            "waterline_finish",
+            "wrapped_pocket"
         ])
     );
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
