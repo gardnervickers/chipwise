@@ -569,7 +569,8 @@ async fn automatic_indexing_splits_an_operation_into_visits() {
         .as_array_mut()
         .unwrap()
         .retain(|op| OPERATIONS.iter().all(|(id, ..)| op["id"] != *id));
-    let app = super::super::super::router(None).unwrap();
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
     let (job, _) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
     let face = |direction: Vec3| {
         part.analysis["faces"]
@@ -654,9 +655,41 @@ async fn automatic_indexing_splits_an_operation_into_visits() {
         let expected = if angle == 0. { Vec3::Z } else { Vec3::Y };
         assert!(Vec3::from_array(axis).distance(expected) < 1e-9, "{op}");
     }
-    // The home visit plans in the physical setup. Faces of a turned visit
-    // are still resolved in the physical setup frame (#56), so that visit
-    // is not yet planned from face targets.
-    let home = ops.iter().find(|op| op["id"] == ids[0]).unwrap();
-    assert_eq!(home["status"], "generated", "{home}");
+    // Each visit resolves its faces as the tool sees them at its index (#56)
+    // and cuts on its own face: the top at Z max, the back at Y max.
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let paths = session.lock().unwrap().require_plan().unwrap().programs[0]
+        .toolpaths
+        .clone();
+    for ((id, angle), (axis, extent)) in ids
+        .iter()
+        .zip([0., 90.])
+        .zip([(2, part.bbox.max[2]), (1, part.bbox.max[1])])
+    {
+        let op = ops.iter().find(|op| op["id"] == *id).unwrap();
+        assert_eq!(op["status"], "generated", "{op}");
+        let a = op["readouts"]["rotaryIndex"]["A"].as_f64().unwrap();
+        assert!((a.abs() - angle).abs() < 1e-6, "{op}");
+        let path = paths
+            .iter()
+            .find(|path| path.op.0 == id.as_str().unwrap())
+            .unwrap();
+        let tips: Vec<f64> = path
+            .spans
+            .iter()
+            .flat_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => moves
+                    .iter()
+                    .filter(|m| m.kind == MoveKind::Cut)
+                    .map(|m| m.curve.end().to_array()[axis])
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert!(!tips.is_empty(), "{id}: no cutting moves");
+        assert!(
+            tips.iter().all(|&level| (level - extent).abs() < 1.0),
+            "{id}: cuts at {tips:?}, face at {extent}"
+        );
+    }
 }
