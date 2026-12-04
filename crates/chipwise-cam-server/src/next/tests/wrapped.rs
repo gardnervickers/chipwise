@@ -608,6 +608,96 @@ async fn shaft_default_plan_turns_the_bar() {
     );
 }
 
+/// The cam lobe on round bar on the PM728 opens to one setup that roughs
+/// the lobe from the bar in levels and finishes it turning, all generated
+/// and verified, and the program posts.
+#[tokio::test]
+#[ignore = "STEP fixture default plan"]
+async fn lobe_default_plan_roughs_and_finishes_turning() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = upload(&app, "lobe.step", LOBE, None).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
+            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setups = snapshot["setups"].as_array().unwrap();
+    assert_eq!(
+        setups.len(),
+        1,
+        "{:?}",
+        setups
+            .iter()
+            .map(|setup| (
+                &setup["id"],
+                &setup["name"],
+                setup["ops"].as_array().map(Vec::len)
+            ))
+            .collect::<Vec<_>>()
+    );
+    let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
+    for op in ops {
+        assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
+    }
+    let kinds: Vec<_> = ops.iter().map(|op| op["kind"].as_str().unwrap()).collect();
+    let rough = kinds.iter().position(|kind| *kind == ROTARY_ROUGH);
+    let finish = kinds.iter().position(|kind| *kind == ROTARY_FINISH);
+    assert!(
+        rough.is_some() && finish.is_some() && rough < finish,
+        "{kinds:?}"
+    );
+    call(
+        &app,
+        "POST",
+        &format!("{job}/verify"),
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let verification = timeout(Duration::from_secs(300), async {
+        loop {
+            let value = call(
+                &app,
+                "GET",
+                &format!("{job}/verify"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            if value["current"] == true {
+                break value;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        verification["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["severity"] != "error"),
+        "{verification}"
+    );
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({"programNumber":4041,"split":"single"}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+}
+
 /// A line drawn on the bar's cylinder is engraved wrapped around it: the
 /// tool stays radial and A turns a full circle. Like any trace it follows
 /// a cut in the model, here the groove, and never gouges the part.
