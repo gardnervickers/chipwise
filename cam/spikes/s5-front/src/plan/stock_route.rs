@@ -5,9 +5,9 @@ use std::{
     collections::{BTreeMap, BinaryHeap},
 };
 
-use crate::{clearance::ClearedColumns, eval::TravelDomain, section::Point};
+use crate::{certification::TravelDomain, clearance::ClearedColumns, section::Point};
 
-use super::super::geometry::{distance, lerp};
+use super::super::geometry::distance;
 
 const PER_ROUTE: usize = 1_200;
 const PER_LEVEL: usize = 40_000;
@@ -36,7 +36,7 @@ enum Station {
 
 pub(in crate::plan) enum Search {
     Found(Vec<Point>),
-    Blocked(Point),
+    Blocked,
     Disconnected,
     Budget,
 }
@@ -83,7 +83,7 @@ impl Router {
         radius: f64,
     ) -> Search {
         let direct = self.search(stock, domain, from, to, depth, radius);
-        if !matches!(direct, Search::Blocked(_)) {
+        if !matches!(direct, Search::Blocked) {
             return direct;
         }
         if domain.legal(from, to) && stock.retraces_cut(from, to, depth) {
@@ -128,7 +128,7 @@ impl Router {
         }
         for at in [from, to] {
             if !clear(at, at) {
-                return Search::Blocked(at);
+                return Search::Blocked;
             }
         }
 
@@ -318,23 +318,4 @@ fn shortcut(
         route = &route[i + 1..];
     }
     Some(result)
-}
-
-/// A precise witness on a blocked straight attempt. A failed prefix is
-/// monotone because it includes every point swept by shorter prefixes.
-pub(in crate::plan) fn blocked_at(
-    from: Point,
-    to: Point,
-    clear: impl Fn(Point, Point) -> bool,
-) -> Point {
-    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-    for _ in 0..14 {
-        let mid = lo.midpoint(hi);
-        if clear(from, lerp(from, to, mid)) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    lerp(from, to, hi)
 }

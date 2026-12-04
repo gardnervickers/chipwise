@@ -4,7 +4,7 @@
 
 use std::f64::consts::TAU;
 
-use crate::{eval::capsule_x_span, section::Point};
+use crate::{certification::capsule_x_span, section::Point};
 
 type Interval = [f64; 2];
 
@@ -554,4 +554,3 @@ fn dot(a: Point, b: Point) -> f64 {
 fn cross(a: Point, b: Point) -> f64 {
     a[0] * b[1] - a[1] * b[0]
 }
-

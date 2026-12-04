@@ -1,7 +1,5 @@
 //! Production bridge from live roughing inputs to the prepared connector audit.
-mod floor;
 mod inputs;
-mod poses;
 mod prepared;
 
 use chipwise_cam::{
@@ -19,35 +17,12 @@ use chipwise_ops_prismatic::adaptive::link_options;
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
-use crate::{
-    clearance::ClearedColumns,
-    eval,
-    plan::{self, FrontMode, Planned},
-    section::Level,
-};
+use crate::{clearance::ClearedColumns, plan::Planned, section::Level};
 
 /// One chronological level in physical chart millimetres. The adapter
 /// validates links and commits the certified swept output after each level.
 pub trait LevelPlanner: Send + Sync {
     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String>;
-}
-
-/// The interim S5 kernel. Polygon flow can supply another LevelPlanner.
-pub struct Wavefront;
-
-impl LevelPlanner for Wavefront {
-    fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
-        eval::with_posted_model(Some(incoming.model), || {
-            plan::plan_with_stock(
-                level,
-                FrontMode {
-                    wavefront: true,
-                    ..FrontMode::run9()
-                },
-                Some(incoming),
-            )
-        })
-    }
 }
 
 /// Reserved planner setting. Every admitted preview uses constant cut feed.
@@ -187,55 +162,34 @@ impl LivePattern<'_> {
         let mut prepared =
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
         let schedule = self.recipe.schedule(ctx)?;
-        let mut passes = Vec::new();
+        let mut pass_count = 0;
         let mut incoming = None;
         let model = self.recipe.stock_model(ctx)?;
         for (index, scheduled) in schedule.into_iter().enumerate() {
             ctx.cancellation
                 .check(ctx.op, Stage::Pattern)
                 .map_err(|err| err.to_string())?;
-            let mut level = self.recipe.level(ctx, index, &scheduled)?;
+            let level = self.recipe.level(ctx, index, &scheduled)?;
             if incoming.is_none() {
                 incoming = ClearedColumns::new(&level, model);
             }
             let stock = incoming
                 .as_mut()
-                .ok_or("Live stock enclosure exceeds spike limits")?;
-            if scheduled.source == "floor" {
-                floor::admit(&mut level, stock);
-            }
-            let mut plan = self.planner.plan(&level, stock)?;
+                .ok_or("Live stock enclosure exceeds adapter limits")?;
+            let plan = self.planner.plan(&level, stock)?;
             prepared.bridge(
                 index,
-                passes.len(),
-                &plan.after_path,
+                pass_count,
+                plan.anchor(),
                 &self.recipe.frame,
                 stock,
                 self.clearance_margin,
             )?;
-            let checks = plan.certify_links_with_choice(&level, stock, Some(true))?;
-            let transfer = poses::append(
-                &plan.after_path,
-                &level,
-                &self.recipe.frame,
-                model,
-                &mut passes,
-            )?;
-            if checks.omitted_cut_chords > 0
-                || checks.omitted_entry_chords > 0
-                || !checks.uncertified_chords.is_empty()
-            {
-                return Err(format!("Level {index} is missing certified source motion"));
-            }
-            prepared.append(
-                index,
-                &plan.after_path,
-                &transfer,
-                &self.recipe.frame,
-                model,
-            )?;
+            let certified = plan.certify(&level, stock)?;
+            prepared.append(index, pass_count, &certified, &self.recipe.frame, model)?;
+            pass_count += certified.pass_ends.len();
         }
-        if passes.is_empty() {
+        if pass_count == 0 {
             return Err("Native adapter did not generate a cutting pass".into());
         }
         if let Some(stock) = incoming.as_ref() {

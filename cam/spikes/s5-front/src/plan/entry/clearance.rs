@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    eval::capsule_x_span,
+    certification::capsule_x_span,
     section::{Level, MoveKind, PathPoint, Point},
     tolerance::{POSTED_TOLERANCE_MM, posted_coordinate},
 };
@@ -181,15 +181,7 @@ impl ClearedColumns {
         self.sweeps.len()
     }
 
-    /// A source curve can deviate from its chart chord on either axis.
-    /// Prove the enlarged tip capsule clear through the lowest possible Z
-    /// before replacing part of a native descent with an air transfer.
-    pub(super) fn clear_entry_chord(&self, a: PathPoint, b: PathPoint) -> bool {
-        let pad = sweep_pad(a, b, self.radius);
-        let lower = a.z_chart_depth.min(b.z_chart_depth) - pad;
-        self.clear_height(a.xy(), b.xy(), pad) <= lower
-    }
-
+    /// Prove the inflated cutter capsule clear at the connection depth.
     pub(crate) fn clear_link(&self, a: Point, b: Point, depth: f64) -> bool {
         let radius = self.radius + MARGIN + self.pad + POSTED_TOLERANCE_MM;
         self.slices(a, b, radius).all(|(row, lo, hi)| {
@@ -770,10 +762,6 @@ impl ClearedColumns {
             .is_some_and(|[a, b]| segment_distance_sq(station, a, b) <= 1e-24)
     }
 
-    pub(super) fn clear_slot_arrival(&mut self, centre: Point, depth: f64) -> bool {
-        self.clear_arrival(centre, depth)
-    }
-
     /// Candidate entry stations on the exact planar legs of the most recent
     /// native racetrack, inset from the end so the lead can approach a cap.
     pub(crate) fn rail_arrivals(&self, p: Point, depth: f64) -> Vec<Point> {
@@ -1042,147 +1030,4 @@ impl StampGrid {
             (y * self.width, x.start, x.end)
         })
     }
-}
-
-
-/// A supplemental entry can land on a small rest target surrounded by
-/// untouched stock at its new depth. Include that surrounding stock before
-/// fitting an enclosed pocket path. The protected rings remain unchanged.
-pub(crate) fn admit_unswept_entry_cavities(level: &mut Level, deepest_prior: f64) -> usize {
-    use crate::section::MoveKind;
-    use clipper2_rust::{FillRule, PathsD, PointD, area_paths, intersect_d, union_d};
-
-    if level.depth >= deepest_prior - POSTED_TOLERANCE_MM {
-        return 0;
-    }
-    let ending_at_floor: Vec<_> = level
-        .before_path
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| {
-            (p.kind == MoveKind::Ramp
-                && (p.z_chart_depth - level.depth).abs() < 1e-6
-                && level
-                    .before_path
-                    .get(i + 1)
-                    .is_none_or(|next| !next.kind.is_entry()))
-            .then_some(p.xy())
-        })
-        .collect();
-    if ending_at_floor.is_empty() {
-        return 0;
-    }
-    let area = |ring: &[Point]| {
-        ring.iter()
-            .zip(ring.iter().cycle().skip(1))
-            .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
-            .sum::<f64>()
-            * 0.5
-    };
-    let inside = |ring: &[Point], [x, y]: Point| {
-        ring.iter()
-            .zip(ring.iter().cycle().skip(1))
-            .filter(|&(a, b)| {
-                (a[1] > y) != (b[1] > y) && a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) > x
-            })
-            .count()
-            % 2
-            != 0
-    };
-    let targets: PathsD = level
-        .section
-        .removable_polylines
-        .iter()
-        .map(|ring| ring.iter().map(|&[x, y]| PointD::new(x, y)).collect())
-        .collect();
-    let mut additions = Vec::new();
-    for hole in &level.section.protected_polylines {
-        let signed = area(hole);
-        if signed >= 0.0 || !ending_at_floor.iter().any(|&p| inside(hole, p)) {
-            continue;
-        }
-        let cavity: PathsD = vec![hole.iter().rev().map(|&[x, y]| PointD::new(x, y)).collect()];
-        let target_area = area_paths(&intersect_d(&targets, &cavity, FillRule::NonZero, 6));
-        // A target occupying most of the cavity already provides the guide.
-        // The extra guard is for isolated rest targets inside an uncut cavity.
-        if target_area < -0.25 * signed {
-            additions.extend(cavity);
-        }
-    }
-    if additions.is_empty() {
-        return 0;
-    }
-    level.section.removable_polylines = union_d(&targets, &additions, FillRule::NonZero, 6)
-        .into_iter()
-        .map(|ring| ring.into_iter().map(|p| [p.x, p.y]).collect())
-        .collect();
-    additions.len()
-}
-
-/// A supplemental exterior floor can begin before the surrounding stock has
-/// been reached. Give the existing front solver the stock between its rest
-/// target and the open edge so its first arrival can come from air.
-pub(crate) fn can_approach_open_floor(
-    level: &Level,
-    model: PostedModel,
-    deepest_prior: f64,
-) -> bool {
-    let depth = level.depth;
-    if depth >= deepest_prior - POSTED_TOLERANCE_MM
-        || !level.before_path.iter().any(|p| p.kind.is_cut_pass())
-    {
-        return false;
-    }
-    let [min_x, min_y, _] = model.blank_min;
-    let [max_x, max_y, _] = model.blank_max;
-    level.before_path.iter().any(|p| {
-        if p.kind != MoveKind::Rapid || (p.z_chart_depth - depth).abs() > POSTED_TOLERANCE_MM {
-            return false;
-        }
-        let dx = (p.x - p.x.clamp(min_x, max_x)).abs();
-        let dy = (p.y - p.y.clamp(min_y, max_y)).abs();
-        dx.hypot(dy) >= level.tool_radius - POSTED_TOLERANCE_MM
-    })
-}
-
-pub(crate) fn admit_open_floor_stock(level: &mut Level, model: PostedModel) {
-    use clipper2_rust::{FillRule, PathD, PathsD, PointD, area, difference_d, union_d};
-
-    let [min_x, min_y, _] = model.blank_min;
-    let [max_x, max_y, _] = model.blank_max;
-    let to_path =
-        |ring: &[Point]| -> PathD { ring.iter().map(|&[x, y]| PointD::new(x, y)).collect() };
-    let blank = vec![to_path(&[
-        [min_x, min_y],
-        [max_x, min_y],
-        [max_x, max_y],
-        [min_x, max_y],
-    ])];
-    let protected: PathsD = level
-        .section
-        .protected_polylines
-        .iter()
-        .map(|ring| to_path(ring))
-        .collect();
-    let exterior: PathsD = difference_d(&blank, &protected, FillRule::NonZero, 6)
-        .into_iter()
-        .filter(|ring| {
-            area(ring) < 0.0
-                || ring.iter().any(|p| {
-                    [p.x - min_x, p.x - max_x, p.y - min_y, p.y - max_y]
-                        .iter()
-                        .any(|d| d.abs() <= POSTED_TOLERANCE_MM)
-                })
-        })
-        .collect();
-    let targets: PathsD = level
-        .section
-        .removable_polylines
-        .iter()
-        .map(|ring| to_path(ring))
-        .collect();
-    level.section.removable_polylines = union_d(&targets, &exterior, FillRule::NonZero, 6)
-        .into_iter()
-        .map(|ring| ring.into_iter().map(|p| [p.x, p.y]).collect())
-        .collect();
 }

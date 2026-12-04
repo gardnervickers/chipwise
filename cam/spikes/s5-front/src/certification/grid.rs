@@ -2,7 +2,7 @@
 
 use crate::section::{Point, segments};
 
-pub(super) const CELLS_PER_RADIUS: f64 = 64.0;
+pub(crate) const CELLS_PER_RADIUS: f64 = 64.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lattice {
@@ -19,7 +19,9 @@ impl Lattice {
         let cols = (((high[0] - low[0]) + 4.0 * radius) / pitch).ceil() as usize;
         let rows = (((high[1] - low[1]) + 4.0 * radius) / pitch).ceil() as usize;
         if cols == 0 || rows == 0 || cols.saturating_mul(rows) > 100_000_000 {
-            return Err(format!("unsupported evaluator raster size {cols} × {rows}"));
+            return Err(format!(
+                "unsupported link certificate raster size {cols} × {rows}"
+            ));
         }
         Ok(Self {
             origin: [low[0] - 2.0 * radius, low[1] - 2.0 * radius],
@@ -44,14 +46,6 @@ impl Lattice {
             to_index(high).ceil()
         };
         (start.clamp(0.0, cap) as usize, end.clamp(0.0, cap) as usize)
-    }
-
-    fn cell(self, point: Point) -> Option<(usize, usize)> {
-        let [x, y] = point;
-        let col = ((x - self.origin[0]) / self.pitch).floor();
-        let row = ((y - self.origin[1]) / self.pitch).floor();
-        (0.0 <= col && col < self.cols as f64 && 0.0 <= row && row < self.rows as f64)
-            .then_some((col as usize, row as usize))
     }
 }
 
@@ -108,47 +102,6 @@ impl Mask {
         }
     }
 
-    pub(super) fn count(&self) -> usize {
-        self.bits
-            .iter()
-            .map(|bits| bits.count_ones() as usize)
-            .sum()
-    }
-
-    pub(super) fn horizontal_spans(&self) -> Vec<[Point; 2]> {
-        let lattice = self.lattice;
-        let edge = |axis, index| lattice.centre(axis, index) - 0.5 * lattice.pitch;
-        let mut spans = Vec::new();
-        for row in 0..lattice.rows {
-            let mut col = 0;
-            while col < lattice.cols {
-                if !self.has_bit(col, row) {
-                    col += 1;
-                    continue;
-                }
-                let left = col;
-                while col < lattice.cols && self.has_bit(col, row) {
-                    col += 1;
-                }
-                spans.push([
-                    [edge(0, left), edge(1, row)],
-                    [edge(0, col), edge(1, row + 1)],
-                ]);
-            }
-        }
-        spans
-    }
-
-    pub(super) fn occupied(&self, p: Point) -> bool {
-        self.lattice
-            .cell(p)
-            .is_some_and(|(col, row)| self.has_bit(col, row))
-    }
-
-    fn has_bit(&self, col: usize, row: usize) -> bool {
-        self.bits[row * self.lattice.words + col / 64] & (1 << (col % 64)) != 0
-    }
-
     fn set_span(&mut self, row: usize, left: usize, right: usize) {
         for (bits, mask) in self.span(row, left, right) {
             *bits |= mask;
@@ -188,37 +141,8 @@ impl Mask {
 
     /// Test a deferred raster stamp without writing its bits. Use the same
     /// span bounds as `stamp`, including its treatment of tangent centres.
-    pub(super) fn disc_contains_cell(&self, at: Point, radius: f64, point: Point) -> bool {
-        let Some((col, row)) = self.lattice.cell(point) else {
-            return false;
-        };
-        let [x, y] = at;
-        let (bottom, top) = self.lattice.range(1, y - radius, y + radius, true);
-        if !(bottom..top).contains(&row) {
-            return false;
-        }
-        let dy = self.lattice.centre(1, row) - y;
-        let half_width = (radius * radius - dy * dy).max(0.0).sqrt();
-        let (left, right) = self.lattice.range(0, x - half_width, x + half_width, true);
-        (left..right).contains(&col)
-    }
-
     /// Dilate the continuum region, sampled at cell centres. The new area
     /// outside the fill is precisely the union of its boundary capsules.
-    pub(super) fn dilated(lattice: Lattice, loops: &[Vec<Point>], radius: f64) -> Self {
-        let mut mask = Self::region(lattice, loops);
-        for (a, b) in segments(loops) {
-            mask.add_capsule(a, b, radius);
-        }
-        mask
-    }
-
-    pub(super) fn add_capsule(&mut self, a: Point, b: Point, radius: f64) {
-        for (row, left, right) in self.lattice.capsule_spans(a, b, radius) {
-            self.set_span(row, left, right);
-        }
-    }
-
     pub(super) fn intersects_capsule(&self, a: Point, b: Point, radius: f64) -> bool {
         self.lattice
             .capsule_spans(a, b, radius)
