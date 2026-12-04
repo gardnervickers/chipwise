@@ -823,7 +823,7 @@ fn polyline(segment: Seg2, chord: f64) -> Vec<Point2> {
         1
     } else {
         let radius = segment.length() / sweep;
-        let step = 2.0 * (1.0 - chord / radius).clamp(-1.0, 1.0).acos();
+        let step = 2.0 * chipwise_trig::acos((1.0 - chord / radius).clamp(-1.0, 1.0));
         ((sweep / step.max(1e-3)).ceil() as usize).clamp(1, 4096)
     };
     (0..=count)
