@@ -190,6 +190,7 @@ export function simulationProblems(s) {
     const match = findings.get(key);
     findings.set(key,{...match,...problem,setup:problem.setup ?? match?.setup,op:problem.op ?? match?.op,
       xyz:match?.xyz ?? problem.xyz,bounds:match?.bounds ?? problem.bounds,regionSize:match?.regionSize ?? problem.regionSize,
+      regionRings:match?.regionRings ?? problem.regionRings,
       t:Number.isFinite(match?.t) ? match.t : problem.t,line:match?.line || problem.line,simOnly:false});
   }
   return [...findings.values()];
@@ -215,7 +216,7 @@ function reframeVerificationProblem(s, problem) {
   if (!setup || setup === first?.id) return problem;
   const from = first?.frame;
   const to = s.job?.setups.find(({id}) => id === setup)?.frame;
-  if (!from || !to) return {...problem,xyz:undefined,bounds:undefined,regionSize:undefined};
+  if (!from || !to) return {...problem,xyz:undefined,bounds:undefined,regionSize:undefined,regionRings:undefined};
   return reframeLocation(problem,from,to);
 }
 
@@ -240,6 +241,7 @@ function reframeLocation(problem, from, to) {
     result.bounds = {min:axes.map((i) => center[i]-extent[i]),max:axes.map((i) => center[i]+extent[i])};
   }
   if (problem.regionSize) result.regionSize = rotation.map((row) => dot(row.map(Math.abs),problem.regionSize));
+  if (problem.regionRings) result.regionRings = problem.regionRings.map((ring) => ring.map(point));
   return result;
 }
 
@@ -304,7 +306,7 @@ export function problemList(s, scope = 'inspector', problems = problemLocations(
   const priority = (p) => p.accepted ? 2 : blocksPosting(p) ? 0 : 1;
   const status = (p) => p.accepted ? 'Accepted' : p.stockReviewChanged ? 'Stock changed since acceptance · Blocks posting' :
     blocksPosting(p) ? 'Blocks posting' : p.severity === 'warning' ? 'Warning' : 'Note';
-  const jump = (p) => p.regionSize && p.xyz ? 'Zoom to region' : hasProblemMove(s,p) || Number.isFinite(p.t) ?
+  const jump = (p) => (p.regionSize || p.regionRings) && p.xyz ? 'Zoom to region' : hasProblemMove(s,p) || Number.isFinite(p.t) ?
     'Jump to move' : p.xyz?.length ? 'Show location' : 'View problem';
   const location = (p, grouped) => {
     const op = allOps(s.job).find(({id}) => id === (p.op || p.nearestOp?.id));

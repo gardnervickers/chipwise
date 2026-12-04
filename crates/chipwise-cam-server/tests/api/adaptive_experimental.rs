@@ -96,7 +96,30 @@ async fn experimental_adaptive_is_preview_only() {
                 .as_str()
                 .is_some_and(|segments| !segments.is_empty())
         );
-        assert_simulation_available(&job.verify(revision).await);
+        let notes = operation["readouts"]["operationNotes"].as_array().unwrap();
+        assert!(
+            notes.iter().any(|note| note.as_str().is_some_and(|text| {
+                text.starts_with("stock left: ") && text.contains("mm²") && text.contains("part X")
+            })),
+            "{notes:?}"
+        );
+        let verification = job.verify(revision).await;
+        assert_simulation_available(&verification);
+        assert!(
+            verification["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|problem| {
+                    problem["op"] == id
+                        && problem["source"] == "adaptiveStockLeft"
+                        && problem["areaMm2"].as_f64().is_some_and(|area| area > 0.0)
+                        && problem["regionRings"][0]
+                            .as_array()
+                            .is_some_and(|ring| ring.len() >= 3)
+                }),
+            "{verification}"
+        );
     } else {
         assert_eq!(operation["status"], "refused", "{operation}");
         assert!(
