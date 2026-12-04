@@ -1163,6 +1163,7 @@ static SPECS: &[StrategySpec] = &[
         app_supported: capabilities::WRAPPED_APP,
         template: Some(TemplateSpec::new(&[
             "region",
+            "floor_face",
             "wrap_face",
             "wrap_radius_mm",
             "top_level_mm",

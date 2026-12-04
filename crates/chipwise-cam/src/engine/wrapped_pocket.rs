@@ -19,6 +19,8 @@ use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperati
 const RAMP_ANGLE_DEG: f64 = 5.0;
 /// Angular tolerance for holding the tool radial, in radians.
 const REACH_TOLERANCE_RAD: f64 = 1e-6;
+/// A picked floor face's outline must lie this close to a coaxial cylinder, in millimetres.
+const FLOOR_FACE_TOLERANCE_MM: f64 = 0.01;
 
 pub(super) struct Planner;
 
@@ -104,9 +106,6 @@ impl NextPlanner for Planner {
             ));
         }
         let geometry = input.geometry;
-        let floor = geometry["floor_level_mm"]
-            .as_f64()
-            .ok_or_else(|| invalid("Give the pocket floor as floor_level_mm".into()))?;
 
         // The wrap turns about the rotary that carries the part, so the
         // machine model includes it even on a controller without TCP.
@@ -125,14 +124,38 @@ impl NextPlanner for Planner {
                 WrapFrame::on_cylinder(origin, axis, radius, seam)
             }
             (None, Some(radius)) => WrapFrame::about_part_rotary(&machine, &mount, radius, seam),
-            (None, None) => {
-                return Err(invalid(
-                    "Give a cylindrical wrap_face or a wrap_radius_mm".into(),
-                ));
-            }
+            // Bar stock gives the reference cylinder its radius.
+            (None, None) => match input.stock.bar(input.part.bbox).map_err(invalid)? {
+                Some(bar) => WrapFrame::about_part_rotary(&machine, &mount, bar.radius, seam),
+                None => {
+                    return Err(invalid(
+                        "Give a cylindrical wrap_face, a wrap_radius_mm or bar stock".into(),
+                    ));
+                }
+            },
         }
         .map_err(|error| invalid(error.to_string()))?;
-        let region = region(geometry).map_err(invalid)?;
+        // The region and floor come from a picked cylindrical floor face, or
+        // are given in chart coordinates.
+        let (region, floor) = match geometry["floor_face"].as_u64() {
+            Some(face) => {
+                let face = u32::try_from(face)
+                    .map_err(|_| invalid(format!("Face {face} is not in the part")))?;
+                frame
+                    .floor_face(
+                        input.part_mesh().map_err(invalid)?,
+                        chipwise_geom::FaceId(face),
+                        FLOOR_FACE_TOLERANCE_MM,
+                    )
+                    .map_err(|error| invalid(error.to_string()))?
+            }
+            None => (
+                region(geometry).map_err(invalid)?,
+                geometry["floor_level_mm"]
+                    .as_f64()
+                    .ok_or_else(|| invalid("Give the pocket floor as floor_level_mm".into()))?,
+            ),
+        };
         let bounds = region.bounds();
         frame
             .check_reachable(

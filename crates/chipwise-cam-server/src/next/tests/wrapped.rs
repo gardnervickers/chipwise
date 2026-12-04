@@ -14,8 +14,6 @@ use super::*;
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
 
 const POCKET: &str = "0f6f7a52-4f7e-4a59-9d1e-2d4c0c1b7a10";
-/// The sample's pocket is 40 degrees wide on a 24 mm bar, centred on +Z.
-const HALF_ARC_MM: f64 = 12.0 * 20.0 * std::f64::consts::PI / 180.0;
 const SPACING_MM: f64 = 0.3;
 
 #[tokio::test]
@@ -34,6 +32,27 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
     wait_for_plan(&app, &job).await;
     let file = format!("{job}/file");
+    let part = server
+        .find(job.rsplit('/').next().unwrap())
+        .unwrap()
+        .lock()
+        .unwrap()
+        .part
+        .clone()
+        .unwrap();
+    // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
+    let floor_face = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["kind"] == "cylinder"
+                && face["radius"]
+                    .as_f64()
+                    .is_some_and(|r| (r - 10.).abs() < 1e-6)
+        })
+        .and_then(|face| face["id"].as_u64())
+        .unwrap();
     let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
     // The sample opens on round bar stock, on the bar's axis, on the PM728.
     assert_eq!(draft["settings"]["stock"]["mode"], "cylinder");
@@ -46,10 +65,9 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     let order = ops.len();
     ops.push(json!({
         "id":POCKET,"name":"Wrapped pocket","setup":setup,"kind":"wrapped_pocket","order":order,
-        "geometry":{
-            "region":[[[10.,-HALF_ARC_MM],[30.,-HALF_ARC_MM],[30.,HALF_ARC_MM],[10.,HALF_ARC_MM]]],
-            "wrap_radius_mm":12.,"floor_level_mm":-2.
-        },
+        // Picked like the workbench would: the pocket's floor face. The bar
+        // stock supplies the reference radius.
+        "geometry":{"floor_face":floor_face},
         "overrides":{"tool":"em3","spindle_rpm":8000.,"feed_mm_min":300.,"plunge_mm_min":100.,
             "stepdown_mm":0.5,"stepover_mm":1.2}
     }));

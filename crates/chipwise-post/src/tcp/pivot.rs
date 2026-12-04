@@ -100,8 +100,18 @@ pub(super) fn exact_stop_seconds(
         let i = joint.name.index();
         rates.constrain(joint, (to[i] - from[i]).abs(), 0.0);
     }
-    rates.profile(nominal.recip()).duration()
+    let limited = rates.profile(f64::INFINITY).duration();
+    // A block held to a joint's limit keeps a small margin, so rounding of
+    // the programmed coordinates cannot push the decoded block over it.
+    if limited >= nominal {
+        limited * (1.0 + RATE_MARGIN)
+    } else {
+        rates.profile(nominal.recip()).duration()
+    }
 }
+
+/// Relative margin kept below a joint's velocity limit on a rate-limited block.
+const RATE_MARGIN: f64 = 1e-3;
 
 /// Number of equal blocks that keeps each block's [chord_bound] within a
 /// tolerance. The bound falls with the square of the count.
