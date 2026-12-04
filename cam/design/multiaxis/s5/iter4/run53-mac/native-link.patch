@@ -1,0 +1,490 @@
+From 68b806cc5a22db67a762ab769ed3f0848d871c46 Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 08:26:38 -0500
+Subject: [PATCH] Link: opt-in prepared-roughing stock proofs for experimental
+ wavefront roughing
+
+Add a programmatic, default-off LinkOptions::prepared_roughing. When set
+(Rolling stock, AsPrepared order) the chain seeds rolling dexel stock, the
+linker uses the local-stock assembly check against committed stock instead of
+the untouched analytic blank, and ClearedPlane accepts fed-link endpoints whose
+cutter disc a stock-bound face separates (tangency included), with the strip
+still proven by prior same-block cuts. No existing strategy sets the option;
+adaptive and pocket outputs are byte-identical on the samples.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/chipwise-cam/src/engine.rs             |   2 +-
+ .../chipwise-cam/src/engine/roughing/tests.rs |  82 ++++++++++++++
+ crates/chipwise-camcore/src/link/check.rs     |  27 +++--
+ .../src/link/cleared_plane.rs                 |  82 +++++++++++++-
+ crates/chipwise-camcore/src/link/mod.rs       |  12 ++-
+ crates/chipwise-camcore/src/link/options.rs   |   8 ++
+ .../chipwise-camcore/tests/link/mutations.rs  | 100 +++++++++++++++++-
+ 7 files changed, 296 insertions(+), 17 deletions(-)
+
+diff --git a/crates/chipwise-cam/src/engine.rs b/crates/chipwise-cam/src/engine.rs
+index 8fdc1833..9a1b664e 100644
+--- a/crates/chipwise-cam/src/engine.rs
++++ b/crates/chipwise-cam/src/engine.rs
+@@ -668,7 +668,7 @@ impl OperationChain<'_> {
+         let rolling_blank;
+         let stock: &dyn StockView = match self.stock {
+             Some(stock) => stock,
+-            None if self.seeds_rolling_stock
++            None if (self.seeds_rolling_stock || link_options.prepared_roughing)
+                 && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
+             {
+                 rolling_blank = self
+diff --git a/crates/chipwise-cam/src/engine/roughing/tests.rs b/crates/chipwise-cam/src/engine/roughing/tests.rs
+index a80c2bd7..4a6365bb 100644
+--- a/crates/chipwise-cam/src/engine/roughing/tests.rs
++++ b/crates/chipwise-cam/src/engine/roughing/tests.rs
+@@ -1096,3 +1096,85 @@ fn adaptive_clears_only_a_picked_pocket() {
+         stray.first()
+     );
+ }
++
++#[test]
++fn prepared_roughing_seeds_local_stock_only_when_opted_in() {
++    use chipwise_camcore::{
++        link::{OrderingMode, StockLinking},
++        pattern::{Pass, Pattern},
++        pipeline::{OpInput, PlanErrorKind, Stage},
++    };
++
++    struct StockProbe(bool);
++    impl Pattern for StockProbe {
++        fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
++            use chipwise_stockview::{CommitOptions, StockError, ToolTable};
++            use chipwise_toolpath::ToolId;
++
++            // The analytic blank rejects any attempt to replay. A dexel
++            // snapshot reaches tool validation on this intentionally empty probe.
++            let replay = ctx.stock.unwrap().commit(
++                &Toolpath {
++                    op: ctx.op.clone(),
++                    tool: ToolId("stock-probe".into()),
++                    spans: Vec::new(),
++                    tolerance: Default::default(),
++                },
++                &ToolTable::default(),
++                CommitOptions::default(),
++            );
++            assert!(matches!(
++                (self.0, replay),
++                (false, Err(StockError::AnalyticCommit)) | (true, Err(StockError::UnknownTool(_)))
++            ));
++            Err(PlanError::new(
++                ctx.op,
++                Stage::Pattern,
++                None,
++                PlanErrorKind::InvalidInput,
++                "Initial stock probe complete",
++            ))
++        }
++    }
++    impl NextPlanner for StockProbe {
++        fn plan(
++            &self,
++            input: NextPlanInput<'_>,
++            chain: &PlanChain<'_>,
++        ) -> Result<PlannedOperation, NextPlanError> {
++            super::Planner::default().plan(input, &|op, mut options| {
++                options.ordering = OrderingMode::AsPrepared;
++                options.stock_linking = StockLinking::Rolling;
++                options.prepared_roughing = self.0;
++                chain(
++                    &OpInput {
++                        pattern: self,
++                        ..op.clone()
++                    },
++                    options,
++                )
++            })
++        }
++    }
++
++    let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
++    let (job, id) = sample_job("stock-probe", &part);
++    for enabled in [false, true] {
++        let mut registry = NextRegistry::default();
++        registry.register(crate::engine::spec::targets::ROUGHING, StockProbe(enabled));
++        let planned = Planner::default()
++            .plan_preview_with_registry(&part, job.clone(), &registry)
++            .unwrap();
++        let outcome = planned
++            .operation_outcomes
++            .iter()
++            .find(|outcome| outcome["id"] == id)
++            .unwrap();
++        assert!(
++            outcome["reason"]
++                .as_str()
++                .unwrap()
++                .contains("Initial stock probe complete")
++        );
++    }
++}
+diff --git a/crates/chipwise-camcore/src/link/check.rs b/crates/chipwise-camcore/src/link/check.rs
+index 6c91f4a4..d3a9b9c6 100644
+--- a/crates/chipwise-camcore/src/link/check.rs
++++ b/crates/chipwise-camcore/src/link/check.rs
+@@ -1699,20 +1699,33 @@ impl<'a> Checks<'a, '_, '_> {
+                 let retrace = motion.kind == MoveKind::Link
+                     && pair[1].feed != Feed::Rapid
+                     && chord.is_some_and(|key| cut_chords.contains(&key));
+-                let covered = motion.kind == MoveKind::Link
+-                    && pair[1].feed != Feed::Rapid
++                let fed_link = motion.kind == MoveKind::Link && pair[1].feed != Feed::Rapid;
++                let footprint = plane.and_then(|(key, _)| planes.get(&key));
++                let covered = fed_link
+                     && (retrace
+-                        || plane.is_some_and(|(key, _)| {
+-                            planes.get(&key).is_some_and(|footprint| {
+-                                footprint.contains(from.tip.truncate(), to.tip.truncate())
+-                            })
++                        || footprint.is_some_and(|footprint| {
++                            footprint.contains(from.tip.truncate(), to.tip.truncate())
+                         }));
++                let exterior_covered = !covered
++                    && fed_link
++                    && self.options.prepared_roughing
++                    && pass.info.prepared_entry
++                    && footprint.is_some_and(|footprint| {
++                        footprint.contains_with_exterior_endpoints(
++                            from.tip.truncate(),
++                            to.tip.truncate(),
++                        )
++                    });
+                 // A resolver-checked retrace already cleared the fixed scene
+                 // as a cut or a link. Match the exact swept line and require
+                 // the prior cutting move here to certify stock in this piece.
+                 let fixed_certified = covered && self.scene_checked && self.avoid.is_none();
+                 if curve.length() == 0.0
+-                    || (!covered && !self.stock_clear(motion, false, self.options.stock_margin)?)
++                    // An exterior proof covers the cutting disk. The stock
++                    // sweep still checks the non-cutting assembly, and the
++                    // fixed scene is checked separately.
++                    || (!covered
++                        && !self.stock_clear(motion, exterior_covered, self.options.stock_margin)?)
+                     || (!fixed_certified && !self.line_clear(motion)?)
+                 {
+                     return Ok(false);
+diff --git a/crates/chipwise-camcore/src/link/cleared_plane.rs b/crates/chipwise-camcore/src/link/cleared_plane.rs
+index d138abc5..cd86f059 100644
+--- a/crates/chipwise-camcore/src/link/cleared_plane.rs
++++ b/crates/chipwise-camcore/src/link/cleared_plane.rs
+@@ -80,16 +80,27 @@ impl ClearedPlane {
+ 
+     /// True only if earlier cuts cover the entire planar sweep of this line.
+     pub fn contains(&self, from: Point2, to: Point2) -> bool {
++        self.contains_line(from, to, false)
++    }
++
++    /// Permit an endpoint disk separated from the stock by a blank face.
++    /// The same continuous strip proof still applies between the endpoints.
++    pub(super) fn contains_with_exterior_endpoints(&self, from: Point2, to: Point2) -> bool {
++        self.contains_line(from, to, true)
++    }
++
++    fn contains_line(&self, from: Point2, to: Point2, exterior_endpoints: bool) -> bool {
+         let length = from.distance(to);
+         if !(length > 0.0 && length <= 16.0 * self.radius)
+-            || ![from, to]
+-                .into_iter()
+-                .all(|point| self.stations.contains(&station_key(point)))
++            || ![from, to].into_iter().all(|point| {
++                self.stations.contains(&station_key(point))
++                    || (exterior_endpoints && self.exterior_disk(point))
++            })
+         {
+             return false;
+         }
+-        // The end disks coincide with prior stations. The rest of the sweep
+-        // is the rectangular strip between them. Convexity lets any single
++        // With both endpoint disks proved, the rest of the sweep is the
++        // rectangular strip between them. Convexity lets any single
+         // capsule that contains a rectangle's corners certify its interior.
+         let width = ((to - from) / length).perp() * self.radius;
+         let corner = from - width;
+@@ -97,6 +108,18 @@ impl ClearedPlane {
+         self.cover_rectangle(corner, to - from, 2.0 * width, &mut remaining)
+     }
+ 
++    fn exterior_disk(&self, point: Point2) -> bool {
++        // The tangency certificate is for nominal geometry. A caller that
++        // needs additional execution clearance retains the ordinary proof.
++        self.execution_margin == 0.0
++            && self.stock.is_some_and(|stock| {
++                (0..2).any(|axis| {
++                    separated(stock.min[axis], point[axis], self.radius)
++                        || separated(point[axis], stock.max[axis], self.radius)
++                })
++            })
++    }
++
+     fn bin(&self, point: Point2) -> Option<[i64; 2]> {
+         let cell = (point / self.radius).floor();
+         (cell.is_finite() && cell.abs().max_element() < (1_i64 << 48) as f64)
+@@ -158,6 +181,19 @@ impl ClearedPlane {
+     }
+ }
+ 
++// Compare the exact gap between two binary64 coordinates to the radius.
++fn separated(high: f64, low: f64, radius: f64) -> bool {
++    let gap = high - low;
++    if gap != radius {
++        return gap > radius;
++    }
++    // TwoDiff: if the rounded difference is tangent, only accept equality
++    // when the rounding residual shows the exact gap did not round up.
++    let low_part = high - gap;
++    let high_part = gap + low_part;
++    (high - high_part) + (low_part - low) >= 0.0
++}
++
+ fn station_key(point: Point2) -> [u64; 2] {
+     point
+         .to_array()
+@@ -200,6 +236,42 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn prepared_link_can_end_at_an_uncut_tangent_exterior_station() {
++        let bounds = Aabb2 {
++            min: Point2::new(-2.0, 0.0),
++            max: Point2::new(2.0, 2.0),
++        };
++        let start = Point2::ZERO;
++        let tangent = Point2::new(0.25, -1.0);
++        let mut cleared = ClearedPlane::new(1.0).with_stock_bound(Some(bounds));
++        cleared.cut(Point2::new(0.0, -0.5), start);
++        assert!(!cleared.contains_with_exterior_endpoints(start, tangent));
++
++        cleared.cut(Point2::new(-1.5, -0.5), Point2::new(1.5, -0.5));
++        assert!(cleared.contains_with_exterior_endpoints(start, tangent));
++        assert!(!cleared.contains(start, tangent));
++        assert!(
++            !cleared.contains_with_exterior_endpoints(
++                start,
++                Point2::new(tangent.x, tangent.y.next_up()),
++            )
++        );
++        assert!(
++            !cleared
++                .with_execution_margin(0.01)
++                .contains_with_exterior_endpoints(start, tangent)
++        );
++    }
++
++    #[test]
++    fn exterior_endpoint_does_not_round_an_overlapping_disk_to_tangency() {
++        let face = -f64::EPSILON / 4.0;
++        assert_eq!(face - (-1.0), 1.0);
++        assert!(!separated(face, -1.0, 1.0));
++        assert!(separated(0.0, -1.0, 1.0));
++    }
++
+     #[test]
+     fn a_shortcut_needs_room_for_posted_rounding() {
+         let a = Point2::ZERO;
+diff --git a/crates/chipwise-camcore/src/link/mod.rs b/crates/chipwise-camcore/src/link/mod.rs
+index 1d62fbda..0abdeacc 100644
+--- a/crates/chipwise-camcore/src/link/mod.rs
++++ b/crates/chipwise-camcore/src/link/mod.rs
+@@ -198,7 +198,8 @@ pub struct StandardLinker<'a> {
+ 
+ impl<'a> StandardLinker<'a> {
+     /// Select the linking policy and the initial fixed stock snapshot.
+-    pub fn new(options: LinkOptions, stock: Option<&'a dyn StockView>) -> Self {
++    pub fn new(mut options: LinkOptions, stock: Option<&'a dyn StockView>) -> Self {
++        options.local_stock_clearance |= options.prepared_roughing;
+         Self {
+             options,
+             stock,
+@@ -338,6 +339,11 @@ impl<'a> StandardLinker<'a> {
+             .stock
+             .zip(local_scope)
+             .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
++        if self.options.prepared_roughing && local_incoming.is_none() {
++            return Err(error(StockError::InvalidInput(
++                "Prepared roughing requires a replayable local stock snapshot",
++            )));
++        }
+         let incoming_finish_check = self
+             .options
+             .finish_stock
+@@ -713,7 +719,9 @@ impl<'a> StandardLinker<'a> {
+                             }
+                             stock_certificates = StockCertificates::default();
+                         }
+-                        Err(StockError::AnalyticCommit) if rolling_limits.is_none() => {
++                        Err(StockError::AnalyticCommit)
++                            if rolling_limits.is_none() && !self.options.prepared_roughing =>
++                        {
+                             simulate = false;
+                         }
+                         Err(err) => return Err(error(err)),
+diff --git a/crates/chipwise-camcore/src/link/options.rs b/crates/chipwise-camcore/src/link/options.rs
+index 6c2d2747..c71e59a3 100644
+--- a/crates/chipwise-camcore/src/link/options.rs
++++ b/crates/chipwise-camcore/src/link/options.rs
+@@ -225,6 +225,10 @@ pub struct LinkOptions {
+     /// snapshot. Inconclusive bounds decline the candidate.
+     #[serde(skip_serializing_if = "std::ops::Not::not")]
+     pub local_stock_clearance: bool,
++    /// Enable chronological local-stock proofs for experimental prepared
++    /// roughing. The caller must supply replayable stock and preserve pass order.
++    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
++    pub prepared_roughing: bool,
+     /// Check entries in an initial prefix without returning motion. Use with
+     /// incoming stock and a fixed-axis pattern sorted by descending depth
+     /// and increasing pass ID throughout the full operation.
+@@ -325,6 +329,7 @@ impl Default for LinkOptions {
+             finish_stock: None,
+             finish_wall_stock: false,
+             local_stock_clearance: false,
++            prepared_roughing: false,
+             entry_probe: None,
+             ordering: OrderingMode::AsGiven,
+             allow_reverse: false,
+@@ -384,6 +389,9 @@ impl LinkOptions {
+             && self
+                 .minimum_transfer_plane_point
+                 .is_none_or(|point| point.is_finite() && self.clearance == ClearanceChoice::Auto)
++            && (!self.prepared_roughing
++                || (self.stock_linking == StockLinking::Rolling
++                    && self.ordering == OrderingMode::AsPrepared))
+             && (!self.allow_partial_coverage || self.stock_linking == StockLinking::Incoming)
+             && (!self.finish_wall_stock || self.finish_stock.is_some())
+             && (!self.require_lateral_leads
+diff --git a/crates/chipwise-camcore/tests/link/mutations.rs b/crates/chipwise-camcore/tests/link/mutations.rs
+index 7e2379f6..a1e8aa16 100644
+--- a/crates/chipwise-camcore/tests/link/mutations.rs
++++ b/crates/chipwise-camcore/tests/link/mutations.rs
+@@ -494,8 +494,7 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
+     assert!(failure.contains("batch availability"), "{failure}");
+ }
+ 
+-#[test]
+-fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
++fn blocked_entry_coupon() -> (Coupon, LinkOptions) {
+     let (mut coupon, options) = batch_window();
+     coupon.rows.0.truncate(14);
+     let mut last = row(
+@@ -508,6 +507,12 @@ fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
+         info.prepared_entry = true;
+     }
+     coupon.rows.0.push(last);
++    (coupon, options)
++}
++
++#[test]
++fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
++    let (coupon, options) = blocked_entry_coupon();
+     let stock = coupon.stock();
+     let blocked = coupon
+         .try_plan(&stock, options.clone(), Some(TestFault::SkipStockCommits))
+@@ -529,6 +534,97 @@ fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
+     }
+ }
+ 
++#[test]
++fn prepared_roughing_requires_committed_stock_for_the_next_landing() {
++    let (coupon, options) = blocked_entry_coupon();
++    let options = LinkOptions {
++        prepared_roughing: true,
++        ordering: super::OrderingMode::AsPrepared,
++        ..options
++    };
++    let stock = coupon.stock();
++    let (path, report) = coupon.plan(&stock, options.clone(), None);
++    assert_eq!(report.pieces.len(), 15);
++    assert_eq!(report.stock_commits, 2);
++    assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
++
++    let uncommitted = coupon
++        .try_plan(&stock, options.clone(), Some(TestFault::SkipStockCommits))
++        .unwrap_err();
++    assert_eq!(uncommitted.kind, PlanErrorKind::NoAdmissibleEntry);
++
++    let analytic = AnalyticStock::new(coupon.blank, 0.02).unwrap();
++    let error = coupon.try_plan(&analytic, options, None).unwrap_err();
++    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
++    assert!(error.message.contains("DexelStock"), "{error}");
++}
++
++#[test]
++fn prepared_fed_link_uses_prior_cuts_and_a_tangent_exterior_endpoint() {
++    let p = |x, y| Point3::new(x, y, 0.2);
++    let from = p(0.0, 0.0);
++    let tangent = p(0.0625, -0.25);
++    let make_pass = |cover_strip| {
++        let mut pass = row(0, p(-0.85, -0.125), from);
++        let Pass::Poses { info, samples } = &mut pass else {
++            unreachable!()
++        };
++        info.prepared_entry = true;
++        let template = samples[0].clone();
++        let lead = if cover_strip {
++            [p(0.85, -0.125), p(0.0, -0.125)]
++        } else {
++            [p(-0.85, -0.50), p(0.0, -0.50)]
++        };
++        samples.splice(
++            1..1,
++            lead.into_iter().map(|tip| PoseSample {
++                tip,
++                ..template.clone()
++            }),
++        );
++        samples.push(PoseSample {
++            tip: tangent,
++            kind: MoveKind::Link,
++            ..template.clone()
++        });
++        samples.push(PoseSample {
++            tip: p(0.5, -0.40),
++            ..template
++        });
++        pass
++    };
++    let mut coupon = Coupon::new(
++        Aabb3 {
++            min: Point3::new(-0.5, 0.0, 0.3),
++            max: Point3::new(0.5, 0.8, 0.9),
++        },
++        vec![make_pass(true)],
++    );
++    let stock = coupon.stock();
++    let options = LinkOptions {
++        ordering: super::OrderingMode::AsPrepared,
++        prepared_roughing: true,
++        entry: Vec::new(),
++        stock_margin: 0.0,
++        ..LinkOptions::default()
++    };
++    let (path, _) = coupon.plan(&stock, options.clone(), None);
++    assert!(path.spans.iter().any(|span| match span {
++        chipwise_toolpath::Span::ConstantAxis { moves, .. } => moves.iter().any(|motion| {
++            motion.kind == MoveKind::Link
++                && motion.curve.start() == from
++                && motion.curve.end() == tangent
++        }),
++        _ => false,
++    }));
++
++    coupon.rows.0[0] = make_pass(false);
++    let err = coupon.try_plan(&stock, options, None).unwrap_err();
++    assert_eq!(err.kind, PlanErrorKind::CollisionUnresolved);
++    assert!(err.message.contains("supplied non-cutting move"));
++}
++
+ #[test]
+ fn incoming_stock_uses_a_clear_lift_instead_of_relying_on_earlier_removal() {
+     let (coupon, options) = batch_window();
+-- 
+2.56.0
+
