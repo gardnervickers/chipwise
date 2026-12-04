@@ -409,7 +409,10 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
         );
     }
     assert!(checked_blank, "No wall planned on pre-cleared stock");
-    assert!(checked_floor_limit, "No Manifold wall checked a floor below its wall floor");
+    assert!(
+        checked_floor_limit,
+        "No Manifold wall checked a floor below its wall floor"
+    );
 }
 
 #[test]
