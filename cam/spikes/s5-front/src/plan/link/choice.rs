@@ -1,10 +1,8 @@
 //! Compare floor connections on the committed stock without stamping travel.
 
-use std::sync::OnceLock;
-
 use crate::{
+    certification::{SectionTravelStock, TravelDomain, posted_block_seconds, posted_rapid_seconds},
     clearance::ClearedColumns,
-    eval::{SectionTravelStock, TravelDomain, posted_block_seconds, posted_rapid_seconds},
     section::{MoveKind, PathPoint, Point},
     tolerance::posted_coordinate,
 };
@@ -13,7 +11,7 @@ use super::{
     super::{
         EPS, LINK_MARGIN,
         geometry::{add, distance, left, scale, sub, unit},
-        motion::{at, lifted_path},
+        link::{at, lifted_path},
     },
     stock_route::{Router, Search},
 };
@@ -22,44 +20,13 @@ const MAX_FED_AIR_DIAMETERS: f64 = 4.0;
 const PORTAL_DIRECTIONS: u32 = 16;
 const PORTAL_LIMIT: usize = 4;
 
-pub(in crate::plan) fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| crate::spike_flag("S5_LINK_CHOICE").is_some_and(|value| value == "1"))
+struct Choice {
+    points: Vec<PathPoint>,
+    seconds: f64,
+    fed_air_mm: f64,
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::plan) enum Kind {
-    DirectFed,
-    Routed,
-    MinimumLift,
-    FullRetract,
-}
-
-impl Kind {
-    pub(in crate::plan) fn stays_down(self) -> bool {
-        matches!(self, Self::DirectFed | Self::Routed)
-    }
-
-    pub(in crate::plan) fn reason(self) -> &'static str {
-        match self {
-            Self::DirectFed => "certified_direct_fed_air",
-            Self::Routed => "certified_routed_fed_air",
-            Self::MinimumLift => "minimum_lift_faster",
-            Self::FullRetract => "full_retract_faster",
-        }
-    }
-}
-
-pub(in crate::plan) struct Choice {
-    pub points: Vec<PathPoint>,
-    pub kind: Kind,
-    pub seconds: f64,
-    pub fed_air_mm: f64,
-    pub lower_shelf: bool,
-}
-
-pub(in crate::plan) struct Request<'a> {
+pub(super) struct Request<'a> {
     pub from: PathPoint,
     pub to: PathPoint,
     pub depth: f64,
@@ -89,23 +56,21 @@ impl Request<'_> {
                             && self.stock.clear_posted_fed_strip(a, b, self.depth)))))
     }
 
-    fn price(&self, kind: Kind, points: Vec<PathPoint>, lower_shelf: bool) -> Choice {
+    fn price(&self, points: Vec<PathPoint>, stays_down: bool) -> Choice {
         let mut from = self.from;
         let mut seconds = 0.0;
         let mut fed_air_mm = 0.0;
         for &to in &points {
             seconds += posted_block_seconds(from, to, self.stock.model);
-            if kind.stays_down() && to.kind == MoveKind::Link {
+            if stays_down && to.kind == MoveKind::Link {
                 fed_air_mm += distance(from.xy(), to.xy());
             }
             from = to;
         }
         Choice {
             points,
-            kind,
             seconds,
             fed_air_mm,
-            lower_shelf,
         }
     }
 
@@ -160,7 +125,7 @@ impl Request<'_> {
             a = b;
             start = next + 1;
         }
-        (a == self.to.xy() && !points.is_empty()).then(|| self.price(Kind::Routed, points, false))
+        (a == self.to.xy() && !points.is_empty()).then(|| self.price(points, true))
     }
 }
 
@@ -168,21 +133,7 @@ impl Request<'_> {
 /// Pass the existing connection's cost to retain it when none of the offered
 /// options improves it. Both poses must be at the exact certificate depth.
 /// Each returned floor chord is proved removal-free.
-pub(in crate::plan) fn choose(query: Request<'_>, existing_seconds: f64) -> Option<Choice> {
-    choose_with_policy(query, existing_seconds, true)
-}
-
-/// Reuse the posted floor certificates when the caller treats axial travel
-/// as a separate fallback.
-pub(in crate::plan) fn choose_stay_down(query: Request<'_>) -> Option<Choice> {
-    choose_with_policy(query, f64::INFINITY, false)
-}
-
-pub(in crate::plan) fn choose_with_policy(
-    query: Request<'_>,
-    existing_seconds: f64,
-    allow_lift: bool,
-) -> Option<Choice> {
+pub(super) fn choose(query: Request<'_>, existing_seconds: f64) -> Option<Vec<PathPoint>> {
     let Request {
         from,
         to,
@@ -214,11 +165,7 @@ pub(in crate::plan) fn choose_with_policy(
     let mut router = Router::default();
     let direct = distance(a, b) <= max_fed_mm && query.fed_air(a, b);
     if direct {
-        offer(Some(query.price(
-            Kind::DirectFed,
-            vec![at(b, depth, MoveKind::Link)],
-            false,
-        )));
+        offer(Some(query.price(vec![at(b, depth, MoveKind::Link)], true)));
     }
     if posted_rapid_seconds(from, to) < existing_seconds {
         if !direct {
@@ -251,7 +198,7 @@ pub(in crate::plan) fn choose_with_policy(
             offer(query.floor_route(&[b]));
         }
     }
-    if allow_lift && stock.clear_arrival(b, depth) {
+    if stock.clear_arrival(b, depth) {
         let full_height = stock.model.blank_max[2] + LINK_MARGIN;
         let clear_height = stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN;
         let minimum = if clear_height > depth || !query.section.clear(a, b) {
@@ -263,7 +210,7 @@ pub(in crate::plan) fn choose_with_policy(
         // checks. Floor chords only enter through the floor candidates above.
         if minimum > depth + EPS {
             let path = lifted_path(from, to, stock, minimum, [b]);
-            offer(Some(query.price(Kind::MinimumLift, path, false)));
+            offer(Some(query.price(path, false)));
         }
         let shelf = (stock
             .clear_height(a, a, LINK_MARGIN)
@@ -275,12 +222,12 @@ pub(in crate::plan) fn choose_with_policy(
                 router.search(stock, domain, a, b, shelf - LINK_MARGIN, radius)
         {
             let path = lifted_path(from, to, stock, shelf, route);
-            offer(Some(query.price(Kind::MinimumLift, path, true)));
+            offer(Some(query.price(path, false)));
         }
         if full_height > depth + EPS {
             let path = lifted_path(from, to, stock, full_height, [b]);
-            offer(Some(query.price(Kind::FullRetract, path, false)));
+            offer(Some(query.price(path, false)));
         }
     }
-    best
+    best.map(|choice| choice.points)
 }

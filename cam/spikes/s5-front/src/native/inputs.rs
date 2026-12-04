@@ -4,10 +4,7 @@ use chipwise_cam::{
 };
 use chipwise_camcore::pattern::PatternCtx;
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{
-    Point3, PointIn, Region2, Unit3, Vec3, VecIn,
-    plane2d::{ClassifiedEdge2, EdgeKind as NativeEdgeKind, Seg2},
-};
+use chipwise_geom::{Point3, PointIn, Region2, Unit3, Vec3, VecIn};
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
@@ -19,9 +16,7 @@ use serde_json::Value;
 
 use crate::{
     clearance::PostedModel,
-    section::{
-        Approximation, Edge, EdgeKind, Level, Orientation, Polylines, RegionApproximation, Section,
-    },
+    section::{Level, Polylines, Section},
 };
 
 // Match the source section dump's declared curve discretization.
@@ -196,18 +191,11 @@ impl<'a> Recipe<'a> {
             return Err("Native roughing level exceeds flute reach".into());
         }
         let section = Section {
-            orientation: Orientation::CcwOuterCwHoles,
             stock_polylines: polylines(&native.stock)?,
             removable_polylines: polylines(&native.removable)?,
             centre_domain_polylines: polylines(&native.centre_domain)?,
             wall_offset_polylines: polylines(&native.wall_offset)?,
             protected_polylines: polylines(&native.protected)?,
-            protected_geometry: Some(approximation(&native.protected)),
-            wall_geometry: Some(approximation(&native.wall_offset)),
-            domain_geometry: Some(approximation(&native.centre_domain)),
-            local_refinement: false,
-            approach_stock_polylines: native.approach_stock.as_ref().map(polylines).transpose()?,
-            edges: native.edges.iter().map(edge).collect::<Result<_, _>>()?,
         };
         let level = Level {
             level: index,
@@ -217,11 +205,8 @@ impl<'a> Recipe<'a> {
             stepover: self.params.stepover,
             max_engagement_rad: self.params.max_engagement,
             section,
-            // Wavefront proposes its own air entry or geometry-derived
-            // enclosed entry. There is no imported floor sweep.
-            before_path: Vec::new(),
         };
-        level.validate(&level.before_path).map_err(str::to_owned)?;
+        level.validate(&[]).map_err(str::to_owned)?;
         Ok(level)
     }
 }
@@ -238,48 +223,6 @@ fn polylines(region: &Region2) -> Result<Polylines, String> {
                 .map_err(|e| e.to_string())
         })
         .collect()
-}
-
-fn approximation(region: &Region2) -> RegionApproximation {
-    let native = region.approximation();
-    RegionApproximation {
-        approximation: Approximation {
-            chord_error_mm: native.chord_error_mm,
-            quantization_grid_mm: native.quantization_grid_mm,
-        },
-    }
-}
-
-fn edge(native: &ClassifiedEdge2) -> Result<Edge, String> {
-    let kind = match native.kind {
-        NativeEdgeKind::Open => EdgeKind::Open,
-        NativeEdgeKind::Closed => EdgeKind::Closed,
-        _ => return Err(format!("Unsupported roughing edge class {:?}", native.kind)),
-    };
-    let span = native.fraction.end - native.fraction.start;
-    let count = match native.segment {
-        Seg2::Line { .. } => 1,
-        Seg2::Arc { from, center, .. } => {
-            let radius = from.distance(center);
-            let step = if SECTION_CHORD_MM >= radius {
-                std::f64::consts::PI
-            } else {
-                4.0 * (SECTION_CHORD_MM / (2.0 * radius)).sqrt().asin()
-            };
-            (native.segment.sweep().abs() * span / step).ceil().max(1.0) as usize
-        }
-    };
-    let points = (0..=count)
-        .map(|i| {
-            let fraction = if i == count {
-                native.fraction.end
-            } else {
-                native.fraction.start + span * i as f64 / count as f64
-            };
-            native.segment.point_at(fraction).to_array()
-        })
-        .collect();
-    Ok(Edge { kind, points })
 }
 
 fn vector(value: &Value) -> Option<Vec3> {

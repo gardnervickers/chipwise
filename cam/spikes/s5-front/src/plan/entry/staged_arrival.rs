@@ -1,14 +1,17 @@
 //! Find a shallow open-edge cut that lets a second climb lead reach the pass.
 
 use crate::{
+    certification::{
+        CELLS_PER_RADIUS, EngagementAngles, TravelDomain, engagement_angles, engagement_degrees,
+        forward_engagement,
+    },
     clearance::ClearedColumns,
-    eval::{EngagementAngles, TravelDomain, engagement_degrees, forward_engagement},
-    section::{MoveKind, PathPoint, Point},
+    section::{Level, MoveKind, PathPoint, Point},
 };
 
 use super::super::{
     LINK_MARGIN,
-    geometry::{add, distance, dot, left, lerp, scale, segment_distance, sub, unit},
+    geometry::{distance, dot, lerp, segment_distance, sub, unit},
 };
 
 const POST_TOLERANCE: f64 = 0.0001;
@@ -22,14 +25,26 @@ pub(in crate::plan) struct StagedArrival {
 pub(in crate::plan) struct LeadCheck<'a> {
     pub stock: &'a ClearedColumns,
     pub domain: &'a TravelDomain,
-    pub angles: &'a EngagementAngles,
+    pub angles: EngagementAngles,
     pub radius: f64,
     pub pitch: f64,
     pub limit_deg: f64,
     pub depth: f64,
 }
 
-impl LeadCheck<'_> {
+impl<'a> LeadCheck<'a> {
+    pub fn new(stock: &'a ClearedColumns, domain: &'a TravelDomain, level: &Level) -> Self {
+        Self {
+            stock,
+            domain,
+            angles: engagement_angles(),
+            radius: level.tool_radius,
+            pitch: level.tool_radius / CELLS_PER_RADIUS,
+            limit_deg: 1.10 * level.max_engagement_rad.to_degrees(),
+            depth: level.depth,
+        }
+    }
+
     /// Search a fixed set of shallow sweeps and return stations. The caller
     /// can commit both cuts only once their engagement and arrivals pass.
     pub fn staged(&self, end: Point, heading: Point) -> Option<StagedArrival> {
@@ -111,39 +126,15 @@ impl LeadCheck<'_> {
         None
     }
 
-    /// Try the exact source chord after a straight relief cut from a proven
-    /// floor station. A failed trial leaves the committed history untouched.
-    pub fn deferred_lead(&self, from: Point, to: Point, source_limit_deg: f64) -> Option<Point> {
-        let heading = unit(sub(to, from));
-        let side = left(heading);
-        let recent = self.stock.nearby_floor_arrivals(from, heading, self.depth);
-        let offsets = [0.04, 0.13, 0.30, 0.55].into_iter().flat_map(|radius| {
-            [heading, side, scale(side, -1.0), scale(heading, -1.0)]
-                .into_iter()
-                .map(move |direction| add(from, scale(direction, radius * self.radius)))
-        });
-        recent.into_iter().take(12).chain(offsets).find(|&start| {
-            distance(start, from) > 0.001
-                && self
-                    .check_climb(from, to, Some([start, from]), source_limit_deg)
-                    .is_some()
-                && self
-                    .check_climb(start, from, None, self.limit_deg)
-                    .is_some()
-                && self.stock.clear_arrival(start, self.depth)
-        })
-    }
-
     fn climb(&self, start: Point, end: Point, prepass: Option<[Point; 2]>) -> bool {
-        self.check_climb(start, end, prepass, self.limit_deg) == Some(true)
+        self.check_climb(start, end, prepass) == Some(true)
     }
 
-    fn check_climb(
+    pub fn check_climb(
         &self,
         start: Point,
         end: Point,
         prepass: Option<[Point; 2]>,
-        limit_deg: f64,
     ) -> Option<bool> {
         if !self.domain.legal(start, end) {
             return None;
@@ -167,12 +158,12 @@ impl LeadCheck<'_> {
                 },
                 centre,
                 heading,
-                self.angles,
+                &self.angles,
                 self.radius,
                 self.pitch,
             );
             engaged |= sides[0] > 0;
-            sides[1] == 0 && engagement_degrees(sides) <= limit_deg
+            sides[1] == 0 && engagement_degrees(sides) <= self.limit_deg
         });
         climb.then_some(engaged)
     }
