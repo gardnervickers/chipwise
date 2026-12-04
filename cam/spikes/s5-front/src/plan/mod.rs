@@ -4,6 +4,8 @@ mod arrival;
 mod geometry;
 mod helix;
 mod link;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use helix::HelixEntry;
 pub(super) use link::{lifted_path, path_seconds};
@@ -38,6 +40,7 @@ pub(super) struct Certified {
     // One inclusive end chord per source pass. Its ID also covers the
     // certified travel and recovery leads on the way to that pass.
     pub(super) pass_ends: Vec<usize>,
+    pub(super) skipped: Vec<LevelGap>,
 }
 
 impl Planned {
@@ -97,13 +100,17 @@ impl Planned {
             return Err("Level anchor is below blank clearance".into());
         }
         let mut pass_ends = Vec::new();
+        let mut skipped = Vec::new();
         let mut cursor = 1;
         let mut entries = self.entries.into_iter().peekable();
 
         for index in 0..=self.pass_tags.len() {
             while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
-                entry.append(&mut path, level, stock, &domain, rapid_floor)?;
-                pass_ends.push(path.len() - 1);
+                if entry.append(&mut path, level, stock, &domain, rapid_floor)? {
+                    pass_ends.push(path.len() - 1);
+                } else {
+                    skipped.push(entry.orbit);
+                }
             }
             let Some(tag) = self.pass_tags.get(index) else {
                 break;
@@ -121,12 +128,27 @@ impl Planned {
             {
                 return Err("Level pass must start at its proposed floor station".into());
             }
-            if !connections.connect(&mut path, start, stock)
+            cursor = last + 1;
+            let cut = &self.points[first - 1..=last];
+            if cut.windows(2).any(|pair| {
+                let [from, to] = [pair[0], pair[1]];
+                !(to.kind.is_cut_pass() || to.kind == MoveKind::Lead) || from.xy() == to.xy()
+            }) {
+                return Err(format!("Invalid level {} removing chord", level.level));
+            }
+            // Later offsets may have been authored assuming the missed sweep.
+            // Run their connectors and cutting checks against the actual stock
+            // on a trial, so a rejected offset leaves no cuts or links behind.
+            let recheck_load = !skipped.is_empty();
+            let checkpoint = path.len();
+            let mut trial = recheck_load.then(|| stock.clone());
+            let active = trial.as_mut().unwrap_or(&mut *stock);
+            if !connections.connect(&mut path, start, active)
                 && !arrival::recover_open_lead(
                     &mut path,
                     start,
                     next,
-                    stock,
+                    active,
                     level,
                     &mut connections,
                 )
@@ -134,28 +156,35 @@ impl Planned {
                     &mut path,
                     start,
                     next,
-                    stock,
+                    active,
                     level,
                     &mut connections,
                 )
+                && !arrival::recover_ramp(&mut path, start, next, active, level, &connections)
+                && !arrival::recover_plunge(&mut path, start, active, &connections)
             {
-                return Err(format!(
-                    "Level {} pass {} has no certified arrival at {:?}",
-                    level.level,
-                    index,
-                    start.xy(),
-                ));
+                skipped.push(cut.iter().map(|point| point.xy()).collect());
+                continue;
             }
-            for pair in self.points[first - 1..=last].windows(2) {
+            let accepted = cut.windows(2).all(|pair| {
                 let [from, to] = [pair[0], pair[1]];
-                if !(to.kind.is_cut_pass() || to.kind == MoveKind::Lead) || from.xy() == to.xy() {
-                    return Err(format!("Invalid level {} removing chord", level.level));
+                if recheck_load && !arrival::checks_climb(from, to, active, level, &domain) {
+                    return false;
                 }
-                stock.stamp(from, to);
-                path.push(to);
+                active.stamp(from, to);
+                true
+            });
+            if !accepted {
+                path.truncate(checkpoint);
+                connections.rewind();
+                skipped.push(cut.iter().map(|point| point.xy()).collect());
+                continue;
             }
+            if let Some(trial) = trial {
+                *stock = trial;
+            }
+            path.extend_from_slice(&cut[1..]);
             pass_ends.push(path.len() - 1);
-            cursor = last + 1;
         }
         if entries.next().is_some() {
             return Err("Level helix order does not match its planar passes".into());
@@ -166,6 +195,10 @@ impl Planned {
         if pass_ends.is_empty() {
             path.clear();
         }
-        Ok(Certified { path, pass_ends })
+        Ok(Certified {
+            path,
+            pass_ends,
+            skipped: crate::polygon_flow::missed_arrival_gaps(level, stock, &skipped),
+        })
     }
 }

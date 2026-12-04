@@ -1,8 +1,12 @@
 //! Recover a pass start using conservative, climb-certified lead cuts.
 
+use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
+
 use crate::{
+    certification::TravelDomain,
     clearance::ClearedColumns,
     section::{Level, MoveKind, PathPoint, Point},
+    tolerance::POSTED_TOLERANCE_MM,
 };
 
 use super::{
@@ -112,6 +116,7 @@ pub(super) fn recover_open_lead(
     let Some((start, engaged)) = selected else {
         return false;
     };
+    let checkpoint = output.len();
     let start = at(start, depth, MoveKind::Rapid);
     if !connections.connect(output, start, stock) {
         return false;
@@ -120,8 +125,10 @@ pub(super) fn recover_open_lead(
         let cut = at(end.xy(), depth, MoveKind::Cut);
         stock.stamp(start, cut);
         output.push(cut);
-    } else {
-        return connections.connect(output, end, stock);
+    } else if !connections.connect(output, end, stock) {
+        output.truncate(checkpoint);
+        connections.rewind();
+        return false;
     }
     true
 }
@@ -138,14 +145,98 @@ pub(super) fn recover_staged_lead(
     let Some(route) = check.staged(end.xy(), unit(sub(next.xy(), end.xy()))) else {
         return false;
     };
+    let checkpoint = output.len();
+    let mut trial = stock.clone();
     for [start, finish] in [[route.start, route.prepass_end], [route.station, end.xy()]] {
         let start = at(start, end.z_chart_depth, MoveKind::Rapid);
         let finish = at(finish, end.z_chart_depth, MoveKind::Cut);
-        if !connections.connect(output, start, stock) {
+        if !connections.connect(output, start, &trial) {
+            output.truncate(checkpoint);
+            connections.rewind();
             return false;
         }
-        stock.stamp(start, finish);
+        trial.stamp(start, finish);
         output.push(finish);
     }
+    *stock = trial;
     true
+}
+
+/// Search outward from the pass start for a legal, shallow ramp. Its starting
+/// cylinder must be clear, and the swept approach stays within this layer.
+pub(super) fn recover_ramp(
+    output: &mut Vec<PathPoint>,
+    end: PathPoint,
+    next: PathPoint,
+    stock: &mut ClearedColumns,
+    level: &Level,
+    connections: &Connections<'_>,
+) -> bool {
+    let depth = end.z_chart_depth;
+    let radius = level.tool_radius;
+    let heading = unit(sub(next.xy(), end.xy()));
+    let neighbours = stock.nearby_floor_arrivals(end.xy(), heading, depth);
+    let radial = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0]
+        .into_iter()
+        .flat_map(|length| {
+            [
+                0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 120.0, -120.0, 150.0, -150.0, 180.0,
+            ]
+            .into_iter()
+            .map(move |angle: f64| {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let direction = add(scale(heading, cos), scale(left(heading), sin));
+                sub(end.xy(), scale(direction, radius * length))
+            })
+        });
+    let mut starts: Vec<_> = neighbours.into_iter().chain(radial).collect();
+    starts.sort_by(|&a, &b| distance(a, end.xy()).total_cmp(&distance(b, end.xy())));
+    starts.into_iter().any(|start| {
+        if !connections.domain.legal(start, end.xy()) {
+            return false;
+        }
+        let clear = stock.clear_height(start, end.xy(), LINK_MARGIN);
+        if clear > level.top + POSTED_TOLERANCE_MM {
+            return false;
+        }
+        let top = clear.max(depth) + POSTED_TOLERANCE_MM;
+        let rise = top - depth;
+        if rise > distance(start, end.xy()) * DEFAULT_RAMP_ANGLE.tan()
+            || rise + LINK_MARGIN >= stock.model.flute_length_mm
+            || !stock.clear_posted_axial(start, top)
+        {
+            return false;
+        }
+        let start = at(start, top, MoveKind::Link);
+        if !connections.enter_from_above(output, start, stock) {
+            return false;
+        }
+        let end = at(end.xy(), depth, MoveKind::Ramp);
+        stock.stamp(start, end);
+        output.push(end);
+        true
+    })
+}
+
+pub(super) fn recover_plunge(
+    output: &mut Vec<PathPoint>,
+    end: PathPoint,
+    stock: &ClearedColumns,
+    connections: &Connections<'_>,
+) -> bool {
+    connections.domain.legal(end.xy(), end.xy())
+        && stock.clear_posted_axial(end.xy(), end.z_chart_depth)
+        && connections.enter_from_above(output, end, stock)
+}
+
+pub(super) fn checks_climb(
+    from: PathPoint,
+    to: PathPoint,
+    stock: &ClearedColumns,
+    level: &Level,
+    domain: &TravelDomain,
+) -> bool {
+    LeadCheck::new(stock, domain, level)
+        .check_climb(from.xy(), to.xy(), None)
+        .is_some()
 }

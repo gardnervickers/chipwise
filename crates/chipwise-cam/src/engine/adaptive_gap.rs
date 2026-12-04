@@ -16,6 +16,8 @@ pub enum AdaptiveGapReason {
     CentreClearanceMargin,
     #[serde(rename = "outside_tool_reach")]
     OutsideToolReach,
+    #[serde(rename = "no_certified_arrival")]
+    NoCertifiedArrival,
 }
 
 impl AdaptiveGapReason {
@@ -29,6 +31,7 @@ impl AdaptiveGapReason {
             }
             Self::CentreClearanceMargin => "cutter clearance margin",
             Self::OutsideToolReach => "area outside tool reach",
+            Self::NoCertifiedArrival => "no stock-checked arrival to the cutting pass",
         }
     }
 }

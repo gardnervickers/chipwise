@@ -29,7 +29,7 @@ impl Gap {
     }
 }
 
-fn components(paths: &Paths64) -> Vec<Paths64> {
+pub(super) fn components(paths: &Paths64) -> Vec<Paths64> {
     let mut tree = PolyTree64::new();
     boolean_op_tree_64(
         ClipType::Union,

@@ -181,6 +181,12 @@ impl ClearedColumns {
         self.sweeps.len()
     }
 
+    pub(crate) fn floor_sweeps(&self, depth: f64) -> impl Iterator<Item = [Point; 2]> + '_ {
+        self.sweeps
+            .iter()
+            .filter_map(move |&[a, b]| clip_sweep(a, b, depth - self.model.flute_length_mm, depth))
+    }
+
     /// Prove the inflated cutter capsule clear at the connection depth.
     pub(crate) fn clear_link(&self, a: Point, b: Point, depth: f64) -> bool {
         let radius = self.radius + MARGIN + self.pad + POSTED_TOLERANCE_MM;
