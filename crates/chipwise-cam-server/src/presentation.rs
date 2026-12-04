@@ -642,6 +642,11 @@ pub(crate) fn snapshot(
                     blockers[first]["text"] = json!(messages.join(" "));
                 }
             }
+            blockers.extend(
+                rows(&plan.readiness["blockers"])
+                    .filter(|blocker| blocker["kind"] == "experimental_adaptive_preview")
+                    .cloned(),
+            );
             for reason in plan
                 .export
                 .blocking_reasons

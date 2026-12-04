@@ -51,6 +51,7 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
+    &STRATEGY,
     &ENGAGEMENT,
     &STEPDOWN,
     &STEPOVER,
@@ -255,6 +256,21 @@ pub(super) const FACING: &[(&str, SettingOverride)] = &[
     ("pattern", STANDARD),
     ("cutDirection", STANDARD),
 ];
+
+pub(super) const ROUGH3D_STRATEGY: &[(&str, SettingOverride)] = &[(
+    "strategy",
+    SettingOverride {
+        choices: Some(&[
+            super::SettingChoice::new("adaptive", "Adaptive"),
+            super::SettingChoice::new(
+                super::adaptive::EXPERIMENTAL,
+                super::adaptive::EXPERIMENTAL_LABEL,
+            ),
+            super::SettingChoice::new("pocket", "Pocket"),
+        ]),
+        ..ESSENTIAL
+    },
+)];
 
 pub(super) const ROUGHING: &[(&str, SettingOverride)] = &[
     ("radialEngagementPct", ESSENTIAL),

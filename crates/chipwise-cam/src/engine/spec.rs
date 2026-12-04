@@ -10,6 +10,7 @@ use super::{
 };
 use crate::chain::{PlanInput, plan_roughing};
 
+pub mod adaptive;
 mod capabilities;
 mod cutting;
 mod display;
@@ -607,8 +608,13 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: &[
-            ClientKind::choice("rough3d", "3D roughing", client::ROUGHING_FIELDS, &[])
-                .with_display(ClientDisplay::named("3D roughing")),
+            ClientKind::choice(
+                "rough3d",
+                "3D roughing",
+                client::ROUGHING_FIELDS,
+                client::ROUGH3D_STRATEGY,
+            )
+            .with_display(ClientDisplay::named("3D roughing")),
             ClientKind::choice("adaptive", "Adaptive pocket", client::POCKET_FIELDS, &[]),
             ClientKind::choice("pocket", "Pocket", client::POCKET_FIELDS, &[]),
             ClientKind::alias("pocket_roughing"),

@@ -843,6 +843,32 @@
           "family": "coolant"
         },
         {
+          "key": "strategy",
+          "native": "strategy",
+          "label": "Strategy",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "adaptive",
+              "label": "Adaptive"
+            },
+            {
+              "value": "adaptive_experimental",
+              "label": "Adaptive (new, experimental)"
+            },
+            {
+              "value": "pocket",
+              "label": "Pocket"
+            }
+          ],
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
           "key": "radialEngagementPct",
           "native": "max_engagement_pct",
           "label": "Radial engagement",
@@ -968,19 +994,6 @@
           "tier": "hidden",
           "editable": true,
           "family": "heights"
-        },
-        {
-          "key": "strategy",
-          "native": "strategy",
-          "label": "Strategy",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [],
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "cut"
         }
       ],
       "capabilities": {

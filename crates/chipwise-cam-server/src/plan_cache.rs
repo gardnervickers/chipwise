@@ -270,7 +270,7 @@ mod tests {
         fs::write(&material, "name: aluminum\n").unwrap();
         let build = || {
             let mut profile_watched = false;
-            let hash = build_fingerprint::source_fingerprint(&source, |path| {
+            let hash = build_fingerprint::source_fingerprint(&source, false, |path| {
                 profile_watched |= material.starts_with(path);
             })
             .unwrap();

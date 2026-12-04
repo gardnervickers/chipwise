@@ -26,7 +26,10 @@ fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
 
 mod boundary;
 mod clearance;
+mod cutter_contact;
+pub use cutter_contact::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
 mod engagement;
+mod sparse;
 pub use engagement::{CuttingReplay, EngagementReplay};
 
 /// Radial law of one axial slab. All dimensions are in millimetres.
@@ -150,6 +153,47 @@ pub fn sweep_with_cutting_inset(
     previous: Option<&PlanningStock>,
     cutting_inset_mm: Option<f64>,
 ) -> Result<PlanningSweep, String> {
+    sweep_continuation(
+        moves,
+        shape,
+        slabs,
+        settings,
+        previous,
+        cutting_inset_mm,
+        false,
+    )
+}
+
+/// Continue a private prepared audit snapshot using sparse ray updates.
+/// The dense and sparse paths use the same exact ray solver and archive.
+pub fn sweep_prepared_with_cutting_inset(
+    moves: &[PoseMove],
+    shape: StockShape,
+    slabs: &BTreeMap<u32, Vec<ProfileSlab>>,
+    settings: Settings,
+    previous: &PlanningStock,
+    cutting_inset_mm: Option<f64>,
+) -> Result<PlanningSweep, String> {
+    sweep_continuation(
+        moves,
+        shape,
+        slabs,
+        settings,
+        Some(previous),
+        cutting_inset_mm,
+        true,
+    )
+}
+
+fn sweep_continuation(
+    moves: &[PoseMove],
+    shape: StockShape,
+    slabs: &BTreeMap<u32, Vec<ProfileSlab>>,
+    settings: Settings,
+    previous: Option<&PlanningStock>,
+    cutting_inset_mm: Option<f64>,
+    prepared: bool,
+) -> Result<PlanningSweep, String> {
     if cutting_inset_mm.is_some_and(|inset| !inset.is_finite() || inset < 0.0) {
         return Err("Planning cutting inset must be finite and nonnegative".into());
     }
@@ -160,6 +204,7 @@ pub fn sweep_with_cutting_inset(
     let box_blank = previous.map_or(matches!(shape, StockShape::Box { .. }), |stock| {
         stock.box_blank
     });
+    let planning_predecessor = previous;
     let previous = previous.map(|stock| &stock.stock);
     let (min, max) = shape.bounds()?;
     let longest = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
@@ -224,89 +269,79 @@ pub fn sweep_with_cutting_inset(
         return Err("Planning history exceeds the sweep index budget".into());
     }
     let offset = previous_sweep_count as u32;
-    // The axes read the same immutable input but own disjoint ray grids.
-    // Leave aggregation in axis and ray order to preserve the exact sum,
-    // collision tie-breaking, and the first error when several axes fail.
-    let mut swept_rays = [Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
-    swept_rays
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(axis, output)| {
-            let initial = previous.map_or_else(
-                || {
-                    shape
-                        .cylinder()
-                        .map_or(InitialStock::Box, InitialStock::Cylinder)
-                },
-                |stock| InitialStock::Continued(&stock.rays[axis]),
-            );
-            let start = std::time::Instant::now();
-            *output = sweep_grid(
-                grid,
-                axis,
-                Range::new(min[axis], max[axis]),
-                initial,
-                &sweeps,
-                offset,
-                None,
-                &NEVER_CANCELED,
-            );
-            if profiling && let Ok(output) = output {
-                eprintln!(
-                    "planning stock: axis {axis}, {} rays swept in {:.3} ms",
-                    output.len(),
-                    start.elapsed().as_secs_f64() * 1000.0,
+    let mut totals = ReplayTotals {
+        moves,
+        sweeps: &sweeps,
+        offset,
+        grid,
+        remaining_mm3: 0.0,
+        removed_mm3: 0.0,
+        collisions: BTreeMap::new(),
+    };
+    let (rays, sparse_remaining) = if prepared {
+        let predecessor =
+            planning_predecessor.ok_or("Prepared replay requires predecessor stock")?;
+        let (rays, summary) = sparse::continue_rays(predecessor, &mut totals)?;
+        (rays, Some(summary))
+    } else {
+        // The axes read the same immutable input but own disjoint ray grids.
+        // Leave aggregation in axis and ray order to preserve the exact sum,
+        // collision tie-breaking, and the first error when several axes fail.
+        let mut swept_rays = [Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())];
+        swept_rays
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(axis, output)| {
+                let initial = previous.map_or_else(
+                    || {
+                        shape
+                            .cylinder()
+                            .map_or(InitialStock::Box, InitialStock::Cylinder)
+                    },
+                    |stock| InitialStock::Continued(&stock.rays[axis]),
                 );
-            }
-        });
-    let [x, y, z] = swept_rays;
-    let rays = [x?, y?, z?];
-    let mut remaining_mm3 = 0.0;
-    let mut removed_mm3 = 0.0;
-    let mut collisions = BTreeMap::new();
-    for (axis, output) in rays.iter().enumerate() {
-        let (u, v) = axes(axis);
-        let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
-        for (index, ray) in output.iter().enumerate() {
-            for interval in ray.intervals.iter() {
-                let volume = (interval.range.high - interval.range.low) * ray_area;
-                if interval.source == UNCUT {
-                    remaining_mm3 += volume;
-                    continue;
+                let start = std::time::Instant::now();
+                *output = sweep_grid(
+                    grid,
+                    axis,
+                    Range::new(min[axis], max[axis]),
+                    initial,
+                    &sweeps,
+                    offset,
+                    None,
+                    &NEVER_CANCELED,
+                );
+                if profiling && let Ok(output) = output {
+                    eprintln!(
+                        "planning stock: axis {axis}, {} rays swept in {:.3} ms",
+                        output.len(),
+                        start.elapsed().as_secs_f64() * 1000.0,
+                    );
                 }
-                if interval.source < offset {
-                    continue;
-                }
-                removed_mm3 += volume;
-                let record = &sweeps[(interval.source - offset) as usize];
-                if !record.collision {
-                    continue;
-                }
-                let m = &moves[record.motion];
-                let mut location =
-                    ray_point(grid, axis, index % grid.dims[u], index / grid.dims[u]);
-                location[axis] = interval.range.low.midpoint(interval.range.high);
-                let time = contact_time(record, &recorded(m), location);
-                let collision = collisions
-                    .entry((record.motion, record.component))
-                    .or_insert(Collision {
-                        t: time,
-                        line: m.line,
-                        source: None,
-                        op: m.op,
-                        rotary: record.rotary,
-                        component: record.component,
-                        location,
-                        volume_mm3: 0.0,
-                    });
-                collision.volume_mm3 += volume;
-                if time < collision.t {
-                    collision.t = time;
-                    collision.location = location;
-                }
+            });
+        let [x, y, z] = swept_rays;
+        let dense = [x?, y?, z?];
+        for (axis, rays) in dense.iter().enumerate() {
+            for (index, ray) in rays.iter().enumerate() {
+                totals.add_ray(axis, index, ray, true);
             }
         }
-    }
+        let mut dense = dense.into_iter();
+        let shared = std::array::from_fn(|axis| {
+            ReplayVec::share(
+                dense.next().expect("three ray grids"),
+                previous.map(|stock| &stock.rays[axis]),
+                |a, b| Arc::ptr_eq(&a.0, &b.0),
+            )
+        });
+        (shared, None)
+    };
+    let ReplayTotals {
+        remaining_mm3,
+        removed_mm3,
+        collisions,
+        ..
+    } = totals;
     let collisions: Vec<_> = collisions.into_values().collect();
     let stock = Simulation {
         summary: Summary {
@@ -317,16 +352,7 @@ pub fn sweep_with_cutting_inset(
         collisions: Vec::new(),
         regions: Vec::new(),
         grid,
-        rays: {
-            let mut axes = rays.into_iter();
-            std::array::from_fn(|axis| {
-                ReplayVec::share(
-                    axes.next().expect("three ray grids"),
-                    previous.map(|stock| &stock.rays[axis]),
-                    |a, b| Arc::ptr_eq(&a.0, &b.0),
-                )
-            })
-        },
+        rays,
         sweeps: ReplayVec::append(
             previous_sweeps,
             sweeps.into_iter().map(|mut sweep| {
@@ -359,10 +385,77 @@ pub fn sweep_with_cutting_inset(
             geometry,
             box_blank,
             uncut_box,
+            sparse_remaining,
         },
         removed_mm3,
         collisions,
     })
+}
+
+struct ReplayTotals<'a> {
+    moves: &'a [PoseMove],
+    sweeps: &'a [RecordedSweep],
+    offset: u32,
+    grid: Grid,
+    remaining_mm3: f64,
+    removed_mm3: f64,
+    collisions: BTreeMap<(usize, Component), Collision>,
+}
+
+fn ray_area(grid: Grid, axis: usize) -> f64 {
+    let (u, v) = axes(axis);
+    grid.pitch[u] * grid.pitch[v] / 3.0
+}
+
+impl ReplayTotals<'_> {
+    fn add_ray(&mut self, axis: usize, index: usize, ray: &Ray, sum_remaining: bool) {
+        let area = ray_area(self.grid, axis);
+        let (u, _) = axes(axis);
+        for interval in ray.intervals.iter() {
+            if interval.source == UNCUT {
+                if sum_remaining {
+                    self.remaining_mm3 += (interval.range.high - interval.range.low) * area;
+                }
+                continue;
+            }
+            if interval.source < self.offset {
+                continue;
+            }
+            let volume = (interval.range.high - interval.range.low) * area;
+            self.removed_mm3 += volume;
+            let record = &self.sweeps[(interval.source - self.offset) as usize];
+            if !record.collision {
+                continue;
+            }
+            let m = &self.moves[record.motion];
+            let mut location = ray_point(
+                self.grid,
+                axis,
+                index % self.grid.dims[u],
+                index / self.grid.dims[u],
+            );
+            location[axis] = interval.range.low.midpoint(interval.range.high);
+            let time = contact_time(record, &recorded(m), location);
+            let collision = self
+                .collisions
+                .entry((record.motion, record.component))
+                .or_insert(Collision {
+                    t: time,
+                    line: m.line,
+                    source: None,
+                    op: m.op,
+                    rotary: record.rotary,
+                    component: record.component,
+                    location,
+                    volume_mm3: 0.0,
+                });
+            collision.volume_mm3 += volume;
+            if time < collision.t {
+                collision.t = time;
+                collision.location = location;
+            }
+        }
+    }
 }
 
 fn recorded(movement: &PoseMove) -> RecordedMove {
@@ -383,6 +476,7 @@ pub struct PlanningStock {
     geometry: Option<Arc<MotionBlock>>,
     box_blank: bool,
     uncut_box: bool,
+    sparse_remaining: Option<sparse::Remaining>,
 }
 
 struct MotionBlock {
@@ -418,7 +512,7 @@ impl PlanningStock {
         hash.update([
             u8::from(self.box_blank),
             u8::from(self.uncut_box),
-            u8::from(self.remaining_mm3() == 0.0),
+            u8::from(self.is_empty()),
         ]);
         for ray in sim.rays.iter().flat_map(ReplayVec::iter) {
             if let Some(material) = ray.material {
@@ -530,7 +624,17 @@ impl PlanningStock {
     }
 
     pub fn remaining_mm3(&self) -> f64 {
-        self.stock.summary.remaining_mm3
+        self.sparse_remaining
+            .as_ref()
+            .map_or(self.stock.summary.remaining_mm3, |summary| {
+                summary.volume(&self.stock)
+            })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sparse_remaining
+            .as_ref()
+            .map_or_else(|| self.remaining_mm3() == 0.0, |summary| summary.is_empty())
     }
 
     /// Center of volume using the same three ray grids as the volume estimate.
@@ -795,6 +899,9 @@ impl PlanningStock {
     /// part/deviation labels. Returns an error if the boundary would exceed
     /// the planning mesh budget.
     pub fn mesh(&self) -> Result<StockMesh, String> {
+        if self.is_empty() {
+            return Ok(StockMesh::default());
+        }
         boundary::mesh(&self.stock, self.box_blank)
     }
 

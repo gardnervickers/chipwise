@@ -325,6 +325,32 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "strategy",
+      "label": "Strategy",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "adaptive",
+          "label": "Adaptive"
+        },
+        {
+          "value": "adaptive_experimental",
+          "label": "Adaptive (new, experimental)"
+        },
+        {
+          "value": "pocket",
+          "label": "Pocket"
+        }
+      ],
+      "value": ""
+    },
+    {
+      "section": "Cutting parameters",
       "key": "radialEngagementPct",
       "label": "Radial engagement",
       "unit": "%",
@@ -340,15 +366,6 @@
       "type": "number",
       "value": "",
       "placeholder": "4"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "stepover",
-      "label": "Stepover",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -375,6 +392,15 @@
       "unit": "",
       "type": "text",
       "value": "rough3d"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepover",
+      "label": "Stepover",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -6885,6 +6911,32 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "strategy",
+      "label": "Strategy",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "adaptive",
+          "label": "Adaptive"
+        },
+        {
+          "value": "adaptive_experimental",
+          "label": "Adaptive (new, experimental)"
+        },
+        {
+          "value": "pocket",
+          "label": "Pocket"
+        }
+      ],
+      "value": ""
+    },
+    {
+      "section": "Cutting parameters",
       "key": "radialEngagementPct",
       "label": "Radial engagement",
       "unit": "%",
@@ -6900,15 +6952,6 @@
       "type": "number",
       "value": "",
       "placeholder": "4"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "stepover",
-      "label": "Stepover",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -6935,6 +6978,15 @@
       "unit": "",
       "type": "text",
       "value": "rough3d"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepover",
+      "label": "Stepover",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
