@@ -201,7 +201,7 @@ const SNAP_FROM = [['stock', 'Stock box'], ['part', 'Model box'], ['point', 'Poi
 const SNAP_HELP = {
   stock:'Click a corner, edge middle or centre of the <span class="sw stock"></span>stock box.',
   part:'Click a corner, edge middle or centre of the <span class="sw part"></span>model box.',
-  point:'Click anywhere on the part; the zero stays at that point of the model.',
+  point:'Click an <span class="sw model"></span>edge end, edge middle or hole centre, or anywhere on the part; the zero stays at that point of the model.',
 };
 
 function pickCard(setup, picking, snapBox) {
