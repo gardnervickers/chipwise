@@ -1,0 +1,255 @@
+SETUP SHEET  manifold (manifold.step, part 100.0 x 70.0 x 40.0 mm)
+Programs - | job rev 4 | model sha256 0007...5028 | generated 2026-12-03 18:34
+STATUS: DRAFT - NOT POSTED
+  - No posted program is available.
+
+Material    Acetal / Delrin (POM)
+Machine     Generic LinuxCNC mill (2.2 kW | 300-24000 rpm)
+Post        LinuxCNC (.ngc)
+Coolant     Flood (M8)
+Stock       104 x 74 x 42 mm (part +2 sides, +1 top, +1 bottom mm)
+Stock blank - (check: >= 104 x 74 x 42 mm)
+Cycle time  2:23:04 (incl. 22 tool changes x 8 s)
+Tools       0 tools
+
+RUN ORDER
+  Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
+  1      Top            Vise grip...   G54 stock FL, Z0 top      manifold_setup1.ngc               18  1:58:07
+  2      Bottom flip X  Soft jaws...   G55 stock FL, Z0 rem top  manifold_setup2.ngc               10    24:58
+  Total                                                                                            28  2:23:04
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+       Tool  Description                        D   Flute   Stickout  Holder              Used in
+  -
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+  NOTE      8 blend notes.
+  NOTE      Boss: General roughing targets this area. No verified operation explicitly targets the feature.
+  NOTE      2 pocket notes.
+  NOTE      2 section recesse notes.
+
+manifold | - | rev 4 | DRAFT - NOT POSTED | Page 1 of 3
+
+==============================================================================================================
+SETUP 1/2 Top (vise)
+  manifold_setup1.ngc | G54 | 18 ops | 1:58:07
+------------------------------------------------------------------------------------------------------
+BEFORE YOU START
+  1 [ ] Clamp the blank top up, bottom 6.3 mm in the jaws, on parallels.
+  2 [ ] Set G54. Z0 = stock top, X0 Y0 = front-left corner of stock.
+  3 [ ] Hold this setup until the job is ready to run.
+HOLDING AND ORIGIN
+  WORKHOLDING  OK | Support 16.22% (1248.0/7696.0 mm^2, nominal edge parallels). CoG margin 37.00 mm. Cut
+               overhang 0.00 mm, axial overhang 0.00 mm. Heaviest op Rough stock at 267 N tangential and 187 N
+               axial. Seat moment 19.08 N m. Holding factor 9.31.
+  Work offset  G54
+  Touch off    Z0 = stock top, X0 Y0 = front-left corner of stock
+  Stock        104 x 74 x 42 mm
+  Vise         Jaws along X, 150 mm wide. Grip bottom 6.3 mm. Stock stands 35.7 mm proud.
+  Clamps       None
+  Keep-outs    None
+  Deepest cut  Z -34.7 mm (op 18, contour)
+  Program      Not posted: No program has been posted for this revision.
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
+    1  Face stock                           -       10491    5000    0.8 / 6.0      -0.8  -               0:34
+         DETAIL    zigzag 0 deg, zigzag, leaves 0.2 floor, plunge 833 mm/min
+         NOTE      Facing speed uses generic material/tool-material milling data; insert grade and geometry
+                   are not modeled.
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Automatic process speed from generic_facing (material_milling_speed_profile);
+                   speed_resolution records process factors and spindle limits.
+         NOTE      Calculator limits: feed, rpm, power.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+    2  Rough stock                          -       10150    5000    4.2 / 1.8     -34.5  -              43:41
+         DETAIL    adaptive, leaves 0.2 floor / 0.3 wall, plunge 714 mm/min, 15 % engagement
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+    3  Finish top face Z-1                  -       16181    4660    0.2 / 7.2      -1.0  -               1:01
+         DETAIL    parallel 0 deg, oneWay, leaves 0 floor / 0 wall, plunge 621 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+    4  Spot drill 1 hole                    -        9702    1863    3.0 / 6.0     -10.0  -               0:09
+         DETAIL    plunge 1863 mm/min
+         NOTE      Spot drilling uses a generic drill-speed baseline; engaged tip diameter is not modeled.
+         NOTE      Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Calculator limits: rpm, feed, power.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+    5  Spot drill 4 holes                   -        9702    1863    3.0 / 6.0      -4.0  -               0:11
+         DETAIL    plunge 1863 mm/min
+         NOTE      Spot drilling uses a generic drill-speed baseline; engaged tip diameter is not modeled.
+         NOTE      Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Calculator limits: rpm, feed, power.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+    6  Machine 1 x D6 mm                    -        2021     359   16.0 / 6.0     -23.0  -               0:11
+         DETAIL    plunge 359 mm/min
+         NOTE      Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Drill feed from 0.076-0.178 mm/rev (RedLine's HSS drill feeds for a 6 mm drill in acetal,
+                   1/8-1/4 in band, medium to heavy).
+         NOTE      Calculator limits: rpm, torque, feed.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+    7  Machine 4 x D6.8 mm                  -        1783     408   20.0 / 6.8     -21.0  -               0:23
+         DETAIL    plunge 408 mm/min
+         NOTE      Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Drill feed from 0.127-0.229 mm/rev (RedLine's HSS drill feeds for a 6.8 mm drill in acetal,
+                   1/4-1/2 in band, medium to heavy).
+         NOTE      Calculator limits: torque, rpm, feed.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+    8  Thread mill M8x1.25 x 4              -       24000     965            -     -17.0  -               0:45
+         DETAIL    plunge 965 mm/min
+         NOTE      Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 640.5 to
+                   452.4 m/min.
+         NOTE      Feed is converted to the tool-centre path; confirm whether your CAM/controller expects
+                   centre or contour feed.
+    9  Finish floor Z-7                     -       16181    4660    0.2 / 7.2      -7.0  -               0:48
+         DETAIL    zigzag 0 deg, zigzag, leaves 0 floor / 0 wall, plunge 621 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   10  Rough floor rest Z-16                -       16668    5000    2.1 / 0.9     -15.9  -               9:50
+         DETAIL    adaptive, leaves 0.1 floor / 0.0 wall, plunge 714 mm/min, 15 % engagement
+         NOTE      Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 610.0 to
+                   452.4 m/min.
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   11  Finish floor Z-16                    -       16181    4660    0.2 / 7.2     -16.0  -               1:14
+         DETAIL    zigzag 0 deg, zigzag, leaves 0 floor / 0 wall, plunge 621 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   12  Rough floor rest Z-23                -       16668    5000    2.1 / 0.9     -22.9  -              50:02
+         DETAIL    adaptive, leaves 0.1 floor / 0.0 wall, plunge 714 mm/min, 15 % engagement
+         NOTE      Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 610.0 to
+                   452.4 m/min.
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+         NOTE      Chip evacuation for the closed roughing cavity at X38.78 Y26.39 Z-22.88 mm. Depth is 3.64x
+                   tool diameter. 6 full chip-clearance retracts with fed returns.
+   13  Finish floor Z-23                    -       16181    4660    0.2 / 7.2     -23.0  -               2:21
+         DETAIL    zigzag 0 deg, zigzag, leaves 0 floor / 0 wall, plunge 621 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   14  Finish stepped shoulder Z-7          -        9073    5000    6.0 / 0.3      -7.0  -               0:33
+         DETAIL    leaves 0.1 floor / 0.3 wall, plunge 208 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   15  Finish pocket wall Z-16              -       17674    5000   15.0 / 0.3     -15.9  -               0:28
+         DETAIL    leaves 0.1 floor / 0.3 wall, plunge 291 mm/min
+         NOTE      Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 640.5 to
+                   452.4 m/min.
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   16  Finish island wall Z-23              -       10918    5000   16.0 / 0.3     -22.9  -               0:29
+         DETAIL    leaves 0.1 floor / 0.3 wall, plunge 227 mm/min
+         NOTE      Calculator limits: feed, rpm, power.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   17  Finish pocket wall Z-23              -       17674    5000   22.0 / 0.3     -22.9  -               0:27
+         DETAIL    leaves 0.1 floor / 0.3 wall, plunge 291 mm/min
+         NOTE      Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 640.5 to
+                   452.4 m/min.
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   18  Mill outside profile                 -        9073    5000   34.7 / 0.3     -34.7  -               4:58
+         DETAIL    plunge 208 mm/min
+         NOTE      Calculator limits: feed, rpm, torque.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+       Setup 1 total, 15 tool changes                                                                  1:58:07
+
+manifold | - | rev 4 | DRAFT - NOT POSTED | Page 2 of 3
+
+==============================================================================================================
+SETUP 2/2 Bottom (vise)
+  manifold_setup2.ngc | G55 | 10 ops | 24:58
+------------------------------------------------------------------------------------------------------
+FLIP FROM SETUP 1
+  1 [ ] Remove the part and deburr. The finished top face goes down.
+  2 [ ] Flip 180 degrees about X. Back edge to front. Set G55 using the touch-off below before running setup
+        2.
+  3 [ ] Use soft jaws, on parallels. Grip the bottom 6.3 mm of the finished walls.
+  4 [ ] Set G55. Z0 = the stock face now up, X0 Y0 = front-left corner of original blank.
+  5 [ ] Check: Z0 is 34.7 mm above the jaw tops. Target thickness 40.0 mm.
+HOLDING AND ORIGIN
+  WORKHOLDING  OK | Support 16.22% (1248.0/7696.0 mm^2, nominal edge parallels). CoG margin 36.41 mm. Cut
+               overhang 0.00 mm, axial overhang 0.00 mm. Heaviest op Rough stock at 267 N tangential and 187 N
+               axial. Seat moment 18.80 N m. Holding factor 9.45.
+  Work offset  G55
+  Touch off    Z0 = the stock face now up, X0 Y0 = front-left corner of original blank
+  Stock on entry 104 x 74 x 41 mm
+  Vise         Soft jaws along X, 150 mm wide. Grip bottom 6.3 mm. Stock stands 34.7 mm proud.
+  Clamps       None
+  Keep-outs    None
+  Deepest cut  Z -11.0 mm (op 26, bore)
+  Program      Not posted: No program has been posted for this revision.
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
+   19  Face stock                           -       10491    5000    0.8 / 6.0      -0.8  -               0:34
+         DETAIL    zigzag 0 deg, zigzag, leaves 0.2 floor, plunge 833 mm/min
+         NOTE      Facing speed uses generic material/tool-material milling data; insert grade and geometry
+                   are not modeled.
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Automatic process speed from generic_facing (material_milling_speed_profile);
+                   speed_resolution records process factors and spindle limits.
+         NOTE      Calculator limits: feed, rpm, power.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   20  Rough stock                          -       10150    5000    4.2 / 1.8      -8.8  -               6:40
+         DETAIL    adaptive, leaves 0.2 floor / 0.3 wall, plunge 714 mm/min, 15 % engagement
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   21  Finish top face Z-1                  -       16181    4660    0.2 / 7.2      -1.0  -               1:04
+         DETAIL    parallel 0 deg, oneWay, leaves 0 floor / 0 wall, plunge 621 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   22  Rough floor rest Z-9                 -       16668    5000    2.1 / 0.9      -8.9  -              11:53
+         DETAIL    adaptive, leaves 0.1 floor / 0.0 wall, plunge 714 mm/min, 15 % engagement
+         NOTE      Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 610.0 to
+                   452.4 m/min.
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   23  Finish floor Z-9                     -       16181    4660    0.2 / 7.2      -9.0  -               0:37
+         DETAIL    zigzag 0 deg, zigzag, leaves 0 floor / 0 wall, plunge 621 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   24  Finish pocket wall Z-9               -       10918    5000    8.0 / 0.3      -8.9  -               0:22
+         DETAIL    leaves 0.1 floor / 0.3 wall, plunge 227 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   25  Spot drill 4 holes                   -        9702    1863    2.5 / 6.0      -3.5  -               0:11
+         DETAIL    plunge 1863 mm/min
+         NOTE      Spot drilling uses a generic drill-speed baseline; engaged tip diameter is not modeled.
+         NOTE      Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+         NOTE      Generic cutting-speed starting values; tool-specific data or an optional override takes
+                   precedence.
+         NOTE      Calculator limits: rpm, feed, power.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   26  Machine 4 x D5 mm                    -       24000     239    0.5 / 2.0     -11.0  -               2:03
+         DETAIL    plunge 239 mm/min
+         NOTE      Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 488.0 to
+                   301.6 m/min.
+         NOTE      Calculator limits: rpm, feed, bending_stress.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+         NOTE      The bore feed accounts for its smallest tool-center orbit (0.500 mm diameter).
+   27  Rough outside wall stock             -       16068    5000   1.2 / 12.0      -9.0  -               1:13
+         DETAIL    leaves 0.0 wall, plunge 667 mm/min
+         NOTE      Calculator limits: feed, rpm, power.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+   28  Finish pocket wall Z-9               -        9073    5000    8.0 / 0.3      -8.9  -               0:23
+         DETAIL    leaves 0.1 floor / 0.3 wall, plunge 208 mm/min
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+       Setup 2 total, 7 tool changes                                                                     24:58
+
+SIGN-OFF
+  Programmed by __________  Set up by __________  First part checked __________  Date __________
+
+manifold | - | rev 4 | DRAFT - NOT POSTED | Page 3 of 3

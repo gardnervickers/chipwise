@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "round": "smoke-wb1",
+  "mode": "smoke",
+  "created_utc": "2026-12-03T23:19:05+00:00",
+  "harness_commit": "d9b7173709c5569c75fb9ae7ae319f5d459288a1",
+  "server_commit": "d9b7173709c5569c75fb9ae7ae319f5d459288a1",
+  "server_url": "http://127.0.0.1:8794/wb/",
+  "server_event_dir": "/Users/gardnervickers/chipwise-trials/server/smoke-wb1/jobs",
+  "seed": 20261203,
+  "part_seed": 2315979243188322378,
+  "budget": "45 minutes or 60 tool rounds, whichever comes first",
+  "trials": [
+    {
+      "id": "bracket-rosa",
+      "part": "bracket",
+      "part_file": "parts/bracket.step",
+      "part_spec": null,
+      "persona": "rosa",
+      "challenge": "exclude-region"
+    },
+    {
+      "id": "manifold-marcus",
+      "part": "manifold",
+      "part_file": "parts/manifold.step",
+      "part_spec": null,
+      "persona": "marcus",
+      "challenge": "material-delrin"
+    },
+    {
+      "id": "mold-takeo",
+      "part": "mold",
+      "part_file": "parts/mold.step",
+      "part_spec": null,
+      "persona": "takeo",
+      "challenge": "oversize-stock"
+    },
+    {
+      "id": "challenge-jen",
+      "part": "challenge",
+      "part_file": "parts/challenge-2315979243188322378.step",
+      "part_spec": "parts/challenge-2315979243188322378.json",
+      "persona": "jen",
+      "challenge": "exclude-region"
+    }
+  ]
+}

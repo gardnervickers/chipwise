@@ -1,0 +1,2348 @@
+OpenAI Codex v0.172.0
+--------
+workdir: /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+model: gpt-6.2-sol
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a23e3f-ff1b-7f01-80b5-6c8ad609d002
+--------
+user
+# Shop trial for Marcus Webb
+
+- **Shop background** — Programs and sets up a multi-station LinuxCNC mill for small batches of manifolds and related parts.
+- **CAM experience** — Uses Mastercam for production work and reads posted G-code at the control.
+- **What you scrutinise** — Methodical about setups and suspicious of silent changes. Checks work offsets after flips, tool calls, coolant and whether the posted program agrees with the setup sheet.
+
+## Job
+
+- STEP file to import — `/Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/parts/manifold.step`
+- Workbench URL — http://127.0.0.1:8794/wb/
+- Output directory — `/Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus`
+- Time and tool-round budget — 45 minutes or 60 tool rounds, whichever comes first
+
+**Shop challenge**
+
+> The part is now Delrin (acetal). Use plastic-appropriate high feeds/speeds and make sure there is no dwelling/rubbing; finish passes should be single full-depth springless passes.
+
+Act as this machinist on a first visit to the workbench. Import the supplied STEP file. Choose the job material, a LinuxCNC machine profile, stock and workholding. Set up the operations needed to machine the part and meet the challenge, including outside profiling and pocket roughing where applicable. Simulate and verify the job, review findings and correct what you can through the workbench. Post for LinuxCNC and download the actual `.ngc` program files, setup sheet and saved job JSON. Preserve each downloaded program intact. Review the files you downloaded as you would before sending the job to the shop floor. If you reach a blocker or exhaust the budget, preserve the evidence and report how far you got.
+
+## Workbench feature set
+
+- **Operation kinds** — `bore` (bore), `counterbore` (Counterbore), `drilling` (Drill), `edge_chamfer` (Chamfer edges), `facing` (Face stock), `flat_finish` (Finish flat faces), `holes` (Drill / Helical bore / Peck drill), `outside_profile` (Outside profile), `parallel_finish` (3D parallel finishing), `pencil` (Pencil finishing), `reaming` (Ream), `rest` (Rest finishing), `rest_rough` (Rest roughing), `roughing` (3D roughing / Adaptive pocket / Pocket), `scallop_finish` (3D scallop finishing), `slot` (Mill slot), `spot` (Spot drill), `spot_drill` (spot_drill), `swarf_finish` (Swarf flank finishing), `tap` (Tap), `tapping` (tapping), `thread` (Thread mill), `thread_mill` (thread_mill), `trace` (trace), `wall_finish` (Finish walls), `waterline_finish` (3D waterline finishing)
+- **Materials** — `a36_hot_rolled` (A36 hot rolled steel), `acetal` (Acetal / Delrin (POM)), `aluminum` (Aluminum (6061)), `aluminum_cast_high_silicon` (High-silicon cast aluminum), `brass` (Free-machining brass), `cast_iron` (Gray cast iron), `machinable_wax` (Machinable wax), `stainless_steel` (Austenitic stainless steel), `steel_1018` (1018 mild steel), `steel_4140` (4140 alloy steel), `titanium` (Ti-6Al-4V (titanium))
+- **Machine profiles** — `bt30-carousel-vmc` (BT30 carousel VMC), `compact-er11-router` (Compact ER11 router), `generic-mill` (Generic LinuxCNC mill), `generic-tcp-trunnion` (generic-tcp-trunnion), `pm728vt` (Precision Matthews PM-728VT), `tormach_770` (Tormach 770), `xyz` (xyz), `xyz-rigid-tap` (xyz-rigid-tap), `xyza-table` (xyza-table), `xyzac-table-table` (xyzac-table-table), `xyzac-tight` (xyzac-tight), `xyzbc-head-head` (xyzbc-head-head), `xyzbc-head-table` (xyzbc-head-table)
+- **Axis modes** — `3+1-indexed` (3+1 indexed), `3+2-indexed` (3+2 indexed), `3-axis` (3-axis)
+- **Posts** — `iso-tcp` (Generic ISO TCP), `linuxcnc` (LinuxCNC TCP (switchkins))
+
+## Verdict
+
+**smoke mode.** Judge the posted job for unsafe or contradictory output. A disclosed coverage gap can be acceptable if you would run the posted scope as-is. Use BLOCKED if an absent feature keeps you from running the job.
+
+- **PASS** — You would run the posted job as-is within the scope of this round.
+- **FAIL** — A listed feature misbehaved within the scope of this round, or unsafe or contradictory output got through. A job labelled READY, verified or ready-to-run while coverage or readiness says it is incomplete is a false-ready failure.
+- **BLOCKED** — You decline because the job needs a feature absent from the list above. Name the missing feature. A BLOCKED verdict that names any listed feature counts as FAIL.
+
+When judging readiness, compare the setup sheet and downloads with the workbench coverage and readiness findings. A false-ready finding takes precedence over a missing feature.
+
+## Browser and evidence
+
+Use the workbench at the supplied URL through a real browser. Use its visible screens and ordinary browser interactions. Read only this brief and files supplied or produced for this trial. Never read the repository, server source, developer tools or previous trial artifacts. Do not call application APIs directly, bypass the workbench or hand-edit a posted program. Local commands may drive the browser, write trial artifacts and inspect the downloaded files. Keep the trial on the browser and in the supplied output directory.
+
+Use the available Playwright browser tools or open a Node REPL (`node`) with the installed `playwright` package available. In the same running REPL, create a headless persistent Chromium context and open the workbench once. If your environment requires a preinstalled Chromium executable, pass its path as `executablePath` in the launch options.
+
+```js
+// require honours NODE_PATH; a dynamic import() does not.
+const { chromium } = require('playwright')
+const { mkdtemp, mkdir } = await import('node:fs/promises')
+const { tmpdir } = await import('node:os')
+const { join } = await import('node:path')
+const profile = await mkdtemp(join(tmpdir(), 'chipwise-persona-'))
+const context = await chromium.launchPersistentContext(profile, {
+  headless: true,
+  acceptDownloads: true,
+})
+const page = context.pages()[0] ?? await context.newPage()
+await page.goto('WORKBENCH_URL')
+```
+
+Substitute the supplied URL for `WORKBENCH_URL`. Reuse that process, context and page for the whole trial so in-progress edits survive between actions. Keep the page open while commands run, and save the job through the workbench when available. Capture browser download events before triggering each export. For each file, use the Playwright download object's `saveAs()` to save it to the output directory under its suggested filename, accounting for multiple files and versions.
+
+Save screenshots under `screens/` in the output directory. Use readable filenames and reference them in the log. Capture important setup or verification states, struggles and the post outcome when available.
+
+```js
+const outputDir = 'OUTPUT_DIRECTORY'
+await mkdir(join(outputDir, 'screens'), { recursive: true })
+await page.screenshot({ path: join(outputDir, 'screens', '01-import.png') })
+```
+
+Substitute the supplied output directory for `OUTPUT_DIRECTORY`.
+
+## Log and report
+
+Append to `log.md` as you work, with a wall-clock timestamp on each entry. Record actions, UI messages, what you expected, what happened and the outcome of any workaround. Prefix each struggle after its timestamp with `STUMBLE (minor)`, `STUMBLE (major)` or `STUMBLE (BLOCKER)`.
+
+- **Minor** is friction you can resolve in the workbench without meaningful impact on confidence or the job.
+- **Major** is substantial rework, misleading output or a material concern that you can recover from or work around within the trial.
+- **BLOCKER** is a required step or constraint you cannot achieve through the UI, or an output you would refuse to run because of an unresolved program or setup issue.
+
+Finish with a short `report.md` even if you did not get to posting. State which stages you completed and list the files you downloaded. Say whether you got G-code out, whether you would run it and under what conditions, and which parts of the shop challenge you confirmed or left unmet. Summarise the blocker, major and minor struggles and link to their evidence in the log, screenshots or downloaded programs. Cite G-code line numbers when relevant. Close your browser context after saving your evidence and report.
+
+End `report.md` with this block. Choose one verdict and one false-ready value. Use comma-separated feature IDs or `none`. Give trial-relative evidence paths for a false-ready finding, or `none` when there is no such finding.
+
+```text
+VERDICT: PASS|FAIL|BLOCKED
+MISSING FEATURES: <ids or none>
+FALSE READY: yes|no
+EVIDENCE: <paths or none>
+```
+
+## Local browser environment
+
+`require('playwright')` resolves from this output directory. Launch Chromium with `executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'` and `args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']` so the 3D view gets a WebGL context. Headless Chrome may need to run outside the command sandbox.
+
+warning: `[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled.
+warning: `[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled.
+warning: Under-development features enabled: local_thread_store_compression. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set `suppress_unstable_features_warning = true` in /Users/gardnervickers/.codex/config.toml.
+codex
+I’ll run the trial through the Workbench in one browser session, capture the setup and verification evidence, and review the downloaded files before making a shop-floor call.
+exec
+/run/current-system/sw/bin/zsh -lc "node -p \"require.resolve('playwright')\"" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 62ms:
+/Users/gardnervickers/.claude/worktrees/chipwise-persona-smoke/cam/web-next/node_modules/playwright/index.js
+
+exec
+/run/current-system/sw/bin/zsh -lc 'node -i' in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+exec
+/run/current-system/sw/bin/zsh -lc "ls -la
+python3 - <<'PY'
+import json
+d=json.load(open('manifold.chipwise.json'))
+for k,v in d.items():
+ print(k, list(v)[:40] if isinstance(v,dict) else len(v) if isinstance(v,(list,str)) else v)
+PY" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+total 360
+drwxr-xr-x  9 gardnervickers staff    288 Dec  3 18:34 .
+drwxr-xr-x 13 gardnervickers staff    416 Dec  3 18:21 ..
+-rw-r--r--  1 gardnervickers staff   8860 Dec  3 18:21 brief.md
+-rw-r--r--  1 gardnervickers staff  10541 Dec  3 18:31 codex.out
+-rw-r--r--  1 gardnervickers staff   1373 Dec  3 18:34 log.md
+-rw-r--r--  1 gardnervickers staff  18279 Dec  3 18:34 manifold-setup-sheet.txt
+-rw-r--r--  1 gardnervickers staff 319267 Dec  3 18:34 manifold.chipwise.json
+lrwxr-xr-x  1 gardnervickers staff     88 Dec  3 18:21 node_modules -> /Users/gardnervickers/.claude/worktrees/chipwise-persona-smoke/cam/web-next/node_modules
+drwxr-xr-x 10 gardnervickers staff    320 Dec  3 18:34 screens
+engine ['step', 'units', 'material', 'machine', 'machine_overrides', 'tools', 'prefs', 'finish_tolerance_mm', 'wcs', 'postprocessor', 'post_options', 'stock', 'setups', 'fixtures', 'tool_library', 'operations', 'coolant']
+settings ['material', 'machine', 'post', 'coolant', 'wcs', 'origin', 'stock', 'prefs', 'tools', 'simulation']
+fixtures ['items']
+ops []
+setup_fixtures []
+deleted 0
+accepted 0
+plastic_finish_edited False
+
+exec
+/run/current-system/sw/bin/zsh -lc "python3 - <<'PY'
+import json
+d=json.load(open('manifold.chipwise.json'))['engine']
+for k in ('material','machine','coolant','wcs','stock','setups','fixtures','prefs','post_options'):
+ print(k,str(d[k])[:2000])
+for i,o in enumerate(d['operations'],1):
+ print(i,str(o)[:650] if i in [2,10,14,15,16,17,18,24,28] else (o.get('name'),o.get('kind')))
+PY" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+material acetal
+machine generic-mill
+coolant flood
+wcs G54
+stock {'kind': 'offsets', 'min': [2.0, 2.0, 1.0], 'max': [2.0, 2.0, 1.0]}
+setups [{'id': 'top', 'side': 'top', 'work_offset': 'G54', 'origin': {'reference': 'stock', 'xy': 'min_min', 'z': 'top', 'x': 'min', 'y': 'min'}, 'secondary_roughing': False}, {'id': 'bottom', 'side': 'bottom', 'work_offset': 'G55', 'origin': {'reference': 'stock', 'xy': 'min_min', 'z': 'top'}, 'secondary_roughing': True}]
+fixtures {'vise': None, 'items': []}
+prefs {'pocketRoughing': None, 'maxEngagementPct': None, 'finishAllowance': {'walls': 0.3, 'floors': 0.2}, 'cutDirection': 'climb', 'autoChamfer': False, 'autoFlip': True, 'plasticFinish': True, 'keepOperationOrder': False}
+post_options {'air_via_m7': False, 'tool_change_policy': 'machine', 'g28': True, 'units': 'mm', 'pathMode': 'blend', 'blendTolerance': 0.01, 'naiveCamTolerance': 0.01, 'line_numbers': False, 'comments': True}
+1 ('Face stock', 'facing')
+2 {'id': 'top-roughing-94b94e787248beee', 'setup': 'top', 'kind': 'roughing', 'name': 'Rough stock', 'enabled': True, 'order': 1, 'overrides': {}, 'calculated': {'spindle_rpm': 10149.938215992725, 'feed_mm_min': 4999.972206648107, 'plunge_mm_min': 714.1387785837161, 'stepdown_mm': 4.199999999999999, 'stepover_mm': 1.7999994210153312, 'power_kw': 0.3579222836284411, 'chipload_mm': 0.1172648810575164, 'surface_speed_m_min': 382.6436560050364, 'mrr_cm3_min': 37.79977772364923, 'readouts': {'chipLoad': 0.1172648810575164, 'surfaceSpeed': 382.6436560050364, 'mrr': 37.79977772364923, 'powerKw': 0.3579222836284411, 'powerPct': 16.269194710383683, 'cut
+3 ('Finish top face Z-1', 'flat_finish')
+4 ('Spot drill 1 hole', 'spot')
+5 ('Spot drill 4 holes', 'spot')
+6 ('Machine 1 × Ø6 mm', 'holes')
+7 ('Machine 4 × Ø6.8 mm', 'holes')
+8 ('Thread mill M8×1.25 × 4', 'thread')
+9 ('Finish floor Z-7', 'flat_finish')
+10 {'id': 'top-roughing-rest-4819f79619d9570a', 'setup': 'top', 'kind': 'roughing', 'name': 'Rough floor rest Z-16', 'enabled': True, 'order': 9, 'overrides': {}, 'calculated': {'spindle_rpm': 16667.574484141893, 'feed_mm_min': 4999.989756596043, 'plunge_mm_min': 714.1413480558366, 'stepdown_mm': 2.0999999999999996, 'stepover_mm': 0.8999999028323349, 'power_kw': 0.10129365052239724, 'chipload_mm': 0.07141024515747582, 'surface_speed_m_min': 314.17637731524513, 'mrr_cm3_min': 9.449979619708126, 'readouts': {'chipLoad': 0.07141024515747582, 'surfaceSpeed': 314.17637731524513, 'mrr': 9.449979619708126, 'powerKw': 0.10129365052239724, 'powerPct': 4.
+11 ('Finish floor Z-16', 'flat_finish')
+12 ('Rough floor rest Z-23', 'roughing')
+13 ('Finish floor Z-23', 'flat_finish')
+14 {'id': 'top-wall_finish-ab76a849c9c21218', 'setup': 'top', 'kind': 'wall_finish', 'name': 'Finish stepped shoulder Z-7', 'enabled': True, 'order': 13, 'overrides': {}, 'calculated': {'spindle_rpm': 9072.543613650821, 'feed_mm_min': 4999.999274396225, 'plunge_mm_min': 208.16656973731915, 'stepdown_mm': 6.0, 'stepover_mm': 0.3, 'power_kw': 0.10308747944907504, 'chipload_mm': 0.05736168890500165, 'surface_speed_m_min': 342.02683639222096, 'mrr_cm3_min': 8.999998693913204, 'readouts': {'chipLoad': 0.05736168890500165, 'surfaceSpeed': 342.02683639222096, 'mrr': 8.999998693913204, 'powerKw': 0.10308747944907504, 'powerPct': 4.685794520412501, 'cutt
+15 {'id': 'top-wall_finish-59404971f7badae8', 'setup': 'top', 'kind': 'wall_finish', 'name': 'Finish pocket wall Z-16', 'enabled': True, 'order': 14, 'overrides': {}, 'calculated': {'spindle_rpm': 17674.292799009516, 'feed_mm_min': 4999.9998561289685, 'plunge_mm_min': 290.59325454112104, 'stepdown_mm': 15.0, 'stepover_mm': 0.3, 'power_kw': 0.27950250767076046, 'chipload_mm': 0.04110394371159877, 'surface_speed_m_min': 333.1525704885796, 'mrr_cm3_min': 22.499999352580353, 'readouts': {'chipLoad': 0.04110394371159877, 'surfaceSpeed': 333.1525704885796, 'mrr': 22.499999352580353, 'powerKw': 0.27950250767076046, 'powerPct': 12.704659439580022, 'cutt
+16 {'id': 'top-wall_finish-861bbf7cefcff9e0', 'setup': 'top', 'kind': 'wall_finish', 'name': 'Finish island wall Z-23', 'enabled': True, 'order': 15, 'overrides': {}, 'calculated': {'spindle_rpm': 10917.743495311124, 'feed_mm_min': 4999.999866614887, 'plunge_mm_min': 227.4496220554143, 'stepdown_mm': 16.0, 'stepover_mm': 0.3, 'power_kw': 0.28149477424252994, 'chipload_mm': 0.05208256224216518, 'surface_speed_m_min': 342.9910275864718, 'mrr_cm3_min': 23.999999359751456, 'readouts': {'chipLoad': 0.05208256224216518, 'surfaceSpeed': 342.9910275864718, 'mrr': 23.999999359751456, 'powerKw': 0.28149477424252994, 'powerPct': 12.795217011024087, 'cuttin
+17 {'id': 'top-wall_finish-5abc8395c31e014f', 'setup': 'top', 'kind': 'wall_finish', 'name': 'Finish pocket wall Z-23', 'enabled': True, 'order': 16, 'overrides': {}, 'calculated': {'spindle_rpm': 17674.292799009516, 'feed_mm_min': 4999.9998561289685, 'plunge_mm_min': 290.59325454112104, 'stepdown_mm': 22.0, 'stepover_mm': 0.3, 'power_kw': 0.4099370112504487, 'chipload_mm': 0.04110394371159877, 'surface_speed_m_min': 333.1525704885796, 'mrr_cm3_min': 32.99999905045119, 'readouts': {'chipLoad': 0.04110394371159877, 'surfaceSpeed': 333.1525704885796, 'mrr': 32.99999905045119, 'powerKw': 0.4099370112504487, 'powerPct': 18.633500511384028, 'cuttingL
+18 {'id': 'top-outside_profile-c2fe3d919dd80eda', 'setup': 'top', 'kind': 'outside_profile', 'name': 'Mill outside profile', 'enabled': True, 'order': 17, 'overrides': {}, 'calculated': {'spindle_rpm': 9072.543613650821, 'feed_mm_min': 4999.999274396225, 'plunge_mm_min': 208.16656973731915, 'stepdown_mm': 33.7, 'stepover_mm': 0.3, 'power_kw': 0.5790080095723049, 'chipload_mm': 0.05736168890500165, 'surface_speed_m_min': 342.02683639222096, 'mrr_cm3_min': 50.54999266414584, 'readouts': {'chipLoad': 0.05736168890500165, 'surfaceSpeed': 342.02683639222096, 'mrr': 50.54999266414584, 'powerKw': 0.5790080095723049, 'powerPct': 26.31854588965022, 'cutt
+19 ('Face stock', 'facing')
+20 ('Rough stock', 'roughing')
+21 ('Finish top face Z-1', 'flat_finish')
+22 ('Rough floor rest Z-9', 'roughing')
+23 ('Finish floor Z-9', 'flat_finish')
+24 {'id': 'bottom-wall_finish-c106ed86c270b0bb', 'setup': 'bottom', 'kind': 'wall_finish', 'name': 'Finish pocket wall Z-9', 'enabled': True, 'order': 5, 'overrides': {}, 'calculated': {'spindle_rpm': 10917.743495311124, 'feed_mm_min': 4999.999866614887, 'plunge_mm_min': 227.4496220554143, 'stepdown_mm': 8.0, 'stepover_mm': 0.3, 'power_kw': 0.14074738712126497, 'chipload_mm': 0.05208256224216518, 'surface_speed_m_min': 342.9910275864718, 'mrr_cm3_min': 11.999999679875728, 'readouts': {'chipLoad': 0.05208256224216518, 'surfaceSpeed': 342.9910275864718, 'mrr': 11.999999679875728, 'powerKw': 0.14074738712126497, 'powerPct': 6.397608505512044, 'cutt
+25 ('Spot drill 4 holes', 'spot')
+26 ('Machine 4 × Ø5 mm', 'holes')
+27 ('Rough outside wall stock', 'outside_profile')
+28 {'id': 'bottom-wall_finish-94b94e787248beee', 'setup': 'bottom', 'kind': 'wall_finish', 'name': 'Finish pocket wall Z-9', 'enabled': True, 'order': 9, 'overrides': {}, 'calculated': {'spindle_rpm': 9072.543613650821, 'feed_mm_min': 4999.999274396225, 'plunge_mm_min': 208.16656973731915, 'stepdown_mm': 8.0, 'stepover_mm': 0.3, 'power_kw': 0.13744997259876673, 'chipload_mm': 0.05736168890500165, 'surface_speed_m_min': 342.02683639222096, 'mrr_cm3_min': 11.999998258550939, 'readouts': {'chipLoad': 0.05736168890500165, 'surfaceSpeed': 342.02683639222096, 'mrr': 11.999998258550939, 'powerKw': 0.13744997259876673, 'powerPct': 6.247726027216669, 'cu
+
+exec
+/run/current-system/sw/bin/zsh -lc "python3 - <<'PY'
+import json
+j=json.load(open('manifold.chipwise.json'))
+print(j['fixtures'])
+print(j['settings']['simulation'])
+for i,o in enumerate(j['engine']['operations'],1):
+ if i in (2,10,12,14,15,16,17,18,22,24,27,28):
+  print(i,{k:v for k,v in o.items() if k not in ('calculated','id','targets','faces','regions','wire','path')})
+PY
+rg -n -i 'warning|collision|verify|dwell|g28|clamp|grip|spring|depth' manifold-setup-sheet.txt" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+{'items': []}
+{'tolerance': 0.1}
+2 {'setup': 'top', 'kind': 'roughing', 'name': 'Rough stock', 'enabled': True, 'order': 1, 'overrides': {}, 'params': {'rpm': {'value': 10149.938215992725, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 10149.938215992725, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '10149.9382 rpm. The selected 382.6437 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 305–610 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.972206648107, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.972206648107, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9722 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.1173 mm/tooth at 10149.9382 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 714.1387785837161, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 714.1387785837161, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "714.1388 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.6× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 4.199999999999999, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 4.199999999999999, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '4.2 mm. Stepdown was fixed at 4.2 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 1.7999994210153312, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 1.7999994210153312, 'unit': 'mm', 'limited_by': 'machine_max_feed', 'text': "1.8 mm. Radial engagement was selected within the requested 0.6–1.8 mm range. The cut is near a modeled limit. The machine's feed limit is 5000 mm/min.", 'source': 'constraint_utilization.feed'}]}, 'stickout': {'value': 40.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G54', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em12', 'source': 'calc', 'valid': True}, 'floor_z_mm': {'value': -34.7, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'radial_allowance_mm': {'value': 0.3, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.2, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'strategy': {'value': 'adaptive', 'source': 'auto', 'valid': True}, 'max_engagement_pct': {'value': 15.0, 'source': 'auto', 'valid': True, 'unit': '%'}, 'spindle_rpm': {'value': 10149.938215992725, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.972206648107, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 714.1387785837161, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 4.199999999999999, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 1.7999994210153312, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.1172648810575164, 'surfaceSpeed': 382.6436560050364, 'mrr': 37.79977772364923, 'powerKw': 0.3579222836284411, 'powerPct': 16.269194710383683, 'cuttingLoad': {'torqueNm': 0.3367415611995481, 'peakResultantN': 230.15955427743975, 'thrustN': None, 'axialEngagementMm': 4.199999999999999, 'radialEngagementMm': 1.7999994210153312, 'effectiveDiameterMm': 12.0}, 'fixtureNote': 'depth limited by vise, finish in setup 2'}, 'status': 'planned', 'tool_ids': ['em12']}
+10 {'setup': 'top', 'kind': 'roughing', 'name': 'Rough floor rest Z-16', 'enabled': True, 'order': 9, 'overrides': {}, 'params': {'rpm': {'value': 16667.574484141893, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 16667.574484141893, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '16667.5745 rpm. The selected 314.1764 m/min cutting speed is translated to rpm using the 6 mm engaged diameter. Surface speed comes from the 305–452.3893 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.989756596043, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.989756596043, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9898 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0714 mm/tooth at 16667.5745 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 714.1413480558366, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 714.1413480558366, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "714.1413 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.6× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 2.0999999999999996, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 2.0999999999999996, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '2.1 mm. Stepdown was fixed at 2.1 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.8999999028323349, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.8999999028323349, 'unit': 'mm', 'limited_by': 'machine_max_feed', 'text': "0.9 mm. Radial engagement was selected within the requested 0.3–0.9 mm range. The cut is near a modeled limit. The machine's feed limit is 5000 mm/min.", 'source': 'constraint_utilization.feed'}]}, 'stickout': {'value': 24.0, 'source': 'setup', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G54', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em6', 'source': 'calc', 'valid': True}, 'floor_z_mm': {'value': -16.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'radial_allowance_mm': {'value': 0.025, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.12000000000000002, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'strategy': {'value': 'adaptive', 'source': 'auto', 'valid': True}, 'max_engagement_pct': {'value': 15.0, 'source': 'auto', 'valid': True, 'unit': '%'}, 'spindle_rpm': {'value': 16667.574484141893, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.989756596043, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 714.1413480558366, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 2.0999999999999996, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.8999999028323349, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.07141024515747582, 'surfaceSpeed': 314.17637731524513, 'mrr': 9.449979619708126, 'powerKw': 0.10129365052239724, 'powerPct': 4.604256841927146, 'cuttingLoad': {'torqueNm': 0.05803382561680193, 'peakResultantN': 79.3311012124376, 'thrustN': None, 'axialEngagementMm': 2.0999999999999996, 'radialEngagementMm': 0.8999999028323349, 'effectiveDiameterMm': 6.0}}, 'status': 'planned', 'tool_ids': ['em6']}
+12 {'setup': 'top', 'kind': 'roughing', 'name': 'Rough floor rest Z-23', 'enabled': True, 'order': 11, 'overrides': {}, 'params': {'rpm': {'value': 16667.574484141893, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 16667.574484141893, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '16667.5745 rpm. The selected 314.1764 m/min cutting speed is translated to rpm using the 6 mm engaged diameter. Surface speed comes from the 305–452.3893 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.989756596043, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.989756596043, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9898 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0714 mm/tooth at 16667.5745 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 714.1413480558366, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 714.1413480558366, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "714.1413 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.6× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 2.0999999999999996, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 2.0999999999999996, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '2.1 mm. Stepdown was fixed at 2.1 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.8999999028323349, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.8999999028323349, 'unit': 'mm', 'limited_by': 'machine_max_feed', 'text': "0.9 mm. Radial engagement was selected within the requested 0.3–0.9 mm range. The cut is near a modeled limit. The machine's feed limit is 5000 mm/min.", 'source': 'constraint_utilization.feed'}]}, 'stickout': {'value': 24.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G54', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em6', 'source': 'calc', 'valid': True}, 'floor_z_mm': {'value': -23.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'radial_allowance_mm': {'value': 0.025, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.12000000000000002, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'strategy': {'value': 'adaptive', 'source': 'auto', 'valid': True}, 'max_engagement_pct': {'value': 15.0, 'source': 'auto', 'valid': True, 'unit': '%'}, 'spindle_rpm': {'value': 16667.574484141893, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.989756596043, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 714.1413480558366, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 2.0999999999999996, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.8999999028323349, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.07141024515747582, 'surfaceSpeed': 314.17637731524513, 'mrr': 9.449979619708126, 'powerKw': 0.10129365052239724, 'powerPct': 4.604256841927146, 'cuttingLoad': {'torqueNm': 0.05803382561680193, 'peakResultantN': 79.3311012124376, 'thrustN': None, 'axialEngagementMm': 2.0999999999999996, 'radialEngagementMm': 0.8999999028323349, 'effectiveDiameterMm': 6.0}, 'chipEvacuation': {'depthMm': 21.853125, 'depthToDiameter': 3.6421875, 'location': [38.7791, 26.394, -22.88], 'retracts': 6, 'enabled': True}}, 'status': 'planned', 'tool_ids': ['em6']}
+14 {'setup': 'top', 'kind': 'wall_finish', 'name': 'Finish stepped shoulder Z-7', 'enabled': True, 'order': 13, 'overrides': {}, 'params': {'rpm': {'value': 9072.543613650821, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 9072.543613650821, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '9072.5436 rpm. The selected 342.0268 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 320.25–640.5 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.999274396225, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.999274396225, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9993 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0574 mm/tooth at 9072.5436 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 208.16656973731915, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 208.16656973731915, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "208.1666 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 6.0, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 6.0, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '6 mm. Stepdown was fixed at 6 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.3, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.3, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '0.3 mm. Radial engagement was fixed at 0.3 mm for this cut.', 'source': 'options.woc_mm'}]}, 'stickout': {'value': 40.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G54', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em12', 'source': 'calc', 'valid': True}, 'radial_allowance_mm': {'value': 0.3, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.05, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'spring_passes': {'value': 0, 'source': 'auto', 'valid': True}, 'floor_z_mm': {'value': -7.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'spindle_rpm': {'value': 9072.543613650821, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.999274396225, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 208.16656973731915, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 6.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.3, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_stepdown_mm': {'value': 6.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_feed_mm_min': {'value': 4999.995679181422, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'roughing_stepover_mm': {'value': 2.639994016913062, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.05736168890500165, 'surfaceSpeed': 342.02683639222096, 'mrr': 8.999998693913204, 'powerKw': 0.10308747944907504, 'powerPct': 4.685794520412501, 'cuttingLoad': {'torqueNm': 0.10850462201483285, 'peakResultantN': 68.74297316302464, 'thrustN': None, 'axialEngagementMm': 6.0, 'radialEngagementMm': 0.3, 'effectiveDiameterMm': 12.0}, 'wallFinish': {'faces': [2, 8, 10], 'bands': [{'depthsMm': [-6.95], 'radialPassesPerLevel': 2, 'stepdownMm': 5.95, 'passes': 2}, {'depthsMm': [-6.95], 'radialPassesPerLevel': 2, 'stepdownMm': 5.95, 'passes': 2}, {'depthsMm': [-6.95], 'radialPassesPerLevel': 2, 'stepdownMm': 5.95, 'passes': 2}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []}}, 'status': 'planned', 'tool_ids': ['em12']}
+15 {'setup': 'top', 'kind': 'wall_finish', 'name': 'Finish pocket wall Z-16', 'enabled': True, 'order': 14, 'overrides': {}, 'params': {'rpm': {'value': 17674.292799009516, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 17674.292799009516, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '17674.2928 rpm. The selected 333.1526 m/min cutting speed is translated to rpm using the 6 mm engaged diameter. Surface speed comes from the 320.25–452.3893 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.9998561289685, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.9998561289685, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9999 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0411 mm/tooth at 17674.2928 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 290.59325454112104, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 290.59325454112104, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "290.5933 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 15.0, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 15.0, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '15 mm. Stepdown was fixed at 15 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.3, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.3, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '0.3 mm. Radial engagement was fixed at 0.3 mm for this cut.', 'source': 'options.woc_mm'}]}, 'stickout': {'value': 24.0, 'source': 'setup', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G54', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em6', 'source': 'calc', 'valid': True}, 'radial_allowance_mm': {'value': 0.3, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.05, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'spring_passes': {'value': 0, 'source': 'auto', 'valid': True}, 'floor_z_mm': {'value': -16.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'spindle_rpm': {'value': 17674.292799009516, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.9998561289685, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 290.59325454112104, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 15.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.3, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_stepdown_mm': {'value': 10.5, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_feed_mm_min': {'value': 4999.983067231862, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'roughing_stepover_mm': {'value': 1.319999372200444, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.04110394371159877, 'surfaceSpeed': 333.1525704885796, 'mrr': 22.499999352580353, 'powerKw': 0.27950250767076046, 'powerPct': 12.704659439580022, 'cuttingLoad': {'torqueNm': 0.15101324689452306, 'peakResultantN': 78.3837322975905, 'thrustN': None, 'axialEngagementMm': 15.0, 'radialEngagementMm': 0.3, 'effectiveDiameterMm': 6.0}, 'wallFinish': {'faces': [22, 23, 24, 25, 26, 27, 28, 29], 'bands': [{'depthsMm': [-15.95], 'radialPassesPerLevel': 3, 'stepdownMm': 14.95, 'passes': 3}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []}}, 'status': 'planned', 'tool_ids': ['em6']}
+16 {'setup': 'top', 'kind': 'wall_finish', 'name': 'Finish island wall Z-23', 'enabled': True, 'order': 15, 'overrides': {}, 'params': {'rpm': {'value': 10917.743495311124, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 10917.743495311124, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '10917.7435 rpm. The selected 342.991 m/min cutting speed is translated to rpm using the 10 mm engaged diameter. Surface speed comes from the 320.25–640.5 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.999866614887, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.999866614887, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9999 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0521 mm/tooth at 10917.7435 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 227.4496220554143, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 227.4496220554143, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "227.4496 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 16.0, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 16.0, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '16 mm. Stepdown was fixed at 16 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.3, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.3, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '0.3 mm. Radial engagement was fixed at 0.3 mm for this cut.', 'source': 'options.woc_mm'}]}, 'stickout': {'value': 30.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G54', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em10', 'source': 'calc', 'valid': True}, 'radial_allowance_mm': {'value': 0.3, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.05, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'spring_passes': {'value': 0, 'source': 'auto', 'valid': True}, 'floor_z_mm': {'value': -23.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'spindle_rpm': {'value': 10917.743495311124, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.999866614887, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 227.4496220554143, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 16.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.3, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_stepdown_mm': {'value': 16.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_feed_mm_min': {'value': 4999.986502215954, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'roughing_stepover_mm': {'value': 2.1999994607692432, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.05208256224216518, 'surfaceSpeed': 342.9910275864718, 'mrr': 23.999999359751456, 'powerKw': 0.28149477424252994, 'powerPct': 12.795217011024087, 'cuttingLoad': {'torqueNm': 0.24621178246847467, 'peakResultantN': 60.04034834948323, 'thrustN': None, 'axialEngagementMm': 16.0, 'radialEngagementMm': 0.3, 'effectiveDiameterMm': 10.0}, 'wallFinish': {'faces': [53], 'bands': [{'depthsMm': [-22.95], 'radialPassesPerLevel': 2, 'stepdownMm': 15.95, 'passes': 2}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []}}, 'status': 'planned', 'tool_ids': ['em10']}
+17 {'setup': 'top', 'kind': 'wall_finish', 'name': 'Finish pocket wall Z-23', 'enabled': True, 'order': 16, 'overrides': {}, 'params': {'rpm': {'value': 17674.292799009516, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 17674.292799009516, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '17674.2928 rpm. The selected 333.1526 m/min cutting speed is translated to rpm using the 6 mm engaged diameter. Surface speed comes from the 320.25–452.3893 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.9998561289685, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.9998561289685, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9999 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0411 mm/tooth at 17674.2928 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 290.59325454112104, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 290.59325454112104, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "290.5933 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 22.0, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 22.0, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': "22 mm. Stepdown is bounded by the cutter's 22 mm flute length.", 'source': 'tool.geometry'}]}, 'stepover': {'value': 0.3, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.3, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '0.3 mm. Radial engagement was fixed at 0.3 mm for this cut.', 'source': 'options.woc_mm'}]}, 'stickout': {'value': 24.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G54', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em6', 'source': 'calc', 'valid': True}, 'radial_allowance_mm': {'value': 0.3, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.05, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'spring_passes': {'value': 0, 'source': 'auto', 'valid': True}, 'floor_z_mm': {'value': -23.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'spindle_rpm': {'value': 17674.292799009516, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.9998561289685, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 290.59325454112104, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 22.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.3, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_stepdown_mm': {'value': 10.5, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_feed_mm_min': {'value': 4999.983067231862, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'roughing_stepover_mm': {'value': 1.319999372200444, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.04110394371159877, 'surfaceSpeed': 333.1525704885796, 'mrr': 32.99999905045119, 'powerKw': 0.4099370112504487, 'powerPct': 18.633500511384028, 'cuttingLoad': {'torqueNm': 0.2214860954453005, 'peakResultantN': 84.60586993397862, 'thrustN': None, 'axialEngagementMm': 22.0, 'radialEngagementMm': 0.3, 'effectiveDiameterMm': 6.0}, 'wallFinish': {'faces': [14, 15, 16, 17, 18, 19, 20, 21], 'bands': [{'depthsMm': [-22.95], 'radialPassesPerLevel': 2, 'stepdownMm': 21.95, 'passes': 2}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []}}, 'status': 'planned', 'tool_ids': ['em6']}
+18 {'setup': 'top', 'kind': 'outside_profile', 'name': 'Mill outside profile', 'enabled': True, 'order': 17, 'overrides': {}, 'params': {'rpm': {'value': 9072.543613650821, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 9072.543613650821, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '9072.5436 rpm. The selected 342.0268 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 320.25–640.5 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.999274396225, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.999274396225, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9993 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0574 mm/tooth at 9072.5436 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 208.16656973731915, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 208.16656973731915, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "208.1666 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 33.7, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 33.7, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '33.7 mm. Stepdown was fixed at 33.7 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.3, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.3, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '0.3 mm. Radial engagement was fixed at 0.3 mm for this cut.', 'source': 'options.woc_mm'}]}, 'stickout': {'value': 40.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G54', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em12', 'source': 'calc', 'valid': True}, 'floor_z_mm': {'value': -34.7, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'spring_passes': {'value': 0, 'source': 'job', 'valid': True}, 'stepdown_mm': {'value': 34.7, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'spindle_rpm': {'value': 9072.543613650821, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.999274396225, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 208.16656973731915, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepover_mm': {'value': 0.3, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_stepdown_mm': {'value': 21.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_feed_mm_min': {'value': 4025.77588681604, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'roughing_stepover_mm': {'value': 2.419396482046574, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.05736168890500165, 'surfaceSpeed': 342.02683639222096, 'mrr': 50.54999266414584, 'powerKw': 0.5790080095723049, 'powerPct': 26.31854588965022, 'cuttingLoad': {'torqueNm': 0.609434293649978, 'peakResultantN': 141.15716603977359, 'thrustN': None, 'axialEngagementMm': 33.7, 'radialEngagementMm': 0.3, 'effectiveDiameterMm': 12.0}, 'fixtureNote': 'depth limited by vise, finish in setup 2', 'contourPasses': {'finishing': {'stepdownMm': 34.7, 'feedMmMin': 4493.31574738119}, 'roughing': {'stepdownMm': 17.35, 'feedMmMin': 4025.77588681604}}}, 'status': 'planned', 'tool_ids': ['em12']}
+22 {'setup': 'bottom', 'kind': 'roughing', 'name': 'Rough floor rest Z-9', 'enabled': True, 'order': 3, 'overrides': {}, 'params': {'rpm': {'value': 16667.574484141893, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 16667.574484141893, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '16667.5745 rpm. The selected 314.1764 m/min cutting speed is translated to rpm using the 6 mm engaged diameter. Surface speed comes from the 305–452.3893 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.989756596043, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.989756596043, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9898 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0714 mm/tooth at 16667.5745 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 714.1413480558366, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 714.1413480558366, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "714.1413 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.6× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 2.0999999999999996, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 2.0999999999999996, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '2.1 mm. Stepdown was fixed at 2.1 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.8999999028323349, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.8999999028323349, 'unit': 'mm', 'limited_by': 'machine_max_feed', 'text': "0.9 mm. Radial engagement was selected within the requested 0.3–0.9 mm range. The cut is near a modeled limit. The machine's feed limit is 5000 mm/min.", 'source': 'constraint_utilization.feed'}]}, 'stickout': {'value': 22.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G55', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em6', 'source': 'calc', 'valid': True}, 'floor_z_mm': {'value': -9.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'radial_allowance_mm': {'value': 0.025, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.12000000000000002, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'strategy': {'value': 'adaptive', 'source': 'auto', 'valid': True}, 'max_engagement_pct': {'value': 15.0, 'source': 'auto', 'valid': True, 'unit': '%'}, 'spindle_rpm': {'value': 16667.574484141893, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.989756596043, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 714.1413480558366, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 2.0999999999999996, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.8999999028323349, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.07141024515747582, 'surfaceSpeed': 314.17637731524513, 'mrr': 9.449979619708126, 'powerKw': 0.10129365052239724, 'powerPct': 4.604256841927146, 'cuttingLoad': {'torqueNm': 0.05803382561680193, 'peakResultantN': 79.3311012124376, 'thrustN': None, 'axialEngagementMm': 2.0999999999999996, 'radialEngagementMm': 0.8999999028323349, 'effectiveDiameterMm': 6.0}}, 'status': 'planned', 'tool_ids': ['em6']}
+24 {'setup': 'bottom', 'kind': 'wall_finish', 'name': 'Finish pocket wall Z-9', 'enabled': True, 'order': 5, 'overrides': {}, 'params': {'rpm': {'value': 10917.743495311124, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 10917.743495311124, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '10917.7435 rpm. The selected 342.991 m/min cutting speed is translated to rpm using the 10 mm engaged diameter. Surface speed comes from the 320.25–640.5 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.999866614887, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.999866614887, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9999 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0521 mm/tooth at 10917.7435 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 227.4496220554143, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 227.4496220554143, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "227.4496 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 8.0, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 8.0, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '8 mm. Stepdown was fixed at 8 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.3, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.3, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '0.3 mm. Radial engagement was fixed at 0.3 mm for this cut.', 'source': 'options.woc_mm'}]}, 'stickout': {'value': 30.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G55', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em10', 'source': 'calc', 'valid': True}, 'radial_allowance_mm': {'value': 0.3, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.05, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'spring_passes': {'value': 0, 'source': 'auto', 'valid': True}, 'floor_z_mm': {'value': -9.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'spindle_rpm': {'value': 10917.743495311124, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.999866614887, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 227.4496220554143, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 8.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.3, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_stepdown_mm': {'value': 8.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_feed_mm_min': {'value': 4999.986502215954, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'roughing_stepover_mm': {'value': 2.1999994607692432, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.05208256224216518, 'surfaceSpeed': 342.9910275864718, 'mrr': 11.999999679875728, 'powerKw': 0.14074738712126497, 'powerPct': 6.397608505512044, 'cuttingLoad': {'torqueNm': 0.12310589123423733, 'peakResultantN': 61.19497043312714, 'thrustN': None, 'axialEngagementMm': 8.0, 'radialEngagementMm': 0.3, 'effectiveDiameterMm': 10.0}, 'wallFinish': {'faces': [33, 34, 35, 36, 37, 38, 39, 40], 'bands': [{'depthsMm': [-8.95], 'radialPassesPerLevel': 2, 'stepdownMm': 7.949999999999999, 'passes': 2}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []}}, 'status': 'planned', 'tool_ids': ['em10']}
+27 {'setup': 'bottom', 'kind': 'outside_profile', 'name': 'Rough outside wall stock', 'enabled': True, 'order': 8, 'overrides': {}, 'params': {'rpm': {'value': 16067.600830221443, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 16067.600830221443, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '16067.6008 rpm. The selected 605.7343 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 320.25–640.5 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.9987746843035, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.9987746843035, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9988 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.1037 mm/tooth at 16067.6008 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 666.6665032912406, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 666.6665032912406, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "666.6665 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 1.2, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 1.2, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '1.2 mm. Stepdown was fixed at 1.2 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 12.0, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 12.0, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': "12 mm. Radial engagement is bounded by the cutter's 12 mm cutter diameter.", 'source': 'tool.geometry'}]}, 'stickout': {'value': 40.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G55', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em12', 'source': 'calc', 'valid': True}, 'floor_z_mm': {'value': -9.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'spring_passes': {'value': 0, 'source': 'job', 'valid': True}, 'radial_allowance_mm': {'value': 0.025, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'spindle_rpm': {'value': 16067.600830221443, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.9987746843035, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 666.6665032912406, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 1.2, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 12.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_stepdown_mm': {'value': 8.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_feed_mm_min': {'value': 4999.995679181422, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'roughing_stepover_mm': {'value': 2.639994016913062, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.10372838333731069, 'surfaceSpeed': 605.7342807484433, 'mrr': 71.99998235545397, 'powerKw': 0.6709146003155075, 'powerPct': 30.496118196159433, 'cuttingLoad': {'torqueNm': 0.398737967768887, 'peakResultantN': 74.91833983069994, 'thrustN': None, 'axialEngagementMm': 1.2, 'radialEngagementMm': 12.0, 'effectiveDiameterMm': 12.0}, 'contourPasses': {'finishing': {'stepdownMm': 1.125, 'feedMmMin': 4999.9987746843035}}}, 'status': 'planned', 'tool_ids': ['em12']}
+28 {'setup': 'bottom', 'kind': 'wall_finish', 'name': 'Finish pocket wall Z-9', 'enabled': True, 'order': 9, 'overrides': {}, 'params': {'rpm': {'value': 9072.543613650821, 'source': 'calc', 'unit': 'rpm', 'valid': True, 'explanations': [{'field': 'rpm', 'value': 9072.543613650821, 'unit': 'rpm', 'limited_by': 'material_speed', 'text': '9072.5436 rpm. The selected 342.0268 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 320.25–640.5 m/min range. The range comes from acetal cutting data for carbide.', 'source': 'defaults.material'}]}, 'feed': {'value': 4999.999274396225, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'feed_mm_min', 'value': 4999.999274396225, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "4999.9993 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0574 mm/tooth at 9072.5436 rpm with 3 flutes.", 'source': 'constraint_utilization.feed'}]}, 'plunge': {'value': 208.16656973731915, 'source': 'calc', 'unit': 'mm/min', 'valid': True, 'explanations': [{'field': 'plunge_mm_min', 'value': 208.16656973731915, 'unit': 'mm/min', 'limited_by': 'machine_max_feed', 'text': "208.1666 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.", 'source': 'constraint_utilization.feed'}]}, 'stepdown': {'value': 8.0, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'doc_mm', 'value': 8.0, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '8 mm. Stepdown was fixed at 8 mm for this cut.', 'source': 'options.doc_mm'}]}, 'stepover': {'value': 0.3, 'source': 'calc', 'unit': 'mm', 'valid': True, 'explanations': [{'field': 'woc_mm', 'value': 0.3, 'unit': 'mm', 'limited_by': 'stock_or_geometry', 'text': '0.3 mm. Radial engagement was fixed at 0.3 mm for this cut.', 'source': 'options.woc_mm'}]}, 'stickout': {'value': 40.0, 'source': 'calc', 'unit': 'mm', 'valid': True}, 'coolant': {'value': 'flood', 'source': 'job', 'unit': '', 'valid': True}, 'material': {'value': 'acetal', 'source': 'job', 'unit': '', 'valid': True}, 'wcs': {'value': 'G55', 'source': 'calc', 'unit': '', 'valid': True}, 'tool': {'value': 'em12', 'source': 'calc', 'valid': True}, 'radial_allowance_mm': {'value': 0.3, 'source': 'job', 'valid': True, 'unit': 'mm'}, 'bottom_allowance_mm': {'value': 0.05, 'source': 'auto', 'valid': True, 'unit': 'mm'}, 'spring_passes': {'value': 0, 'source': 'auto', 'valid': True}, 'floor_z_mm': {'value': -9.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'cut_direction': {'value': 'climb', 'source': 'job', 'valid': True}, 'spindle_rpm': {'value': 9072.543613650821, 'source': 'calc', 'valid': True, 'unit': 'rpm'}, 'feed_mm_min': {'value': 4999.999274396225, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'plunge_mm_min': {'value': 208.16656973731915, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'stepdown_mm': {'value': 8.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'stepover_mm': {'value': 0.3, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_stepdown_mm': {'value': 8.0, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'roughing_feed_mm_min': {'value': 4999.995679181422, 'source': 'calc', 'valid': True, 'unit': 'mm/min'}, 'roughing_stepover_mm': {'value': 2.639994016913062, 'source': 'calc', 'valid': True, 'unit': 'mm'}, 'rigidTap': {'value': False, 'source': 'job', 'valid': True}}, 'readouts': {'chipLoad': 0.05736168890500165, 'surfaceSpeed': 342.02683639222096, 'mrr': 11.999998258550939, 'powerKw': 0.13744997259876673, 'powerPct': 6.247726027216669, 'cuttingLoad': {'torqueNm': 0.1446728293531105, 'peakResultantN': 70.82609356190422, 'thrustN': None, 'axialEngagementMm': 8.0, 'radialEngagementMm': 0.3, 'effectiveDiameterMm': 12.0}, 'wallFinish': {'faces': [0, 4, 6, 11], 'bands': [{'depthsMm': [-8.95], 'radialPassesPerLevel': 2, 'stepdownMm': 7.949999999999999, 'passes': 2}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []}}, 'status': 'planned', 'tool_ids': ['em12']}
+17:  1      Top            Vise grip...   G54 stock FL, Z0 top      manifold_setup1.ngc               18  1:58:07
+39:  1 [ ] Clamp the blank top up, bottom 6.3 mm in the jaws, on parallels.
+49:  Vise         Jaws along X, 150 mm wide. Grip bottom 6.3 mm. Stock stands 35.7 mm proud.
+50:  Clamps       None
+135:         NOTE      Chip evacuation for the closed roughing cavity at X38.78 Y26.39 Z-22.88 mm. Depth is 3.64x
+177:  3 [ ] Use soft jaws, on parallels. Grip the bottom 6.3 mm of the finished walls.
+187:  Vise         Soft jaws along X, 150 mm wide. Grip bottom 6.3 mm. Stock stands 34.7 mm proud.
+188:  Clamps       None
+
+codex
+The Workbench generated two vise setups with G54 for the top and G55 after the flip. Its coverage panel flags 13 features without dedicated finishing cuts. I’ll check that the setup sheet carries that finding through and compare the posted motions with the Delrin settings.
+exec
+/run/current-system/sw/bin/zsh -lc 'wc -l *.ngc
+for f in *.ngc; do
+echo "$f"
+head -35 "$f"
+rg -ni '"'"'^([Nn][0-9]+ )?G0?4'"\\b|G8[1-9]\\b|"'^'"\\((["'^)]*setup|[''^)]*finish|[''^)]*operation|[''^)]*outside)|''^G5[4-9]'"\\b|"'^G43'"\\b|"'^T[0-9]+|''^M[789]'"\\b|"'^G28'"\\b|"'^M[23]0?'"\\b' \""'$f" | head -150
+tail -15 "$f"
+done
+python3 - <<'"'PY'
+from html.parser import HTMLParser
+from pathlib import Path
+class P(HTMLParser):
+ def handle_data(self,t):
+  t=t.strip()
+  if t and len(t)<1200 and any(x in t.lower() for x in ('ready','coverage','verif','collision','roughing reaches','dwell','without their own','not posted','blocked','check before','caution')):print(t)
+P().feed(Path('manifold-setup-sheet.html').read_text())
+PY" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 12ms:
+ 147434 manifold-setup1.ngc
+  23802 manifold-setup2.ngc
+ 171236 total
+manifold-setup1.ngc
+(PROGRAM Program O1001)
+(PROGRAM Work offset = G54)
+(PROGRAM Z0 = stock top, X0 Y0 = front-left corner of stock)
+(PROGRAM Stock = 104.00 x 74.00 x 42.00 mm)
+(TOOL T19 H19 6 mm twist drill)
+(TOOL T20 H20 6.8 mm twist drill)
+(TOOL T6 H6 10 mm flat end mill)
+(TOOL T7 H7 12 mm flat end mill)
+(TOOL T4 H4 6 mm flat end mill)
+(TOOL T35 H35 6 mm long-reach 90  spot drill)
+(TOOL T13 H13 6 mm 90  spot drill)
+(TOOL T33 H33 6 mm single-form thread mill)
+G21 G90 G94 G17 G91.1 G40 G80 G61 G97
+G54
+(OP 1: Face stock)
+T7 M6
+G43 H7
+S10491.213049 M3
+M8
+G0 Z10
+G0 X-6.6 Y-1.9998
+G0 X-6.6 Y-1.9998 Z7.1
+G1 X-6.6 Y-1.9998 Z-0.8 G94 F833.332064
+G1 X110.2 Y-1.9998 Z-0.8 G94 F4999.992382
+G1 X110.2 Y-1.9998 Z0.2 G94 F4999.992382
+G1 X110.6 Y4.0002 Z0.2 G94 F4999.992382
+G1 X110.6 Y4.0002 Z-0.8 G94 F833.332064
+G1 X-6.2 Y4.0002 Z-0.8 G94 F4999.992382
+G1 X-6.2 Y4.0002 Z0.2 G94 F4999.992382
+G1 X-6.6 Y10.0001 Z0.2 G94 F4999.992382
+G1 X-6.6 Y10.0001 Z-0.8 G94 F833.332064
+G1 X110.2 Y10.0001 Z-0.8 G94 F4999.992382
+G1 X110.2 Y10.0001 Z0.2 G94 F4999.992382
+G1 X110.6 Y16.0001 Z0.2 G94 F4999.992382
+G1 X110.6 Y16.0001 Z-0.8 G94 F833.332064
+14:G54
+16:T7 M6
+17:G43 H7
+19:M8
+80:M8
+55285:(OP 3: Finish top face Z-1)
+55405:T35 M6
+55406:G43 H35
+55408:M8
+55412:G17 G98 G81 X42 Y37 Z-10 R-6.2879 G94 F1862.800384
+55416:T13 M6
+55417:G43 H13
+55419:M8
+55424:G17 G99 G81 X8 Y8 Z-4 R-0.4899 G94 F1862.800384
+55428:G17 G99 G81 X8 Y66 Z-4 R-0.3485 G94 F1862.800384
+55430:G17 G99 G81 X96 Y66 Z-4 R-0.3485 G94 F1862.800384
+55434:G17 G99 G81 X96 Y8 Z-4 R-0.4899 G94 F1862.800384
+55439:T19 M6
+55440:G43 H19
+55442:M8
+55446:G17 G98 G81 X42 Y37 Z-23 R-6.3 G94 F359.381411
+55450:T20 M6
+55451:G43 H20
+55453:M8
+55458:G17 G99 G81 X8 Y8 Z-21 R-0.4899 G94 F407.7016
+55462:G17 G99 G81 X8 Y66 Z-21 R-0.3485 G94 F407.7016
+55464:G17 G99 G81 X96 Y66 Z-21 R-0.3485 G94 F407.7016
+55468:G17 G99 G81 X96 Y8 Z-21 R-0.4899 G94 F407.7016
+55473:T33 M6
+55474:G43 H33
+55476:M8
+55551:(OP 9: Finish floor Z-7)
+55553:T7 M6
+55554:G43 H7
+56069:T4 M6
+56070:G43 H4
+56072:M8
+68067:(OP 11: Finish floor Z-16)
+68069:T7 M6
+68070:G43 H7
+68278:T4 M6
+68279:G43 H4
+68281:M8
+146343:(OP 13: Finish floor Z-23)
+146345:T7 M6
+146346:G43 H7
+147221:(OP 14: Finish stepped shoulder Z-7)
+147261:(OP 15: Finish pocket wall Z-16)
+147263:T4 M6
+147264:G43 H4
+147304:(OP 16: Finish island wall Z-23)
+147306:T6 M6
+147307:G43 H6
+147330:(OP 17: Finish pocket wall Z-23)
+147332:T4 M6
+147333:G43 H4
+147357:(OP 18: Mill outside profile)
+147359:T7 M6
+147360:G43 H7
+147434:M2
+G17 G2 X102 Y-4 Z-19.3214 I-6 J0 G94 F208.16657
+G1 X2 Y-4 Z-33.3754 G94 F208.16657
+G17 G2 X-4 Y2 Z-34.7 I0 J6 G94 F208.16657
+G1 X-4 Y72 Z-34.7 G94 F4493.315747
+G17 G2 X2 Y78 Z-34.7 I6 J0 G94 F4493.315747
+G1 X102 Y78 Z-34.7 G94 F4493.315747
+G17 G2 X108 Y72 Z-34.7 I0 J-6 G94 F4493.315747
+G1 X108 Y2 Z-34.7 G94 F4493.315747
+G17 G2 X102 Y-4 Z-34.7 I-6 J0 G94 F4493.315747
+G1 X2 Y-4 Z-34.7 G94 F4493.315747
+G17 G2 X-4 Y2 Z-34.7 I0 J6 G94 F4493.315747
+G1 X-4 Y2 Z0.4 G94 F4999.999274
+G1 X-4 Y2 Z7.5 G94 F4999.999274
+M5 M9
+M2
+manifold-setup2.ngc
+(PROGRAM Program O1002)
+(PROGRAM Work offset = G55)
+(PROGRAM Flip 180 degrees about X. Back edge to front. Set G55 using the touch-off below before running setup 2.)
+(PROGRAM Z0 = the stock face now up, X0 Y0 = front-left corner of original blank)
+(PROGRAM Stock = 104.00 x 74.00 x 41.00 mm)
+(PROGRAM Z0 is 34.7 mm above the jaw tops)
+(TOOL T6 H6 10 mm flat end mill)
+(TOOL T7 H7 12 mm flat end mill)
+(TOOL T3 H3 4 mm flat end mill)
+(TOOL T4 H4 6 mm flat end mill)
+(TOOL T13 H13 6 mm 90  spot drill)
+G21 G90 G94 G17 G91.1 G40 G80 G61 G97
+G55
+(OP 1: Face stock)
+T7 M6
+G43 H7
+S10491.213049 M3
+M8
+G0 Z10
+G0 X-6.6 Y-1.9998
+G0 X-6.6 Y-1.9998 Z7.1
+G1 X-6.6 Y-1.9998 Z-0.8 G94 F833.332064
+G1 X110.2 Y-1.9998 Z-0.8 G94 F4999.992382
+G1 X110.2 Y-1.9998 Z0.2 G94 F4999.992382
+G1 X110.6 Y4.0002 Z0.2 G94 F4999.992382
+G1 X110.6 Y4.0002 Z-0.8 G94 F833.332064
+G1 X-6.2 Y4.0002 Z-0.8 G94 F4999.992382
+G1 X-6.2 Y4.0002 Z0.2 G94 F4999.992382
+G1 X-6.6 Y10.0001 Z0.2 G94 F4999.992382
+G1 X-6.6 Y10.0001 Z-0.8 G94 F833.332064
+G1 X110.2 Y10.0001 Z-0.8 G94 F4999.992382
+G1 X110.2 Y10.0001 Z0.2 G94 F4999.992382
+G1 X110.6 Y16.0001 Z0.2 G94 F4999.992382
+G1 X110.6 Y16.0001 Z-0.8 G94 F833.332064
+G1 X-6.2 Y16.0001 Z-0.8 G94 F4999.992382
+3:(PROGRAM Flip 180 degrees about X. Back edge to front. Set G55 using the touch-off below before running setup 2.)
+13:G55
+15:T7 M6
+16:G43 H7
+18:M8
+79:M8
+8089:(OP 3: Finish top face Z-1)
+8203:T4 M6
+8204:G43 H4
+8206:M8
+23443:(OP 5: Finish floor Z-9)
+23445:T7 M6
+23446:G43 H7
+23476:(OP 6: Finish pocket wall Z-9)
+23478:T6 M6
+23479:G43 H6
+23509:T13 M6
+23510:G43 H13
+23512:M8
+23517:G17 G99 G81 X12 Y12 Z-3.5 R-0.4899 G94 F1862.800384
+23519:G17 G99 G81 X12 Y62 Z-3.5 R-0.4899 G94 F1862.800384
+23524:G17 G99 G81 X92 Y62 Z-3.5 R-0.4899 G94 F1862.800384
+23526:G17 G99 G81 X92 Y12 Z-3.5 R-0.4899 G94 F1862.800384
+23531:T3 M6
+23532:G43 H3
+23534:M8
+23665:(OP 9: Rough outside wall stock)
+23667:T7 M6
+23668:G43 H7
+23769:(OP 10: Finish pocket wall Z-9)
+23802:M2
+G1 X50 Y80 Z-8.95 G94 F208.16657
+G17 G3 X52 Y78 Z-8.95 I2 J0 G94 F4999.999274
+G1 X102 Y78 Z-8.95 G94 F4999.999274
+G17 G2 X108 Y72 Z-8.95 I0 J-6 G94 F4999.999274
+G1 X108 Y2 Z-8.95 G94 F4999.999274
+G17 G2 X102 Y-4 Z-8.95 I-6 J0 G94 F4999.999274
+G1 X2 Y-4 Z-8.95 G94 F4999.999274
+G17 G2 X-4 Y2 Z-8.95 I0 J6 G94 F4999.999274
+G1 X-4 Y72 Z-8.95 G94 F4999.999274
+G17 G2 X2 Y78 Z-8.95 I6 J0 G94 F4999.999274
+G1 X52 Y78 Z-8.95 G94 F4999.999274
+G17 G3 X54 Y80 Z-8.95 I0 J2 G94 F4999.999274
+G1 X54 Y80 Z7.1 G94 F4999.999274
+M5 M9
+M2
+The program leaves part of the job undone: 13 features without their own cut. TCP post readback matches lowered motion. 4 notes and 0 accepted items below.
+Boss: General roughing targets this area. No verified operation explicitly targets the feature.
+
+exec
+/run/current-system/sw/bin/zsh -lc "python3 - <<'PY'
+from html.parser import HTMLParser
+p='manifold-setup-sheet.html'
+class P(HTMLParser):
+ def handle_data(self,s):
+  s=s.strip()
+  if s and len(s)<850:print(s)
+P().feed(open(p).read())
+PY" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+Setup sheet · manifold
+Setup sheet · manifold · rev 4 · 3 pages
+Print
+Download as text
+Setup sheet
+manifold
+manifold.step · part 100.0 × 70.0 × 40.0 mm · 2 setups · 2:23:04 total
+Programs
+O1001, O1002
+Job rev
+4
+Model
+sha256 0007…5028
+Generated
+2026-12-03 18:35
+POSTED — PART INCOMPLETE
+The program leaves part of the job undone: 13 features without their own cut. TCP post readback matches lowered motion. 4 notes and 0 accepted items below.
+Material
+Acetal / Delrin (POM)
+Machine
+Generic LinuxCNC mill
+2.2 kW · 300–24000 rpm
+Post
+LinuxCNC
+.ngc · one file per setup
+Coolant
+Flood (M8)
+Stock
+104 × 74 × 42 mm
+part +2 sides, +1 top, +1 bottom mm
+Stock blank
+—
+check: ≥ 104 × 74 × 42 mm
+Cycle time
+2:23:04
+incl. 22 tool changes × 8 s
+Tools
+9 tools
+T3 T4 T6 T7 T13 T19 T20 T33 T35
+Run order
+Run setups in this order. Each setup has its own page.
+Setup
+Side up
+Holding
+Work offset · origin
+File
+Ops
+Time
+1
+Top
+Vise, grip 6.3 mm
+G54
+·
+stock front-left, Z0 stock top
+manifold-setup1.ngc
+147434 lines
+18
+1:58:07
+2
+Bottom (flip about X)
+Vise, grip 6.3 mm, soft jaws
+G55
+·
+stock front-left, Z0 remaining stock top
+manifold-setup2.ngc
+23802 lines
+10
+24:58
+Total
+28
+2:23:04
+Tools to load
+Tick each tool as you load it. Dimensions in mm.
+Tool
+Description
+Ø
+Flute len
+Min stickout
+Holder
+Used in
+T3
+4 mm 2-flute flat end mill
+4.0
+12.0
+12.0
+—
+2: 26
+T4
+6 mm 3-flute flat end mill
+6.0
+22.0
+24.0
+—
+1: 10 12 15 17 · 2: 22
+T6
+10 mm 3-flute flat end mill
+10.0
+30.0
+30.0
+—
+1: 16 · 2: 24
+T7
+12 mm 3-flute flat end mill
+12.0
+40.0
+40.0
+—
+1: 1 2 3 9 11 13 14 18 · 2: 19 20 21 23 27 28
+T13
+6 mm 90° spot drill
+6.0
+9.0
+9.0
+—
+1: 5 · 2: 25
+T19
+6 mm twist drill
+6.0
+47.0
+47.0
+—
+1: 6
+T20
+6.8 mm twist drill
+6.8
+41.0
+41.0
+—
+1: 7
+T33
+6 mm single-form thread mill
+6.0
+1.5
+28.0
+—
+1: 8
+T35
+6 mm long-reach 90° spot drill
+6.0
+22.0
+22.0
+—
+1: 4
+"Used in" lists setup: operation numbers. Tool length offsets are read from the tool table (G43 H = tool number). Stickout is the minimum length out of the holder.
+Checks and notes
+Pass
+TCP post readback matches lowered motion (x2).
+Note
+8 blend notes.
+Note
+Boss: General roughing targets this area. No verified operation explicitly targets the feature.
+Note
+2 pocket notes.
+Note
+2 section recesse notes.
+manifold · O1001 · rev 4 · POSTED — PART INCOMPLETE
+Page 1 of 3
+Setup
+1/2
+Top (vise)
+manifold-setup1.ngc
+· O1001
+G54 · 18 ops ·
+1:58:07
+Top view · looking down −Z
+fixed jaw
+moving jaw
+stock 104
+stock 74
+X+
+Y+
+G54 X0 Y0
+FRONT · OPERATOR SIDE
+Front view · looking +Y
+grip 6.3
+Z0 top of stock
+lowest side cut Z −35.7 (grip limit)
+part top Z −1.0
+On parallels · stock stands 35.7 mm proud of the jaws
+Dashed = stock, solid = part.
+Before you start
+Load T4 T6 T7 T13 T19 T20 T33 T35 at the stickouts on page 1.
+Clamp the blank top up, bottom 6.3 mm in the jaws, on parallels.
+Set G54. Z0 = stock top, X0 Y0 = front-left corner of stock.
+Flood coolant on. Run O1001 with single block for the first tool.
+Holding and origin
+WORKHOLDING
+OK
+· Support 16.22% (1248.0/7696.0 mm^2, nominal edge parallels). CoG margin 37.00 mm. Cut overhang 0.00 mm, axial overhang 0.00 mm. Heaviest op Rough stock at 267 N tangential and 187 N axial. Seat moment 19.08 N m. Holding factor 9.31.
+Work offset
+G54
+Touch off
+Z0 = stock top, X0 Y0 = front-left corner of stock
+Stock
+104 × 74 × 42 mm
+Vise
+Jaws along X, 150 mm wide. Grip bottom 6.3 mm. Stock stands 35.7 mm proud.
+Clamps
+None
+Keep-outs
+None
+Deepest cut
+Z −34.7 mm (op 18, contour)
+Approach Z
+10 mm
+First positioning traverse after the tool change.
+Operations
+F mm/min · ap/ae mm · Z bottom mm
+#
+Operation
+Tool
+S rpm
+F
+ap / ae
+Z bottom
+Lines
+Time
+1
+Face stock
+· zigzag 0°, zigzag, leaves 0.2 floor, plunge 833 mm/min
+T7
+10491
+5000
+0.8
+/
+6.0
+−0.8
+22–77
+0:34
+Work Z
+Safe Z after tool change 10 mm · Highest retract Z 7.1 mm · Highest rapid Z (program) 10 mm.
+Note
+Facing speed uses generic material/tool-material milling data; insert grade and geometry are not modeled.
+Note
+Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.
+Note
+Automatic process speed from generic_facing (material_milling_speed_profile); speed_resolution records process factors and spindle limits.
+Note
+Calculator limits: feed, rpm, power.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+2
+Rough stock
+· adaptive, leaves 0.2 floor / 0.3 wall, plunge 714 mm/min, 15 % engagement
+T7
+10150
+5000
+4.2
+/
+1.8
+−34.5
+81–55284
+43:41
+Work Z
+Highest clearance Z 20.1 mm · Highest retract Z 10.1 mm · Highest rapid Z (program) 20.099999999999994 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+3
+Finish top face Z-1
+· parallel 0°, oneWay, leaves 0 floor / 0 wall, plunge 621 mm/min
+T7
+16181
+4660
+0.2
+/
+7.2
+−1.0
+55287–55402
+1:01
+Work Z
+Highest clearance Z 20.5 mm · Highest retract Z 10.5 mm · Highest rapid Z (program) 20.5 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+4
+Spot drill 1 hole
+· plunge 1863 mm/min
+T35
+9702
+1863
+3.0
+/
+6.0
+−10.0
+55411–55412
+0:09
+Work Z
+Safe Z after tool change 10 mm · Highest retract Z 2 mm · Highest rapid Z (program) 10 mm.
+Note
+Spot drilling uses a generic drill-speed baseline; engaged tip diameter is not modeled.
+Note
+Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+Note
+Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.
+Note
+Calculator limits: rpm, feed, power.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+5
+Spot drill 4 holes
+· plunge 1863 mm/min
+T13
+9702
+1863
+3.0
+/
+6.0
+−4.0
+55422–55436
+0:11
+Work Z
+Safe Z after tool change 10 mm · Highest clearance Z -0.3485 mm · Highest retract Z -0.3485 mm · Highest rapid Z (program) 10 mm.
+Note
+Spot drilling uses a generic drill-speed baseline; engaged tip diameter is not modeled.
+Note
+Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+Note
+Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.
+Note
+Calculator limits: rpm, feed, power.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+6
+Machine 1 × Ø6 mm
+· plunge 359 mm/min
+T19
+2021
+359
+16.0
+/
+6.0
+−23.0
+55445–55446
+0:11
+Work Z
+Safe Z after tool change 10 mm · Highest retract Z 2 mm · Highest rapid Z (program) 10 mm.
+Note
+Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+Note
+Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.
+Note
+Drill feed from 0.076-0.178 mm/rev (RedLine's HSS drill feeds for a 6 mm drill in acetal, 1/8-1/4 in band, medium to heavy).
+Note
+Calculator limits: rpm, torque, feed.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+7
+Machine 4 × Ø6.8 mm
+· plunge 408 mm/min
+T20
+1783
+408
+20.0
+/
+6.8
+−21.0
+55456–55470
+0:23
+Work Z
+Safe Z after tool change 10 mm · Highest clearance Z -0.3485 mm · Highest retract Z -0.3485 mm · Highest rapid Z (program) 10 mm.
+Note
+Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+Note
+Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.
+Note
+Drill feed from 0.127-0.229 mm/rev (RedLine's HSS drill feeds for a 6.8 mm drill in acetal, 1/4-1/2 in band, medium to heavy).
+Note
+Calculator limits: torque, rpm, feed.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+8
+Thread mill M8×1.25 × 4
+· plunge 965 mm/min
+T33
+24000
+965
+—
+−17.0
+55479–55550
+0:45
+Work Z
+Safe Z after tool change 10 mm · Highest rapid Z (program) 10 mm.
+Note
+Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 640.5 to 452.4 m/min.
+Note
+Feed is converted to the tool-centre path; confirm whether your CAM/controller expects centre or contour feed.
+Detail
+Path control G61.
+9
+Finish floor Z-7
+· zigzag 0°, zigzag, leaves 0 floor / 0 wall, plunge 621 mm/min
+T7
+16181
+4660
+0.2
+/
+7.2
+−7.0
+55558–56066
+0:48
+Work Z
+Safe Z after tool change 10.5 mm · Highest retract Z 10.5 mm · Highest rapid Z (program) 10.5 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+10
+Rough floor rest Z-16
+· adaptive, leaves 0.1 floor / 0.0 wall, plunge 714 mm/min, 15 % engagement
+T4
+16668
+5000
+2.1
+/
+0.9
+−15.88
+56075–68066
+9:50
+Work Z
+Safe Z after tool change 10.1 mm · Highest clearance Z 1.4 mm · Highest retract Z 10.1 mm · Highest rapid Z (program) 10.099999999999994 mm.
+Note
+Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 610.0 to 452.4 m/min.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+11
+Finish floor Z-16
+· zigzag 0°, zigzag, leaves 0 floor / 0 wall, plunge 621 mm/min
+T7
+16181
+4660
+0.2
+/
+7.2
+−16.0
+68074–68275
+1:14
+Work Z
+Safe Z after tool change 10.5 mm · Highest retract Z 10.5 mm · Highest rapid Z (program) 10.5 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+12
+Rough floor rest Z-23
+· adaptive, leaves 0.1 floor / 0.0 wall, plunge 714 mm/min, 15 % engagement
+T4
+16668
+5000
+2.1
+/
+0.9
+−22.88
+68284–146342
+50:02
+Work Z
+Safe Z after tool change 10.1 mm · Highest clearance Z 1.4 mm · Highest retract Z 10.1 mm · Highest rapid Z (program) 10.099999999999994 mm.
+Note
+Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 610.0 to 452.4 m/min.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Note
+Chip evacuation for the closed roughing cavity at X38.78 Y26.39 Z-22.88 mm. Depth is 3.64× tool diameter. 6 full chip-clearance retracts with fed returns.
+Detail
+Path control G61.
+13
+Finish floor Z-23
+· zigzag 0°, zigzag, leaves 0 floor / 0 wall, plunge 621 mm/min
+T7
+16181
+4660
+0.2
+/
+7.2
+−23.0
+146350–147220
+2:21
+Work Z
+Safe Z after tool change 10.5 mm · Highest retract Z 10.5 mm · Highest rapid Z (program) 10.5 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+14
+Finish stepped shoulder Z-7
+· leaves 0.1 floor / 0.3 wall, plunge 208 mm/min
+T7
+9073
+5000
+6.0
+/
+0.3
+−6.95
+147223–147260
+0:33
+Work Z
+Highest clearance Z 20.5 mm · Highest retract Z 7.1 mm · Highest rapid Z (program) 20.5 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+15
+Finish pocket wall Z-16
+· leaves 0.1 floor / 0.3 wall, plunge 291 mm/min
+T4
+17674
+5000
+15.0
+/
+0.3
+−15.95
+147268–147303
+0:28
+Work Z
+Safe Z after tool change 10 mm · Highest clearance Z 7.1 mm · Highest retract Z 7.1 mm · Highest rapid Z (program) 10 mm.
+Note
+Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 640.5 to 452.4 m/min.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+16
+Finish island wall Z-23
+· leaves 0.1 floor / 0.3 wall, plunge 227 mm/min
+T6
+10918
+5000
+16.0
+/
+0.3
+−22.95
+147311–147329
+0:29
+Work Z
+Safe Z after tool change 10 mm · Highest clearance Z 7.1 mm · Highest retract Z 7.1 mm · Highest rapid Z (program) 10 mm.
+Note
+Calculator limits: feed, rpm, power.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+17
+Finish pocket wall Z-23
+· leaves 0.1 floor / 0.3 wall, plunge 291 mm/min
+T4
+17674
+5000
+22.0
+/
+0.3
+−22.95
+147337–147356
+0:27
+Work Z
+Safe Z after tool change 10 mm · Highest clearance Z 7.1 mm · Highest retract Z 7.1 mm · Highest rapid Z (program) 10 mm.
+Note
+Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 640.5 to 452.4 m/min.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+18
+Mill outside profile
+· plunge 208 mm/min
+T7
+8153
+5000
+34.7
+/
+0.3
+−34.7
+147364–147432
+4:58
+Work Z
+Safe Z after tool change 10 mm · Highest retract Z 7.5 mm · Highest rapid Z (program) 10 mm.
+Note
+Calculator limits: feed, rpm, torque.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+Setup 1 total · 15 tool changes
+1:58:07
+manifold · O1001 · rev 4 · POSTED — PART INCOMPLETE
+Page 2 of 3
+Setup
+2/2
+Bottom (vise)
+manifold-setup2.ngc
+· O1002
+G55 · 10 ops ·
+24:58
+Top view · looking down −Z
+soft jaw
+soft jaw
+part 100
+part 70
+X+
+Y+
+G55 X0 Y0
+FRONT · OPERATOR SIDE
+Front view · looking +Y
+grip 6.3
+Z0 top of remaining stock
+lowest side cut Z −34.7 (grip limit)
+part top Z −1.0
+On parallels · stock stands 34.7 mm proud of the jaws
+Dashed = stock, solid = part.
+Flip from setup 1
+Load T3 T4 T6 T7 T13 at the stickouts on page 1.
+Remove the part and deburr. The finished top face goes down.
+Flip 180 degrees about X. Back edge to front. Set G55 using the touch-off below before running setup 2.
+Use soft jaws, on parallels. Grip the bottom 6.3 mm of the finished walls.
+Set G55. Z0 = the stock face now up, X0 Y0 = front-left corner of original blank.
+Check: Z0 is 34.7 mm above the jaw tops. Target thickness 40.0 mm.
+Holding and origin
+WORKHOLDING
+OK
+· Support 16.22% (1248.0/7696.0 mm^2, nominal edge parallels). CoG margin 36.41 mm. Cut overhang 0.00 mm, axial overhang 0.00 mm. Heaviest op Rough stock at 267 N tangential and 187 N axial. Seat moment 18.80 N m. Holding factor 9.45.
+Work offset
+G55
+Touch off
+Z0 = the stock face now up, X0 Y0 = front-left corner of original blank
+Stock on entry
+104 × 74 × 41 mm
+Vise
+Soft jaws along X, 150 mm wide. Grip bottom 6.3 mm. Stock stands 34.7 mm proud.
+Clamps
+None
+Keep-outs
+None
+Deepest cut
+Z −11.0 mm (op 26, bore)
+Approach Z
+10 mm
+First positioning traverse after the tool change.
+Operations
+F mm/min · ap/ae mm · Z bottom mm
+#
+Operation
+Tool
+S rpm
+F
+ap / ae
+Z bottom
+Lines
+Time
+19
+Face stock
+· zigzag 0°, zigzag, leaves 0.2 floor, plunge 833 mm/min
+T7
+10491
+5000
+0.8
+/
+6.0
+−0.8
+21–76
+0:34
+Work Z
+Safe Z after tool change 10 mm · Highest retract Z 7.1 mm · Highest rapid Z (program) 10 mm.
+Note
+Facing speed uses generic material/tool-material milling data; insert grade and geometry are not modeled.
+Note
+Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.
+Note
+Automatic process speed from generic_facing (material_milling_speed_profile); speed_resolution records process factors and spindle limits.
+Note
+Calculator limits: feed, rpm, power.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+20
+Rough stock
+· adaptive, leaves 0.2 floor / 0.3 wall, plunge 714 mm/min, 15 % engagement
+T7
+10150
+5000
+4.2
+/
+1.8
+−8.8
+80–8088
+6:40
+Work Z
+Highest clearance Z 20.1 mm · Highest retract Z 10.1 mm · Highest rapid Z (program) 20.099999999999994 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+21
+Finish top face Z-1
+· parallel 0°, oneWay, leaves 0 floor / 0 wall, plunge 621 mm/min
+T7
+16181
+4660
+0.2
+/
+7.2
+−1.0
+8091–8200
+1:04
+Work Z
+Highest clearance Z 20.5 mm · Highest retract Z 10.5 mm · Highest rapid Z (program) 20.5 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+22
+Rough floor rest Z-9
+· adaptive, leaves 0.1 floor / 0.0 wall, plunge 714 mm/min, 15 % engagement
+T4
+16668
+5000
+2.1
+/
+0.9
+−8.88
+8209–23442
+11:53
+Work Z
+Safe Z after tool change 10.1 mm · Highest clearance Z 1.4 mm · Highest retract Z 10.1 mm · Highest rapid Z (program) 10.099999999999994 mm.
+Note
+Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 610.0 to 452.4 m/min.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+23
+Finish floor Z-9
+· zigzag 0°, zigzag, leaves 0 floor / 0 wall, plunge 621 mm/min
+T7
+16181
+4660
+0.2
+/
+7.2
+−9.0
+23450–23475
+0:37
+Work Z
+Safe Z after tool change 10.5 mm · Highest retract Z 10.5 mm · Highest rapid Z (program) 10.5 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+24
+Finish pocket wall Z-9
+· leaves 0.1 floor / 0.3 wall, plunge 227 mm/min
+T6
+10918
+5000
+8.0
+/
+0.3
+−8.95
+23483–23506
+0:22
+Work Z
+Safe Z after tool change 10 mm · Highest clearance Z 7.1 mm · Highest retract Z 7.1 mm · Highest rapid Z (program) 10 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G64 P0.005 mm, Q0.
+25
+Spot drill 4 holes
+· plunge 1863 mm/min
+T13
+9702
+1863
+2.5
+/
+6.0
+−3.5
+23515–23528
+0:11
+Work Z
+Safe Z after tool change 10 mm · Highest clearance Z 2 mm · Highest retract Z -0.4899 mm · Highest rapid Z (program) 10 mm.
+Note
+Spot drilling uses a generic drill-speed baseline; engaged tip diameter is not modeled.
+Note
+Drilling speed uses a broad plastics baseline; grade and heat removal are not modeled.
+Note
+Generic cutting-speed starting values; tool-specific data or an optional override takes precedence.
+Note
+Calculator limits: rpm, feed, power.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+26
+Machine 4 × Ø5 mm
+· plunge 239 mm/min
+T3
+24000
+239
+0.5
+/
+2.0
+−11.0
+23537–23664
+2:03
+Work Z
+Safe Z after tool change 10 mm · Highest rapid Z (program) 10 mm.
+Note
+Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 488.0 to 301.6 m/min.
+Note
+Calculator limits: rpm, feed, bending_stress.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Note
+The bore feed accounts for its smallest tool-center orbit (0.500 mm diameter).
+Detail
+Path control G61.
+27
+Rough outside wall stock
+· leaves 0.0 wall, plunge 667 mm/min
+T7
+16068
+5000
+1.2
+/
+12.0
+−9.0
+23672–23768
+1:13
+Work Z
+Safe Z after tool change 10 mm · Highest retract Z 7.5 mm · Highest rapid Z (program) 10 mm.
+Note
+Calculator limits: feed, rpm, power.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+28
+Finish pocket wall Z-9
+· leaves 0.1 floor / 0.3 wall, plunge 208 mm/min
+T7
+9073
+5000
+8.0
+/
+0.3
+−8.95
+23771–23800
+0:23
+Work Z
+Highest clearance Z 17.5 mm · Highest retract Z 7.1 mm · Highest rapid Z (program) 17.5 mm.
+Note
+Calculator limits: feed, rpm, deflection.
+Note
+Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+Detail
+Path control G61.
+Setup 2 total · 7 tool changes
+24:58
+Programmed by
+Set up by
+First part checked
+Date
+manifold · O1001 · rev 4 · POSTED — PART INCOMPLETE
+Page 3 of 3
+
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba manifold-setup1.ngc | sed -n '147215,147300p;147350,147435p'
+nl -ba manifold-setup2.ngc | sed -n '23660,23691p;23755,23802p'
+rg -n -i 'touch off|X0 Y0|verify|posted|tool chang|locat|check|g61|spring' manifold-setup-sheet-2.txt | tail -45" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+147215	G1 X63.9981 Y23.0019 Z-23 G94 F4660.056734
+147216	G1 X63.9981 Y50.9981 Z-23 G94 F4660.056734
+147217	G61
+147218	G1 X41.931 Y50.9981 Z-23 G94 F4660.056734
+147219	G1 X41.931 Y50.9981 Z0.4 G94 F4660.056734
+147220	G1 X41.931 Y50.9981 Z10.5 G94 F4660.056734
+147221	(OP 14: Finish stepped shoulder Z-7)
+147222	S9072.543614 M3
+147223	G0 X41.931 Y50.9981 Z20.5
+147224	G0 X96.7622 Y72.295 Z20.5
+147225	G0 X96.7622 Y72.295 Z7.1
+147226	G1 X96.7622 Y72.295 Z-6.95 G94 F208.16657
+147227	G17 G3 X98.7622 Y70.295 Z-6.95 I2 J0 G94 F4999.999274
+147228	G1 X102 Y70.295 Z-6.95 G94 F4999.999274
+147229	G17 G3 X104 Y72.295 Z-6.95 I0 J2 G94 F4999.999274
+147230	G1 X104 Y72.295 Z7.1 G94 F4999.999274
+147231	G0 X96.7622 Y71.995 Z7.1
+147232	G1 X96.7622 Y71.995 Z-6.95 G94 F208.16657
+147233	G17 G3 X98.7622 Y69.995 Z-6.95 I2 J0 G94 F4999.999274
+147234	G1 X102 Y69.995 Z-6.95 G94 F4999.999274
+147235	G17 G3 X104 Y71.995 Z-6.95 I0 J2 G94 F4999.999274
+147236	G1 X104 Y71.995 Z7.1 G94 F4999.999274
+147237	G0 X8.7459 Y72.295 Z7.1
+147238	G1 X8.7459 Y72.295 Z-6.95 G94 F208.16657
+147239	G17 G3 X10.7459 Y70.295 Z-6.95 I2 J0 G94 F4999.999274
+147240	G1 X93.2541 Y70.295 Z-6.95 G94 F4999.999274
+147241	G17 G3 X95.2541 Y72.295 Z-6.95 I0 J2 G94 F4999.999274
+147242	G1 X95.2541 Y72.295 Z7.1 G94 F4999.999274
+147243	G0 X8.7459 Y71.995 Z7.1
+147244	G1 X8.7459 Y71.995 Z-6.95 G94 F208.16657
+147245	G17 G3 X10.7459 Y69.995 Z-6.95 I2 J0 G94 F4999.999274
+147246	G1 X93.2541 Y69.995 Z-6.95 G94 F4999.999274
+147247	G17 G3 X95.2541 Y71.995 Z-6.95 I0 J2 G94 F4999.999274
+147248	G1 X95.2541 Y71.995 Z7.1 G94 F4999.999274
+147249	G0 X0 Y72.295 Z7.1
+147250	G1 X0 Y72.295 Z-6.95 G94 F208.16657
+147251	G17 G3 X2 Y70.295 Z-6.95 I2 J0 G94 F4999.999274
+147252	G1 X5.2378 Y70.295 Z-6.95 G94 F4999.999274
+147253	G17 G3 X7.2378 Y72.295 Z-6.95 I0 J2 G94 F4999.999274
+147254	G1 X7.2378 Y72.295 Z7.1 G94 F4999.999274
+147255	G0 X0 Y71.995 Z7.1
+147256	G1 X0 Y71.995 Z-6.95 G94 F208.16657
+147257	G17 G3 X2 Y69.995 Z-6.95 I2 J0 G94 F4999.999274
+147258	G1 X5.2378 Y69.995 Z-6.95 G94 F4999.999274
+147259	G17 G3 X7.2378 Y71.995 Z-6.95 I0 J2 G94 F4999.999274
+147260	G1 X7.2378 Y71.995 Z7.1 G94 F4999.999274
+147261	(OP 15: Finish pocket wall Z-16)
+147262	G49
+147263	T4 M6
+147264	G43 H4
+147265	S17674.292799 M3
+147266	G0 Z10
+147267	G0 X82.3257 Y38.5
+147268	G0 X82.3257 Y38.5 Z7.1
+147269	G1 X82.3257 Y38.5 Z-15.95 G94 F290.593255
+147270	G17 G3 X80.8257 Y37 Z-15.95 I0 J-1.5 G94 F4999.999856
+147271	G64 P0.005 Q0
+147272	G1 X80.8257 Y25.3257 Z-15.95 G94 F4999.999856
+147273	G1 X88.1743 Y25.3257 Z-15.95 G94 F4999.999856
+147274	G1 X88.1743 Y48.6743 Z-15.95 G94 F4999.999856
+147275	G1 X80.8257 Y48.6743 Z-15.95 G94 F4999.999856
+147276	G61
+147277	G1 X80.8257 Y37 Z-15.95 G94 F4999.999856
+147278	G17 G3 X82.3257 Y35.5 Z-15.95 I1.5 J0 G94 F4999.999856
+147279	G1 X82.3257 Y35.5 Z7.1 G94 F4999.999856
+147280	G0 X82.1757 Y38.5 Z7.1
+147281	G1 X82.1757 Y38.5 Z-15.95 G94 F290.593255
+147282	G17 G3 X80.6757 Y37 Z-15.95 I0 J-1.5 G94 F4999.999856
+147283	G64 P0.005 Q0
+147284	G1 X80.6757 Y25.1757 Z-15.95 G94 F4999.999856
+147285	G1 X88.3243 Y25.1757 Z-15.95 G94 F4999.999856
+147286	G1 X88.3243 Y48.8243 Z-15.95 G94 F4999.999856
+147287	G1 X80.6757 Y48.8243 Z-15.95 G94 F4999.999856
+147288	G61
+147289	G1 X80.6757 Y37 Z-15.95 G94 F4999.999856
+147290	G17 G3 X82.1757 Y35.5 Z-15.95 I1.5 J0 G94 F4999.999856
+147291	G1 X82.1757 Y35.5 Z7.1 G94 F4999.999856
+147292	G0 X82.0257 Y38.5 Z7.1
+147293	G1 X82.0257 Y38.5 Z-15.95 G94 F290.593255
+147294	G17 G3 X80.5257 Y37 Z-15.95 I0 J-1.5 G94 F4999.999856
+147295	G64 P0.005 Q0
+147296	G1 X80.5257 Y25.0257 Z-15.95 G94 F4999.999856
+147297	G1 X88.4743 Y25.0257 Z-15.95 G94 F4999.999856
+147298	G1 X88.4743 Y48.9743 Z-15.95 G94 F4999.999856
+147299	G1 X80.5257 Y48.9743 Z-15.95 G94 F4999.999856
+147300	G61
+147350	G1 X66.9743 Y20.0257 Z-22.95 G94 F4999.999856
+147351	G1 X66.9743 Y53.9743 Z-22.95 G94 F4999.999856
+147352	G1 X17.0257 Y53.9743 Z-22.95 G94 F4999.999856
+147353	G1 X17.0257 Y20.0257 Z-22.95 G94 F4999.999856
+147354	G1 X42 Y20.0257 Z-22.95 G94 F4999.999856
+147355	G17 G3 X43.5 Y21.5257 Z-22.95 I0 J1.5 G94 F4999.999856
+147356	G1 X43.5 Y21.5257 Z7.1 G94 F4999.999856
+147357	(OP 18: Mill outside profile)
+147358	G49
+147359	T7 M6
+147360	G43 H7
+147361	S8153.161801 M3
+147362	G0 Z10
+147363	G0 X108.3 Y9.2173
+147364	G0 X108.3 Y9.2173 Z7.5
+147365	G1 X108.3 Y9.2173 Z0.5 G94 F208.16657
+147366	G1 X108.3 Y2 Z-0.5143 G94 F208.16657
+147367	G17 G2 X102 Y-4.3 Z-1.9051 I-6.3 J0 G94 F208.16657
+147368	G1 X2 Y-4.3 Z-15.9592 G94 F208.16657
+147369	G17 G2 X-4.3 Y2 Z-17.35 I0 J6.3 G94 F208.16657
+147370	G1 X-4.3 Y72 Z-17.35 G94 F4025.775887
+147371	G17 G2 X2 Y78.3 Z-17.35 I6.3 J0 G94 F4025.775887
+147372	G1 X102 Y78.3 Z-17.35 G94 F4025.775887
+147373	G17 G2 X108.3 Y72 Z-17.35 I0 J-6.3 G94 F4025.775887
+147374	G1 X108.3 Y2 Z-17.35 G94 F4025.775887
+147375	G17 G2 X102 Y-4.3 Z-17.35 I-6.3 J0 G94 F4025.775887
+147376	G1 X2 Y-4.3 Z-17.35 G94 F4025.775887
+147377	G17 G2 X-4.3 Y2 Z-17.35 I0 J6.3 G94 F4025.775887
+147378	G1 X-4.3 Y2 Z0.4 G94 F4999.999274
+147379	G1 X-4.3 Y2 Z1.5 G94 F4999.999274
+147380	G1 X60.64 Y80.2975 Z1.5 G94 F4999.999274
+147381	G1 X60.64 Y80.2975 Z0.5 G94 F208.16657
+147382	G1 X102 Y80.2975 Z-5.3128 G94 F208.16657
+147383	G17 G2 X110.2975 Y72 Z-7.1445 I0 J-8.2975 G94 F208.16657
+147384	G1 X110.2975 Y2 Z-16.9824 G94 F208.16657
+147385	G17 G2 X102 Y-6.2975 Z-18.8142 I-8.2975 J0 G94 F208.16657
+147386	G1 X2 Y-6.2975 Z-32.8682 G94 F208.16657
+147387	G17 G2 X-6.2975 Y2 Z-34.7 I0 J8.2975 G94 F208.16657
+147388	G1 X-6.2975 Y72 Z-34.7 G94 F4025.775887
+147389	G17 G2 X2 Y80.2975 Z-34.7 I8.2975 J0 G94 F4025.775887
+147390	G1 X102 Y80.2975 Z-34.7 G94 F4025.775887
+147391	G17 G2 X110.2975 Y72 Z-34.7 I0 J-8.2975 G94 F4025.775887
+147392	G1 X110.2975 Y2 Z-34.7 G94 F4025.775887
+147393	G17 G2 X102 Y-6.2975 Z-34.7 I-8.2975 J0 G94 F4025.775887
+147394	G1 X2 Y-6.2975 Z-34.7 G94 F4025.775887
+147395	G17 G2 X-6.2975 Y2 Z-34.7 I0 J8.2975 G94 F4025.775887
+147396	G1 X-6.2975 Y2 Z1.5 G94 F4999.999274
+147397	G1 X51.227 Y78.3 Z1.5 G94 F4999.999274
+147398	G1 X51.227 Y78.3 Z0.5 G94 F208.16657
+147399	G1 X102 Y78.3 Z-6.6357 G94 F208.16657
+147400	G17 G2 X108.3 Y72 Z-8.0265 I0 J-6.3 G94 F208.16657
+147401	G1 X108.3 Y2 Z-17.8643 G94 F208.16657
+147402	G17 G2 X102 Y-4.3 Z-19.2551 I-6.3 J0 G94 F208.16657
+147403	G1 X2 Y-4.3 Z-33.3092 G94 F208.16657
+147404	G17 G2 X-4.3 Y2 Z-34.7 I0 J6.3 G94 F208.16657
+147405	G1 X-4.3 Y72 Z-34.7 G94 F4025.775887
+147406	G17 G2 X2 Y78.3 Z-34.7 I6.3 J0 G94 F4025.775887
+147407	G1 X102 Y78.3 Z-34.7 G94 F4025.775887
+147408	G17 G2 X108.3 Y72 Z-34.7 I0 J-6.3 G94 F4025.775887
+147409	G1 X108.3 Y2 Z-34.7 G94 F4025.775887
+147410	G17 G2 X102 Y-4.3 Z-34.7 I-6.3 J0 G94 F4025.775887
+147411	G1 X2 Y-4.3 Z-34.7 G94 F4025.775887
+147412	G17 G2 X-4.3 Y2 Z-34.7 I0 J6.3 G94 F4025.775887
+147413	G1 X-4.3 Y2 Z0.4 G94 F4999.999274
+147414	G1 X-4.3 Y2 Z1.5 G94 F4999.999274
+147415	G1 X49.8133 Y78 Z1.5 G94 F4999.999274
+147416	G1 X49.8133 Y78 Z0.5 G94 F208.16657
+147417	G1 X102 Y78 Z-6.8344 G94 F208.16657
+147418	G17 G2 X108 Y72 Z-8.1589 I0 J-6 G94 F208.16657
+147419	G1 X108 Y2 Z-17.9968 G94 F208.16657
+147420	G17 G2 X102 Y-4 Z-19.3214 I-6 J0 G94 F208.16657
+147421	G1 X2 Y-4 Z-33.3754 G94 F208.16657
+147422	G17 G2 X-4 Y2 Z-34.7 I0 J6 G94 F208.16657
+147423	G1 X-4 Y72 Z-34.7 G94 F4493.315747
+147424	G17 G2 X2 Y78 Z-34.7 I6 J0 G94 F4493.315747
+147425	G1 X102 Y78 Z-34.7 G94 F4493.315747
+147426	G17 G2 X108 Y72 Z-34.7 I0 J-6 G94 F4493.315747
+147427	G1 X108 Y2 Z-34.7 G94 F4493.315747
+147428	G17 G2 X102 Y-4 Z-34.7 I-6 J0 G94 F4493.315747
+147429	G1 X2 Y-4 Z-34.7 G94 F4493.315747
+147430	G17 G2 X-4 Y2 Z-34.7 I0 J6 G94 F4493.315747
+147431	G1 X-4 Y2 Z0.4 G94 F4999.999274
+147432	G1 X-4 Y2 Z7.5 G94 F4999.999274
+147433	M5 M9
+147434	M2
+ 23660	G17 G3 X92.5 Y12 Z-11 I0.25 J0 G94 F238.933333
+ 23661	G17 G3 X92.5 Y12 Z-11 I-0.5 J0 G94 F238.933333
+ 23662	G17 G3 X92 Y12 Z-11 I-0.25 J0 G94 F238.933333
+ 23663	G1 X92 Y12 Z-0.575 G94 F238.933333
+ 23664	G0 X92 Y12 Z7.5
+ 23665	(OP 9: Rough outside wall stock)
+ 23666	G49
+ 23667	T7 M6
+ 23668	G43 H7
+ 23669	S16067.60083 M3
+ 23670	G0 Z10
+ 23671	G0 X-4.025 Y-14.7966
+ 23672	G0 X-4.025 Y-14.7966 Z7.5
+ 23673	G1 X-4.025 Y-14.7966 Z-1.125 G94 F666.666503
+ 23674	G1 X-4.025 Y2 Z-1.125 G94 F666.666503
+ 23675	G1 X-4.025 Y72 Z-1.125 G94 F4999.998775
+ 23676	G17 G2 X2 Y78.025 Z-1.125 I6.025 J0 G94 F4999.998775
+ 23677	G1 X102 Y78.025 Z-1.125 G94 F4999.998775
+ 23678	G17 G2 X108.025 Y72 Z-1.125 I0 J-6.025 G94 F4999.998775
+ 23679	G1 X108.025 Y2 Z-1.125 G94 F4999.998775
+ 23680	G17 G2 X102 Y-4.025 Z-1.125 I-6.025 J0 G94 F4999.998775
+ 23681	G1 X2 Y-4.025 Z-1.125 G94 F4999.998775
+ 23682	G17 G2 X-4.025 Y2 Z-1.125 I0 J6.025 G94 F4999.998775
+ 23683	G1 X-4.025 Y2 Z0.4 G94 F4999.998775
+ 23684	G1 X-4.025 Y-14.7966 Z0.4 G94 F4999.998775
+ 23685	G1 X-4.025 Y-14.7966 Z-2.25 G94 F666.666503
+ 23686	G1 X-4.025 Y2 Z-2.25 G94 F666.666503
+ 23687	G1 X-4.025 Y72 Z-2.25 G94 F4999.998775
+ 23688	G17 G2 X2 Y78.025 Z-2.25 I6.025 J0 G94 F4999.998775
+ 23689	G1 X102 Y78.025 Z-2.25 G94 F4999.998775
+ 23690	G17 G2 X108.025 Y72 Z-2.25 I0 J-6.025 G94 F4999.998775
+ 23691	G1 X108.025 Y2 Z-2.25 G94 F4999.998775
+ 23755	G1 X-4.025 Y2 Z0.4 G94 F4999.998775
+ 23756	G1 X-4.025 Y-14.7966 Z0.4 G94 F4999.998775
+ 23757	G1 X-4.025 Y-14.7966 Z-9 G94 F666.666503
+ 23758	G1 X-4.025 Y2 Z-9 G94 F666.666503
+ 23759	G1 X-4.025 Y72 Z-9 G94 F4999.998775
+ 23760	G17 G2 X2 Y78.025 Z-9 I6.025 J0 G94 F4999.998775
+ 23761	G1 X102 Y78.025 Z-9 G94 F4999.998775
+ 23762	G17 G2 X108.025 Y72 Z-9 I0 J-6.025 G94 F4999.998775
+ 23763	G1 X108.025 Y2 Z-9 G94 F4999.998775
+ 23764	G17 G2 X102 Y-4.025 Z-9 I-6.025 J0 G94 F4999.998775
+ 23765	G1 X2 Y-4.025 Z-9 G94 F4999.998775
+ 23766	G17 G2 X-4.025 Y2 Z-9 I0 J6.025 G94 F4999.998775
+ 23767	G1 X-4.025 Y2 Z0.4 G94 F4999.998775
+ 23768	G1 X-4.025 Y2 Z7.5 G94 F4999.998775
+ 23769	(OP 10: Finish pocket wall Z-9)
+ 23770	S9072.543614 M3
+ 23771	G0 X-4.025 Y2 Z17.5
+ 23772	G0 X50 Y80.3 Z17.5
+ 23773	G0 X50 Y80.3 Z7.1
+ 23774	G1 X50 Y80.3 Z-8.95 G94 F208.16657
+ 23775	G17 G3 X52 Y78.3 Z-8.95 I2 J0 G94 F4999.999274
+ 23776	G1 X102 Y78.3 Z-8.95 G94 F4999.999274
+ 23777	G17 G2 X108.3 Y72 Z-8.95 I0 J-6.3 G94 F4999.999274
+ 23778	G1 X108.3 Y2 Z-8.95 G94 F4999.999274
+ 23779	G17 G2 X102 Y-4.3 Z-8.95 I-6.3 J0 G94 F4999.999274
+ 23780	G1 X2 Y-4.3 Z-8.95 G94 F4999.999274
+ 23781	G17 G2 X-4.3 Y2 Z-8.95 I0 J6.3 G94 F4999.999274
+ 23782	G1 X-4.3 Y72 Z-8.95 G94 F4999.999274
+ 23783	G17 G2 X2 Y78.3 Z-8.95 I6.3 J0 G94 F4999.999274
+ 23784	G1 X52 Y78.3 Z-8.95 G94 F4999.999274
+ 23785	G17 G3 X54 Y80.3 Z-8.95 I0 J2 G94 F4999.999274
+ 23786	G1 X54 Y80.3 Z7.1 G94 F4999.999274
+ 23787	G0 X50 Y80 Z7.1
+ 23788	G1 X50 Y80 Z-8.95 G94 F208.16657
+ 23789	G17 G3 X52 Y78 Z-8.95 I2 J0 G94 F4999.999274
+ 23790	G1 X102 Y78 Z-8.95 G94 F4999.999274
+ 23791	G17 G2 X108 Y72 Z-8.95 I0 J-6 G94 F4999.999274
+ 23792	G1 X108 Y2 Z-8.95 G94 F4999.999274
+ 23793	G17 G2 X102 Y-4 Z-8.95 I-6 J0 G94 F4999.999274
+ 23794	G1 X2 Y-4 Z-8.95 G94 F4999.999274
+ 23795	G17 G2 X-4 Y2 Z-8.95 I0 J6 G94 F4999.999274
+ 23796	G1 X-4 Y72 Z-8.95 G94 F4999.999274
+ 23797	G17 G2 X2 Y78 Z-8.95 I6 J0 G94 F4999.999274
+ 23798	G1 X52 Y78 Z-8.95 G94 F4999.999274
+ 23799	G17 G3 X54 Y80 Z-8.95 I0 J2 G94 F4999.999274
+ 23800	G1 X54 Y80 Z7.1 G94 F4999.999274
+ 23801	M5 M9
+ 23802	M2
+107:         DETAIL    Path control G61.
+110:         WORK Z    Safe Z after tool change 10 mm | Highest clearance Z -0.3485 mm | Highest retract Z -0.3485
+118:         DETAIL    Path control G61.
+121:         WORK Z    Safe Z after tool change 10 mm | Highest retract Z 2 mm | Highest rapid Z (program) 10 mm.
+129:         DETAIL    Path control G61.
+132:         WORK Z    Safe Z after tool change 10 mm | Highest clearance Z -0.3485 mm | Highest retract Z -0.3485
+141:         DETAIL    Path control G61.
+144:         WORK Z    Safe Z after tool change 10 mm | Highest rapid Z (program) 10 mm.
+149:         DETAIL    Path control G61.
+152:         WORK Z    Safe Z after tool change 10.5 mm | Highest retract Z 10.5 mm | Highest rapid Z (program)
+159:         WORK Z    Safe Z after tool change 10.1 mm | Highest clearance Z 1.4 mm | Highest retract Z 10.1 mm |
+168:         WORK Z    Safe Z after tool change 10.5 mm | Highest retract Z 10.5 mm | Highest rapid Z (program)
+175:         WORK Z    Safe Z after tool change 10.1 mm | Highest clearance Z 1.4 mm | Highest retract Z 10.1 mm |
+183:         DETAIL    Path control G61.
+186:         WORK Z    Safe Z after tool change 10.5 mm | Highest retract Z 10.5 mm | Highest rapid Z (program)
+196:         DETAIL    Path control G61.
+199:         WORK Z    Safe Z after tool change 10 mm | Highest clearance Z 7.1 mm | Highest retract Z 7.1 mm |
+208:         WORK Z    Safe Z after tool change 10 mm | Highest clearance Z 7.1 mm | Highest retract Z 7.1 mm |
+212:         DETAIL    Path control G61.
+215:         WORK Z    Safe Z after tool change 10 mm | Highest clearance Z 7.1 mm | Highest retract Z 7.1 mm |
+221:         DETAIL    Path control G61.
+224:         WORK Z    Safe Z after tool change 10 mm | Highest retract Z 7.5 mm | Highest rapid Z (program) 10
+228:         DETAIL    Path control G61.
+229:       Setup 1 total, 15 tool changes                                                                  1:58:07
+231:manifold | O1001 | rev 4 | POSTED - PART INCOMPLETE | Page 2 of 3
+243:  5 [ ] Set G55. Z0 = the stock face now up, X0 Y0 = front-left corner of original blank.
+244:  6 [ ] Check: Z0 is 34.7 mm above the jaw tops. Target thickness 40.0 mm.
+250:  Touch off    Z0 = the stock face now up, X0 Y0 = front-left corner of original blank
+257:               First positioning traverse after the tool change.
+263:         WORK Z    Safe Z after tool change 10 mm | Highest retract Z 7.1 mm | Highest rapid Z (program) 10
+273:         DETAIL    Path control G61.
+287:         DETAIL    Path control G61.
+290:         WORK Z    Safe Z after tool change 10.1 mm | Highest clearance Z 1.4 mm | Highest retract Z 10.1 mm |
+299:         WORK Z    Safe Z after tool change 10.5 mm | Highest retract Z 10.5 mm | Highest rapid Z (program)
+306:         WORK Z    Safe Z after tool change 10 mm | Highest clearance Z 7.1 mm | Highest retract Z 7.1 mm |
+313:         WORK Z    Safe Z after tool change 10 mm | Highest clearance Z 2 mm | Highest retract Z -0.4899 mm |
+321:         DETAIL    Path control G61.
+324:         WORK Z    Safe Z after tool change 10 mm | Highest rapid Z (program) 10 mm.
+330:         DETAIL    Path control G61.
+333:         WORK Z    Safe Z after tool change 10 mm | Highest retract Z 7.5 mm | Highest rapid Z (program) 10
+337:         DETAIL    Path control G61.
+343:         DETAIL    Path control G61.
+344:       Setup 2 total, 7 tool changes                                                                     24:58
+347:  Programmed by __________  Set up by __________  First part checked __________  Date __________
+349:manifold | O1001 | rev 4 | POSTED - PART INCOMPLETE | Page 3 of 3
+
+exec
+/run/current-system/sw/bin/zsh -lc "nl -ba manifold-setup1.ngc | sed -n '55400,55480p'
+nl -ba manifold-setup2.ngc | sed -n '23499,23540p'
+sed -n '230,260p' manifold-setup-sheet-2.txt
+rg -n 'G4\\b|G04\\b|G82\\b|M0[01]?\\b|M5\\b' *.ngc | head -35" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+ 55400	G1 X2 Y61.7975 Z-1 G94 F4660.056734
+ 55401	G1 X2 Y61.7975 Z0.4 G94 F4660.056734
+ 55402	G1 X2 Y61.7975 Z10.5 G94 F4660.056734
+ 55403	(OP 4: Spot drill 1 hole)
+ 55404	G49
+ 55405	T35 M6
+ 55406	G43 H35
+ 55407	S9702 M3
+ 55408	M8
+ 55409	G0 Z10
+ 55410	G0 X42 Y37
+ 55411	G0 X42 Y37 Z2
+ 55412	G17 G98 G81 X42 Y37 Z-10 R-6.2879 G94 F1862.800384
+ 55413	G80
+ 55414	(OP 5: Spot drill 4 holes)
+ 55415	G49
+ 55416	T13 M6
+ 55417	G43 H13
+ 55418	S9702 M3
+ 55419	M8
+ 55420	G0 Z10
+ 55421	G0 X8 Y8
+ 55422	G0 X8 Y8 Z2
+ 55423	G0 X8 Y8 Z-0.4899
+ 55424	G17 G99 G81 X8 Y8 Z-4 R-0.4899 G94 F1862.800384
+ 55425	G80
+ 55426	G0 X8 Y8 Z-0.3485
+ 55427	G0 X8 Y66 Z-0.3485
+ 55428	G17 G99 G81 X8 Y66 Z-4 R-0.3485 G94 F1862.800384
+ 55429	G80
+ 55430	G17 G99 G81 X96 Y66 Z-4 R-0.3485 G94 F1862.800384
+ 55431	G80
+ 55432	G0 X96 Y8 Z-0.3485
+ 55433	G0 X96 Y8 Z-0.4899
+ 55434	G17 G99 G81 X96 Y8 Z-4 R-0.4899 G94 F1862.800384
+ 55435	G80
+ 55436	G0 X96 Y8 Z2
+ 55437	(OP 6: Machine 1    6 mm)
+ 55438	G49
+ 55439	T19 M6
+ 55440	G43 H19
+ 55441	S2021 M3
+ 55442	M8
+ 55443	G0 Z10
+ 55444	G0 X42 Y37
+ 55445	G0 X42 Y37 Z2
+ 55446	G17 G98 G81 X42 Y37 Z-23 R-6.3 G94 F359.381411
+ 55447	G80
+ 55448	(OP 7: Machine 4    6.8 mm)
+ 55449	G49
+ 55450	T20 M6
+ 55451	G43 H20
+ 55452	S1783 M3
+ 55453	M8
+ 55454	G0 Z10
+ 55455	G0 X8 Y8
+ 55456	G0 X8 Y8 Z2
+ 55457	G0 X8 Y8 Z-0.4899
+ 55458	G17 G99 G81 X8 Y8 Z-21 R-0.4899 G94 F407.7016
+ 55459	G80
+ 55460	G0 X8 Y8 Z-0.3485
+ 55461	G0 X8 Y66 Z-0.3485
+ 55462	G17 G99 G81 X8 Y66 Z-21 R-0.3485 G94 F407.7016
+ 55463	G80
+ 55464	G17 G99 G81 X96 Y66 Z-21 R-0.3485 G94 F407.7016
+ 55465	G80
+ 55466	G0 X96 Y8 Z-0.3485
+ 55467	G0 X96 Y8 Z-0.4899
+ 55468	G17 G99 G81 X96 Y8 Z-21 R-0.4899 G94 F407.7016
+ 55469	G80
+ 55470	G0 X96 Y8 Z2
+ 55471	(OP 8: Thread mill M8 1.25   4)
+ 55472	G49
+ 55473	T33 M6
+ 55474	G43 H33
+ 55475	S24000 M3
+ 55476	M8
+ 55477	G0 Z10
+ 55478	G0 X8 Y8
+ 55479	G0 X8 Y8 Z7.3
+ 55480	G0 X8 Y8 Z-17
+ 23499	G1 X71.9743 Y27.0257 Z-8.95 G94 F4999.999867
+ 23500	G1 X71.9743 Y46.9743 Z-8.95 G94 F4999.999867
+ 23501	G1 X32.0257 Y46.9743 Z-8.95 G94 F4999.999867
+ 23502	G1 X32.0257 Y27.0257 Z-8.95 G94 F4999.999867
+ 23503	G61
+ 23504	G1 X52 Y27.0257 Z-8.95 G94 F4999.999867
+ 23505	G17 G3 X54 Y29.0257 Z-8.95 I0 J2 G94 F4999.999867
+ 23506	G1 X54 Y29.0257 Z7.1 G94 F4999.999867
+ 23507	(OP 7: Spot drill 4 holes)
+ 23508	G49
+ 23509	T13 M6
+ 23510	G43 H13
+ 23511	S9702 M3
+ 23512	M8
+ 23513	G0 Z10
+ 23514	G0 X12 Y12
+ 23515	G0 X12 Y12 Z2
+ 23516	G0 X12 Y12 Z-0.4899
+ 23517	G17 G99 G81 X12 Y12 Z-3.5 R-0.4899 G94 F1862.800384
+ 23518	G80
+ 23519	G17 G99 G81 X12 Y62 Z-3.5 R-0.4899 G94 F1862.800384
+ 23520	G80
+ 23521	G0 X12 Y62 Z2
+ 23522	G0 X92 Y62 Z2
+ 23523	G0 X92 Y62 Z-0.4899
+ 23524	G17 G99 G81 X92 Y62 Z-3.5 R-0.4899 G94 F1862.800384
+ 23525	G80
+ 23526	G17 G99 G81 X92 Y12 Z-3.5 R-0.4899 G94 F1862.800384
+ 23527	G80
+ 23528	G0 X92 Y12 Z2
+ 23529	(OP 8: Machine 4    5 mm)
+ 23530	G49
+ 23531	T3 M6
+ 23532	G43 H3
+ 23533	S24000 M3
+ 23534	M8
+ 23535	G0 Z10
+ 23536	G0 X12 Y12
+ 23537	G0 X12 Y12 Z7.5
+ 23538	G0 X12 Y12 Z-0.4899
+ 23539	G1 X12.35 Y12 Z-0.4899 G94 F238.933333
+ 23540	G17 G3 X12.35 Y12 Z-0.9699 I-0.35 J0 G94 F238.933333
+
+manifold | O1001 | rev 4 | POSTED - PART INCOMPLETE | Page 2 of 3
+
+==============================================================================================================
+SETUP 2/2 Bottom (vise)
+  manifold-setup2.ngc | O1002 | G55 | 10 ops | 24:58
+------------------------------------------------------------------------------------------------------
+FLIP FROM SETUP 1
+  1 [ ] Load T3 T4 T6 T7 T13 at the stickouts on page 1.
+  2 [ ] Remove the part and deburr. The finished top face goes down.
+  3 [ ] Flip 180 degrees about X. Back edge to front. Set G55 using the touch-off below before running setup
+        2.
+  4 [ ] Use soft jaws, on parallels. Grip the bottom 6.3 mm of the finished walls.
+  5 [ ] Set G55. Z0 = the stock face now up, X0 Y0 = front-left corner of original blank.
+  6 [ ] Check: Z0 is 34.7 mm above the jaw tops. Target thickness 40.0 mm.
+HOLDING AND ORIGIN
+  WORKHOLDING  OK | Support 16.22% (1248.0/7696.0 mm^2, nominal edge parallels). CoG margin 36.41 mm. Cut
+               overhang 0.00 mm, axial overhang 0.00 mm. Heaviest op Rough stock at 267 N tangential and 187 N
+               axial. Seat moment 18.80 N m. Holding factor 9.45.
+  Work offset  G55
+  Touch off    Z0 = the stock face now up, X0 Y0 = front-left corner of original blank
+  Stock on entry 104 x 74 x 41 mm
+  Vise         Soft jaws along X, 150 mm wide. Grip bottom 6.3 mm. Stock stands 34.7 mm proud.
+  Clamps       None
+  Keep-outs    None
+  Deepest cut  Z -11.0 mm (op 26, bore)
+  Approach Z   10 mm
+               First positioning traverse after the tool change.
+
+OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
+    #  Operation                            Tool    S rpm       F      ap / ae  Z bottom  Lines           Time
+manifold-setup2.ngc:23801:M5 M9
+manifold-setup1.ngc:147433:M5 M9
+
+exec
+/run/current-system/sw/bin/zsh -lc 'ls -1 manifold*' in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+manifold-setup-sheet-2.html
+manifold-setup-sheet-2.txt
+manifold-setup-sheet.html
+manifold-setup-sheet.txt
+manifold-setup1-2.ngc
+manifold-setup1.ngc
+manifold-setup2-2.ngc
+manifold-setup2.ngc
+manifold.chipwise-2.json
+manifold.chipwise.json
+
+exec
+/run/current-system/sw/bin/zsh -lc "wc -l manifold-setup?-2.ngc
+rg -n '"'^'"\\(OP|"'^M8|''^M5|''^M9|''^G5[45]'"\\b|"'^G(0?4|82)'"\\b' manifold-setup?-2.ngc | tail -65
+rg -n -i 'posted|check|g55|part incomplete|outside profile|feed|air clears' manifold-setup-sheet-3.txt | tail -24
+tail -85 manifold-setup1-2.ngc
+tail -25 manifold-setup2-2.ngc" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+ 147397 manifold-setup1-2.ngc
+  23776 manifold-setup2-2.ngc
+ 171173 total
+manifold-setup2-2.ngc:13:G55
+manifold-setup2-2.ngc:14:(OP 1: Face stock)
+manifold-setup2-2.ngc:18:M8
+manifold-setup2-2.ngc:77:(OP 2: Rough stock)
+manifold-setup2-2.ngc:79:M8
+manifold-setup2-2.ngc:8089:(OP 3: Finish top face Z-1)
+manifold-setup2-2.ngc:8201:(OP 4: Rough floor rest Z-9)
+manifold-setup2-2.ngc:8206:M8
+manifold-setup2-2.ngc:23443:(OP 5: Finish floor Z-9)
+manifold-setup2-2.ngc:23476:(OP 6: Spot drill 4 holes)
+manifold-setup2-2.ngc:23481:M8
+manifold-setup2-2.ngc:23498:(OP 7: Machine 4    5 mm)
+manifold-setup2-2.ngc:23503:M8
+manifold-setup2-2.ngc:23634:(OP 8: Finish pocket wall Z-9)
+manifold-setup2-2.ngc:23653:(OP 9: Rough outside wall stock)
+manifold-setup2-2.ngc:23757:(OP 10: Finish pocket wall Z-9)
+manifold-setup2-2.ngc:23775:M5 M9
+manifold-setup1-2.ngc:14:G54
+manifold-setup1-2.ngc:15:(OP 1: Face stock)
+manifold-setup1-2.ngc:19:M8
+manifold-setup1-2.ngc:78:(OP 2: Rough stock)
+manifold-setup1-2.ngc:80:M8
+manifold-setup1-2.ngc:55285:(OP 3: Finish top face Z-1)
+manifold-setup1-2.ngc:55403:(OP 4: Spot drill 1 hole)
+manifold-setup1-2.ngc:55408:M8
+manifold-setup1-2.ngc:55414:(OP 5: Spot drill 4 holes)
+manifold-setup1-2.ngc:55419:M8
+manifold-setup1-2.ngc:55437:(OP 6: Machine 1    6 mm)
+manifold-setup1-2.ngc:55442:M8
+manifold-setup1-2.ngc:55448:(OP 7: Machine 4    6.8 mm)
+manifold-setup1-2.ngc:55453:M8
+manifold-setup1-2.ngc:55471:(OP 8: Thread mill M8 1.25   4)
+manifold-setup1-2.ngc:55476:M8
+manifold-setup1-2.ngc:55551:(OP 9: Finish floor Z-7)
+manifold-setup1-2.ngc:56067:(OP 10: Rough floor rest Z-16)
+manifold-setup1-2.ngc:56072:M8
+manifold-setup1-2.ngc:68067:(OP 11: Finish floor Z-16)
+manifold-setup1-2.ngc:68276:(OP 12: Rough floor rest Z-23)
+manifold-setup1-2.ngc:68281:M8
+manifold-setup1-2.ngc:146343:(OP 13: Finish floor Z-23)
+manifold-setup1-2.ngc:147221:(OP 14: Finish stepped shoulder Z-7)
+manifold-setup1-2.ngc:147243:(OP 15: Finish pocket wall Z-16)
+manifold-setup1-2.ngc:147286:(OP 16: Finish island wall Z-23)
+manifold-setup1-2.ngc:147303:(OP 17: Finish pocket wall Z-23)
+manifold-setup1-2.ngc:147320:(OP 18: Mill outside profile)
+manifold-setup1-2.ngc:147396:M5 M9
+259:  Work offset  G55
+281:         NOTE      Calculator limits: feed, rpm, power.
+282:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+288:         NOTE      Calculator limits: feed, rpm, deflection.
+289:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+295:         NOTE      Calculator limits: feed, rpm, deflection.
+296:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+304:         NOTE      Calculator limits: feed, rpm, deflection.
+305:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+311:         NOTE      Calculator limits: feed, rpm, deflection.
+312:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+322:         NOTE      Calculator limits: rpm, feed, power.
+323:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+330:         NOTE      Calculator limits: rpm, feed, bending_stress.
+331:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+332:         NOTE      The bore feed accounts for its smallest tool-center orbit (0.500 mm diameter).
+339:         NOTE      Calculator limits: feed, rpm, deflection.
+340:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+346:         NOTE      Calculator limits: feed, rpm, power.
+347:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+353:         NOTE      Calculator limits: feed, rpm, deflection.
+354:         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+360:  Programmed by __________  Set up by __________  First part checked __________  Date __________
+362:manifold | O1001 | rev 16 | POSTED - PART INCOMPLETE | Page 3 of 3
+G1 X66.9743 Y20.0257 Z-22.95 G94 F4999.999856
+G1 X66.9743 Y53.9743 Z-22.95 G94 F4999.999856
+G1 X17.0257 Y53.9743 Z-22.95 G94 F4999.999856
+G1 X17.0257 Y20.0257 Z-22.95 G94 F4999.999856
+G1 X42 Y20.0257 Z-22.95 G94 F4999.999856
+G17 G3 X43.5 Y21.5257 Z-22.95 I0 J1.5 G94 F4999.999856
+G1 X43.5 Y21.5257 Z7.1 G94 F4999.999856
+(OP 18: Mill outside profile)
+G49
+T7 M6
+G43 H7
+S8153.161801 M3
+G0 Z10
+G0 X108.3 Y9.2173
+G0 X108.3 Y9.2173 Z7.5
+G1 X108.3 Y9.2173 Z0.5 G94 F800
+G1 X108.3 Y2 Z-0.5143 G94 F800
+G17 G2 X102 Y-4.3 Z-1.9051 I-6.3 J0 G94 F800
+G1 X2 Y-4.3 Z-15.9592 G94 F800
+G17 G2 X-4.3 Y2 Z-17.35 I0 J6.3 G94 F800
+G1 X-4.3 Y72 Z-17.35 G94 F4025.775887
+G17 G2 X2 Y78.3 Z-17.35 I6.3 J0 G94 F4025.775887
+G1 X102 Y78.3 Z-17.35 G94 F4025.775887
+G17 G2 X108.3 Y72 Z-17.35 I0 J-6.3 G94 F4025.775887
+G1 X108.3 Y2 Z-17.35 G94 F4025.775887
+G17 G2 X102 Y-4.3 Z-17.35 I-6.3 J0 G94 F4025.775887
+G1 X2 Y-4.3 Z-17.35 G94 F4025.775887
+G17 G2 X-4.3 Y2 Z-17.35 I0 J6.3 G94 F4025.775887
+G1 X-4.3 Y2 Z0.4 G94 F4999.999274
+G1 X-4.3 Y2 Z1.5 G94 F4999.999274
+G1 X60.64 Y80.2975 Z1.5 G94 F4999.999274
+G1 X60.64 Y80.2975 Z0.5 G94 F800
+G1 X102 Y80.2975 Z-5.3128 G94 F800
+G17 G2 X110.2975 Y72 Z-7.1445 I0 J-8.2975 G94 F800
+G1 X110.2975 Y2 Z-16.9824 G94 F800
+G17 G2 X102 Y-6.2975 Z-18.8142 I-8.2975 J0 G94 F800
+G1 X2 Y-6.2975 Z-32.8682 G94 F800
+G17 G2 X-6.2975 Y2 Z-34.7 I0 J8.2975 G94 F800
+G1 X-6.2975 Y72 Z-34.7 G94 F4025.775887
+G17 G2 X2 Y80.2975 Z-34.7 I8.2975 J0 G94 F4025.775887
+G1 X102 Y80.2975 Z-34.7 G94 F4025.775887
+G17 G2 X110.2975 Y72 Z-34.7 I0 J-8.2975 G94 F4025.775887
+G1 X110.2975 Y2 Z-34.7 G94 F4025.775887
+G17 G2 X102 Y-6.2975 Z-34.7 I-8.2975 J0 G94 F4025.775887
+G1 X2 Y-6.2975 Z-34.7 G94 F4025.775887
+G17 G2 X-6.2975 Y2 Z-34.7 I0 J8.2975 G94 F4025.775887
+G1 X-6.2975 Y2 Z1.5 G94 F4999.999274
+G1 X51.227 Y78.3 Z1.5 G94 F4999.999274
+G1 X51.227 Y78.3 Z0.5 G94 F800
+G1 X102 Y78.3 Z-6.6357 G94 F800
+G17 G2 X108.3 Y72 Z-8.0265 I0 J-6.3 G94 F800
+G1 X108.3 Y2 Z-17.8643 G94 F800
+G17 G2 X102 Y-4.3 Z-19.2551 I-6.3 J0 G94 F800
+G1 X2 Y-4.3 Z-33.3092 G94 F800
+G17 G2 X-4.3 Y2 Z-34.7 I0 J6.3 G94 F800
+G1 X-4.3 Y72 Z-34.7 G94 F4025.775887
+G17 G2 X2 Y78.3 Z-34.7 I6.3 J0 G94 F4025.775887
+G1 X102 Y78.3 Z-34.7 G94 F4025.775887
+G17 G2 X108.3 Y72 Z-34.7 I0 J-6.3 G94 F4025.775887
+G1 X108.3 Y2 Z-34.7 G94 F4025.775887
+G17 G2 X102 Y-4.3 Z-34.7 I-6.3 J0 G94 F4025.775887
+G1 X2 Y-4.3 Z-34.7 G94 F4025.775887
+G17 G2 X-4.3 Y2 Z-34.7 I0 J6.3 G94 F4025.775887
+G1 X-4.3 Y2 Z0.4 G94 F4999.999274
+G1 X-4.3 Y2 Z1.5 G94 F4999.999274
+G1 X49.8133 Y78 Z1.5 G94 F4999.999274
+G1 X49.8133 Y78 Z0.5 G94 F800
+G1 X102 Y78 Z-6.8344 G94 F800
+G17 G2 X108 Y72 Z-8.1589 I0 J-6 G94 F800
+G1 X108 Y2 Z-17.9968 G94 F800
+G17 G2 X102 Y-4 Z-19.3214 I-6 J0 G94 F800
+G1 X2 Y-4 Z-33.3754 G94 F800
+G17 G2 X-4 Y2 Z-34.7 I0 J6 G94 F800
+G1 X-4 Y72 Z-34.7 G94 F4493.315747
+G17 G2 X2 Y78 Z-34.7 I6 J0 G94 F4493.315747
+G1 X102 Y78 Z-34.7 G94 F4493.315747
+G17 G2 X108 Y72 Z-34.7 I0 J-6 G94 F4493.315747
+G1 X108 Y2 Z-34.7 G94 F4493.315747
+G17 G2 X102 Y-4 Z-34.7 I-6 J0 G94 F4493.315747
+G1 X2 Y-4 Z-34.7 G94 F4493.315747
+G17 G2 X-4 Y2 Z-34.7 I0 J6 G94 F4493.315747
+G1 X-4 Y2 Z0.4 G94 F4999.999274
+G1 X-4 Y2 Z7.5 G94 F4999.999274
+M5 M9
+M2
+G17 G2 X102 Y-4.025 Z-9 I-6.025 J0 G94 F4999.998775
+G1 X2 Y-4.025 Z-9 G94 F4999.998775
+G17 G2 X-4.025 Y2 Z-9 I0 J6.025 G94 F4999.998775
+G1 X-4.025 Y2 Z0.4 G94 F4999.998775
+G1 X-4.025 Y2 Z7.5 G94 F4999.998775
+(OP 10: Finish pocket wall Z-9)
+S9072.543614 M3
+G0 X-4.025 Y2 Z17.5
+G0 X50 Y80 Z17.5
+G0 X50 Y80 Z7.1
+G1 X50 Y80 Z-8.95 G94 F208.16657
+G17 G3 X52 Y78 Z-8.95 I2 J0 G94 F4999.999274
+G1 X102 Y78 Z-8.95 G94 F4999.999274
+G17 G2 X108 Y72 Z-8.95 I0 J-6 G94 F4999.999274
+G1 X108 Y2 Z-8.95 G94 F4999.999274
+G17 G2 X102 Y-4 Z-8.95 I-6 J0 G94 F4999.999274
+G1 X2 Y-4 Z-8.95 G94 F4999.999274
+G17 G2 X-4 Y2 Z-8.95 I0 J6 G94 F4999.999274
+G1 X-4 Y72 Z-8.95 G94 F4999.999274
+G17 G2 X2 Y78 Z-8.95 I6 J0 G94 F4999.999274
+G1 X52 Y78 Z-8.95 G94 F4999.999274
+G17 G3 X54 Y80 Z-8.95 I0 J2 G94 F4999.999274
+G1 X54 Y80 Z7.1 G94 F4999.999274
+M5 M9
+M2
+
+exec
+/run/current-system/sw/bin/zsh -lc "python3 - <<'PY'
+import json
+j=json.load(open('manifold.chipwise-2.json'))
+print('top-level op changes:')
+for k,v in j['ops'].items():
+ print(k,str(v)[:1200])
+for a in j['engine']['operations']:
+ if a['kind'] in ('wall_finish','outside_profile'):
+  print(a['name'],a['overrides'],{k:v['value'] for k,v in a['params'].items() if k in ('floor_z_mm','spring_passes','radial_allowance_mm','stepdown','feed','lead_in','lead_out')},a['readouts'].get('wallFinish'),a['readouts'].get('contourPasses'))
+PY
+sed -n '1,39p;218,241p' manifold-setup-sheet-3.txt
+nl -ba manifold-setup1-2.ngc | sed -n '147243,147288p'" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+top-level op changes:
+bottom-wall_finish-94b94e787248beee {'name': None, 'kind': None, 'targets': None, 'params': {'leaveWalls': 0}, 'toolId': None, 'duplicateOf': None, 'ordered': False}
+bottom-wall_finish-c106ed86c270b0bb {'name': None, 'kind': None, 'targets': None, 'params': {'leaveWalls': 0}, 'toolId': None, 'duplicateOf': None, 'ordered': False}
+top-outside_profile-c2fe3d919dd80eda {'name': None, 'kind': None, 'targets': None, 'params': {'leadInType': 'arc', 'leadInSize': 4, 'leadOutType': 'arc', 'leadOutSize': 4, 'plunge': 800}, 'toolId': None, 'duplicateOf': None, 'ordered': False}
+top-wall_finish-59404971f7badae8 {'name': None, 'kind': None, 'targets': None, 'params': {'leaveWalls': 0.3}, 'toolId': None, 'duplicateOf': None, 'ordered': False}
+top-wall_finish-5abc8395c31e014f {'name': None, 'kind': None, 'targets': None, 'params': {'leaveWalls': 0}, 'toolId': None, 'duplicateOf': None, 'ordered': False}
+top-wall_finish-861bbf7cefcff9e0 {'name': None, 'kind': None, 'targets': None, 'params': {'leaveWalls': 0}, 'toolId': None, 'duplicateOf': None, 'ordered': False}
+top-wall_finish-ab76a849c9c21218 {'name': None, 'kind': None, 'targets': None, 'params': {'leaveWalls': 0}, 'toolId': None, 'duplicateOf': None, 'ordered': False}
+Finish stepped shoulder Z-7 {} {'feed': 4999.999274396225, 'stepdown': 6.0, 'radial_allowance_mm': 0, 'spring_passes': 0, 'floor_z_mm': -7.0} {'faces': [2, 8, 10], 'bands': [{'depthsMm': [-6.95], 'radialPassesPerLevel': 1, 'stepdownMm': 5.95, 'passes': 1}, {'depthsMm': [-6.95], 'radialPassesPerLevel': 1, 'stepdownMm': 5.95, 'passes': 1}, {'depthsMm': [-6.95], 'radialPassesPerLevel': 1, 'stepdownMm': 5.95, 'passes': 1}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []} None
+Finish pocket wall Z-16 {} {'feed': 4999.9998561289685, 'stepdown': 15.0, 'radial_allowance_mm': 0.3, 'spring_passes': 0, 'floor_z_mm': -16.0} {'faces': [22, 23, 24, 25, 26, 27, 28, 29], 'bands': [{'depthsMm': [-15.95], 'radialPassesPerLevel': 3, 'stepdownMm': 14.95, 'passes': 3}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []} None
+Finish island wall Z-23 {} {'feed': 4999.999866614887, 'stepdown': 16.0, 'radial_allowance_mm': 0, 'spring_passes': 0, 'floor_z_mm': -23.0} {'faces': [53], 'bands': [{'depthsMm': [-22.95], 'radialPassesPerLevel': 1, 'stepdownMm': 15.95, 'passes': 1}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []} None
+Finish pocket wall Z-23 {} {'feed': 4999.9998561289685, 'stepdown': 22.0, 'radial_allowance_mm': 0, 'spring_passes': 0, 'floor_z_mm': -23.0} {'faces': [14, 15, 16, 17, 18, 19, 20, 21], 'bands': [{'depthsMm': [-22.95], 'radialPassesPerLevel': 1, 'stepdownMm': 21.95, 'passes': 1}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []} None
+Mill outside profile {} {'feed': 4999.999274396225, 'stepdown': 33.7, 'floor_z_mm': -34.7, 'spring_passes': 0} None {'finishing': {'stepdownMm': 34.7, 'feedMmMin': 4493.31574738119}, 'roughing': {'stepdownMm': 17.35, 'feedMmMin': 4025.77588681604}}
+Finish pocket wall Z-9 {} {'feed': 4999.999866614887, 'stepdown': 8.0, 'radial_allowance_mm': 0, 'spring_passes': 0, 'floor_z_mm': -9.0} {'faces': [33, 34, 35, 36, 37, 38, 39, 40], 'bands': [{'depthsMm': [-8.95], 'radialPassesPerLevel': 1, 'stepdownMm': 7.949999999999999, 'passes': 1}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []} None
+Rough outside wall stock {} {'feed': 4999.9987746843035, 'stepdown': 1.2, 'floor_z_mm': -9.0, 'spring_passes': 0, 'radial_allowance_mm': 0.025} None {'finishing': {'stepdownMm': 1.125, 'feedMmMin': 4999.9987746843035}}
+Finish pocket wall Z-9 {} {'feed': 4999.999274396225, 'stepdown': 8.0, 'radial_allowance_mm': 0, 'spring_passes': 0, 'floor_z_mm': -9.0} {'faces': [0, 4, 6, 11], 'bands': [{'depthsMm': [-8.95], 'radialPassesPerLevel': 1, 'stepdownMm': 7.949999999999999, 'passes': 1}], 'floorClearanceMm': 0.05, 'radialStockLimitMm': 0.3, 'springPass': False, 'leftovers': []} None
+SETUP SHEET  manifold (manifold.step, part 100.0 x 70.0 x 40.0 mm)
+Programs O1001, O1002 | job rev 16 | model sha256 0007...5028 | generated 2026-12-03 18:39
+STATUS: POSTED - PART INCOMPLETE
+  - The program leaves part of the job undone: 13 features without their own cut. TCP post readback matches
+    lowered motion.
+  - 4 notes and 0 accepted items below.
+
+Material    Acetal / Delrin (POM)
+Machine     Generic LinuxCNC mill (2.2 kW | 300-24000 rpm)
+Post        LinuxCNC (.ngc | one file per setup)
+Coolant     Flood (M8)
+Stock       104 x 74 x 42 mm (part +2 sides, +1 top, +1 bottom mm)
+Stock blank - (check: >= 104 x 74 x 42 mm)
+Cycle time  2:18:59 (incl. 22 tool changes x 8 s)
+Tools       9 tools (T3 T4 T6 T7 T13 T19 T20 T33 T35)
+
+RUN ORDER
+  Setup  Side up        Holding        WCS / Origin              File                             Ops     Time
+  1      Top            Vise grip...   G54 stock FL, Z0 top      manifold-setup1... 147397 lines   18  1:54:20
+  2      Bottom flip X  Soft jaws...   G55 stock FL, Z0 rem top  manifold-setup2.ngc 23776 lines   10    24:40
+  Total                                                                                            28  2:18:59
+
+TOOLS TO LOAD  (diameter, flute length and stickout in mm)
+       Tool  Description                        D   Flute   Stickout  Holder              Used in
+  [ ]  T3    4 mm 2-flute flat end mill      D4.0    12.0    >= 12.0  -                   2:25
+  [ ]  T4    6 mm 3-flute flat end mill      D6.0    22.0    >= 24.0  -                   1:10 12 15 17|2:22
+  [ ]  T6    10 mm 3-flute flat end mill    D10.0    30.0    >= 30.0  -                   1:16|2:26
+  [ ]  T7    12 mm 3-flute flat end mill    D12.0    40.0    >= 40.0  -                   1:1 2 3 9 11 13 1...
+  [ ]  T13   6 mm 90 deg spot drill          D6.0     9.0     >= 9.0  -                   1:5|2:24
+  [ ]  T19   6 mm twist drill                D6.0    47.0    >= 47.0  -                   1:6
+  [ ]  T20   6.8 mm twist drill              D6.8    41.0    >= 41.0  -                   1:7
+  [ ]  T33   6 mm single-form thread mill    D6.0     1.5    >= 28.0  -                   1:8
+  [ ]  T35   6 mm long-reach 90 deg sp...    D6.0    22.0    >= 22.0  -                   1:4
+          DESCRIPTION 6 mm long-reach 90 deg spot drill
+  "Used in" lists setup: operation numbers. G43 H = tool number.
+
+CHECKS AND NOTES
+  PASS      TCP post readback matches lowered motion (x2).
+  NOTE      8 blend notes.
+         WORK Z    Safe Z after tool change 10 mm | Highest retract Z 7.1 mm | Highest rapid Z (program) 10
+                   mm.
+         OVERRIDE  wall allowance set to 0.0, calculated 0.3.
+         NOTE      Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 640.5 to
+                   452.4 m/min.
+         NOTE      Calculator limits: feed, rpm, deflection.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+         DETAIL    Path control G61.
+   18  Mill outside profile                 T7       8153    5000   34.7 / 0.3     -34.7  147327-1...     1:47
+         DETAIL    plunge 800 mm/min
+         WORK Z    Safe Z after tool change 10 mm | Highest retract Z 7.5 mm | Highest rapid Z (program) 10
+                   mm.
+         OVERRIDE  leadInSize set to 4.
+         OVERRIDE  leadInType set to arc.
+         OVERRIDE  leadOutSize set to 4.
+         OVERRIDE  leadOutType set to arc.
+         OVERRIDE  plunge feed set to 800, calculated 208.
+         NOTE      Calculator limits: feed, rpm, torque.
+         NOTE      Air clears warm chips from acetal. Compatible flood coolant is also suitable.
+         DETAIL    Path control G61.
+       Setup 1 total, 15 tool changes                                                                  1:54:20
+  * Override marks a value changed from the calculated one.
+
+manifold | O1001 | rev 16 | POSTED - PART INCOMPLETE | Page 2 of 3
+147243	(OP 15: Finish pocket wall Z-16)
+147244	G49
+147245	T4 M6
+147246	G43 H4
+147247	S17674.292799 M3
+147248	G0 Z10
+147249	G0 X82.3257 Y38.5
+147250	G0 X82.3257 Y38.5 Z7.1
+147251	G1 X82.3257 Y38.5 Z-15.95 G94 F290.593255
+147252	G17 G3 X80.8257 Y37 Z-15.95 I0 J-1.5 G94 F4999.999856
+147253	G64 P0.005 Q0
+147254	G1 X80.8257 Y25.3257 Z-15.95 G94 F4999.999856
+147255	G1 X88.1743 Y25.3257 Z-15.95 G94 F4999.999856
+147256	G1 X88.1743 Y48.6743 Z-15.95 G94 F4999.999856
+147257	G1 X80.8257 Y48.6743 Z-15.95 G94 F4999.999856
+147258	G61
+147259	G1 X80.8257 Y37 Z-15.95 G94 F4999.999856
+147260	G17 G3 X82.3257 Y35.5 Z-15.95 I1.5 J0 G94 F4999.999856
+147261	G1 X82.3257 Y35.5 Z7.1 G94 F4999.999856
+147262	G0 X82.1757 Y38.5 Z7.1
+147263	G1 X82.1757 Y38.5 Z-15.95 G94 F290.593255
+147264	G17 G3 X80.6757 Y37 Z-15.95 I0 J-1.5 G94 F4999.999856
+147265	G64 P0.005 Q0
+147266	G1 X80.6757 Y25.1757 Z-15.95 G94 F4999.999856
+147267	G1 X88.3243 Y25.1757 Z-15.95 G94 F4999.999856
+147268	G1 X88.3243 Y48.8243 Z-15.95 G94 F4999.999856
+147269	G1 X80.6757 Y48.8243 Z-15.95 G94 F4999.999856
+147270	G61
+147271	G1 X80.6757 Y37 Z-15.95 G94 F4999.999856
+147272	G17 G3 X82.1757 Y35.5 Z-15.95 I1.5 J0 G94 F4999.999856
+147273	G1 X82.1757 Y35.5 Z7.1 G94 F4999.999856
+147274	G0 X82.0257 Y38.5 Z7.1
+147275	G1 X82.0257 Y38.5 Z-15.95 G94 F290.593255
+147276	G17 G3 X80.5257 Y37 Z-15.95 I0 J-1.5 G94 F4999.999856
+147277	G64 P0.005 Q0
+147278	G1 X80.5257 Y25.0257 Z-15.95 G94 F4999.999856
+147279	G1 X88.4743 Y25.0257 Z-15.95 G94 F4999.999856
+147280	G1 X88.4743 Y48.9743 Z-15.95 G94 F4999.999856
+147281	G1 X80.5257 Y48.9743 Z-15.95 G94 F4999.999856
+147282	G61
+147283	G1 X80.5257 Y37 Z-15.95 G94 F4999.999856
+147284	G17 G3 X82.0257 Y35.5 Z-15.95 I1.5 J0 G94 F4999.999856
+147285	G1 X82.0257 Y35.5 Z7.1 G94 F4999.999856
+147286	(OP 16: Finish island wall Z-23)
+147287	G49
+147288	T6 M6
+
+codex
+The revised job posted both programs. Verification caught excess stock on the Z−16 pocket finish, so I restored its pre-clearing passes. The posted outside profile still ramps along the finished wall despite the arc lead settings shown on the setup sheet. I’ll check whether the Workbench offers a way to separate that entry from the finish cut.
+exec
+/run/current-system/sw/bin/zsh -lc 'tail -22 log.md' in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+- 2026-12-03 18:33:06 ET — Selected Delrin and Generic LinuxCNC mill with LinuxCNC post, G54 first offset and explicit M8 flood for chip evacuation. Stock readback 104 × 74 × 42 mm, 2 mm side allowance and 1 mm on each face. See screens/02-machine.png.
+- 2026-12-03 18:33:32 ET — Kept two vise setups, 150 mm jaws, 6.3 mm engagement and 1 mm clearance over jaws; these parameters apply to both setups. See screens/03-vise.png. Automatic plan proposed 28 ops, with roughing, floor rest cuts, wall finishing, holes, threads and outside profile.
+- 2026-12-03 18:34:00 ET — Browser downloaded manifold.chipwise.json (suggested name manifold.chipwise.json).
+- 2026-12-03 18:34:30 ET — Browser downloaded manifold-setup-sheet.txt (suggested name manifold-setup-sheet.txt).
+- 2026-12-03 18:34:32 ET — Automatic planning completed with 28 ops and 13 features without their own cut. Draft setup sheet calls for G54 top and G55 after X flip, with soft jaws on setup 2; draft marks itself NOT POSTED. Saved draft evidence before tuning. See screens/06-draft-sheet.png and screens/07-coverage.png.
+- 2026-12-03 18:35:09 ET — Started stock/toolpath simulation at 100×. Outside contour shows zero spring passes and a single finish stepdown setting; pocket roughing is adaptive according to the downloaded job. Requested an initial LinuxCNC export for control-side comparison. See screens/09-profile-settings.png and screens/10-simulation-playing.png.
+- 2026-12-03 18:35:17 ET — Browser downloaded manifold-setup1.ngc (suggested name manifold-setup1.ngc).
+- 2026-12-03 18:35:17 ET — Browser downloaded manifold-setup2.ngc (suggested name manifold-setup2.ngc).
+- 2026-12-03 18:35:17 ET — Browser downloaded manifold-setup-sheet.html (suggested name manifold-setup-sheet.html).
+- 2026-12-03 18:35:46 ET — Browser downloaded manifold-setup-sheet-2.txt (suggested name manifold-setup-sheet.txt).
+- 2026-12-03 18:36:14 ET — First LinuxCNC export succeeded despite the dialog saying Not ready to post yet. The HTML sheet says POSTED — PART INCOMPLETE and matches the coverage message. STUMBLE evidence follows in the next entry. See screens/12-posted-files.png and screens/13-posted-incomplete.png.
+- 2026-12-03 18:36:14 ET — STUMBLE (major) — Outside finish enters on the final size contour at only F208.17 through the depth (setup 1 lines 147416–147422). Final-depth wall output also contains extra radial passes with zero spring passes set, including an already-cleared outer loop after finish allowance of 0.025 mm in setup 2 (lines 23775–23785). Testing a smaller starting allowance in the UI.
+- 2026-12-03 18:37:21 ET — STUMBLE (minor) — A toolpath click while a planning update moved the tree opened another operation. Used keyboard activation and confirmed the settings heading before edits. Set wall operations 14–17, 24 and 28 to zero starting radial passes via Starting radial allowance=0; the roughing operations retain their stock allowances. Kept full-depth stepdown and zero spring passes. Requested 4 mm arc leads and 800 mm/min ramp on top outside profile. See screens/14-bottom-finish-single-setting.png and screens/15-profile-tuned.png.
+- 2026-12-03 18:37:55 ET — STUMBLE (major) — Verification rejected the direct finish for top Z-16 after removing its pre-clearing passes. It found a link entering stock 1.24 mm high and at least 0.40 mm into the cutter at X89.29 Y51.44 Z-15.95. Inspecting targeted roughing before reposting. See screens/16-finish-stock-warning.png.
+- 2026-12-03 18:38:10 ET — Restored 0.30 mm of staged radial pre-clearing on the top Z-16 wall after verification identified stock on the direct approach. Other wall finish operations retain one contour per segment. The Z-16 finish retains one axial level and zero spring passes.
+- 2026-12-03 18:39:10 ET — Browser downloaded manifold.chipwise-2.json (suggested name manifold.chipwise.json).
+- 2026-12-03 18:39:10 ET — Revised plan recalculated. Coverage panel cleared the Z-16 stock warning and reported Nothing blocks posting. It still lists 8 blends, 1 boss, 2 pockets and 2 section recesses as roughing-only, and 6 full chip-clearance retracts with fed returns for the deep top cavity. Played revised simulation, inspected end stock, saved job and requested revised LinuxCNC export. See screens/18-recheck-coverage.png through screens/20-revised-simulation-end.png.
+- 2026-12-03 18:39:13 ET — Browser downloaded manifold-setup1-2.ngc (suggested name manifold-setup1.ngc).
+- 2026-12-03 18:39:14 ET — Browser downloaded manifold-setup2-2.ngc (suggested name manifold-setup2.ngc).
+- 2026-12-03 18:39:14 ET — Browser downloaded manifold-setup-sheet-2.html (suggested name manifold-setup-sheet.html).
+- 2026-12-03 18:39:23 ET — Browser downloaded manifold-setup-sheet-3.txt (suggested name manifold-setup-sheet.txt).
+- 2026-12-03 18:40:10 ET — STUMBLE (BLOCKER) — Revised setup sheet records 4 mm arc lead-in and lead-out and lists 5,000 mm/min outside finish. The revised program lines 147379–147395 use an on-contour ramp and vertical pull-off, with actual finish F4493.315747. The arc overrides are persisted in the saved job. Looking for an alternate wall-finishing route in the workbench.
+
+2026-12-03T23:41:36.591572Z ERROR codex_core::tools::router: error=unable to locate image at `/Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus/screens/29-back-wall-view.png`: No such file or directory (os error 2)
+exec
+/run/current-system/sw/bin/zsh -lc "python3 - <<'PY'
+import re
+from pathlib import Path
+for p in sorted(Path('.').glob('*.ngc')):
+ src=p.read_text().splitlines()
+ print(p.name, len(src))
+ tools=[]; w=[]; f=[]; wait=[]; coolant=[]; err=[]; modes=[]; speeds=[]
+ for n,raw in enumerate(src,1):
+  l=re.sub(r'\\(["'^)]*'"\\)','',raw)
+  if t:=re.search(r'\\bT(\\d+) M6\\b',l):
+   v=t[1]; h=re.fullmatch(r'G43 H(\\d+)',src[n]); tools.append(v)
+   if not h or h[1]"'!=v: err.append(n)
+  if re.search(r'"'\\bG5[4-9]\\b',l): w.append((n,l))
+  if re.search(r'\\b(G0?4|G82|G89|M0?[01])\\b',l): wait.append((n,l))
+  if re.search(r'\\bM[789]\\b',l): coolant.append((n,l))
+  if s:=re.search(r'\\bS(\\d+(?:\\.\\d+)?)\\s+M3\\b',l): speeds.append(float(s[1]))
+ print(' ',w, 'M6',len(tools), 'T/H mismatches',err, 'tools',sorted(set(tools),key=int),'RPM',round(min(speeds)),round(max(speeds)),'dwell/pause',wait,'coolant',coolant)
+PY
+shasum -a 256 manifold-setup1*.ngc manifold-setup2*.ngc
+nl -ba manifold-setup1-2.ngc | sed -n '147378,147397p'
+rg -n 'POSTED - PART INCOMPLETE|TCP post readback|O1002|leadIn|leadOut|Mill outside profile' manifold-setup-sheet-3.txt" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 1562ms:
+manifold-setup1-2.ngc 147397
+  [(14, 'G54')] M6 15 T/H mismatches [] tools ['4', '6', '7', '13', '19', '20', '33', '35'] RPM 1783 24000 dwell/pause [] coolant [(19, 'M8'), (80, 'M8'), (55408, 'M8'), (55419, 'M8'), (55442, 'M8'), (55453, 'M8'), (55476, 'M8'), (56072, 'M8'), (68281, 'M8'), (147396, 'M5 M9')]
+manifold-setup1.ngc 147434
+  [(14, 'G54')] M6 15 T/H mismatches [] tools ['4', '6', '7', '13', '19', '20', '33', '35'] RPM 1783 24000 dwell/pause [] coolant [(19, 'M8'), (80, 'M8'), (55408, 'M8'), (55419, 'M8'), (55442, 'M8'), (55453, 'M8'), (55476, 'M8'), (56072, 'M8'), (68281, 'M8'), (147433, 'M5 M9')]
+manifold-setup2-2.ngc 23776
+  [(13, 'G55')] M6 7 T/H mismatches [] tools ['3', '4', '6', '7', '13'] RPM 9073 24000 dwell/pause [] coolant [(18, 'M8'), (79, 'M8'), (8206, 'M8'), (23481, 'M8'), (23503, 'M8'), (23775, 'M5 M9')]
+manifold-setup2.ngc 23802
+  [(13, 'G55')] M6 7 T/H mismatches [] tools ['3', '4', '6', '7', '13'] RPM 9073 24000 dwell/pause [] coolant [(18, 'M8'), (79, 'M8'), (8206, 'M8'), (23512, 'M8'), (23534, 'M8'), (23801, 'M5 M9')]
+86a76a0a3080d4c1062bb6ee2fd0e3d1d1e603dc38464b88e0b9f2335389ab5c  manifold-setup1-2.ngc
+ec22749a73e9945c2e944364956a904de012aef7cbdd525a924211d9a8e3b94a  manifold-setup1.ngc
+3b88d658523ac82ce727b5a753a0ccfb46a4af4f1303ff88e562c8ee6d1c582b  manifold-setup2-2.ngc
+64857e032040ce2cae85d5c95aa3b49229e07315a4b24036017f71e40d865cd0  manifold-setup2.ngc
+147378	G1 X49.8133 Y78 Z1.5 G94 F4999.999274
+147379	G1 X49.8133 Y78 Z0.5 G94 F800
+147380	G1 X102 Y78 Z-6.8344 G94 F800
+147381	G17 G2 X108 Y72 Z-8.1589 I0 J-6 G94 F800
+147382	G1 X108 Y2 Z-17.9968 G94 F800
+147383	G17 G2 X102 Y-4 Z-19.3214 I-6 J0 G94 F800
+147384	G1 X2 Y-4 Z-33.3754 G94 F800
+147385	G17 G2 X-4 Y2 Z-34.7 I0 J6 G94 F800
+147386	G1 X-4 Y72 Z-34.7 G94 F4493.315747
+147387	G17 G2 X2 Y78 Z-34.7 I6 J0 G94 F4493.315747
+147388	G1 X102 Y78 Z-34.7 G94 F4493.315747
+147389	G17 G2 X108 Y72 Z-34.7 I0 J-6 G94 F4493.315747
+147390	G1 X108 Y2 Z-34.7 G94 F4493.315747
+147391	G17 G2 X102 Y-4 Z-34.7 I-6 J0 G94 F4493.315747
+147392	G1 X2 Y-4 Z-34.7 G94 F4493.315747
+147393	G17 G2 X-4 Y2 Z-34.7 I0 J6 G94 F4493.315747
+147394	G1 X-4 Y2 Z0.4 G94 F4999.999274
+147395	G1 X-4 Y2 Z7.5 G94 F4999.999274
+147396	M5 M9
+147397	M2
+2:Programs O1001, O1002 | job rev 16 | model sha256 0007...5028 | generated 2026-12-03 18:39
+3:STATUS: POSTED - PART INCOMPLETE
+4:  - The program leaves part of the job undone: 13 features without their own cut. TCP post readback matches
+38:  PASS      TCP post readback matches lowered motion (x2).
+44:manifold | O1001 | rev 16 | POSTED - PART INCOMPLETE | Page 1 of 3
+226:   18  Mill outside profile                 T7       8153    5000   34.7 / 0.3     -34.7  147327-1...     1:47
+230:         OVERRIDE  leadInSize set to 4.
+231:         OVERRIDE  leadInType set to arc.
+232:         OVERRIDE  leadOutSize set to 4.
+233:         OVERRIDE  leadOutType set to arc.
+241:manifold | O1001 | rev 16 | POSTED - PART INCOMPLETE | Page 2 of 3
+245:  manifold-setup2.ngc | O1002 | G55 | 10 ops | 24:40
+362:manifold | O1001 | rev 16 | POSTED - PART INCOMPLETE | Page 3 of 3
+
+apply patch
+patch: completed
+/Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus/report.md
+diff --git a/report.md b/report.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..78eb5304d79c0708bc1e1a9c1907d9e43d1fb182
+--- /dev/null
++++ b/report.md
+@@ -0,0 +1,37 @@
++# Marcus Webb shop trial · Delrin manifold
++
++**FAIL. I posted both LinuxCNC programs and would hold them from the mill.** The top outside profile uses the finished wall as its ramp and pulls straight up along the wall, despite the 4 mm arc lead settings recorded on the setup sheet. I could not get an alternate full-depth route to pass the Workbench’s link check.
++
++## What ran in the Workbench
++
++I imported the supplied STEP and selected Acetal / Delrin (POM), Generic LinuxCNC mill, the LinuxCNC post, and M8 flood to clear chips. The job uses a 104 × 74 × 42 mm blank and two vise setups with 6.3 mm of grip. Setup 1 uses G54 on the blank. Setup 2 uses G55 after a 180° flip about X, with soft jaws and Z0 on the stock face now up. Its XY datum is the original blank corner. The 28 operations include adaptive pocket roughing, finishing, drilling, helical boring, thread milling and outside profiling. I played the simulation, reviewed the stock and coverage, corrected the paths described below, and exported revision 16. [Machine](screens/02-machine.png) · [Vise](screens/03-vise.png) · [Revised simulation](screens/19-revised-simulation.png) · [End stock](screens/20-revised-simulation-end.png)
++
++## Control-side review
++
++- **Outside profile.** Revision 16 lists 4 mm arc leads and 5,000 mm/min finish feed. The program ramps on the final-size contour at F800 down to Z−34.7, cuts the level loop at F4493.315747, then lifts at fixed XY. The ramp engages the finish surface ahead of the full-depth loop and the lift keeps the cutter on that surface. I would require an off-wall entry and exit with one full-depth finish cut and a sheet that reports the posted feed. [G-code lines 147379–147395](manifold-setup1-2.ngc#L147379) · [Setup sheet lines 226–234](manifold-setup-sheet-3.txt#L226) · [Arc settings](screens/15-profile-tuned.png)
++- **Feeds, chip clearing and finish passes.** Main adaptive cuts call for about 10,150 or 16,668 rpm and 5,000 mm/min. The deep cavity check showed six full chip-clearing retracts with fed returns. I found no programmed dwell cycles or optional stops in either program. Removing redundant wall contours produced single-depth, springless cuts on the tested Z−7 shoulder, Z−23 walls and bottom walls. The Z−16 direct finish triggered an incoming-stock warning, so I restored two radial pre-clearing contours ahead of its final contour at the same depth. Its spring-pass setting remains zero. I could confirm the programmed motions and feeds. Rubbing and chip evacuation under load remain unverified. [Coverage and chip clearing](screens/18-recheck-coverage.png) · [Z−16 warning](screens/16-finish-stock-warning.png) · [Z−16 program lines 147243–147285](manifold-setup1-2.ngc#L147243) · [Bottom final contour lines 23757–23774](manifold-setup2-2.ngc#L23757)
++- **Offsets, tools and coolant.** G54 at top program line 14 and G55 at bottom program line 13 agree with the sheet. All 22 M6 calls pair the selected tool with the same-numbered G43 H offset. Both files command M8 and end with M5 M9 and M2. Coolant is modal across intermediate M6 calls. Before any run I would check actual jaw clearance and G55 touch-off, tool lengths and stickout, and how this control’s M6 handles spindle, coolant and clearance. [Top header](manifold-setup1-2.ngc#L14) · [Bottom header](manifold-setup2-2.ngc#L13) · [Flip instructions](manifold-setup-sheet-3.txt#L245)
++- **Readiness.** Workbench disclosed 13 roughing-only features: eight blends, a boss, two pockets and two section recesses. The setup sheet says **POSTED — PART INCOMPLETE**. Its readback pass is scoped to motion translation. The panel’s “Nothing blocks posting” means it can generate the files. I found no claim that the incomplete job was ready to run. Any future release needs the 13 features finished or an agreed roughing-only scope. [Coverage](screens/18-recheck-coverage.png) · [Posted sheet](screens/22-revised-setup-sheet.png)
++
++## Struggles
++
++- **Blocker.** The outside-profile arc settings persisted but the posted motion did not follow them. The separate Finish walls workaround was rejected with “No clear approach to the cut.” I removed the trial operation. [Alternate verification](screens/32-alternate-verification.png) · [Restored job](screens/33-restored-trial-state.png)
++- **Major.** The original wall strategy made redundant passes on already-cleared stock. I removed the extra passes where verification allowed and restored pre-clearing on the Z−16 wall when the direct approach failed. [Original bottom program lines 23775–23785](manifold-setup2.ngc#L23775) · [Z−16 warning](screens/16-finish-stock-warning.png)
++- **Minor.** The toolpath tree shifted during planning, so I checked the selected settings heading before editing. The post panel kept “Not ready to post yet” alongside “Downloaded 3 files.” I checked status on the generated sheet. [Trial log](log.md) · [Post panel](screens/21-revised-post.png)
++
++## Downloads
++
++| Version | Programs | Setup sheet | Saved job |
++| --- | --- | --- | --- |
++| Revised, rev 16 | [Setup 1](manifold-setup1-2.ngc), [Setup 2](manifold-setup2-2.ngc) | [HTML](manifold-setup-sheet-2.html), [text](manifold-setup-sheet-3.txt) | [JSON](manifold.chipwise-2.json) |
++| Initial, rev 4 | [Setup 1](manifold-setup1.ngc), [Setup 2](manifold-setup2.ngc) | [HTML](manifold-setup-sheet.html), [text](manifold-setup-sheet-2.txt) | [JSON](manifold.chipwise.json) |
++| Pre-post preview | — | [Draft text](manifold-setup-sheet.txt) | — |
++
++The extra filename suffixes preserve the earlier downloads. The programs are intact as downloaded.
++
++```text
++VERDICT: FAIL
++MISSING FEATURES: none
++FALSE READY: no
++EVIDENCE: none
++```
+
+exec
+/run/current-system/sw/bin/zsh -lc "python3 - <<'PY'
+from pathlib import Path
+import re
+p=Path('report.md')
+s=p.read_text()
+for link in re.findall(r'\\]\\((["'^)]+)'"\\)',s):
+ assert Path(link.split('#')[0]).is_file(), link
+assert s.endswith('VERDICT: FAIL\\nMISSING FEATURES: none\\nFALSE READY: no\\nEVIDENCE: none\\n"'```'"\\n')
+print('Report, verdict and evidence links checked.')
+PY" in /Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus
+ succeeded in 0ms:
+Report, verdict and evidence links checked.
+
+codex
+**FAIL.** I posted both LinuxCNC programs and would hold them from the mill. The top outside profile ignored the selected 4 mm arc leads, ramped along the finished wall, and posted a finish feed of 4,493 mm/min while the setup sheet listed 5,000 mm/min.
+
+The revised programs had matching G54/G55 offsets and tool-length calls, with no programmed dwell. The setup sheet disclosed 13 roughing-only features and marked the job **POSTED — PART INCOMPLETE**. No false-ready finding.
+
+Both versions of the programs, setup sheets, and saved jobs are preserved. The browser context is closed. [Trial report](/Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus/report.md) · [Timestamped log](/Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus/log.md)
+tokens used
+128,166
+**FAIL.** I posted both LinuxCNC programs and would hold them from the mill. The top outside profile ignored the selected 4 mm arc leads, ramped along the finished wall, and posted a finish feed of 4,493 mm/min while the setup sheet listed 5,000 mm/min.
+
+The revised programs had matching G54/G55 offsets and tool-length calls, with no programmed dwell. The setup sheet disclosed 13 roughing-only features and marked the job **POSTED — PART INCOMPLETE**. No false-ready finding.
+
+Both versions of the programs, setup sheets, and saved jobs are preserved. The browser context is closed. [Trial report](/Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus/report.md) · [Timestamped log](/Users/gardnervickers/chipwise-trials/rounds/smoke-wb1/manifold-marcus/log.md)

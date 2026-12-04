@@ -1,0 +1,236 @@
+{
+  "version": 1,
+  "server_url": "http://127.0.0.1:8794/wb/",
+  "server_commit": "d9b7173709c5569c75fb9ae7ae319f5d459288a1",
+  "fetched_utc": "2026-12-03T23:19:05+00:00",
+  "operations": [
+    {
+      "id": "bore",
+      "label": "bore"
+    },
+    {
+      "id": "counterbore",
+      "label": "Counterbore"
+    },
+    {
+      "id": "drilling",
+      "label": "Drill"
+    },
+    {
+      "id": "edge_chamfer",
+      "label": "Chamfer edges"
+    },
+    {
+      "id": "facing",
+      "label": "Face stock"
+    },
+    {
+      "id": "flat_finish",
+      "label": "Finish flat faces"
+    },
+    {
+      "id": "holes",
+      "label": "Drill / Helical bore / Peck drill"
+    },
+    {
+      "id": "outside_profile",
+      "label": "Outside profile"
+    },
+    {
+      "id": "parallel_finish",
+      "label": "3D parallel finishing"
+    },
+    {
+      "id": "pencil",
+      "label": "Pencil finishing"
+    },
+    {
+      "id": "reaming",
+      "label": "Ream"
+    },
+    {
+      "id": "rest",
+      "label": "Rest finishing"
+    },
+    {
+      "id": "rest_rough",
+      "label": "Rest roughing"
+    },
+    {
+      "id": "roughing",
+      "label": "3D roughing / Adaptive pocket / Pocket"
+    },
+    {
+      "id": "scallop_finish",
+      "label": "3D scallop finishing"
+    },
+    {
+      "id": "slot",
+      "label": "Mill slot"
+    },
+    {
+      "id": "spot",
+      "label": "Spot drill"
+    },
+    {
+      "id": "spot_drill",
+      "label": "spot_drill"
+    },
+    {
+      "id": "swarf_finish",
+      "label": "Swarf flank finishing"
+    },
+    {
+      "id": "tap",
+      "label": "Tap"
+    },
+    {
+      "id": "tapping",
+      "label": "tapping"
+    },
+    {
+      "id": "thread",
+      "label": "Thread mill"
+    },
+    {
+      "id": "thread_mill",
+      "label": "thread_mill"
+    },
+    {
+      "id": "trace",
+      "label": "trace"
+    },
+    {
+      "id": "wall_finish",
+      "label": "Finish walls"
+    },
+    {
+      "id": "waterline_finish",
+      "label": "3D waterline finishing"
+    }
+  ],
+  "materials": [
+    {
+      "id": "a36_hot_rolled",
+      "label": "A36 hot rolled steel"
+    },
+    {
+      "id": "acetal",
+      "label": "Acetal / Delrin (POM)"
+    },
+    {
+      "id": "aluminum",
+      "label": "Aluminum (6061)"
+    },
+    {
+      "id": "aluminum_cast_high_silicon",
+      "label": "High-silicon cast aluminum"
+    },
+    {
+      "id": "brass",
+      "label": "Free-machining brass"
+    },
+    {
+      "id": "cast_iron",
+      "label": "Gray cast iron"
+    },
+    {
+      "id": "machinable_wax",
+      "label": "Machinable wax"
+    },
+    {
+      "id": "stainless_steel",
+      "label": "Austenitic stainless steel"
+    },
+    {
+      "id": "steel_1018",
+      "label": "1018 mild steel"
+    },
+    {
+      "id": "steel_4140",
+      "label": "4140 alloy steel"
+    },
+    {
+      "id": "titanium",
+      "label": "Ti-6Al-4V (titanium)"
+    }
+  ],
+  "machines": [
+    {
+      "id": "bt30-carousel-vmc",
+      "label": "BT30 carousel VMC"
+    },
+    {
+      "id": "compact-er11-router",
+      "label": "Compact ER11 router"
+    },
+    {
+      "id": "generic-mill",
+      "label": "Generic LinuxCNC mill"
+    },
+    {
+      "id": "generic-tcp-trunnion",
+      "label": "generic-tcp-trunnion"
+    },
+    {
+      "id": "pm728vt",
+      "label": "Precision Matthews PM-728VT"
+    },
+    {
+      "id": "tormach_770",
+      "label": "Tormach 770"
+    },
+    {
+      "id": "xyz",
+      "label": "xyz"
+    },
+    {
+      "id": "xyz-rigid-tap",
+      "label": "xyz-rigid-tap"
+    },
+    {
+      "id": "xyza-table",
+      "label": "xyza-table"
+    },
+    {
+      "id": "xyzac-table-table",
+      "label": "xyzac-table-table"
+    },
+    {
+      "id": "xyzac-tight",
+      "label": "xyzac-tight"
+    },
+    {
+      "id": "xyzbc-head-head",
+      "label": "xyzbc-head-head"
+    },
+    {
+      "id": "xyzbc-head-table",
+      "label": "xyzbc-head-table"
+    }
+  ],
+  "axis_modes": [
+    {
+      "id": "3+1-indexed",
+      "label": "3+1 indexed"
+    },
+    {
+      "id": "3+2-indexed",
+      "label": "3+2 indexed"
+    },
+    {
+      "id": "3-axis",
+      "label": "3-axis"
+    }
+  ],
+  "posts": [
+    {
+      "id": "iso-tcp",
+      "label": "Generic ISO TCP"
+    },
+    {
+      "id": "linuxcnc",
+      "label": "LinuxCNC TCP (switchkins)"
+    }
+  ]
+}
