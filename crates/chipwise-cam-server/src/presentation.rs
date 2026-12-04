@@ -545,10 +545,11 @@ pub(crate) fn snapshot(
             if let Some(values) = draft.setup_settings.get(&setup.id) {
                 view["setupSettings"] = values.clone();
             }
-            // The zero gate: a setup's toolpaths open once its origin has been
-            // set on purpose. Every workbench origin edit sends `ref`, which the
-            // defaults never carry; later setups keep theirs in setup settings.
-            let zero_set = if job.setups.first().is_some_and(|first| first.id == setup.id) {
+            // Every setup has a zero: the default (stock top, front left, its
+            // work offset) until it is changed. `chosen` says it was changed:
+            // every workbench origin edit sends `ref`, which the defaults never
+            // carry; later setups keep theirs in setup settings.
+            let chosen = if job.setups.first().is_some_and(|first| first.id == setup.id) {
                 draft.settings["origin"].get("ref").is_some()
             } else {
                 draft
@@ -568,7 +569,7 @@ pub(crate) fn snapshot(
             } else {
                 json!({"x":"min","y":"min","z":"stockTop","ref":"stock"})
             };
-            view["zero"] = json!({"set":zero_set, "suggested":{"origin":suggested, "wcs":setup.work_offset}});
+            view["zero"] = json!({"set":true, "chosen":chosen, "suggested":{"origin":suggested, "wcs":setup.work_offset}});
             // The line that turns on a table rotary, set or suggested.
             if let Some(part) = part {
                 let effective = planned.map_or(job, |plan| &plan.job);
@@ -579,22 +580,6 @@ pub(crate) fn snapshot(
                 if let Some(axis) = chipwise_cam::rotary_plan::axis_view(effective, part, setting) {
                     view["rotaryAxis"] = axis;
                 }
-            }
-            // A setup with no zero cannot be posted: the program would cut
-            // from an origin nobody chose.
-            // Only a setup the plan gives toolpaths is posted, so an empty
-            // setup or a program still planning needs no zero yet.
-            let cuts = planned.is_some_and(|plan| {
-                plan.programs.iter().any(|program| program.setup == setup.id && !program.toolpaths.is_empty())
-            });
-            if !zero_set && !working && cuts {
-                let index = job.setups.iter().position(|other| other.id == setup.id).unwrap_or_default();
-                blockers.push(issue(
-                    "zero",
-                    &format!("Setup {} has no zero yet. Set it in the Setup stage.", index + 1),
-                    // The step that fixes it, in the manifest's setup route.
-                    json!({"setup":setup.id, "step":"zero"}),
-                ));
             }
             let (settable, refused) = crate::draft::settable(setup);
             view["settable"] = json!(settable);

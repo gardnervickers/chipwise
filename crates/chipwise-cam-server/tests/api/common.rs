@@ -191,34 +191,6 @@ impl Job {
         .expect("job plan completed")
     }
 
-    /// Sets each setup's suggested zero, as the workbench's one click does,
-    /// since a setup with no zero cannot be posted. Returns the new plan.
-    pub(crate) async fn set_zeros(&self, snapshot: Value) -> Value {
-        let commands: Vec<Value> = snapshot["setups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|setup| setup["zero"]["set"] == false)
-            .map(|setup| {
-                let suggested = &setup["zero"]["suggested"];
-                json!({"action":"setupSettings", "target":setup["id"],
-                    "body":{"origin":suggested["origin"], "wcs":suggested["wcs"]}})
-            })
-            .collect();
-        if commands.is_empty() {
-            return snapshot;
-        }
-        let applied = self
-            .edit(
-                "POST",
-                "/commands",
-                json!({"commands":commands}),
-                rev(&snapshot),
-            )
-            .await;
-        self.plan(rev(&applied)).await
-    }
-
     pub(crate) async fn edit(&self, method: &str, tail: &str, value: Value, prior: u64) -> Value {
         let result =
             json_request(method, &self.path(tail), value, Some(prior), StatusCode::OK).await;

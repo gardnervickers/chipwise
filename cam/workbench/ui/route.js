@@ -196,7 +196,9 @@ function placementCard(setup) {
 function zeroCard(manifest, setup) {
   const zero = zeroOf(setup?.record);
   const notes = zeroNotes(manifest, setup?.record).map((n) => `<p class="note">${h(n)}</p>`).join('');
-  if (zero.set) return `<div class="sec">${notes}<p class="note">Zero is set. Toolpaths in this setup are open.</p></div>`;
+  // Every setup starts on the default zero; it reads as what it is.
+  if (zero.set && !zero.chosen) return `<div class="sec">${notes}<p class="note">Using the default zero: ${h(describeZero(manifest, zero.suggested, setup.record.wcs))}. Change it above.</p></div>`;
+  if (zero.set) return `<div class="sec">${notes}</div>`;
   return `<div class="sec gate">${notes}<span class="label">Suggestion</span>
     <p class="note">${h(describeZero(manifest, zero.suggested, setup.record.wcs))}. Change it above, or set it as it is.</p>
     <div class="acts"><button class="btn primary" data-zero-suggest="${h(setup.id)}">Use the suggested zero</button></div></div>`;
