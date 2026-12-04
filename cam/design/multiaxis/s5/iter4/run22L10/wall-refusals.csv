@@ -1,0 +1,198 @@
+sample,level,refusal,x_mm,y_mm,reason
+mold,4,1,86.51933065569028,52.38938885740936,no swept-clear station on the wall approach
+mold,4,2,86.51933065569028,52.38938885740936,no swept-clear station on the wall approach
+mold,5,1,85.99441406317055,52.437539061997086,wall span has no certified approach from cleared stock
+mold,5,2,85.99441406317055,52.437539061997086,wall span has no certified approach from cleared stock
+mold,7,1,85.41571406275034,52.252705078572035,wall span has no certified approach from cleared stock
+mold,7,2,80.33691618564212,49.24798070849093,engagement above finishing ceiling
+mold,8,1,84.66188936820254,52.74398437561467,wall span has no certified approach from cleared stock
+mold,8,2,80.95713558393294,49.53527730691327,engagement above finishing ceiling
+mold,10,1,80.84078677045181,52.27790039079264,wall span has no certified approach from cleared stock
+mold,12,1,49.164110171142966,30.297347271814942,no swept-clear station on the wall approach
+mold,14,1,79.91073988750577,19.908301626797765,wall span has no certified approach from cleared stock
+manifold,0,1,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,2,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,3,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,4,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,5,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,6,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,7,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,8,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,9,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,10,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,11,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,12,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,13,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,14,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,15,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,16,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,17,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,18,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,19,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,20,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,21,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,22,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,23,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,24,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,25,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,26,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,27,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,28,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,29,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,30,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,31,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,32,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,33,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,34,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,35,-4.3414062494412065,61.04331333649211,wall span has no certified approach from cleared stock
+manifold,0,36,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,37,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,38,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,0,39,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,40,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,41,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,42,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,43,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,44,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,45,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,46,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,47,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,48,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,49,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,50,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,51,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,52,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,53,108.10290039051324,65.71749023441225,wall recovery has no arrival on scheduled stock
+manifold,0,54,83.84125000005588,37.00016601616517,wall span has no certified approach from cleared stock
+manifold,1,1,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,2,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,3,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,4,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,5,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,6,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,7,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,8,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,9,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,10,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,11,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,12,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,13,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,14,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,15,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,16,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,17,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,18,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,19,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,20,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,21,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,22,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,23,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,24,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,25,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,26,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,27,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,28,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,29,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,30,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,31,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,32,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,33,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,34,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,35,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,36,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,37,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,38,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,39,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,40,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,41,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,42,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,43,-4.229140625335276,65.1832324215211,wall span has no certified approach from cleared stock
+manifold,1,44,-4.229140625335276,65.1832324215211,wall recovery has no arrival on scheduled stock
+manifold,2,1,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,2,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,3,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,4,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,5,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,6,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,7,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,8,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,9,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,10,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,11,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,2,12,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,1,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,2,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,3,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,4,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,5,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,6,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,7,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,8,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,9,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,10,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,11,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,3,12,83.84125000005588,37.0,wall span has no certified approach from cleared stock
+manifold,4,1,83.84125000005588,28.34125000005588,wall span has no certified approach from cleared stock
+manifold,4,2,83.84125000005588,28.34125000005588,wall span has no certified approach from cleared stock
+manifold,5,1,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,5,2,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,5,3,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,5,4,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,5,5,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,5,6,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,5,7,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,5,8,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,5,9,56.32916992204264,36.511738281697035,wall span has no certified approach from cleared stock
+manifold,5,10,56.32916992204264,36.511738281697035,wall span has no certified approach from cleared stock
+manifold,5,11,56.32916992204264,36.511738281697035,wall span has no certified approach from cleared stock
+manifold,5,12,56.32916992204264,36.511738281697035,wall span has no certified approach from cleared stock
+manifold,5,13,56.32916992204264,36.511738281697035,wall span has no certified approach from cleared stock
+manifold,5,14,56.32916992204264,36.511738281697035,wall span has no certified approach from cleared stock
+manifold,5,15,56.32916992204264,36.511738281697035,wall span has no certified approach from cleared stock
+manifold,5,16,26.391225883039628,33.211561764452256,material intercepted on the left
+manifold,6,1,27.668124999385327,37.39234375022352,wall span has no certified approach from cleared stock
+manifold,6,2,20.341093750670552,30.52999177663342,wall span has no certified approach from cleared stock
+manifold,6,3,20.341093750670552,30.52999177663342,wall span has no certified approach from cleared stock
+manifold,6,4,20.341093750670552,30.52999177663342,wall span has no certified approach from cleared stock
+manifold,6,5,20.341093750670552,30.52999177663342,wall span has no certified approach from cleared stock
+manifold,6,6,20.341093750670552,30.52999177663342,wall span has no certified approach from cleared stock
+manifold,6,7,20.341093750670552,30.52999177663342,wall span has no certified approach from cleared stock
+manifold,6,8,20.341093750670552,30.52999177663342,wall span has no certified approach from cleared stock
+manifold,6,9,63.65874999994412,42.032228618174,wall span has no certified approach from cleared stock
+manifold,6,10,63.65874999994412,42.032228618174,wall span has no certified approach from cleared stock
+manifold,6,11,52.87875976506621,46.343183593358845,wall span has no certified approach from cleared stock
+manifold,6,12,63.65874999994412,42.032228618174,wall span has no certified approach from cleared stock
+manifold,6,13,63.65874999994412,42.032228618174,wall span has no certified approach from cleared stock
+manifold,6,14,52.87875976506621,46.343183593358845,wall span has no certified approach from cleared stock
+manifold,6,15,52.87875976506621,46.343183593358845,wall span has no certified approach from cleared stock
+manifold,6,16,29.097607422154397,30.748134766239673,candidate had no sustained right-side cutting
+manifold,7,1,20.341093750670552,30.52999177663342,wall span has no certified approach from cleared stock
+manifold,7,2,59.609337166230766,40.41744987793812,material intercepted on the left
+manifold,8,1,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,8,2,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,8,3,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,8,4,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,8,5,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,8,6,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,8,7,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,9,1,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,9,2,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,9,3,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,9,4,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,9,5,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,9,6,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,9,7,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,10,1,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,10,2,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,10,3,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,10,4,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,10,5,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,10,6,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,10,7,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,11,1,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,11,2,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,11,3,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,11,4,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,11,5,-4.335781250614673,1.999843750614673,no swept-clear station on the wall approach
+manifold,11,6,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
+manifold,11,7,108.33578125061467,72.00015624938533,no swept-clear station on the wall approach
