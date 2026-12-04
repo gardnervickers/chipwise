@@ -20,7 +20,7 @@ pub use operation_settings::{
 };
 pub mod plan;
 mod problems;
-mod rotary_plan;
+pub mod rotary_plan;
 mod settings;
 mod stickout;
 mod ties;
@@ -32,8 +32,8 @@ pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeneratedSetup, GeometryFrame,
-    Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, Setup,
-    SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
+    Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine,
+    Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -646,6 +646,7 @@ fn plan_with_assemblies(
     job.machine.clone_from(&machine.name);
     let machine_profile = job.machine_overrides.resolve(&job.machine)?;
     let rigid_tap = job.rigid_tapping();
+    rotary_plan::seat_on_rotary(&mut job, part)?;
     let stock = job.stock.bounds(part.bbox)?;
     let rough_from = job
         .setups

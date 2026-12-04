@@ -556,6 +556,17 @@ pub(crate) fn snapshot(
                 json!({"x":"min","y":"min","z":"stockTop","ref":"stock"})
             };
             view["zero"] = json!({"set":zero_set, "suggested":{"origin":suggested, "wcs":setup.work_offset}});
+            // The line that turns on a table rotary, set or suggested.
+            if let Some(part) = part {
+                let effective = planned.map_or(job, |plan| &plan.job);
+                let setting = draft
+                    .setup_settings
+                    .get(&setup.id)
+                    .map_or(&Value::Null, |values| &values["rotaryAxis"]);
+                if let Some(axis) = chipwise_cam::rotary_plan::axis_view(effective, part, setting) {
+                    view["rotaryAxis"] = axis;
+                }
+            }
             let (settable, refused) = crate::draft::settable(setup);
             view["settable"] = json!(settable);
             if !refused.is_empty() {

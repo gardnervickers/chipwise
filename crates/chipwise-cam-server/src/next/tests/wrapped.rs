@@ -322,3 +322,110 @@ async fn shaft_wrapped(
         .unwrap();
     }
 }
+
+/// A setup on a machine whose table rotary carries the part says which
+/// line turns on it: suggested from the bar, set from a pick or a line, and
+/// the work zero's Y and Z sit on it.
+#[tokio::test]
+async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan(&app, &job).await;
+    let axis = &snapshot["setups"][0]["rotaryAxis"];
+    assert_eq!(axis["source"], "suggested", "{axis}");
+    assert_eq!(axis["suggestedFrom"], "bar", "{axis}");
+    assert_eq!(axis["direction"], json!([1., 0., 0.]), "{axis}");
+    assert_eq!(axis["zeroOnAxis"], true, "{axis}");
+    let set = |axis: Value| json!({"commands":[{"action":"setupSettings","target":"top","body":{"rotaryAxis":axis}}]});
+    // A picked face gives its own axis, and the echo names the pick.
+    let edited = call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(json!({"face":"face-0"})),
+        StatusCode::OK,
+    )
+    .await;
+    let axis = &edited["job"]["setups"][0]["rotaryAxis"];
+    assert_eq!(axis["source"], "set", "{axis}");
+    assert_eq!(axis["face"], "face-0", "{axis}");
+    // A line beside the bar moves the zero's Y and Z onto it.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(json!({"point":[0., 5., 3.],"direction":[1., 0., 0.]})),
+        StatusCode::OK,
+    )
+    .await;
+    let snapshot = wait_for_plan(&app, &job).await;
+    let origin = &snapshot["setups"][0]["frame"]["originModel"];
+    assert!(
+        (origin[1].as_f64().unwrap() - 5.).abs() < 1e-9
+            && (origin[2].as_f64().unwrap() - 3.).abs() < 1e-9,
+        "{origin}"
+    );
+    // A line across the rotary is refused, with the reason.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(json!({"point":[0., 0., 0.],"direction":[0., 1., 0.]})),
+        StatusCode::OK,
+    )
+    .await;
+    // That plan fails, so wait for planning to stop rather than for a plan.
+    let snapshot = timeout(Duration::from_secs(60), async {
+        loop {
+            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+            if snapshot["planning"] == false {
+                return snapshot;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        snapshot["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("does not run along the machine's A axis"))),
+        "{}",
+        snapshot["readiness"]
+    );
+    // Null returns to the suggestion.
+    let edited = call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(Value::Null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        edited["job"]["setups"][0]["rotaryAxis"]["source"],
+        "suggested"
+    );
+    // A shape that is neither a pick nor a line is refused.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(json!({"face":"face-0","edge":"edge-0"})),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+}

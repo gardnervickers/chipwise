@@ -1,8 +1,9 @@
 //! Rotary operations on round bar held on a rotary that carries the part.
 
+use chipwise_tools::RotarySide;
 use serde_json::{Value, json};
 
-use crate::{Part, spec::targets};
+use crate::{Job, Part, catalogs, spec::targets};
 
 /// Largest cutter for a wrapped floor, as a fraction of its narrowest span,
 /// leaving room for the rows and the wall passes on either side.
@@ -53,4 +54,257 @@ pub(crate) fn fit_wrapped_tool(kind: &str, geometry: &mut Value, part: &Part) {
     if let Some(limit) = face.and_then(|face| floor_tool_limit(part, face)) {
         geometry["max_tool_diameter"] = json!(limit);
     }
+}
+
+/// Place each setup's work zero on the setup's rotary line, keeping the
+/// zero's position along the line. The line must run along the machine's
+/// table rotary in the setup's work frame; the zero is placed so that the
+/// line passes through the rotary's pivot, where a 4th axis is touched off.
+/// A machine without a table rotary leaves the setups unchanged.
+pub(crate) fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
+    let Ok(machine) = catalogs::rotary_machine_model(&job.machine) else {
+        return Ok(());
+    };
+    let Some(rotary) = machine
+        .rotaries()
+        .first()
+        .filter(|rotary| rotary.side == RotarySide::Table)
+    else {
+        return Ok(());
+    };
+    let along = rotary.direction.get().to_array();
+    // Bar stock turns about its own axis unless a setup says otherwise.
+    let bar = bar_line(job, part)?;
+    for index in 0..job.setups.len() {
+        let Some(line) = job.setups[index].rotary_axis.or(bar) else {
+            continue;
+        };
+        let mut setup = job.setups[index].clone();
+        crate::settings::configure_setup(job, index == 0, &mut setup);
+        let coords = crate::plan::setup_coordinates(part.bbox, &job.stock, &setup)?;
+        let rows = coords.rotation;
+        let work = |v: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|i| (0..3).map(|j| rows[i][j] * v[j]).sum())
+        };
+        let model = |v: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|j| (0..3).map(|i| rows[i][j] * v[i]).sum())
+        };
+        let direction = work(line.direction);
+        let parallel: f64 = (0..3).map(|i| direction[i] * along[i]).sum();
+        if parallel.abs() < 1.0 - 1e-6 {
+            return Err(format!(
+                "Setup {}: the rotation axis does not run along the machine's {} axis in this setup. Choose a setup side that lays it along the rotary, or another axis.",
+                job.setups[index].id,
+                rotary.name.as_str().to_ascii_uppercase(),
+            ));
+        }
+        // The pivot's offset across the rotary, in work coordinates.
+        let pivot = rotary.pivot;
+        let lengthwise: f64 = (0..3).map(|i| pivot[i] * along[i]).sum();
+        let across = model(std::array::from_fn(|i| pivot[i] - lengthwise * along[i]));
+        let on = line.nearest(coords.origin_model);
+        let zero: [f64; 3] = std::array::from_fn(|i| on[i] - across[i]);
+        job.setups[index].origin.custom = Some(zero);
+        if index == 0
+            && let Some(origin) = job.origin.as_mut()
+        {
+            origin.custom = Some(zero);
+        }
+    }
+    Ok(())
+}
+
+/// A setup's rotary line from its setting: `{point, direction}` in model
+/// coordinates, `{face}` for a picked cylindrical face's axis, or `{edge}`
+/// for a picked straight edge's line or a round edge's axis.
+pub fn rotary_line(part: &Part, value: &Value) -> Result<crate::RotaryLine, String> {
+    let triple = |key: &str| -> Result<[f64; 3], String> {
+        serde_json::from_value(value[key].clone())
+            .map_err(|_| format!("rotaryAxis {key} must be three numbers"))
+    };
+    let index = |key: &str, prefix: &str| -> Result<Option<usize>, String> {
+        match &value[key] {
+            Value::Null => Ok(None),
+            Value::String(id) => id
+                .strip_prefix(prefix)
+                .unwrap_or(id)
+                .parse()
+                .map(Some)
+                .map_err(|_| format!("rotaryAxis {key} must be a {prefix}N ID")),
+            Value::Number(n) => Ok(n.as_u64().map(|n| n as usize)),
+            _ => Err(format!("rotaryAxis {key} must be a {prefix}N ID")),
+        }
+    };
+    if let Some(face) = index("face", "face-")? {
+        let record = part.analysis["faces"]
+            .as_array()
+            .and_then(|faces| faces.iter().find(|f| f["id"].as_u64() == Some(face as u64)))
+            .ok_or_else(|| format!("Face {face} is not in the part"))?;
+        if record["kind"] != "cylinder" && record["kind"] != "cone" {
+            return Err(format!(
+                "Face {face} is not round. Pick a cylindrical face or an edge to turn about."
+            ));
+        }
+        let read = |key: &str| {
+            serde_json::from_value::<[f64; 3]>(record[key].clone())
+                .map_err(|_| format!("Face {face} has no {key}"))
+        };
+        return crate::RotaryLine::new(read("origin")?, read("direction")?);
+    }
+    if let Some(edge) = index("edge", "edge-")? {
+        let points: Vec<[f64; 3]> = part.mesh["edges"]
+            .get(edge)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("Edge {edge} is not in the part"))?
+            .chunks_exact(3)
+            .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
+            .collect();
+        return edge_line(&points).ok_or_else(|| {
+            format!("Edge {edge} is neither straight nor round. Pick another edge or a face.")
+        });
+    }
+    crate::RotaryLine::new(triple("point")?, triple("direction")?)
+}
+
+/// A straight edge's line, or the axis of a round edge through its centre.
+fn edge_line(points: &[[f64; 3]]) -> Option<crate::RotaryLine> {
+    let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+    let cross = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| -> f64 { (0..3).map(|i| a[i] * b[i]).sum() };
+    let (&first, &last) = (points.first()?, points.last()?);
+    if points.iter().any(|p| p.iter().any(|v| !v.is_finite())) || points.len() < 2 {
+        return None;
+    }
+    let chord = sub(last, first);
+    let length = dot(chord, chord).sqrt();
+    let straight = length > 1e-6
+        && points.iter().all(|&p| {
+            let offset = cross(sub(p, first), chord);
+            dot(offset, offset).sqrt() / length <= EDGE_TOLERANCE_MM
+        });
+    if straight {
+        return crate::RotaryLine::new(first, chord).ok();
+    }
+    // A round edge: the circle through three spread points, checked against all.
+    let n = points.len();
+    let (a, b, c) = (points[0], points[n / 3], points[2 * n / 3]);
+    let (u, v) = (sub(b, a), sub(c, a));
+    let normal = cross(u, v);
+    let area = dot(normal, normal);
+    if area <= 1e-12 {
+        return None;
+    }
+    // Circumcentre: a + (|u|² (v × n) + |v|² (n × u)) / (2 |n|²).
+    let numerator: [f64; 3] = {
+        let uu = dot(u, u);
+        let vv = dot(v, v);
+        let vn = cross(v, normal);
+        let nu = cross(normal, u);
+        std::array::from_fn(|i| uu * vn[i] + vv * nu[i])
+    };
+    let centre: [f64; 3] = std::array::from_fn(|i| a[i] + numerator[i] / (2.0 * area));
+    let radius = dot(sub(a, centre), sub(a, centre)).sqrt();
+    let round = points.iter().all(|&p| {
+        let off = sub(p, centre);
+        (dot(off, off).sqrt() - radius).abs() <= EDGE_TOLERANCE_MM
+            && dot(off, normal).abs() / area.sqrt() <= EDGE_TOLERANCE_MM
+    });
+    round
+        .then(|| crate::RotaryLine::new(centre, normal).ok())
+        .flatten()
+}
+
+/// How far a picked edge may stray from a line or circle, in millimetres.
+const EDGE_TOLERANCE_MM: f64 = 0.01;
+
+fn bar_line(job: &Job, part: &Part) -> Result<Option<crate::RotaryLine>, String> {
+    Ok(match job.stock.bar(part.bbox)? {
+        Some(bar) => Some(crate::RotaryLine::new(
+            bar.start,
+            std::array::from_fn(|i| bar.end[i] - bar.start[i]),
+        )?),
+        None => None,
+    })
+}
+
+/// The rotary line suggested for a part, and what it was taken from: the
+/// bar stock's axis, the axis of the largest cylindrical face, or the
+/// longest side of the part's box through its centre.
+pub fn suggested_line(job: &Job, part: &Part) -> Result<(crate::RotaryLine, Value), String> {
+    if let Some(line) = bar_line(job, part)? {
+        return Ok((line, json!({"from":"bar"})));
+    }
+    let largest = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|face| face["kind"] == "cylinder")
+        .max_by(|a, b| {
+            let area = |f: &Value| f["area"].as_f64().unwrap_or(0.0);
+            area(a).total_cmp(&area(b))
+        });
+    if let Some(face) = largest
+        && let Ok(line) = rotary_line(part, &json!({"face":face["id"]}))
+    {
+        return Ok((
+            line,
+            json!({"from":"cylinder", "face":format!("face-{}", face["id"])}),
+        ));
+    }
+    let (min, max) = (part.bbox.min, part.bbox.max);
+    let longest = (0..3)
+        .max_by(|&a, &b| (max[a] - min[a]).total_cmp(&(max[b] - min[b])))
+        .unwrap_or(0);
+    let centre = std::array::from_fn(|i| (min[i] + max[i]) / 2.0);
+    let direction = std::array::from_fn(|i| f64::from(u8::from(i == longest)));
+    Ok((
+        crate::RotaryLine::new(centre, direction)?,
+        json!({"from":"longestAxis"}),
+    ))
+}
+
+/// The snapshot echo of a setup's rotary line on a machine whose table
+/// rotary carries the part: the line, whether it was set or suggested and
+/// what it came from, and whether the work zero sits on it. None on other
+/// machines.
+pub fn axis_view(job: &Job, part: &Part, setting: &Value) -> Option<Value> {
+    let machine = catalogs::rotary_machine_model(&job.machine).ok()?;
+    machine
+        .rotaries()
+        .first()
+        .filter(|rotary| rotary.side == RotarySide::Table)?;
+    let (line, mut view) = if setting.is_null() {
+        let (line, from) = suggested_line(job, part).ok()?;
+        let mut view = json!({"source":"suggested", "suggestedFrom":from["from"]});
+        if let Some(face) = from.get("face") {
+            view["face"] = face.clone();
+        }
+        (line, view)
+    } else {
+        let line = rotary_line(part, setting).ok()?;
+        let mut view = json!({"source":"set"});
+        for key in ["face", "edge"] {
+            if !setting[key].is_null() {
+                view[key] = setting[key].clone();
+            }
+        }
+        (line, view)
+    };
+    view["point"] = json!(line.point);
+    view["direction"] = json!(line.direction);
+    // The planner seats the zero on a set line, and on a bar's own axis.
+    let on_axis = !setting.is_null() || matches!(job.stock.bar(part.bbox), Ok(Some(_)));
+    view["zeroOnAxis"] = json!(on_axis);
+    if on_axis {
+        view["zeroNote"] = json!(
+            "The work zero sits on this axis, where a rotary is touched off. Its position along the axis is yours to choose."
+        );
+    }
+    Some(view)
 }
