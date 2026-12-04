@@ -1,0 +1,581 @@
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/approach_measure.rs b/cam/spikes/s5-front/src/plan/wavefront/approach_measure.rs
+new file mode 100644
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/wavefront/approach_measure.rs
+@@ -0,0 +1,392 @@
++//! Dry-run measurements. No offer is written to the planner's path or stock.
++
++use std::{
++    cell::Cell,
++    collections::{HashMap, HashSet},
++};
++
++use serde::Serialize;
++
++use crate::section::{MoveKind, PathPoint, Point};
++
++use super::{
++    super::{
++        bite_api::{LeftoverComponent, SweptStart, bordering_swept_starts},
++        continuous_cut,
++        contour::Contour,
++        geometry::{add, distance, dot, left, scale, segment_distance, sub, unit},
++        link::choice,
++    },
++    Block, Planner, contour_edges, crossings,
++};
++
++pub(super) fn enabled() -> bool {
++    std::env::var_os("S5_MEASURE_WALL_APPROACH").is_some()
++}
++
++// Linux thread CPU time excludes other work on the shared host.
++#[repr(C)]
++struct Timespec {
++    sec: std::ffi::c_long,
++    nsec: std::ffi::c_long,
++}
++
++unsafe extern "C" {
++    fn clock_gettime(clock: std::ffi::c_int, time: *mut Timespec) -> std::ffi::c_int;
++}
++
++fn cpu() -> Option<f64> {
++    let mut time = Timespec { sec: 0, nsec: 0 };
++    // CLOCK_THREAD_CPUTIME_ID on Linux, with a writable timespec.
++    (unsafe { clock_gettime(3, &mut time) } == 0)
++        .then_some(time.sec as f64 + time.nsec as f64 * 1e-9)
++}
++
++pub(super) struct Cpu<'a>(&'a Cell<f64>, Option<f64>);
++
++impl<'a> Cpu<'a> {
++    pub(super) fn start(total: &'a Cell<f64>, active: bool) -> Self {
++        Self(total, active.then(cpu).flatten())
++    }
++}
++
++impl Drop for Cpu<'_> {
++    fn drop(&mut self) {
++        if let Some(start) = self.1
++            && let Some(end) = cpu()
++        {
++            self.0.set(self.0.get() + end - start);
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
++#[serde(rename_all = "snake_case")]
++enum Outcome {
++    NoBorderingSweep,
++    Domain,
++    Protected,
++    Stock,
++    Unresolved,
++    Load,
++    Climb,
++    Reachable,
++}
++
++#[derive(Serialize)]
++struct Piece {
++    cells: usize,
++    bordering_starts: usize,
++    outcome: Outcome,
++    witness_mm: Option<[Point; 3]>,
++    first_chord_cells: usize,
++}
++
++#[derive(Serialize)]
++struct Event {
++    level: i64,
++    kind: &'static str,
++    reason: &'static str,
++    location_mm: Point,
++    path_points: usize,
++    pitch_mm: f64,
++    pieces: Vec<Piece>,
++}
++
++fn components(points: Vec<Point>, pitch: f64) -> Vec<Vec<Point>> {
++    let key = |point: Point| point.map(|x| (x / pitch).round() as i64);
++    // Use a common origin to avoid unstable rounding of half-integer cells.
++    let Some(&origin) = points.first() else {
++        return Vec::new();
++    };
++    let keys: Vec<_> = points.iter().map(|&p| key(sub(p, origin))).collect();
++    let mut live: HashMap<_, _> = keys.iter().copied().zip(points).collect();
++    let mut result = Vec::new();
++    for mut cell in keys {
++        let Some(first) = live.remove(&cell) else {
++            continue;
++        };
++        let mut piece = vec![first];
++        let mut todo = vec![cell];
++        while let Some(next) = todo.pop() {
++            cell = next;
++            for adj in [
++                [cell[0] - 1, cell[1]],
++                [cell[0] + 1, cell[1]],
++                [cell[0], cell[1] - 1],
++                [cell[0], cell[1] + 1],
++            ] {
++                if let Some(point) = live.remove(&adj) {
++                    piece.push(point);
++                    todo.push(adj);
++                }
++            }
++        }
++        result.push(piece);
++    }
++    result
++}
++
++fn pose([x, y]: Point, depth: f64) -> PathPoint {
++    PathPoint {
++        x,
++        y,
++        z_chart_depth: depth,
++        kind: MoveKind::Link,
++    }
++}
++
++struct Target {
++    local: Vec<Point>,
++    starts: Vec<SweptStart>,
++    row: Piece,
++    lo: Point,
++    hi: Point,
++}
++
++fn in_band(target: &Target, a: Point, b: Point, radius: f64) -> bool {
++    (0..2)
++        .all(|i| target.lo[i] <= a[i].max(b[i]) + radius && target.hi[i] >= a[i].min(b[i]) - radius)
++}
++
++fn probe_chords(planner: &Planner<'_>, a: Point, b: Point) -> Vec<[Point; 3]> {
++    let length = distance(a, b);
++    if length < planner.material.pitch / 16.0 {
++        return Vec::new();
++    }
++    let radius = planner.radius;
++    let tangent = unit(sub(b, a));
++    let normal = left(tangent);
++    let pitch = planner.material.pitch;
++    let at = |t| add(a, scale(tangent, t));
++    let lo = std::array::from_fn(|i| a[i].min(b[i]) - radius - pitch);
++    let hi = std::array::from_fn(|i| a[i].max(b[i]) + radius + pitch);
++    let mut intervals: Vec<_> = planner
++        .material
++        .residue_in_box(lo, hi)
++        .filter_map(|p| {
++            let d = sub(p, a);
++            let lateral = dot(d, normal);
++            let width = (radius * radius - lateral * lateral).sqrt();
++            let x = dot(d, tangent);
++            let lo = (x - width).max(0.0);
++            let hi = (x + width).min(length);
++            (width.is_finite() && lo < hi).then_some((lo, hi))
++        })
++        .collect();
++    intervals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
++    let mut occupied_end = 0.0;
++    let mut offers = Vec::new();
++    if !intervals.is_empty() {
++        offers.push([at(-pitch), a, b]);
++    }
++    for (enter, exit) in intervals {
++        if enter > occupied_end {
++            let gap = enter - occupied_end;
++            let end = (enter + pitch).min(length);
++            for inset in [pitch.min(gap / 2.0), (pitch / 16.0).min(gap / 4.0)] {
++                let from = enter - 2.0 * inset;
++                let start = enter - inset;
++                offers.push([at(from), at(start), b]);
++                if end < length {
++                    offers.push([at(from), at(start), at(end)]);
++                }
++            }
++        }
++        occupied_end = occupied_end.max(exit);
++    }
++    offers
++}
++
++pub(super) fn record(
++    planner: &Planner<'_>,
++    walls: &[Contour],
++    stepper: Option<&super::stepper::Search>,
++    points: Vec<Point>,
++    kind: &'static str,
++    block: Block,
++) {
++    crossings::in_world(|level, chart| {
++        let pitch = planner.material.pitch / chart.local_length(1.0);
++        let mut history: Vec<_> = planner.path.iter().map(|&p| chart.world_pose(p)).collect();
++        for (world, local) in history.iter_mut().zip(&planner.path) {
++            if local.z_chart_depth == planner.level.depth {
++                world.z_chart_depth = level.depth;
++            }
++        }
++        let mut targets: Vec<_> = components(points, planner.material.pitch)
++            .into_iter()
++            .map(|local| {
++                let world: Vec<_> = local.iter().map(|&p| chart.world(p)).collect();
++                let starts = bordering_swept_starts(
++                    level,
++                    LeftoverComponent {
++                        cell_centres_mm: &world,
++                        pitch_mm: pitch,
++                    },
++                    &history,
++                );
++                let lo = std::array::from_fn(|i| {
++                    local.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min)
++                });
++                let hi = std::array::from_fn(|i| {
++                    local.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max)
++                });
++                let row = Piece {
++                    cells: local.len(),
++                    bordering_starts: starts.len(),
++                    outcome: if starts.is_empty() {
++                        Outcome::NoBorderingSweep
++                    } else {
++                        Outcome::Domain
++                    },
++                    witness_mm: None,
++                    first_chord_cells: 0,
++                };
++                Target {
++                    local,
++                    starts,
++                    row,
++                    lo,
++                    hi,
++                }
++            })
++            .collect();
++        if let (Some(mut replay), Some(mut search)) =
++            (planner.closed_arrivals.clone(), stepper.cloned())
++            && let Some((stock, _, section, domain, radius, _)) = replay.inline_state(&planner.path)
++        {
++            search.sync(planner);
++            let mut exact = continuous_cut::Stock::new(level);
++            for pair in history.windows(2) {
++                exact.stamp(pair[0], pair[1]);
++            }
++            let depth = level.depth;
++            let limit = 1.25 * planner.aim;
++            let mut probes = HashSet::new();
++            for (a, b) in walls.iter().flat_map(contour_edges) {
++                if !targets.iter().any(|target| {
++                    !target.starts.is_empty()
++                        && target.row.outcome != Outcome::Reachable
++                        && in_band(target, a, b, planner.radius)
++                        && target
++                            .local
++                            .iter()
++                            .any(|&p| segment_distance(p, a, b) <= planner.radius)
++                }) {
++                    continue;
++                }
++                for [lead, start, end] in probe_chords(planner, a, b) {
++                    if !probes.insert([lead, start, end].map(|p| p.map(f64::to_bits))) {
++                        continue;
++                    }
++                    let affected: Vec<_> = targets
++                        .iter_mut()
++                        .filter(|target| {
++                            !target.starts.is_empty()
++                                && target.row.outcome != Outcome::Reachable
++                                && in_band(target, start, end, planner.radius)
++                        })
++                        .filter_map(|target| {
++                            let affected = target
++                                .local
++                                .iter()
++                                .filter(|&&p| {
++                                    segment_distance(p, start, end) <= planner.radius
++                                        && distance(p, start) > planner.radius
++                                })
++                                .count();
++                            (affected > 0).then_some((target, affected))
++                        })
++                        .collect();
++                    if affected.is_empty() {
++                        continue;
++                    }
++                    let [from, at, to] = [lead, start, end].map(|p| chart.world(p));
++                    let request = |from, to| choice::Request {
++                        from: pose(from, depth),
++                        to: pose(to, depth),
++                        depth,
++                        radius,
++                        stock,
++                        section,
++                        domain,
++                    };
++                    let tangent = if !domain.centre_legal(from, at) || !domain.centre_legal(at, to)
++                    {
++                        Outcome::Domain
++                    } else if !domain.protected_clear(from, at) || !domain.protected_clear(at, to) {
++                        Outcome::Protected
++                    } else if !section.fed_travel_clear_at_true_radius(from, at)
++                        && !stock.retraces_cut(from, at, depth)
++                    {
++                        Outcome::Stock
++                    } else if choice::choose_stay_down(request(from, at))
++                        .is_some_and(|leg| leg.points.len() == 1 && leg.points[0].xy() == at)
++                    {
++                        Outcome::Reachable
++                    } else {
++                        Outcome::Stock
++                    };
++                    let cut = if tangent == Outcome::Reachable {
++                        match exact.certify_chord(at, to, limit) {
++                            Err(continuous_cut::Refusal::Direction { .. }) => Outcome::Climb,
++                            Err(continuous_cut::Refusal::Load { .. }) => Outcome::Load,
++                            Err(_) => Outcome::Unresolved,
++                            Ok(_) => match search.scheduled_peak(planner, start, end, limit) {
++                                Ok(_) => Outcome::Reachable,
++                                Err(
++                                    super::stepper::Refusal::Direction
++                                    | super::stepper::Refusal::ScheduledDirection,
++                                ) => Outcome::Climb,
++                                Err(
++                                    super::stepper::Refusal::Load
++                                    | super::stepper::Refusal::ScheduledLoad,
++                                ) => Outcome::Load,
++                                Err(_) => Outcome::Unresolved,
++                            },
++                        }
++                    } else {
++                        tangent
++                    };
++                    for (target, affected_cells) in affected {
++                        if cut <= target.row.outcome {
++                            continue;
++                        }
++                        if tangent != Outcome::Reachable {
++                            target.row.outcome = cut;
++                            continue;
++                        }
++                        target.starts.sort_by(|a, b| {
++                            distance(a.position_mm, from).total_cmp(&distance(b.position_mm, from))
++                        });
++                        let witness = target.starts.iter().find(|s| {
++                            s.position_mm == from
++                                || choice::choose(request(s.position_mm, from), f64::INFINITY)
++                                    .is_some()
++                        });
++                        if let Some(witness) = witness {
++                            target.row.outcome = cut;
++                            target.row.witness_mm = Some([witness.position_mm, at, to]);
++                            target.row.first_chord_cells = affected_cells;
++                        } else {
++                            target.row.outcome = target.row.outcome.max(Outcome::Stock);
++                        }
++                    }
++                }
++            }
++        }
++        let receipt = Event {
++            level: level.level as i64,
++            kind,
++            reason: block.reason,
++            location_mm: chart.world(block.at),
++            path_points: history.len(),
++            pitch_mm: pitch,
++            pieces: targets.into_iter().map(|target| target.row).collect(),
++        };
++        if let Ok(json) = serde_json::to_string(&receipt) {
++            eprintln!("S5_APPROACH {json}");
++        }
++    });
++}
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/mod.rs b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -1,6 +1,7 @@
+ //! One live-stock front at a time. The Poisson solve is a guide;
+ //! the existing cutter certificate decides which motion can be committed.
+ 
++mod approach_measure;
+ pub(super) mod arrival;
+ pub(super) mod bites;
+ mod chart;
+@@ -85,6 +86,7 @@
+     #[serde(skip_serializing_if = "Vec::is_empty")]
+     field_retirements: Vec<FieldRetirement>,
+     exact_wall_bridges: stepper::BridgeCounts,
++    fallback_cpu_s: [f64; 2],
+ }
+ 
+ #[derive(Serialize)]
+@@ -238,6 +240,10 @@
+     }
+ 
+     fn clear_wavefront_once(&mut self) -> Stats {
++        let regional_cpu = std::cell::Cell::new(0.0);
++        let wall_cpu = std::cell::Cell::new(0.0);
++        let timing = std::env::var_os("S5_MEASURE_FALLBACK_CPU").is_some();
++        let measure = approach_measure::enabled();
+         let mut stepper = self.wavefront_stepper.take();
+         let mut stats = Stats::default();
+         let tracking = tracks_levels(self.front_mode);
+@@ -436,6 +442,10 @@
+                     component.points.len()
+                 );
+             }
++            let _regional = approach_measure::Cpu::start(
++                &regional_cpu,
++                timing && tracking && !tracking_component,
++            );
+             if (tracking_component || visits <= COMPONENT_ITERATION_LIMIT)
+                 && wall_refused_at != Some(remaining)
+                 && (!tracking_component
+@@ -603,14 +613,28 @@
+                                 level_has_cut,
+                             )
+                         {
++                            let reason = if stage == "bite handoff" {
++                                tracker_refusal.unwrap_or(refusal).description()
++                            } else {
++                                stage
++                            };
++                            if measure {
++                                approach_measure::record(
++                                    self,
++                                    &walls,
++                                    Some(search),
++                                    scope.regional_points(&grid, &component, &self.material),
++                                    "tracker_region_fallback",
++                                    Block {
++                                        at: component.seed,
++                                        reason,
++                                    },
++                                );
++                            }
+                             self.fallbacks.push(Notice {
+                                 kind: "tracker_region_fallback",
+                                 location: component.seed,
+-                                reason: if stage == "bite handoff" {
+-                                    tracker_refusal.unwrap_or(refusal).description()
+-                                } else {
+-                                    stage
+-                                },
++                                reason,
+                             });
+                             wall_refused_at = None;
+                             finishing_tips = false;
+@@ -806,6 +830,17 @@
+                     at: self.field.origin,
+                     reason: "reachable wall stock remained after the tracker exhausted its offers",
+                 });
++                if measure {
++                    approach_measure::record(
++                        self,
++                        &walls,
++                        stepper.as_ref(),
++                        tracker_coverage::wall_points(self),
++                        "tracker_wall_fallback",
++                        block,
++                    );
++                }
++                let _wall = approach_measure::Cpu::start(&wall_cpu, timing);
+                 self.fallbacks.push(Notice {
+                     kind: "tracker_wall_fallback",
+                     location: block.at,
+@@ -823,6 +858,7 @@
+             stats.trace_pitch_r = Some(grid.pitch() / self.radius);
+         }
+         self.drop_terminal_wall_travel();
++        stats.fallback_cpu_s = [regional_cpu.get(), wall_cpu.get()];
+         stats
+     }
+ 
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/poisson.rs b/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
+--- a/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
+@@ -328,6 +328,14 @@
+         component: &Component,
+         material: &Material,
+     ) -> usize {
++        self.reachable_stock(component, material).count()
++    }
++
++    pub(super) fn reachable_stock<'a>(
++        &self,
++        component: &Component,
++        material: &'a Material,
++    ) -> impl Iterator<Item = Point> + use<'a> {
+         let origin = self.points[0];
+         let axes = [
+             unit(sub(self.points[1], origin)),
+@@ -345,24 +353,23 @@
+         }
+         let padding = [material.radius; 2];
+         let reach = material.radius / self.pitch;
++        let (pitch, width, height) = (self.pitch, self.width, self.height);
+         material
+             .residue_in_box(sub(lo, padding), add(hi, padding))
+-            .filter(|&p| {
++            .filter(move |&p| {
+                 let offset = sub(p, origin);
+-                let [x, y] = axes.map(|axis| dot(offset, axis) / self.pitch);
++                let [x, y] = axes.map(|axis| dot(offset, axis) / pitch);
+                 let bottom = (y - reach).ceil().max(0.0) as usize;
+-                let top = ((y + reach).floor() as usize).min(self.height - 1);
++                let top = ((y + reach).floor() as usize).min(height - 1);
+                 (bottom..=top).any(|row| {
+                     let dy = row as f64 - y;
+                     let dx = (reach * reach - dy * dy).max(0.0).sqrt();
+                     let left = (x - dx).ceil().max(0.0) as usize;
+-                    let right = ((x + dx).floor() as usize).min(self.width - 1);
++                    let right = ((x + dx).floor() as usize).min(width - 1);
+                     left <= right
+-                        && members[row * self.width + left..=row * self.width + right]
+-                            .contains(&true)
++                        && members[row * width + left..=row * width + right].contains(&true)
+                 })
+             })
+-            .count()
+     }
+ 
+     pub(super) fn retire(&mut self, component: &Component) {
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/tracker_coverage.rs b/cam/spikes/s5-front/src/plan/wavefront/tracker_coverage.rs
+--- a/cam/spikes/s5-front/src/plan/wavefront/tracker_coverage.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/tracker_coverage.rs
+@@ -65,6 +65,16 @@
+         region.use_default
+     }
+ 
++    pub(super) fn regional_points(
++        &self,
++        grid: &Grid,
++        component: &Component,
++        stock: &Material,
++    ) -> Vec<crate::section::Point> {
++        let region = &self.regions[self.owners[component.indices()[0]]];
++        grid.reachable_stock(&region.original, stock).collect()
++    }
++
+     pub(super) fn wall_scope_below_floor(&self, planner: &Planner<'_>) -> bool {
+         // Wall strips can remain when the centre lattice finds no active site.
+         let reachable_stock_cells = |stock: &Material| {
+@@ -84,3 +94,13 @@
+ fn below_floor(initial: usize, live: usize) -> bool {
+     initial.saturating_sub(live) as u64 * 100 < initial as u64 * COVERAGE_FLOOR_PERCENT
+ }
++
++pub(super) fn wall_points(planner: &Planner<'_>) -> Vec<crate::section::Point> {
++    planner
++        .material
++        .residue_points()
++        .filter(|&p| {
++            planner.field.exact_fit_at(p).is_none() && planner.field.can_reach(p, planner.radius)
++        })
++        .collect()
++}
