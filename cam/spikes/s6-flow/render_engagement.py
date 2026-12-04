@@ -59,6 +59,18 @@ def draw(input_path, plan_path, title, output):
         data = "".join(segments)
         body.append(f'<path d="{data}" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round"/>')
 
+    entries = plan.get("entries", [])
+    for entry in entries:
+        orbit = "L".join(map(xy, entry["orbit"]))
+        body.append(f'<path d="M{orbit}" fill="none" stroke="#6c4095" '
+                    'stroke-width="2.6" stroke-dasharray="4 2"/>')
+        x, y = xy(entry["centre"]).split(",")
+        body.append(f'<circle cx="{x}" cy="{y}" r="2.5" fill="#6c4095"/>')
+    if entries:
+        body.append('<path d="M733,75h22" stroke="#6c4095" stroke-width="2.6" '
+                    'stroke-dasharray="4 2"/>')
+        body.append('<text x="763" y="80" font-size="14">Helix (axial entry)</text>')
+
     body.append('<text x="54" y="832" font-size="14" font-weight="650">Engagement / aim</text>')
     for index, (color, label) in enumerate(zip(COLORS, LABELS)):
         x = 214 + 122 * index
