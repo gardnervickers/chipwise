@@ -315,6 +315,13 @@ pub struct LinkOptions {
     /// Periodically withdraw from deep enclosed flat-tool roughing cuts.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chip_clearance: bool,
+    /// Rejoin the pieces of a prepared-entry pass that resolution split at a
+    /// contact transition or an uncertified contact interval, with a fed cut
+    /// up to the stay-down distance, keeping the tool down. The join is
+    /// checked against the part, fixtures and holder; the pass's own earlier
+    /// cuts account for the stock. Default is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub join_contact_transitions: bool,
 }
 
 impl Default for LinkOptions {
@@ -363,6 +370,7 @@ impl Default for LinkOptions {
             allow_rapids_inside_stock_bound: false,
             rapid_air_links: false,
             chip_clearance: false,
+            join_contact_transitions: false,
         }
     }
 }
