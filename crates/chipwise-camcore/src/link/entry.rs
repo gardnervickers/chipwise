@@ -290,6 +290,26 @@ pub(super) fn axial_approach(
     let Some(motion) = Motion::line(from.tip, to.tip, to.axis, MoveKind::Plunge) else {
         return Ok(Some(Vec::new()));
     };
+    // The first posted block can start from the controller's tool-change
+    // position, so only an approach that starts in this linked path rapids.
+    if has_previous_motion
+        && checks.options.two_stage_axial_moves
+        && !checks.options.allow_rapids_inside_stock_bound
+    {
+        // Check the fed remainder and the scene first; only then prove the
+        // rapid part, with the rapid margin.
+        let clear = checks.axial_breakpoint(to, from, false)?;
+        if clear.tip != from.tip
+            && let Some(rapid) = Motion::line(from.tip, clear.tip, to.axis, MoveKind::Rapid)
+            && let Some(plunge) = Motion::line(clear.tip, to.tip, to.axis, MoveKind::Plunge)
+            && checks.stock_clear(plunge, false, 0.0)?
+            && checks.line_clear(motion)?
+        {
+            if checks.axial_breakpoint(to, from, true)?.tip == clear.tip {
+                return Ok(Some(vec![rapid, plunge]));
+            }
+        }
+    }
     if checks.stock_clear(motion, false, 0.0)? && checks.line_clear(motion)? {
         if checks.options.allow_rapids_inside_stock_bound {
             let clear = checks.rapid_axial_breakpoint(to, from)?;
@@ -339,9 +359,9 @@ pub(super) fn candidates(
                 top,
             ]);
         }
-        if checks.options.allow_rapids_inside_stock_bound {
+        if checks.options.rapid_axial_breakpoints() {
             let upper = raised(target, rise);
-            let near = checks.rapid_axial_breakpoint(target, upper)?;
+            let near = checks.axial_breakpoint(target, upper, false)?;
             if near.tip != upper.tip {
                 heights.push(near.tip.distance(target.tip).max(4.0 * CURVE_EPS));
             }

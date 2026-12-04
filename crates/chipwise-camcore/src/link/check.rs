@@ -31,6 +31,12 @@ pub(super) const ANGULAR_EPS: f64 = 1.0e-12;
 pub(super) const CURVE_EPS: f64 = 1.0e-8;
 const MAX_AXIAL_BAND_SPLITS: u8 = 4;
 const AXIAL_CLEARANCE_RESOLUTION_MM: f64 = 0.05;
+/// Finest spacing of the occupancy probe for two-stage axial moves.
+const AXIAL_PROBE_STEP_MM: f64 = 0.5;
+/// Most probe levels along one axial move.
+const AXIAL_PROBE_STEPS: f64 = 64.0;
+/// Fed distance kept above the probed stock, beyond the rapid margin.
+const AXIAL_PROBE_GAP_MM: f64 = 0.5;
 
 #[derive(Clone, Copy)]
 pub(super) struct Motion {
@@ -1314,8 +1320,8 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(Some(Vec::new()));
         };
         let withdrawal = |near_kind| {
-            if kind == MoveKind::Retract && self.options.allow_rapids_inside_stock_bound {
-                let clear = self.rapid_axial_breakpoint(from, to)?;
+            if kind == MoveKind::Retract && self.options.rapid_axial_breakpoints() {
+                let clear = self.axial_breakpoint(from, to, true)?;
                 Ok([
                     Motion::line(from.tip, clear.tip, from.axis, near_kind),
                     Motion::line(clear.tip, to.tip, from.axis, MoveKind::Rapid),
@@ -1369,7 +1375,7 @@ impl<'a> Checks<'a, '_, '_> {
             if self.entry_screen.is_some() {
                 return Ok(Some(vec![motion]));
             }
-            if kind == MoveKind::Retract && self.options.allow_rapids_inside_stock_bound {
+            if kind == MoveKind::Retract && self.options.rapid_axial_breakpoints() {
                 return Ok(Some(withdrawal(MoveKind::Lead)?));
             }
             // The terminal pose can clear the actual stock even when its
@@ -1498,6 +1504,119 @@ impl<'a> Checks<'a, '_, '_> {
             }
         }
         Ok(breakpoint)
+    }
+
+    /// Breakpoint for two-stage axial moves. With rapids allowed inside the
+    /// stock bound, search the stock sweep. Otherwise propose a height from a
+    /// cheap occupancy probe and, when `prove` is set, prove the rapid part.
+    /// An unproved height is only a proposal for the caller to check.
+    pub(super) fn axial_breakpoint(
+        &self,
+        near: ToolPose,
+        far: ToolPose,
+        prove: bool,
+    ) -> Result<ToolPose, PlanError> {
+        if self.options.allow_rapids_inside_stock_bound {
+            return self.rapid_axial_breakpoint(near, far);
+        }
+        let length = near.tip.distance(far.tip);
+        if !length.is_finite() || length <= CURVE_EPS {
+            return Ok(far);
+        }
+        let axis = (far.tip - near.tip) / length;
+        // Columns under the cutter rim, sampled up the move. Material the
+        // samples miss is caught by the proof or by the caller's checks.
+        let radius = self.env.assembly.cutter().profile().max_radius();
+        let side = Unit3::new(axis.any_orthonormal_vector()).map_or(Vec3::X, Unit3::get);
+        let other = axis.cross(side);
+        let offsets: Vec<Vec3> = std::iter::once(Vec3::ZERO)
+            .chain((0..8).map(|i| {
+                let (sin, cos) = (f64::from(i) * std::f64::consts::FRAC_PI_4).sin_cos();
+                (side * cos + other * sin) * radius
+            }))
+            .collect();
+        let step = AXIAL_PROBE_STEP_MM.max(length / AXIAL_PROBE_STEPS);
+        let levels = (length / step).ceil() as usize;
+        let points: Vec<Point3> = (0..=levels)
+            .flat_map(|level| {
+                let height = (level as f64 * step).min(length);
+                offsets
+                    .iter()
+                    .map(move |offset| near.tip + axis * height + *offset)
+            })
+            .collect();
+        let mut top = None;
+        // Without a stock model to probe, propose the lowest height and let
+        // the proof decide.
+        let probe = self
+            .local_sweep_stock()
+            .or(self.incoming_stock)
+            .map_or_else(Vec::new, |stock| stock.occupied_batch(&points));
+        for (index, occupancy) in probe.into_iter().enumerate() {
+            // Outside the stock model's domain is not stock. The proof, or
+            // the caller's checks, still sweep the result.
+            if matches!(occupancy, Ok(occupancy) if occupancy.inside) {
+                top = Some(index / offsets.len());
+            }
+        }
+        let margin = self
+            .options
+            .stock_margin
+            .max(self.motion_execution_margin());
+        let distance =
+            top.map_or(0.0, |level| (level as f64 + 1.0) * step) + margin + AXIAL_PROBE_GAP_MM;
+        if distance >= length - AXIAL_CLEARANCE_RESOLUTION_MM {
+            return Ok(far);
+        }
+        let trial = ToolPose {
+            tip: near.tip + axis * distance,
+            ..near
+        };
+        if !prove {
+            return Ok(trial);
+        }
+        // The assembly lies on the holder side of the plane through its tip
+        // normal to its axis. Once every corner of the original stock bound
+        // is at least the margin behind that plane, the rest of the move is
+        // clear without a sweep.
+        let rest = length - distance;
+        let separated = self.stock_bounds.map_or(rest, |bounds| {
+            corners(bounds)
+                .into_iter()
+                .map(|corner| (corner - trial.tip).dot(near.axis.get()))
+                .fold(f64::NEG_INFINITY, f64::max)
+                + margin
+        });
+        // The plane argument covers a move along the tool axis away from the
+        // tip. Any other move is swept in full.
+        if near.axis.get().dot(axis) < 1.0 - 1e-9 {
+            return self.prove_rapid(trial, far.tip, margin);
+        }
+        let swept = separated.min(rest);
+        if swept <= 0.0 {
+            return Ok(trial);
+        }
+        let proved = self.prove_rapid(trial, trial.tip + axis * swept, margin)?;
+        Ok(if proved.tip == trial.tip { trial } else { far })
+    }
+
+    /// The trial pose when the rapid from it to `to` clears stock by the
+    /// margin, else a pose at `to`.
+    fn prove_rapid(&self, trial: ToolPose, to: Point3, margin: f64) -> Result<ToolPose, PlanError> {
+        let clear = match Motion::line(trial.tip, to, trial.axis, MoveKind::Rapid) {
+            Some(motion) if motion.curve.validate(CURVE_EPS).is_ok() => {
+                match self.stock_clear(motion, false, margin) {
+                    Err(error) if error.kind == PlanErrorKind::CollisionUnresolved => false,
+                    result => result?,
+                }
+            }
+            _ => false,
+        };
+        Ok(if clear {
+            trial
+        } else {
+            ToolPose { tip: to, ..trial }
+        })
     }
 
     pub(super) fn withdrawal_above_flutes_is_clear(

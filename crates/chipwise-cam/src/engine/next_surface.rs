@@ -152,6 +152,9 @@ impl NextPlanner for FinishingPlanner {
         let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
+            // Rapid down to just above the incoming stock and feed only the
+            // rest of each entry (#29).
+            options.two_stage_axial_moves = true;
             let job = OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
