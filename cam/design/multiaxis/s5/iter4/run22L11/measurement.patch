@@ -1,0 +1,489 @@
+diff --git a/cam/spikes/s5-front/src/eval.rs b/cam/spikes/s5-front/src/eval.rs
+index a61bf9e6..03686ddf 100644
+--- a/cam/spikes/s5-front/src/eval.rs
++++ b/cam/spikes/s5-front/src/eval.rs
+@@ -1259,6 +1259,11 @@ impl Evaluation {
+             .chain(&mut self.station_return_points)
+             .chain(&mut self.lead_crossings)
+             .chain(self.reachable_residue_spans.iter_mut().flatten())
++            .chain(
++                self.sliver_gate
++                    .iter_mut()
++                    .flat_map(|report| report.final_sliver_spans.iter_mut().flatten()),
++            )
+         {
+             *point = frame.world(*point);
+         }
+diff --git a/cam/spikes/s5-front/src/eval/residue.rs b/cam/spikes/s5-front/src/eval/residue.rs
+index 218d64b6..db7faf5f 100644
+--- a/cam/spikes/s5-front/src/eval/residue.rs
++++ b/cam/spikes/s5-front/src/eval/residue.rs
+@@ -2,7 +2,7 @@
+ //! and scored strokes directly, without resweeping either toolpath.
+ use serde_json::{Value, json, to_value};
+
+-use super::{Evaluation, Frame, grid::CELLS_PER_RADIUS};
++use super::{Evaluation, Frame, grid::CELLS_PER_RADIUS, wall_skin};
+ use crate::section::{Level, MoveKind, Point, bounds};
+
+ pub(crate) fn receipt(
+@@ -44,18 +44,21 @@ pub(crate) fn receipt(
+         }
+         Ok(cell.map(|v| v.round() as i32))
+     };
++    let trace_geometry =
++        std::env::var_os("S5_TRACE_LEVEL_GEOMETRY").is_some_and(|value| value == "1");
++    let row_span = |[bottom_left, top_right]: [Point; 2]| {
++        let [left, row] = to_cells(bottom_left)?;
++        let [right, top] = to_cells(top_right)?;
++        if top != row + 1 || right <= left {
++            return Err("replay span is not a horizontal row".to_string());
++        }
++        Ok([row, left, right])
++    };
+     let path_data = |evaluation: &Evaluation| -> Result<Value, String> {
+         let spans: Vec<_> = evaluation
+             .reachable_residue_spans
+             .iter()
+-            .map(|quad| {
+-                let [left, row] = to_cells(quad[3])?;
+-                let [right, top] = to_cells(quad[1])?;
+-                if top != row + 1 || right <= left {
+-                    return Err("replay span is not a horizontal row".to_string());
+-                }
+-                Ok([row, left, right])
+-            })
++            .map(|quad| row_span([quad[3], quad[1]]))
+             .collect::<Result<_, _>>()?;
+         let strokes: Vec<(usize, MoveKind, Point, Point, f64)> = evaluation
+             .strokes
+@@ -72,12 +75,28 @@ pub(crate) fn receipt(
+                 })
+             })
+             .collect();
+-        Ok(json!({
++        let mut data = json!({
+             "area_mm2": evaluation.metrics.reachable_residue_mm2,
+             "spans": spans,
+             "strokes": to_value(strokes).map_err(|error| error.to_string())?,
+             "passes": &evaluation.orderliness.passes,
+-        }))
++        });
++        if trace_geometry {
++            let sliver_spans: Vec<_> = evaluation
++                .sliver_gate
++                .iter()
++                .flat_map(|report| report.final_sliver_spans.iter().copied())
++                .map(row_span)
++                .collect::<Result<_, _>>()?;
++            let wall_samples = evaluation
++                .wall_skin
++                .as_ref()
++                .map_or(&[][..], wall_skin::Report::excess_samples);
++            data["sliver_spans"] = json!(sliver_spans);
++            data["wall_excess_samples"] =
++                to_value(wall_samples).map_err(|error| error.to_string())?;
++        }
++        Ok(data)
+     };
+     let edges: Vec<_> = section
+         .edges
+@@ -93,9 +112,7 @@ pub(crate) fn receipt(
+             )
+         })
+         .collect();
+-    let world_chart = std::env::var_os("S5_TRACE_LEVEL_GEOMETRY")
+-        .is_some_and(|v| v == "1")
+-        .then(|| [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(in_radii));
++    let world_chart = trace_geometry.then(|| [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(in_radii));
+     let mut receipt = json!({
+         "level": level.level,
+         "radius_mm": level.tool_radius,
+diff --git a/cam/spikes/s5-front/src/eval/slivers.rs b/cam/spikes/s5-front/src/eval/slivers.rs
+index dc20d90e..a7446bcd 100644
+--- a/cam/spikes/s5-front/src/eval/slivers.rs
++++ b/cam/spikes/s5-front/src/eval/slivers.rs
+@@ -4,6 +4,8 @@ use std::ops::Range;
+
+ use serde::Serialize;
+
++use crate::section::Point;
++
+ use super::grid::{CELLS_PER_RADIUS, Mask};
+
+ #[derive(Clone, Copy, Default, Serialize)]
+@@ -36,6 +38,8 @@ struct AfterPass {
+ pub(crate) struct Report {
+     initial_reachable_mm2: f64,
+     final_slivers: Slivers,
++    #[serde(skip)]
++    pub(super) final_sliver_spans: Vec<[Point; 2]>,
+     cleanup: Cleanup,
+     after_passes: Vec<AfterPass>,
+ }
+@@ -78,6 +82,7 @@ impl Gate {
+             report: Report {
+                 initial_reachable_mm2: material.intersection_count(&eligible) as f64 * cell_area,
+                 final_slivers: Slivers::default(),
++                final_sliver_spans: Vec::new(),
+                 cleanup: Cleanup::default(),
+                 after_passes: Vec::with_capacity(passes.len()),
+             },
+@@ -156,6 +161,9 @@ impl Gate {
+         self.snapshot(stock, stock.count());
+         if let Some(final_snapshot) = self.snapshot {
+             self.report.final_slivers = final_snapshot.slivers;
++            if std::env::var_os("S5_TRACE_LEVEL_GEOMETRY").is_some_and(|value| value == "1") {
++                self.report.final_sliver_spans = final_snapshot.thin.horizontal_spans();
++            }
+         }
+         self.report
+     }
+diff --git a/cam/spikes/s5-front/src/eval/wall_skin.rs b/cam/spikes/s5-front/src/eval/wall_skin.rs
+index 67547d1b..7f01f7fe 100644
+--- a/cam/spikes/s5-front/src/eval/wall_skin.rs
++++ b/cam/spikes/s5-front/src/eval/wall_skin.rs
+@@ -34,13 +34,19 @@ pub(crate) struct Report {
+ }
+
+ #[derive(Serialize)]
+-struct ExcessSample {
++pub(super) struct ExcessSample {
+     surface_r: Point,
+     normal: Point,
+     length_mm: f64,
+     excess_mm: f64,
+ }
+
++impl Report {
++    pub(super) fn excess_samples(&self) -> &[ExcessSample] {
++        &self.excess_samples
++    }
++}
++
+ pub(super) fn measure(
+     level: &Level,
+     initial: &Mask,
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/level_track.rs b/cam/spikes/s5-front/src/plan/wavefront/level_track.rs
+index cd6726c9..8962eaee 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/level_track.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/level_track.rs
+@@ -69,6 +69,8 @@ struct FamilyDecision {
+ #[derive(Default, Serialize)]
+ pub(super) struct Counts {
+     pub(super) field_attempts: std::collections::BTreeMap<Family, usize>,
++    #[serde(skip)]
++    pub(super) latest_failure: Option<&'static str>,
+     passes: usize,
+     laps: usize,
+     spiral_continuations: usize,
+@@ -1307,6 +1309,7 @@ impl Tracker {
+         component: &Component,
+         counts: &mut Counts,
+     ) -> Family {
++        counts.latest_failure = None;
+         match self.selection {
+             Selection::Pure(Family::Poisson) => return Family::Poisson,
+             Selection::Pure(Family::Wall) => {
+@@ -1469,6 +1472,7 @@ impl Tracker {
+             .take()
+             .filter(|seam| planner.current() == Some(seam.point));
+         if !peak.is_finite() || peak <= EPS || faces.is_empty() {
++            counts.latest_failure = Some(if faces.is_empty() { "no seed" } else { "other" });
+             counts.bite_handoffs += 1;
+             return Err(Refusal::Field);
+         }
+@@ -1483,6 +1487,7 @@ impl Tracker {
+         };
+         let Some(choice) = field.bracket_level(planner, search, &edges, [floor, peak], counts)
+         else {
++            counts.latest_failure = Some("selector undefined");
+             counts.bite_handoffs += 1;
+             return Err(Refusal::Field);
+         };
+@@ -1506,6 +1511,7 @@ impl Tracker {
+             }),
+         };
+         let Some(start) = start(planner, search, grid, &field, &faces, target, continuation) else {
++            counts.latest_failure = Some("no seed");
+             counts.buried_starts += 1;
+             counts.bite_handoffs += 1;
+             counts.pass_log.push(log);
+@@ -1678,7 +1684,7 @@ impl Tracker {
+                 // until recovery advances or the hold itself ceases to certify.
+                 let hold = ((rebounded || holding_level)
+                     && matches!(refusal, Refusal::Load | Refusal::ScheduledLoad))
+-                    .then(|| local.clamp(floor, nominal));
++                .then(|| local.clamp(floor, nominal));
+                 let levels = [
+                     near,
+                     lerp_level(near, floor, 0.25),
+@@ -1991,6 +1997,19 @@ impl Tracker {
+         search.remember(planner, &chain);
+         log.removed = removed;
+         log.end_point = Some(at);
++        if !removed {
++            let convergence = log
++                .local_drops
++                .iter()
++                .filter_map(|drop| drop.trace)
++                .chain(log.leftovers.iter().filter_map(|stretch| stretch.trace))
++                .any(|trace| matches!(trace.cause, Cause::ConvergingGap));
++            counts.latest_failure = Some(if convergence {
++                "converging gap"
++            } else {
++                "other"
++            });
++        }
+         counts.pass_log.push(log);
+         if removed {
+             Ok(chain)
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/mod.rs b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+index 03cb17bf..259f21b2 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -88,6 +88,8 @@ pub(super) struct Stats {
+     wall_refusals: Vec<WallRefusal>,
+     #[serde(skip_serializing_if = "Vec::is_empty")]
+     field_retirements: Vec<FieldRetirement>,
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    fallback_footprints: Vec<tracker_coverage::Footprint>,
+     exact_wall_bridges: stepper::BridgeCounts,
+ }
+
+@@ -153,6 +155,9 @@ impl Stats {
+                 *point = map(*point);
+             }
+         }
++        for footprint in &mut self.fallback_footprints {
++            footprint.map(&map);
++        }
+     }
+
+     pub(super) fn stepper_access_blocked(&self) -> bool {
+@@ -607,6 +612,17 @@ impl Planner<'_> {
+                                 level_has_cut,
+                             )
+                         {
++                            if trace_geometry {
++                                stats.fallback_footprints.push(scope.region_footprint(
++                                    &grid,
++                                    &component,
++                                    &self.material,
++                                    level_has_cut,
++                                    stage,
++                                    track_counts.latest_failure,
++                                    tracker_refusal,
++                                ));
++                            }
+                             self.fallbacks.push(Notice {
+                                 kind: "tracker_region_fallback",
+                                 location: component.seed,
+@@ -802,14 +818,20 @@ impl Planner<'_> {
+             stats.exterior_rim = closed::finish_walls(self, grid.frame);
+             closed_entry::recover_thin_floor(self);
+         } else {
+-            if coverage
+-                .as_ref()
+-                .is_some_and(|scope| scope.wall_scope_below_floor(self))
++            if let Some(scope) = &coverage
++                && scope.wall_scope_below_floor(self)
+             {
+                 let block = tracker_wall_refusal.unwrap_or(Block {
+                     at: self.field.origin,
+                     reason: "reachable wall stock remained after the tracker exhausted its offers",
+                 });
++                if trace_geometry {
++                    stats.fallback_footprints.push(scope.wall_footprint(
++                        self,
++                        block.at,
++                        block.reason,
++                    ));
++                }
+                 self.fallbacks.push(Notice {
+                     kind: "tracker_wall_fallback",
+                     location: block.at,
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/poisson.rs b/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
+index 5fdb5cd7..533bc061 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/poisson.rs
+@@ -328,6 +328,14 @@ impl Grid {
+         component: &Component,
+         material: &Material,
+     ) -> usize {
++        self.reachable_stock(component, material).count()
++    }
++
++    pub(super) fn reachable_stock<'a>(
++        &self,
++        component: &Component,
++        material: &'a Material,
++    ) -> impl Iterator<Item = Point> + use<'a> {
+         let origin = self.points[0];
+         let axes = [
+             unit(sub(self.points[1], origin)),
+@@ -345,24 +353,23 @@ impl Grid {
+         }
+         let padding = [material.radius; 2];
+         let reach = material.radius / self.pitch;
++        let (pitch, width, height) = (self.pitch, self.width, self.height);
+         material
+             .residue_in_box(sub(lo, padding), add(hi, padding))
+-            .filter(|&p| {
++            .filter(move |&p| {
+                 let offset = sub(p, origin);
+-                let [x, y] = axes.map(|axis| dot(offset, axis) / self.pitch);
++                let [x, y] = axes.map(|axis| dot(offset, axis) / pitch);
+                 let bottom = (y - reach).ceil().max(0.0) as usize;
+-                let top = ((y + reach).floor() as usize).min(self.height - 1);
++                let top = ((y + reach).floor() as usize).min(height - 1);
+                 (bottom..=top).any(|row| {
+                     let dy = row as f64 - y;
+                     let dx = (reach * reach - dy * dy).max(0.0).sqrt();
+                     let left = (x - dx).ceil().max(0.0) as usize;
+-                    let right = ((x + dx).floor() as usize).min(self.width - 1);
++                    let right = ((x + dx).floor() as usize).min(width - 1);
+                     left <= right
+-                        && members[row * self.width + left..=row * self.width + right]
+-                            .contains(&true)
++                        && members[row * width + left..=row * width + right].contains(&true)
+                 })
+             })
+-            .count()
+     }
+
+     pub(super) fn retire(&mut self, component: &Component) {
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/tracker_coverage.rs b/cam/spikes/s5-front/src/plan/wavefront/tracker_coverage.rs
+index 307ab4e0..5e23b875 100644
+--- a/cam/spikes/s5-front/src/plan/wavefront/tracker_coverage.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/tracker_coverage.rs
+@@ -1,10 +1,51 @@
+ //! Coverage of the original reachable stock after entry, before the tracker.
+
+ use super::{
+-    Material, Planner,
++    Material, Planner, Point,
+     poisson::{Component, Grid},
++    stepper::Refusal,
+ };
+
++#[derive(serde::Serialize)]
++pub(super) struct Footprint {
++    kind: &'static str,
++    location: Point,
++    stage: &'static str,
++    level_has_cut: bool,
++    raster_basis: [Point; 3],
++    initial_spans: Vec<[usize; 3]>,
++    live_spans: Vec<[usize; 3]>,
++    tracker_failure: Option<&'static str>,
++    tracker_refusal: Option<Refusal>,
++}
++
++impl Footprint {
++    pub(super) fn map(&mut self, map: &impl Fn(Point) -> Point) {
++        self.location = map(self.location);
++        self.raster_basis = self.raster_basis.map(map);
++    }
++}
++
++fn basis(stock: &Material) -> [Point; 3] {
++    let [x, y] = stock.cell_point(0);
++    [[x, y], [x + stock.pitch, y], [x, y + stock.pitch]]
++}
++
++fn spans(stock: &Material, points: impl Iterator<Item = Point>) -> Vec<[usize; 3]> {
++    let origin = stock.cell_point(0);
++    let mut rows: Vec<[usize; 3]> = Vec::new();
++    for point in points {
++        let [x, y] =
++            std::array::from_fn(|i| ((point[i] - origin[i]) / stock.pitch).round() as usize);
++        if let Some(last) = rows.last_mut().filter(|last| last[0] == y && last[2] == x) {
++            last[2] += 1;
++        } else {
++            rows.push([y, x, x + 1]);
++        }
++    }
++    rows
++}
++
+ const COVERAGE_FLOOR_PERCENT: u64 = 90;
+
+ pub(super) struct Coverage {
+@@ -65,20 +106,65 @@ impl Coverage {
+         region.use_default
+     }
+
++    pub(super) fn region_footprint(
++        &self,
++        grid: &Grid,
++        component: &Component,
++        stock: &Material,
++        level_has_cut: bool,
++        stage: &'static str,
++        tracker_failure: Option<&'static str>,
++        tracker_refusal: Option<Refusal>,
++    ) -> Footprint {
++        let original = &self.regions[self.owners[component.indices()[0]]].original;
++        Footprint {
++            kind: "tracker_region_fallback",
++            location: component.seed,
++            stage,
++            level_has_cut,
++            raster_basis: basis(stock),
++            initial_spans: spans(stock, grid.reachable_stock(original, &self.stock)),
++            live_spans: spans(stock, grid.reachable_stock(original, stock)),
++            tracker_failure,
++            tracker_refusal,
++        }
++    }
++
+     pub(super) fn wall_scope_below_floor(&self, planner: &Planner<'_>) -> bool {
+         // Wall strips can remain when the centre lattice finds no active site.
+-        let reachable_stock_cells = |stock: &Material| {
+-            stock
+-                .residue_points()
+-                .filter(|&point| {
+-                    planner.field.exact_fit_at(point).is_none()
+-                        && planner.field.can_reach(point, planner.radius)
+-                })
+-                .count()
+-        };
+-        let live = reachable_stock_cells(&planner.material);
+-        live > 0 && below_floor(reachable_stock_cells(&self.stock), live)
++        let live = wall_stock(planner, &planner.material).count();
++        live > 0 && below_floor(wall_stock(planner, &self.stock).count(), live)
+     }
++
++    pub(super) fn wall_footprint(
++        &self,
++        planner: &Planner<'_>,
++        location: Point,
++        stage: &'static str,
++    ) -> Footprint {
++        let stock = &planner.material;
++        Footprint {
++            kind: "tracker_wall_fallback",
++            location,
++            stage,
++            level_has_cut: planner.path.iter().any(|p| p.kind.is_cut_pass()),
++            raster_basis: basis(stock),
++            initial_spans: spans(stock, wall_stock(planner, &self.stock)),
++            live_spans: spans(stock, wall_stock(planner, stock)),
++            tracker_failure: None,
++            tracker_refusal: None,
++        }
++    }
++}
++
++fn wall_stock<'a>(
++    planner: &'a Planner<'_>,
++    stock: &'a Material,
++) -> impl Iterator<Item = Point> + 'a {
++    stock.residue_points().filter(move |&point| {
++        planner.field.exact_fit_at(point).is_none()
++            && planner.field.can_reach(point, planner.radius)
++    })
+ }
+
+ fn below_floor(initial: usize, live: usize) -> bool {
