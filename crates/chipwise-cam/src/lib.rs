@@ -21,6 +21,7 @@ pub use operation_settings::{
 pub mod plan;
 mod problems;
 mod settings;
+mod stickout;
 mod ties;
 pub mod timing;
 pub mod verification;
@@ -1184,6 +1185,7 @@ fn plan_with_assemblies(
             let operation = &job.operations[operation_index];
             let mut planning = None;
             let mut no_material = false;
+            let mut lengthened_operation = None;
             let planned = match registry.planner(&operation.kind) {
                 _ if let (true, Some((kind, reason))) = (operation.enabled, &flip_blocker) => {
                     outcome["status"] = json!("skipped");
@@ -1243,27 +1245,79 @@ fn plan_with_assemblies(
                             plan::stock_bounds(Bounds { min, max }, setup, false)
                         });
                     }
-                    let (result, activity) = cache.operations.plan(
+                    let job_inputs = || engine::JobInputs {
+                        part,
+                        job: &job,
+                        stock_bounds: stock,
+                        library: &library,
+                        machine: &machine_profile,
+                        setup,
+                        operation_setup: operation_setup.as_ref(),
+                        index,
+                        chain_geometry: &chain_geometry,
+                        cache_scope,
+                        production: production_registry,
+                        contact_backend: cache.contact_backend,
+                        cancellation: &cache.cancellation,
+                    };
+                    let (mut result, mut activity) = cache.operations.plan(
                         planner,
                         operation,
                         target,
-                        engine::JobInputs {
-                            part,
-                            job: &job,
-                            stock_bounds: stock,
-                            library: &library,
-                            machine: &machine_profile,
-                            setup,
-                            operation_setup: operation_setup.as_ref(),
-                            index,
-                            chain_geometry: &chain_geometry,
-                            cache_scope,
-                            production: production_registry,
-                            contact_backend: cache.contact_backend,
-                            cancellation: &cache.cancellation,
-                        },
+                        job_inputs(),
                         &mut job_stock,
                     );
+                    // A holder or spindle nose that hits something can often be
+                    // lifted over it with a longer automatically sized tool.
+                    let mut lengthened: Option<Operation> = None;
+                    let mut shortfall = None;
+                    for _ in 0..3 {
+                        let current = lengthened.as_ref().unwrap_or(operation);
+                        let retry = match stickout::lengthened_operation(
+                            &result,
+                            current,
+                            target,
+                            &job::CutContext {
+                                // The shared mount follows on the next reconcile pass.
+                                setup_stickouts: None,
+                                ..inputs
+                            },
+                            &library,
+                            &job.machine,
+                            operation_setup.as_ref().unwrap_or(&*setup),
+                        ) {
+                            Some(stickout::Lengthen::Operation(retry)) => *retry,
+                            other => {
+                                shortfall = other.and_then(|short| short.shortfall());
+                                break;
+                            }
+                        };
+                        cache.check_canceled()?;
+                        let (retried, retry_activity) = cache.operations.plan(
+                            planner,
+                            &retry,
+                            target,
+                            job_inputs(),
+                            &mut job_stock,
+                        );
+                        activity.time_ms += retry_activity.time_ms;
+                        result = retried;
+                        lengthened = Some(retry);
+                    }
+                    lengthened_operation = lengthened.filter(|_| result.is_ok());
+                    if let (Err(engine::NextPlanError::Pipeline { message, .. }), Some(text)) =
+                        (&mut result, &shortfall)
+                    {
+                        message.push(' ');
+                        message.push_str(text);
+                    }
+                    if let Some(note) = lengthened_operation
+                        .as_ref()
+                        .and_then(|operation| operation.calculated.as_ref())
+                        .and_then(|cut| cut.get("stickout_reason"))
+                    {
+                        outcome["stickout_lengthened"] = note.clone();
+                    }
                     planning = Some(activity);
                     cache.check_canceled()?;
                     match result {
@@ -1321,11 +1375,20 @@ fn plan_with_assemblies(
                             outcome["status"] = json!("refused");
                             outcome["reason"] = json!(error.to_string());
                             outcome["diagnostic"] = error.diagnostic(setup);
+                            if let Some(text) = &shortfall
+                                && let Some(detail) = outcome["diagnostic"]["detail"].as_str()
+                            {
+                                outcome["diagnostic"]["detail"] =
+                                    json!(format!("{detail} {text}").trim_start().to_owned());
+                            }
                             None
                         }
                     }
                 }
             };
+            if let Some(operation) = lengthened_operation {
+                job.operations[operation_index] = operation;
+            }
             if no_material {
                 outcome["reason"] = json!("No material remaining.");
                 outcome["diagnostic"] = json!({"code":"no_material_remaining","stage":"Stock"});
