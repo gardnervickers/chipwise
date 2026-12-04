@@ -1,6 +1,6 @@
 //! Audit the assembled prepared path against the operation's chronological stock.
 
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
 use chipwise_contact::{
     ClearanceChecker, ClearanceScene, Contact, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
@@ -8,7 +8,8 @@ use chipwise_contact::{
 use chipwise_cutter::CutterShape;
 use chipwise_geom::Point3;
 use chipwise_stockview::{
-    CommitOptions, CutterColumnVerdict, FlatCutterSweep, StockView, ToolTable, swept_stock_clear,
+    CommitOptions, CutterColumnVerdict, FlatCutterSweep, StockTimingSummary, StockView, ToolTable,
+    swept_stock_clear,
 };
 use chipwise_toolpath::Toolpath;
 
@@ -82,10 +83,28 @@ pub(super) fn finish(
     if timing {
         eprintln!("prepared audit: start");
     }
+    let mut stock_timings = timing.then(BTreeMap::new);
     let start = Instant::now();
-    let verdict = audit(env, incoming, &path, &stream, step, &mut report);
+    let verdict = audit(
+        env,
+        incoming,
+        &path,
+        &stream,
+        step,
+        &mut report,
+        stock_timings.as_mut(),
+    );
     report.audit_ms = start.elapsed().as_secs_f64() * 1_000.0;
-    if timing {
+    if let Some(stock_timings) = stock_timings {
+        for (level, summary) in stock_timings {
+            for (phase, count, elapsed) in summary.phases() {
+                eprintln!(
+                    "chipwise-stockview timing: {} prepared audit level {level} {phase} {count} calls {:.3} ms total",
+                    path.op.0,
+                    elapsed.as_secs_f64() * 1000.0,
+                );
+            }
+        }
         eprintln!("prepared audit: end");
     }
     report.failure = verdict.as_ref().err().map(ToString::to_string);
@@ -143,6 +162,7 @@ fn audit(
     stream: &PreparedStream,
     step: f64,
     report: &mut PreparedAudit,
+    mut stock_timings: Option<&mut BTreeMap<u32, StockTimingSummary>>,
 ) -> Result<(), PlanError> {
     let init_error = |detail: &str| {
         PlanError::new(
@@ -181,7 +201,7 @@ fn audit(
             },
             stream.axis,
         );
-        let result = (|| {
+        let mut check = || {
             certify_scene(leg, &curve, &checker, sweep)?;
             if let Some(hit) = env
                 .pose_obstacles
@@ -265,7 +285,12 @@ fn audit(
             // collisions. Its provisional removals must never enter the stock
             // used by the next move. The column audit decides cutter contact.
             Ok((!travel && actual.removed_mm3 > 0.0).then_some(next))
-        })();
+        };
+        let result = if let Some(timings) = stock_timings.as_deref_mut() {
+            timings.entry(leg.source.level).or_default().measure(check)
+        } else {
+            check()
+        };
         match result {
             Ok(next) => {
                 row.clear += 1;
