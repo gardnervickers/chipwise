@@ -5,13 +5,14 @@ root=$PWD
 artifacts=$root/cam/design/multiaxis/s5/iter4/run22L12
 scratch=/tmp/s5-run22L12
 project=$HOME/src/github.com/gardnervickers/chipwise
-mkdir -p "$scratch/source"
-git archive bcea9cdd cam/spikes/s5-front | tar -x -C "$scratch/source"
-git -C "$scratch/source" apply "$artifacts/measurement.patch"
+mkdir -p "$scratch"
+build_source=$(mktemp -d "$scratch/source.XXXXXX")
+git archive bcea9cdd cam/spikes/s5-front | tar -x -C "$build_source"
+git -C "$build_source" apply "$artifacts/measurement.patch"
 export CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 RAYON_NUM_THREADS=4
 export CARGO_TARGET_DIR="$scratch/target"
 nix develop "$project" -c cargo build --offline --release -j 8 \
-    --manifest-path "$scratch/source/cam/spikes/s5-front/Cargo.toml"
+    --manifest-path "$build_source/cam/spikes/s5-front/Cargo.toml"
 
 for sample in mold manifold; do
     source="$root/target/s5/$sample"

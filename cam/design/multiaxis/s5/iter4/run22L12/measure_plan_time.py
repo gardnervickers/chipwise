@@ -63,7 +63,7 @@ def measured(command, env, output):
                 break
     end_cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
     with output.with_suffix(".host.csv").open("w") as stream:
-        writer = csv.writer(stream)
+        writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("elapsed_s", "load_1m", "load_5m", "load_15m", "busy_cores"))
         writer.writerows(data)
     return {

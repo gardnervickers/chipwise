@@ -30,7 +30,7 @@ def load_csv(path):
 
 def write_csv(name, rows):
     with (OUTPUT / name).open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, list(rows[0]))
+        writer = csv.DictWriter(stream, list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -91,6 +91,27 @@ def main():
             print(f"{sample} L{row['level']}: excluded handoff absent from its archived output",
                   row["kind"], row["reason"])
     write_csv("approach-pieces.csv", rows)
+    by_event = {}
+    for row in rows:
+        key = row["sample"], row["level"], row["event"]
+        by_event.setdefault(key, []).append(row)
+    event_rows = []
+    for (sample, level, event), pieces in by_event.items():
+        by_outcome = Counter()
+        by_area = Counter()
+        for piece in pieces:
+            by_outcome[piece["outcome"]] += 1
+            by_area[piece["outcome"]] += piece["live_mm2"]
+        outcome_columns = {
+            f"{outcome}_{unit}": count[outcome]
+            for outcome in OUTCOMES[:-2]
+            for unit, count in (("pieces", by_outcome), ("mm2", by_area))
+        }
+        event_rows.append(dict(sample=sample, level=level, event=event,
+                               kind=pieces[0]["kind"], reason=pieces[0]["reason"],
+                               live_pieces=len(pieces), live_mm2=math.fsum(by_area.values()),
+                               **outcome_columns))
+    write_csv("approach-events.csv", event_rows)
     scopes = {
         "regional": lambda row: row["kind"] == WAVEFRONT,
         "wall_finisher": lambda row: row["kind"] == FINISHER,
