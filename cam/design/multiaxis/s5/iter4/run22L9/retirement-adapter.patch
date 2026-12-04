@@ -1,0 +1,56 @@
+--- original/plan/bites/mod.rs
++++ retirement/plan/bites/mod.rs
+@@ -34,6 +34,7 @@
+     baseline_directory: PathBuf,
+     commit_directory: PathBuf,
+     posted_model: PathBuf,
++    retirement_sweeps: Option<PathBuf>,
+ }
+ #[derive(Deserialize)]
+ struct Model {
+@@ -958,6 +959,11 @@
+             .join(format!("section-{}.json", input.level)),
+     )?;
+     let files = crate::level_files(&input.frozen_directory)?;
++    let retirement_sweeps: Option<Vec<[PathPoint; 2]>> = input
++        .retirement_sweeps
++        .as_deref()
++        .map(crate::read_json)
++        .transpose()?;
+     let mut stock =
+         ClearedColumns::new(&level, planner_model).ok_or("chronological stock raster size")?;
+     for (index, _) in files.iter().filter(|(i, _)| *i < input.level) {
+@@ -1010,7 +1016,11 @@
+         if ends
+             .insert(
+                 tag.last_chord,
+-                (tag, stations(path, tag, &input.cells_mm, &level)),
++                (tag, if retirement_sweeps.is_none() || tag.last_chord + 1 == path.len() {
++                    stations(path, tag, &input.cells_mm, &level)
++                } else {
++                    Vec::new()
++                }),
+             )
+             .is_some()
+         {
+@@ -1053,7 +1063,19 @@
+                 last_chord: replay.original_to_new[tag.last_chord],
+                 family: tag.family,
+             });
+-            replay.pass(&mut stock, &search, &original, tag, stations, base_cut);
++            if retirement_sweeps.is_none() {
++                replay.pass(&mut stock, &search, &original, tag, stations, base_cut);
++            } else if i + 1 == path.len() && !stations.is_empty() {
++                // The archived path gives the section state and exact-access tree. The
++                // captured insertion pairs give the tracker's scheduled stock at retirement.
++                let mut scheduled = ClearedColumns::new(&level, planner_model)
++                    .ok_or("retirement stock raster size")?;
++                for [a, b] in retirement_sweeps.iter().flatten().copied() {
++                    scheduled.stamp(a, b);
++                }
++                stock.committed = scheduled;
++                replay.pass(&mut stock, &search, &original, tag, stations, base_cut);
++            }
+         }
+     }
+     // An earlier bite cannot affect a lower floor's section material or its

@@ -1,0 +1,268 @@
+component,retirement,kind,cause,area_mm2,centre_x_mm,centre_y_mm,cells
+1,3,uncut_stock,stepper found no reachable station with a certified removing step,523.775391,50.578125,46.265625,59594
+2,1,uncut_stock,stepper has no converged field adjoining cleared space,55.933594,87.046875,13.921875,6364
+3,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,6.178711,99.234375,14.765625,703
+4,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,6.178711,74.765625,14.765625,703
+5,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,5.967773,99.328125,25.171875,679
+6,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,5.967773,74.671875,25.171875,679
+7,4,uncut_stock,stepper found no reachable station with a certified removing step,1.406250,20.671875,54.984375,160
+8,5,uncut_stock,stepper found no reachable station with a certified removing step,0.905273,13.640625,43.171875,103
+9,,uncut_stock,the checked passes did not sweep this reachable stock,0.650391,15.234375,35.109375,74
+10,,uncut_stock,wall recovery has no arrival on scheduled stock,0.457031,21.796875,28.359375,52
+11,5,uncut_stock,stepper found no reachable station with a certified removing step,0.413086,15.890625,50.203125,47
+12,,uncut_stock,the checked passes did not sweep this reachable stock,0.210938,18.609375,30.609375,24
+13,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.114258,81.984375,45.890625,13
+14,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.114258,16.734375,32.578125,13
+15,6,uncut_stock,stepper found no reachable station with a certified removing step,0.114258,32.015625,26.859375,13
+16,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.105469,24.046875,27.421875,12
+17,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.070312,35.203125,27.890625,8
+18,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.061523,88.078125,51.984375,7
+19,,uncut_stock,the checked passes did not sweep this reachable stock,0.052734,13.734375,40.078125,6
+20,,uncut_stock,wall recovery has no arrival on scheduled stock,0.052734,23.390625,27.703125,6
+21,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.052734,27.890625,26.671875,6
+22,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.043945,82.640625,58.078125,5
+23,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.043945,27.890625,57.328125,5
+24,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.043945,88.078125,52.546875,5
+25,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.043945,88.078125,51.421875,5
+26,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.043945,13.828125,39.421875,5
+27,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.035156,81.421875,58.078125,4
+28,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.035156,13.921875,38.953125,4
+29,,uncut_stock,the checked passes did not sweep this reachable stock,0.035156,16.171875,33.421875,4
+30,,uncut_stock,the checked passes did not sweep this reachable stock,0.035156,16.359375,33.140625,4
+31,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.035156,17.484375,31.734375,4
+32,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,83.203125,57.984375,3
+33,3,uncut_stock,stepper found no reachable station with a certified removing step,0.026367,26.953125,57.234375,3
+34,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,23.296875,56.296875,3
+35,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,75.890625,51.609375,3
+36,5,uncut_stock,stepper found no reachable station with a certified removing step,0.026367,14.484375,47.109375,3
+37,5,uncut_stock,stepper found no reachable station with a certified removing step,0.026367,14.390625,46.828125,3
+38,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,14.296875,46.546875,3
+39,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,14.203125,46.265625,3
+40,,uncut_stock,the checked passes did not sweep this reachable stock,0.026367,83.109375,45.984375,3
+41,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,14.015625,38.484375,3
+42,,uncut_stock,the checked passes did not sweep this reachable stock,0.026367,14.109375,38.109375,3
+43,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,14.203125,37.734375,3
+44,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,14.296875,37.453125,3
+45,,uncut_stock,the checked passes did not sweep this reachable stock,0.026367,14.390625,37.171875,3
+46,,uncut_stock,the checked passes did not sweep this reachable stock,0.026367,14.484375,36.890625,3
+47,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,24.703125,27.234375,3
+48,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,32.671875,27.046875,3
+49,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,25.359375,27.046875,3
+50,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.026367,26.953125,26.765625,3
+51,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,80.765625,57.984375,2
+52,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,83.671875,57.890625,2
+53,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,80.390625,57.890625,2
+54,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,83.953125,57.796875,2
+55,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,84.234375,57.703125,2
+56,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,26.390625,57.140625,2
+57,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,25.921875,57.046875,2
+58,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,25.453125,56.953125,2
+59,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,24.140625,56.578125,2
+60,4,uncut_stock,stepper found no reachable station with a certified removing step,0.017578,23.859375,56.484375,2
+61,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,23.578125,56.390625,2
+62,3,uncut_stock,stepper found no reachable station with a certified removing step,0.017578,36.515625,55.453125,2
+63,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.017578,87.984375,53.296875,2
+64,,uncut_stock,the checked passes did not sweep this reachable stock,0.017578,75.984375,53.203125,2
+65,,uncut_stock,the checked passes did not sweep this reachable stock,0.017578,87.984375,53.109375,2
+66,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,75.890625,52.453125,2
+67,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.017578,87.890625,50.390625,2
+68,5,uncut_stock,stepper found no reachable station with a certified removing step,0.017578,15.328125,49.171875,2
+69,5,uncut_stock,stepper found no reachable station with a certified removing step,0.017578,15.234375,48.984375,2
+70,5,uncut_stock,stepper found no reachable station with a certified removing step,0.017578,15.140625,48.796875,2
+71,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,15.046875,48.515625,2
+72,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,14.953125,48.328125,2
+73,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,14.859375,48.140625,2
+74,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,14.765625,47.859375,2
+75,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,14.671875,47.671875,2
+76,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,14.578125,47.390625,2
+77,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,84.796875,46.546875,2
+78,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,84.609375,46.453125,2
+79,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,84.140625,46.265625,2
+80,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,79.921875,46.265625,2
+81,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,83.859375,46.171875,2
+82,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,80.203125,46.171875,2
+83,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,83.578125,46.078125,2
+84,,uncut_stock,the checked passes did not sweep this reachable stock,0.017578,80.953125,45.984375,2
+85,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.017578,82.734375,45.890625,2
+86,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,34.734375,27.703125,2
+87,6,uncut_stock,stepper found no reachable station with a certified removing step,0.017578,33.328125,27.234375,2
+88,6,uncut_stock,stepper found no reachable station with a certified removing step,0.017578,33.046875,27.140625,2
+89,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,25.078125,27.140625,2
+90,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.017578,31.078125,26.765625,2
+91,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,81.140625,58.078125,1
+92,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,80.015625,57.796875,1
+93,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,79.828125,57.703125,1
+94,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,79.734375,57.703125,1
+95,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,84.515625,57.609375,1
+96,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,84.421875,57.609375,1
+97,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,79.546875,57.609375,1
+98,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,84.703125,57.515625,1
+99,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,84.609375,57.515625,1
+100,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,79.359375,57.515625,1
+101,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,84.796875,57.421875,1
+102,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,79.171875,57.421875,1
+103,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,84.984375,57.328125,1
+104,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.984375,57.328125,1
+105,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.171875,57.234375,1
+106,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.796875,57.234375,1
+107,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,85.359375,57.140625,1
+108,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.265625,57.140625,1
+109,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.703125,57.140625,1
+110,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.453125,57.046875,1
+111,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.515625,57.046875,1
+112,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,85.546875,56.953125,1
+113,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.421875,56.953125,1
+114,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,85.734375,56.859375,1
+115,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,78.234375,56.859375,1
+116,4,uncut_stock,stepper found no reachable station with a certified removing step,0.008789,25.078125,56.859375,1
+117,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,85.828125,56.765625,1
+118,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,78.140625,56.765625,1
+119,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,24.703125,56.765625,1
+120,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.921875,56.671875,1
+121,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,78.046875,56.671875,1
+122,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,24.421875,56.671875,1
+123,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.015625,56.578125,1
+124,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.953125,56.578125,1
+125,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.109375,56.484375,1
+126,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.203125,56.390625,1
+127,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.296875,56.296875,1
+128,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.390625,56.203125,1
+129,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.484375,56.109375,1
+130,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.578125,56.015625,1
+131,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.390625,56.015625,1
+132,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.671875,55.921875,1
+133,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.296875,55.921875,1
+134,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,86.765625,55.828125,1
+135,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.203125,55.828125,1
+136,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,86.859375,55.734375,1
+137,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,86.859375,55.640625,1
+138,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,86.953125,55.546875,1
+139,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.015625,55.546875,1
+140,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,36.234375,55.546875,1
+141,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,76.921875,55.453125,1
+142,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.140625,55.265625,1
+143,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.828125,55.265625,1
+144,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.234375,55.078125,1
+145,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.328125,54.984375,1
+146,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.640625,54.984375,1
+147,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.421875,54.796875,1
+148,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.546875,54.796875,1
+149,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.515625,54.609375,1
+150,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.453125,54.609375,1
+151,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.609375,54.421875,1
+152,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,76.359375,54.421875,1
+153,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.609375,54.328125,1
+154,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.703125,54.140625,1
+155,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.265625,54.140625,1
+156,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.796875,53.953125,1
+157,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,76.171875,53.953125,1
+158,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.796875,53.859375,1
+159,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.171875,53.859375,1
+160,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.890625,53.578125,1
+161,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.078125,53.578125,1
+162,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.890625,53.484375,1
+163,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,18.421875,53.203125,1
+164,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,18.328125,53.109375,1
+165,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,17.578125,52.265625,1
+166,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,17.484375,52.171875,1
+167,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,75.890625,51.421875,1
+168,5,uncut_stock,stepper found no reachable station with a certified removing step,0.008789,16.734375,51.234375,1
+169,5,uncut_stock,stepper found no reachable station with a certified removing step,0.008789,16.640625,51.140625,1
+170,5,uncut_stock,stepper found no reachable station with a certified removing step,0.008789,16.546875,51.046875,1
+171,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,87.984375,50.953125,1
+172,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,75.984375,50.859375,1
+173,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,75.984375,50.765625,1
+174,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.890625,50.484375,1
+175,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.078125,50.390625,1
+176,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.796875,50.203125,1
+177,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.796875,50.109375,1
+178,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.171875,50.109375,1
+179,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.703125,49.921875,1
+180,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.265625,49.828125,1
+181,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.609375,49.640625,1
+182,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.359375,49.640625,1
+183,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.515625,49.453125,1
+184,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.515625,49.359375,1
+185,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,76.453125,49.359375,1
+186,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.421875,49.265625,1
+187,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.421875,49.171875,1
+188,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,76.546875,49.171875,1
+189,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,15.421875,49.171875,1
+190,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.328125,49.078125,1
+191,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,87.328125,48.984375,1
+192,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.234375,48.890625,1
+193,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.734375,48.890625,1
+194,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,76.828125,48.703125,1
+195,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,87.046875,48.609375,1
+196,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,86.953125,48.421875,1
+197,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.015625,48.421875,1
+198,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.859375,48.328125,1
+199,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.109375,48.328125,1
+200,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,86.765625,48.234375,1
+201,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,86.765625,48.140625,1
+202,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,86.671875,48.046875,1
+203,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,86.578125,47.953125,1
+204,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,77.390625,47.953125,1
+205,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,86.484375,47.859375,1
+206,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,77.484375,47.859375,1
+207,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,86.390625,47.765625,1
+208,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,77.578125,47.765625,1
+209,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,86.296875,47.671875,1
+210,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.671875,47.671875,1
+211,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,86.203125,47.578125,1
+212,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.765625,47.578125,1
+213,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,86.109375,47.484375,1
+214,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.859375,47.484375,1
+215,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,86.015625,47.390625,1
+216,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,77.953125,47.390625,1
+217,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,85.921875,47.296875,1
+218,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,85.828125,47.203125,1
+219,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.734375,47.203125,1
+220,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.640625,47.109375,1
+221,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.328125,47.109375,1
+222,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.546875,47.015625,1
+223,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.421875,47.015625,1
+224,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,85.453125,46.921875,1
+225,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.359375,46.921875,1
+226,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.609375,46.921875,1
+227,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.265625,46.828125,1
+228,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.703125,46.828125,1
+229,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,85.078125,46.734375,1
+230,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,78.890625,46.734375,1
+231,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,84.984375,46.640625,1
+232,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,84.890625,46.640625,1
+233,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,79.078125,46.640625,1
+234,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,78.984375,46.640625,1
+235,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,79.453125,46.453125,1
+236,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,84.421875,46.359375,1
+237,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,84.328125,46.359375,1
+238,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,79.640625,46.359375,1
+239,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,80.484375,46.078125,1
+240,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,80.390625,46.078125,1
+241,,unreachable_stock,no legal centre can reach this stock with the cutter footprint,0.008789,80.765625,45.984375,1
+242,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,16.078125,33.609375,1
+243,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,17.109375,32.203125,1
+244,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,17.203125,32.109375,1
+245,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,17.296875,32.015625,1
+246,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,17.390625,31.921875,1
+247,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,17.671875,31.546875,1
+248,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,17.765625,31.453125,1
+249,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,17.859375,31.359375,1
+250,,uncut_stock,the checked passes did not sweep this reachable stock,0.008789,17.953125,31.265625,1
+251,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,18.046875,31.171875,1
+252,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,19.171875,30.140625,1
+253,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,19.359375,30.046875,1
+254,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,19.453125,29.953125,1
+255,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,38.109375,29.578125,1
+256,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,37.921875,29.484375,1
+257,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,37.640625,29.296875,1
+258,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,20.484375,29.203125,1
+259,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,37.359375,29.109375,1
+260,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,20.578125,29.109375,1
+261,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,20.765625,29.015625,1
+262,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,37.078125,28.921875,1
+263,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,36.984375,28.828125,1
+264,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,36.796875,28.734375,1
+265,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,36.609375,28.640625,1
+266,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,35.484375,28.078125,1
+267,,below_planning_raster_resolution,fine replay found residue between occupied planning samples,0.008789,25.921875,26.953125,1

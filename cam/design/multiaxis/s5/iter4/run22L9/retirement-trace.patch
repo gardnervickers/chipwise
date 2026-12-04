@@ -1,0 +1,571 @@
+--- a/cam/spikes/s5-front/src/plan/entry/clearance.rs
++++ b/cam/spikes/s5-front/src/plan/entry/clearance.rs
+@@ -379,6 +379,10 @@
+             stations.push(point);
+         }
+         stations
++    }
++
++    pub(crate) fn diagnostic_sweeps(&self) -> &[[PathPoint; 2]] {
++        &self.sweeps
+     }
+
+     pub(crate) fn stamp(&mut self, a: PathPoint, b: PathPoint) {
+--- a/cam/spikes/s5-front/src/plan/mod.rs
++++ b/cam/spikes/s5-front/src/plan/mod.rs
+@@ -545,6 +545,7 @@
+         }
+     }
+     let gaps = planner.record_fine_residue();
++    wavefront::retirement_trace::final_mask(&planner);
+     if let Some(last) = planner.path.last().copied()
+         && last.z_chart_depth < planner.safe_z - EPS
+     {
+@@ -870,6 +871,13 @@
+     }
+
+     fn record_fine_residue(&self) -> Vec<Gap> {
++        self.visit_fine_residue(|_, _, _| {})
++    }
++
++    fn visit_fine_residue(
++        &self,
++        mut observe: impl FnMut(&Gap, &[usize], Option<Block>),
++    ) -> Vec<Gap> {
+         let _timer = self.profile.measure(Stage::Fields);
+         let samples: Vec<_> = self.material.residue_cells().collect();
+         let mut remaining: HashMap<_, _> = samples
+@@ -915,6 +923,7 @@
+                 .map(|&i| self.material.cell_point(i))
+                 .min_by(|a, b| distance(*a, centre).total_cmp(&distance(*b, centre)))
+                 .unwrap();
++            let mut witness = None;
+             let (kind, reason) = if let Some(index) = exact_fit {
+                 let clearance = self.field.exact_fit_clearance(index);
+                 (
+@@ -950,6 +959,7 @@
+                             distance(location, a.at).total_cmp(&distance(location, b.at))
+                         })
+                     });
++                witness = failure.copied();
+                 (
+                     "uncut_stock",
+                     failure
+@@ -960,7 +970,7 @@
+                         .into(),
+                 )
+             };
+-            gaps.push(Gap {
++            let gap = Gap {
+                 level: self.level.level,
+                 region: self
+                     .field
+@@ -971,7 +981,9 @@
+                 reason,
+                 location,
+                 area_mm2: count * self.material.pitch.powi(2),
+-            });
++            };
++            observe(&gap, &patch, witness);
++            gaps.push(gap);
+         }
+         gaps
+     }
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -26,6 +26,7 @@
+ mod passes;
+ mod poisson;
+ mod retessellate;
++pub(super) mod retirement_trace;
+ mod split;
+ mod split_roll;
+ pub(super) mod stepper;
+@@ -547,6 +548,9 @@
+                             at,
+                             reason: refusal.description(),
+                         }));
++                        if let Some(retirement) = stats.field_retirements.last() {
++                            retirement_trace::retirement(self, search, &component, retirement);
++                        }
+                     }
+                 }
+                 continue;
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/wavefront/retirement_trace.rs
+@@ -0,0 +1,171 @@
++//! Scratch measurement. Records the planner state without changing an offer.
++
++use std::{
++    collections::BTreeMap,
++    path::PathBuf,
++    sync::atomic::{AtomicUsize, Ordering},
++};
++
++use serde::Serialize;
++use serde_json::{Value, json};
++
++use super::{FieldRetirement, Planner, chart::Chart, crossings, poisson::Component, stepper};
++use crate::section::Point;
++
++static NEXT_EVENT: AtomicUsize = AtomicUsize::new(0);
++
++fn directory(level: usize) -> Option<PathBuf> {
++    let selected = std::env::var("S5_DIAGNOSTIC_LEVEL").ok()?.parse::<usize>().ok()?;
++    if selected != level {
++        return None;
++    }
++    std::env::var_os("S5_DIAGNOSTIC_DIR").map(PathBuf::from)
++}
++
++fn write(directory: PathBuf, level: usize, label: &str, value: &impl Serialize) {
++    let index = NEXT_EVENT.fetch_add(1, Ordering::Relaxed);
++    let path = directory.join(format!("level-{level}-{index:03}-{label}.json"));
++    if let Err(error) = crate::write_json(&path, value) {
++        eprintln!("Could not write {}: {error}", path.display());
++    }
++}
++
++#[derive(Serialize)]
++pub(super) struct FirstStep {
++    pub(super) start: Point,
++    pub(super) heading: Point,
++    pub(super) access: &'static str,
++    pub(super) reason: stepper::Refusal,
++    pub(super) offers: BTreeMap<&'static str, usize>,
++}
++
++#[derive(Serialize)]
++pub(super) struct PassTrace {
++    #[serde(skip)]
++    path: Option<PathBuf>,
++    level: usize,
++    seed: Point,
++    path_points: usize,
++    station_counts: BTreeMap<&'static str, usize>,
++    bridge_refusals: BTreeMap<&'static str, usize>,
++    pub(super) access_offers: usize,
++    pub(super) first_steps: Vec<FirstStep>,
++}
++
++impl PassTrace {
++    pub(super) fn new(level: usize, seed: Point, path_points: usize) -> Self {
++        Self {
++            path: directory(level),
++            level,
++            seed,
++            path_points,
++            station_counts: BTreeMap::new(),
++            bridge_refusals: BTreeMap::new(),
++            access_offers: 0,
++            first_steps: Vec::new(),
++        }
++    }
++
++    pub(super) fn enabled(&self) -> bool {
++        self.path.is_some()
++    }
++
++    pub(super) fn count(&mut self, reason: &'static str) {
++        if self.enabled() {
++            *self.station_counts.entry(reason).or_default() += 1;
++        }
++    }
++
++    pub(super) fn bridge(&mut self, reason: &'static str) {
++        if self.enabled() {
++            *self.bridge_refusals.entry(reason).or_default() += 1;
++        }
++    }
++
++    pub(super) fn write(&self) {
++        if let Some(path) = &self.path {
++            write(path.clone(), self.level, "failed-pass", self);
++        }
++    }
++}
++
++fn mask(planner: &Planner<'_>, chart: Chart) -> Vec<Value> {
++    let units = chart.local_length(1.0).recip();
++    let mut patches = Vec::new();
++    planner.visit_fine_residue(|gap, cells, witness| {
++        let world_cells: Vec<_> = cells
++            .iter()
++            .map(|&cell| chart.world(planner.material.cell_point(cell)))
++            .collect();
++        patches.push(json!({
++            "kind": gap.kind,
++            "region": gap.region,
++            "reason": gap.reason,
++            "location": chart.world(gap.location),
++            "area_mm2": gap.area_mm2 * units.powi(2),
++            "witness": witness.map(|stop| chart.world(stop.at)),
++            "cells_mm": world_cells,
++        }));
++    });
++    patches
++}
++
++pub(in crate::plan) fn final_mask(planner: &Planner<'_>) {
++    let level = planner.level.level;
++    let Some(path) = directory(level) else { return };
++    crossings::in_world(|_, chart| {
++        let pitch_mm = planner.material.pitch / chart.local_length(1.0);
++        write(path, level, "final-mask", &json!({
++            "level": level,
++            "pitch_mm": pitch_mm,
++            "path_points": planner.path.len(),
++            "patches": mask(planner, chart),
++        }));
++    });
++}
++
++pub(super) fn retirement(
++    planner: &Planner<'_>,
++    search: &stepper::Search,
++    component: &Component,
++    retirement: &FieldRetirement,
++) {
++    let level = planner.level.level;
++    let Some(path) = directory(level) else { return };
++    crossings::in_world(|section, chart| {
++        let mut current = search.clone();
++        current.sync(planner);
++        let units = chart.local_length(1.0).recip();
++        let pitch_mm = planner.material.pitch * units;
++        let path_world: Vec<_> = planner.path.iter().map(|&pose| chart.world_pose(pose)).collect();
++        let mut finish_stretches = planner.finish_stretches.clone();
++        for stretch in &mut finish_stretches {
++            stretch.from = chart.world(stretch.from);
++            stretch.to = chart.world(stretch.to);
++            stretch.length_mm *= units;
++        }
++        let sites: Vec<_> = component.points.iter().map(|&p| chart.world(p)).collect();
++        write(path, level, "retirement", &json!({
++            "level": level,
++            "seed": chart.world(component.seed),
++            "sites": sites,
++            "stage": retirement.stage,
++            "reason": retirement.reason,
++            "visits": retirement.visits,
++            "tracker_refusal": retirement.tracker_refusal,
++            "path_points": path_world.len(),
++            "section": section,
++            "pitch_mm": pitch_mm,
++            "patches": mask(planner, chart),
++            "scheduled_sweeps": current.diagnostic_sweeps(),
++            "archived": {
++                "after_path": path_world,
++                "pass_tags": planner.pass_tags,
++                "lead_tags": planner.lead_tags,
++                "path_exceptions": planner.path_exceptions,
++                "finish_stretches": finish_stretches,
++                "finish_stretch_mm": planner.finish_mm * units,
++            },
++        }));
++    });
++}
+--- a/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
+@@ -255,6 +255,10 @@
+             consumed: 1,
+             previous: Vec::new(),
+         })
++    }
++
++    pub(super) fn diagnostic_sweeps(&self) -> Option<&[[PathPoint; 2]]> {
++        self.committed.as_ref().map(ClearedColumns::diagnostic_sweeps)
+     }
+
+     pub(super) fn sync(&mut self, planner: &Planner<'_>) {
+@@ -592,6 +596,7 @@
+         aim: f64,
+         limit: f64,
+         counts: &mut Counts,
++        mut trace: Option<&mut BTreeMap<&'static str, usize>>,
+     ) -> Result<Offer, Refusal> {
+         let radius = planner.radius;
+         let turn_bound = max_turn(length, radius).min(FALLBACK_BRACKET);
+@@ -632,6 +637,9 @@
+             {
+                 (point, heading, true)
+             } else {
++                if let Some(trace) = &mut trace {
++                    *trace.entry("illegal first chord, no legal slide").or_default() += 1;
++                }
+                 continue;
+             };
+             if last_point == Some(point) {
+@@ -652,6 +660,18 @@
+             let error = load - aim;
+             let removing = removes(&planner.material, cursor.point, point);
+             saw_removal |= removing;
++            if let Some(trace) = &mut trace {
++                let cause = if !removing {
++                    "no first-chord removal"
++                } else if sides[1] != 0 {
++                    "first-chord sampled climb"
++                } else if load > limit {
++                    "first-chord sampled load"
++                } else {
++                    "sampled removing climb offer"
++                };
++                *trace.entry(cause).or_default() += 1;
++            }
+             if sides[1] == 0 && load <= limit && removing {
+                 let offer = Offer {
+                     point,
+@@ -687,6 +707,7 @@
+         cursor: Cursor,
+         first_heading: Option<Point>,
+         counts: &mut Counts,
++        trace: Option<&mut BTreeMap<&'static str, usize>>,
+     ) -> Result<Step, Refusal> {
+         let radius = planner.radius;
+         let mean_turn = (cursor.turns.iter().sum::<f64>() / 3.0).abs();
+@@ -740,7 +761,7 @@
+         .filter(|offer| removes(&planner.material, cursor.point, offer.point));
+         let offer = match constructed {
+             Some(offer) => offer,
+-            None => self.fallback(planner, cursor, origin, prior, length, aim, limit, counts)?,
++            None => self.fallback(planner, cursor, origin, prior, length, aim, limit, counts, trace)?,
+         };
+         let offered_length = distance(cursor.point, offer.point);
+         let finishing = finishing
+@@ -883,26 +904,40 @@
+     }
+
+     fn outside_access(&self, planner: &Planner<'_>, to: Point, air: Point) -> Option<Access> {
+-        let into_station = distance(air, to) <= EPS
+-            || (Self::legal(planner, air, to)
+-                && planner.material.clear_capsule(air, to, planner.radius)
+-                && self.section.clear_capsule(air, to, self.section.radius)
+-                && self.committed.as_ref().is_none_or(|stock| {
+-                    stock.clear_fed_strip(
+-                        self.chart.world(air),
+-                        self.chart.world(to),
+-                        self.depth(planner),
+-                    )
+-                }));
+-        if into_station
+-            && self
+-                .committed
+-                .as_ref()
+-                .is_none_or(|stock| stock.clear_arrival(self.chart.world(air), self.depth(planner)))
+-        {
+-            return Some(Access::Outside(air));
+-        }
+-        None
++        self.outside_access_result(planner, to, air).ok()
++    }
++
++    fn outside_access_result(
++        &self,
++        planner: &Planner<'_>,
++        to: Point,
++        air: Point,
++    ) -> Result<Access, &'static str> {
++        if distance(air, to) > EPS {
++            if !Self::legal(planner, air, to) {
++                return Err("outside approach leaves legal domain");
++            }
++            if !planner.material.clear_capsule(air, to, planner.radius)
++                || !self.section.clear_capsule(air, to, self.section.radius)
++            {
++                return Err("outside approach crosses section stock");
++            }
++            if self.committed.as_ref().is_some_and(|stock| {
++                !stock.clear_fed_strip(
++                    self.chart.world(air),
++                    self.chart.world(to),
++                    self.depth(planner),
++                )
++            }) {
++                return Err("outside approach crosses scheduled stock");
++            }
++        }
++        if self.committed.as_ref().is_some_and(|stock| {
++            !stock.clear_arrival(self.chart.world(air), self.depth(planner))
++        }) {
++            return Err("outside axial access blocked in scheduled stock");
++        }
++        Ok(Access::Outside(air))
+     }
+
+     pub(super) fn emit_access(&self, planner: &mut Planner<'_>, access: Access, to: Point) {
+@@ -979,7 +1014,7 @@
+         planner: &Planner<'_>,
+         contact: Point,
+         normal: Point,
+-    ) -> Option<(Point, Point, Point)> {
++    ) -> Result<(Point, Point, Point), &'static str> {
+         let r = planner.radius;
+         let heading = left(normal);
+         let aim = Self::aim_advance(planner);
+@@ -989,17 +1024,17 @@
+         let chord = r / 8.0;
+         let clear = |p| planner.material.clear_capsule(p, p, r);
+         if !Self::legal(planner, on_lane, on_lane) {
+-            return None;
++            return Err("no legal station on target lane");
+         }
+         if clear(on_lane) {
+-            return Some((on_lane, on_lane, heading));
++            return Ok((on_lane, on_lane, heading));
+         }
+         let mut prior = on_lane;
+         let mut found = None;
+         for i in 1..=24 {
+             let point = sub(on_lane, scale(heading, i as f64 * r / 4.0));
+             if !Self::legal(planner, prior, point) {
+-                break;
++                return Err("tangent approach leaves legal domain before air");
+             }
+             if clear(point) {
+                 found = Some(point);
+@@ -1007,7 +1042,7 @@
+             }
+             prior = point;
+         }
+-        let mut air = found?;
++        let mut air = found.ok_or("no cleared station along legal tangent search")?;
+         let mut entry = air;
+         for _ in 0..12 {
+             let mid = lerp(prior, entry, 0.5);
+@@ -1023,7 +1058,7 @@
+         {
+             air = padded_air;
+         }
+-        Some((entry, air, heading))
++        Ok((entry, air, heading))
+     }
+
+     pub(super) fn pass(
+@@ -1051,17 +1086,23 @@
+         let aim = Self::aim_advance(planner);
+         let incoming = planner.wavefront_pose().unwrap_or(component.seed);
+         let mut stations = Vec::new();
++        let mut trace = super::retirement_trace::PassTrace::new(
++            planner.level.level, self.chart.world(component.seed), planner.path.len(),
++        );
+         let (points, neighbors) = grid.centre_graph();
+         for &i in component.indices() {
+             for j in neighbors[i].into_iter().flatten() {
+                 let [active, clear] = [points[i], points[j]];
+                 if !planner.material.clear_capsule(clear, clear, radius) {
++                    trace.count("neighbour not cleared");
+                     continue;
+                 }
+                 let normal = unit(gradient(active));
+                 if dot(normal, sub(active, clear)) <= EPS {
++                    trace.count("cleared neighbour faces away from field normal");
+                     continue;
+                 }
++                trace.count("cleared face with viable normal");
+                 stations.push((active, clear, normal));
+             }
+         }
+@@ -1089,7 +1130,15 @@
+                     b = mid;
+                 }
+             }
+-            if let Some((start, air, heading)) = self.station(planner, a, normal) {
++            let (start, air, heading) = match self.station(planner, a, normal) {
++                Ok(station) => station,
++                Err(reason) => {
++                    trace.count(reason);
++                    continue;
++                }
++            };
++            {
++                trace.count("legal station found");
+                 counts.approaches += 1;
+                 let offsets = [0.0, radius / 32.0, radius / 16.0];
+                 let Some((start, approach)) = offsets.into_iter().find_map(|offset| {
+@@ -1104,16 +1153,27 @@
+                     {
+                         match self.price_bridge(planner, from.xy(), &[point], landing) {
+                             Ok(bridge) => return Some((point, Access::Bridge(point, bridge))),
+-                            Err(reason) => counts.leftover_bridges.refuse(reason),
++                            Err(reason) => {
++                                counts.leftover_bridges.refuse(reason);
++                                trace.bridge(reason);
++                            }
+                         }
+                         return self
+-                            .outside_access(planner, point, landing)
++                            .outside_access_result(planner, point, landing)
++                            .inspect_err(|&reason| trace.count(reason))
++                            .ok()
+                             .map(|route| (point, route));
+                     }
+-                    self.access(planner, point, Some(landing))
+-                        .map(|route| (point, route))
++                    let route = self.access(planner, point, Some(landing));
++                    if route.is_none() && trace.enabled()
++                        && let Err(reason) = self.outside_access_result(planner, point, landing)
++                    {
++                        trace.count(reason);
++                    }
++                    route.map(|route| (point, route))
+                 }) else {
+                     counts.inaccessible += 1;
++                    trace.count("station inaccessible at all three offsets");
+                     continue;
+                 };
+                 if access
+@@ -1161,6 +1221,7 @@
+                 })
+         });
+         let mut first = None;
++        trace.access_offers = access.len();
+         for (_, start, access, heading) in access.into_iter().take(station_limit) {
+             counts.stations += 1;
+             let cursor = Cursor {
+@@ -1169,15 +1230,35 @@
+                 advance: aim,
+                 turns: [0.0; 3],
+             };
+-            match self.step(planner, &gradient, cursor, Some(heading), counts) {
++            let mut offers = BTreeMap::new();
++            let evidence = trace.enabled().then_some(&mut offers);
++            match self.step(planner, &gradient, cursor, Some(heading), counts, evidence) {
+                 Ok(step) => {
+                     first = Some((start, access, step));
+                     break;
+                 }
+-                Err(reason) => *counts.station_refusals.entry(reason).or_default() += 1,
++                Err(reason) => {
++                    *counts.station_refusals.entry(reason).or_default() += 1;
++                    if trace.enabled() {
++                        trace.first_steps.push(super::retirement_trace::FirstStep {
++                            start: self.chart.world(start),
++                            heading,
++                            access: match access {
++                                Access::Current => "current",
++                                Access::Clear(_) => "clear link",
++                                Access::Retrace(_) => "exact retrace",
++                                Access::Bridge(_, _) => "fed bridge",
++                                Access::Outside(_) => "outside access",
++                            },
++                            reason,
++                            offers,
++                        });
++                    }
++                }
+             }
+         }
+         let Some((start, access, first)) = first else {
++            trace.write();
+             return Err(Refusal::Station);
+         };
+         if let Access::Bridge(_, receipt) = access {
+@@ -1195,7 +1276,7 @@
+             counts.emitted_chords += 1;
+             counts.slide_chords += usize::from(step.slide);
+             counts.allowance_chords += usize::from(step.finishing);
+-            step = match self.step(planner, &gradient, step.cursor, None, counts) {
++            step = match self.step(planner, &gradient, step.cursor, None, counts, None) {
+                 Ok(step) => step,
+                 Err(reason) => break reason,
+             };

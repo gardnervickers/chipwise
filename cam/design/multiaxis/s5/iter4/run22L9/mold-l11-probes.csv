@@ -1,0 +1,6 @@
+probe,target_cells,target_mm2,cleared_cells,cleared_mm2,remaining_cells,remaining_mm2,strokes,stations,chained_stations,sweeps,dry_sweeps,station_refusals,cutting_mm,exact_retrace_chords,exact_retrace_mm,path_sha256
+auto-primary,45777,402.3369140625,0,0.0,45777,402.3369140625,0,0,0,0,0,{},0.0,0,0.0,114d7a2f12e41ee2ced422187aa7dc8448827c6e47faa21bea56516915e1b27b
+auto-rank-7,572,5.02734375,164,1.44140625,408,3.5859375,5,4,5,3,1,"{""direction"":4,""no_removal"":10,""termination_minimum"":6}",1.4999999999999942,13,5.624999999999993,8c7233a819eb7d330a723a5f4ff747bec58863eb6cc0dc5f459142e99691137f
+auto-rank-9,21,0.1845703125,17,0.1494140625,4,0.03515625,1,4,3,2,1,"{""load"":4,""no_removal"":9}",1.124158128826273,3,1.1241581288262728,d8a6fb38740ca44727d5553758b8707b1190062d2ee5e9f9faaf561d1a98797f
+auto-rank-63,2,0.017578125,0,0.0,2,0.017578125,0,6,0,1,1,"{""no_removal"":6}",0.0,0,0.0,4b28e02777a2fb242006a1bc72853ef9f078cee00405cb74be0c3167ea633362
+rate-historical,59594,523.775390625,0,0.0,59594,523.775390625,0,0,0,0,0,{},0.0,0,0.0,a85f8b98149f98412ab9e224b28d8e0808ebda0a40af73bbbaa9e8499cb76ace

@@ -1,0 +1,18 @@
+{
+  "target_cells": 45777,
+  "target_mm2": 402.3369140625,
+  "cleared_cells": 0,
+  "cleared_mm2": 0.0,
+  "remaining_cells": 45777,
+  "remaining_mm2": 402.3369140625,
+  "strokes": 0,
+  "stations": 0,
+  "chained_stations": 0,
+  "sweeps": 0,
+  "dry_sweeps": 0,
+  "station_refusals": {},
+  "cutting_mm": 0.0,
+  "exact_retrace_chords": 0,
+  "exact_retrace_mm": 0.0,
+  "path_sha256": "114d7a2f12e41ee2ced422187aa7dc8448827c6e47faa21bea56516915e1b27b"
+}
