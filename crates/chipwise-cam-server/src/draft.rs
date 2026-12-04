@@ -12,8 +12,8 @@ mod tests;
 mod tool_library;
 
 use chipwise_cam::{
-    Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin, OriginXY,
-    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
+    BarAxis, Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin,
+    OriginXY, OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
     spec::{self, Unit, ValueKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
@@ -910,11 +910,6 @@ impl Draft {
                 "Mixed center and edge origin axes",
             ),
             (
-                settings["stock"]["mode"] == "cylinder",
-                "stock.mode",
-                "Cylindrical stock geometry",
-            ),
-            (
                 settings["stock"]["mode"] == "body",
                 "stock.mode",
                 "Stock from STEP body geometry",
@@ -1383,12 +1378,26 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
             max: array_numbers(&value["max"], "stock.max")?,
         },
         "cylinder" => {
-            // Provide a preview with an enclosing box. Readiness carries the
-            // shape limitation so the rectangular preview cannot be exported.
+            // Round bar along a part axis. The length is the part's extent
+            // along that axis plus an equal allowance at each end.
             let diameter = number(&value["diameter"], "stock.diameter")?;
-            let height = number(&value["height"], "stock.height")?;
-            Stock::Size {
-                size: [diameter, diameter, height],
+            let axis = match optional_text(value, "axis")?.unwrap_or("z") {
+                "x" => BarAxis::X,
+                "y" => BarAxis::Y,
+                "z" => BarAxis::Z,
+                _ => return Err("stock.axis must be x, y or z".into()),
+            };
+            let along = axis.index();
+            let extent = part.max[along] - part.min[along];
+            let ends = match optional_number(value, "ends")? {
+                Some(ends) => ends,
+                None => optional_number(value, "height")?
+                    .map_or(0., |length| ((length - extent) / 2.).max(0.)),
+            };
+            Stock::Bar {
+                axis,
+                diameter,
+                ends,
             }
         }
         "body" => Stock::Explicit {

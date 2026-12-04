@@ -256,9 +256,21 @@ impl App {
         filename: &str,
         bytes: Vec<u8>,
     ) -> Result<Arc<Session>, ApiError> {
+        self.create_with(filename, bytes, |_| {})
+    }
+
+    /// Import a STEP file with job settings adjusted before the first plan.
+    pub fn create_with(
+        self: &Arc<Self>,
+        filename: &str,
+        bytes: Vec<u8>,
+        settings: impl FnOnce(&mut Value),
+    ) -> Result<Arc<Session>, ApiError> {
         let sha = format!("{:x}", Sha256::digest(&bytes));
         self.store_step(&sha, &bytes)?;
-        self.create_session(Draft::new(filename, &sha), bytes, "import")
+        let mut draft = Draft::new(filename, &sha);
+        settings(&mut draft.settings);
+        self.create_session(draft, bytes, "import")
     }
 
     pub fn reopen(

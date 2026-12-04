@@ -29,9 +29,9 @@ mod workholding;
 pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
-    Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeneratedSetup, GeometryFrame, Job, Operation,
-    OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, Setup, SetupFixture,
-    SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
+    BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeneratedSetup, GeometryFrame,
+    Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, Setup,
+    SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -976,7 +976,9 @@ fn plan_with_assemblies(
                     return None;
                 }
                 let mut indexed_target;
-                let (target, operation_setup) = if let Some(mount) = &mount {
+                let (target, operation_setup) = if let Some(mount) = &mount
+                    && !engine::spec::turns_during_cut(&operation.kind)
+                {
                     // The requested axis determines the cutting chart. Nearby
                     // joints only select the winding used by the final path.
                     let index =
@@ -1095,6 +1097,10 @@ fn plan_with_assemblies(
                 || !registry.supports(&operation.kind)
                 || !selection_issues.is_empty()
             {
+                Ok(None)
+            } else if engine::spec::turns_during_cut(&operation.kind) {
+                // The rotary turns while it cuts, so lowering chooses its
+                // angles along the path instead of holding one index.
                 Ok(None)
             } else if let Some(mount) = &mount {
                 engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)

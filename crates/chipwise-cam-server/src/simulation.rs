@@ -312,11 +312,21 @@ impl SetupSimulation {
                     })
             }))
         };
+        // A bar is round in the part frame, so express its axis in the work
+        // frame rather than taking the work-frame box around it.
+        let stock_shape = match planned.job.stock.bar(part.bbox)? {
+            Some(bar) => StockShape::Cylinder {
+                start: frame.work(bar.start),
+                end: frame.work(bar.end),
+                radius: bar.radius,
+            },
+            None => StockShape::Box { min, max },
+        };
         let started = Instant::now();
         let stock = simulate_with_transfer_and_removal_until(
             machine.as_ref(),
             &motion.moves,
-            StockShape::Box { min, max },
+            stock_shape,
             &tools,
             Some(&simulation_mesh),
             Settings {

@@ -41,6 +41,8 @@ mod picked_facing;
 mod picked_roughing;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
+#[path = "tests/wrapped.rs"]
+mod wrapped;
 
 const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
 const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");

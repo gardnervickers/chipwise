@@ -491,6 +491,12 @@ impl StrategySpec {
     }
 }
 
+/// Whether an operation turns the rotary while it cuts rather than cutting
+/// at one fixed index.
+pub(crate) fn turns_during_cut(kind: &str) -> bool {
+    kind == targets::WRAPPED_POCKET
+}
+
 /// Geometry supplied directly by an authored operation.
 #[derive(Clone, Copy)]
 pub(crate) struct TemplateSpec {

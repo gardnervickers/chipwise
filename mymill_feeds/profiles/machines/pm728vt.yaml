@@ -22,6 +22,8 @@ rotary:
   center: [0, 0, 0]
   sign: 1
   wrapped: false
+  # Servo table through a harmonic drive: it can turn and cut continuously.
+  continuous: true
   min: -999999
   max: 999999
   max_velocity: 180

@@ -230,7 +230,7 @@ export function viewportControls(s) {
       ${s.importError ? note(s.importError,'bad') : ''}
       <div class="drop-zone">${button(s.importError ? 'Open another file' : 'Open STEP…','open',{style:'primary'})}
       <p class="muted">Or drag and drop a STEP file or saved Chipwise job.</p></div>
-      <h2>Try a sample</h2><p class="actions">${['bracket','manifold','mold'].map((sample) => button(titleCase(sample),'sample',{value:sample,name:`Try a sample: ${titleCase(sample)}`})).join('')}</p>`;
+      <h2>Try a sample</h2><p class="actions">${['bracket','manifold','mold','shaft'].map((sample) => button(titleCase(sample),'sample',{value:sample,name:`Try a sample: ${titleCase(sample)}`})).join('')}</p>`;
     return `<section class="welcome" aria-label="Open a job">${welcome}</section>`;
   }
   if (s.step === 'post') return '';

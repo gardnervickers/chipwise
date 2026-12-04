@@ -21,7 +21,7 @@ import { Shop } from './ui/shop.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
 
-const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold']];
+const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)']];
 const STORE = 'chipwise.workbench.job';
 
 const S = {
