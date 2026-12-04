@@ -143,6 +143,9 @@ export class Inspector {
       ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
         : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away. Tab picks a bigger or smaller piece.`
         : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
+    // Where the plan stopped short of what the settings ask for, and why.
+    const stops = op.readouts?.limitNotes ?? [];
+    if (stops.length) out += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
     // On a machine that turns the part, what it cuts can be divided among
     // the fewest fixed rotary positions that reach it.
     if (cuts && job.rotaryAxes?.length && indexes(kind)) {
@@ -166,7 +169,8 @@ export class Inspector {
       !(widgetOf(f) === 'containment' && hasBoundary && stateOf(values[f.key]).value == null));
     if (limits.length) out += `<div class="sec"><details data-id="limits"><summary>Cutting area and limits</summary><div class="fields">${renderFields(limits, values, fctx)}</div></details></div>`;
     const readouts = Object.entries(op.readouts ?? {}).filter(([k, v]) => typeof v === 'number' && !k.endsWith('Unit'));
-    const notes = [...(op.calculationNotes ?? []), ...(op.readouts?.fixtureNote ? [op.readouts.fixtureNote] : [])];
+    const notes = [...(op.calculationNotes ?? []), ...(op.readouts?.fixtureNote ? [op.readouts.fixtureNote] : []),
+      ...(op.readouts?.operationNotes ?? []).filter((n) => !stops.includes(n))];
     if (readouts.length || notes.length) {
       out += `<div class="sec"><details data-id="why"><summary>Cutting data and notes</summary><div class="stack">
         ${readouts.map(([k, v]) => `<div class="kv"><span>${h(words(k))}</span><span class="num">${h(num(v,2))}${op.readouts[k+'Unit'] ? ' '+h(op.readouts[k+'Unit']) : ''}</span></div>`).join('')}

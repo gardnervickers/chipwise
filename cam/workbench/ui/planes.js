@@ -30,8 +30,10 @@ export function heightLevels(block, value, readout) {
       const used = readout?.used?.[slot.key];
       if (set) {
         const z = now?.z ?? null;
+        // A bottom the toolpath could not reach says where its cuts stop.
+        const short = slot.key === 'bottom' && z != null && used && used.z > z + 0.01;
         return {key:slot.key, label:slot.label, color, set:true, z, high:null,
-          source:`Set by you · ${definition(set, slot)}`, pending:z == null && !now};
+          source:`Set by you · ${definition(set, slot)}${short ? ` · cuts stop at ${level(used.z)}` : ''}`, pending:z == null && !now};
       }
       return {key:slot.key, label:slot.label, color, set:false, z:used?.z ?? null, high:used?.high ?? null,
         source:used ? `Auto · ${used.how}` : readout?.chart ? 'Auto · this toolpath makes no such move' : 'Auto · shown once planned', pending:false};

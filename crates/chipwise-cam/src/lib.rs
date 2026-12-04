@@ -1816,6 +1816,24 @@ fn plan_with_assemblies(
                 })
             }),
     );
+    // Where a toolpath stopped short of what its settings asked for.
+    notes.extend(
+        job.operations
+            .iter()
+            .filter(|op| op.enabled)
+            .flat_map(|op| {
+                op.readouts[engine::next_wall::LIMIT_NOTES]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(move |text| {
+                        json!({
+                            "kind":"limit", "severity":"warning", "text":text,
+                            "target":{"op":op.id, "setup":op.setup},
+                        })
+                    })
+            }),
+    );
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {
         outcome.fixture_leftovers().map(|fixture| {
             json!({

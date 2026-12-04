@@ -109,6 +109,9 @@ impl NextPlanner for Planner {
             .transpose()?;
         let mut faces = BTreeSet::new();
         let mut bands = Vec::new();
+        // The deepest wall floor a floor depth asked to go below. A wall
+        // band ends on its floor, so finishing stops there and says so.
+        let mut floor_limit: Option<f64> = None;
         let regions = input.geometry["regions"]
             .as_array()
             .map_or_else(|| std::slice::from_ref(input.geometry), Vec::as_slice);
@@ -148,6 +151,11 @@ impl NextPlanner for Planner {
                     )));
                 }
                 let floor = depth_override.map_or(band.floor_z, |z| z.max(band.floor_z));
+                if depth_override.is_some_and(|z| z < band.floor_z - LIMIT_EPSILON_MM)
+                    && band.floor_z < band.top_z
+                {
+                    floor_limit = Some(floor_limit.map_or(band.floor_z, |at| at.min(band.floor_z)));
+                }
                 if floor >= band.top_z {
                     continue;
                 }
@@ -324,16 +332,48 @@ impl NextPlanner for Planner {
                     })
                 }
             }).collect();
-            planned.execution = Some(OperationExecution {
-                readouts: json!({"wallFinish": {
-                    "faces": faces, "bands": bands, "floorClearanceMm": floor_clearance,
-                    "radialStockLimitMm": max_radial, "springPass": spring_pass, "leftovers": leftovers,
-                }}),
-                notes: Vec::new(),
+            let mut wall_finish = json!({
+                "faces": faces, "bands": bands, "floorClearanceMm": floor_clearance,
+                "radialStockLimitMm": max_radial, "springPass": spring_pass, "leftovers": leftovers,
             });
+            let mut notes = Vec::new();
+            if let (Some(requested), Some(wall_floor)) = (depth_override, floor_limit) {
+                wall_finish["floorLimit"] = json!({
+                    "requestedZ": requested, "wallFloorZ": wall_floor,
+                    "cutZ": wall_floor + floor_clearance,
+                });
+                notes.push(floor_limit_note(requested, wall_floor, floor_clearance));
+            }
+            let mut readouts = json!({"wallFinish": wall_finish});
+            if !notes.is_empty() {
+                readouts[LIMIT_NOTES] = json!(notes);
+            }
+            planned.execution = Some(OperationExecution { readouts, notes });
         }
         Ok(planned)
     }
+}
+
+/// Floor depths this close to a wall's floor count as reaching it, in mm.
+const LIMIT_EPSILON_MM: f64 = 1e-6;
+
+/// Readout key for notes that say where a toolpath stopped short of what
+/// its settings asked for, and why. Each becomes a readiness note.
+pub(crate) const LIMIT_NOTES: &str = "limitNotes";
+
+/// Why wall finishing stops above a floor depth the user entered.
+fn floor_limit_note(requested: f64, wall_floor: f64, floor_clearance: f64) -> String {
+    let cut = if floor_clearance > 0.0 {
+        format!(
+            "Z{:.3}, {floor_clearance:.3} mm above it to leave the floor clearance",
+            wall_floor + floor_clearance
+        )
+    } else {
+        format!("Z{wall_floor:.3}")
+    };
+    format!(
+        "Finish walls stops at the wall's floor at Z{wall_floor:.3} and cuts down to {cut}. The floor depth Z{requested:.3} is below that floor; finishing deeper would cut into it."
+    )
 }
 
 fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {

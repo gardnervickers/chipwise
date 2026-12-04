@@ -216,6 +216,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
     let registry = engine::NextRegistry::production();
     let cancellation = chipwise_camcore::pipeline::CancellationToken::default();
     let mut checked_blank = false;
+    let mut checked_floor_limit = false;
     for (sample, step, expected_walls, expected_generated) in SAMPLES {
         let part = analyse_step(step).unwrap();
         let default_job = crate::Planner::default()
@@ -296,13 +297,35 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                             && matches!(motion.curve, chipwise_geom::Curve3::Arc { .. })),
                     _ => false,
                 }));
-                let readout = &planned.execution.unwrap().readouts["wallFinish"];
+                const WALL_FINISH: &str = "wallFinish";
+                let readout = &planned.execution.unwrap().readouts[WALL_FINISH];
                 assert!(
                     readout["bands"]
                         .as_array()
                         .is_some_and(|bands| !bands.is_empty())
                 );
                 let leftovers = readout["leftovers"].as_array().unwrap();
+                assert!(readout.get("floorLimit").is_none(), "{readout}");
+                if sample == "manifold" && !checked_floor_limit {
+                    checked_floor_limit = true;
+                    // A floor depth below the wall's floor stops at that
+                    // floor and says so (#47). Checked on the first
+                    // Manifold wall the default job plans.
+                    let mut deeper = operation.clone();
+                    deeper
+                        .overrides
+                        .insert(FLOOR_Z.key().into(), json!(floor - 1.5));
+                    let planned = plan(&deeper, &stock).unwrap();
+                    let execution = planned.execution.unwrap();
+                    let limit = &execution.readouts[WALL_FINISH]["floorLimit"];
+                    let wall_floor = limit["wallFloorZ"].as_f64().unwrap();
+                    assert!((wall_floor - floor).abs() < 1e-6, "{limit}");
+                    assert_eq!(limit["requestedZ"], json!(floor - 1.5));
+                    let notes = execution.readouts[super::LIMIT_NOTES].as_array().unwrap();
+                    assert_eq!(notes.len(), 1);
+                    assert_eq!(execution.notes, [notes[0].as_str().unwrap()]);
+                    eprintln!("{}: {}", operation.name, execution.notes[0]);
+                }
                 if (sample, operation.name.as_str()) == ("bracket", "Finish stepped shoulder Z-11")
                 {
                     // The 12 mm open pocket needs clearance for an entry and exit.
@@ -386,4 +409,18 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
         );
     }
     assert!(checked_blank, "No wall planned on pre-cleared stock");
+    assert!(
+        checked_floor_limit,
+        "No Manifold wall checked a floor below its wall floor"
+    );
+}
+
+#[test]
+fn a_floor_below_the_wall_floor_says_where_finishing_stops() {
+    let note = super::floor_limit_note(-24.5, -23.0, 0.05);
+    assert_eq!(
+        note,
+        "Finish walls stops at the wall's floor at Z-23.000 and cuts down to Z-22.950, 0.050 mm above it to leave the floor clearance. The floor depth Z-24.500 is below that floor; finishing deeper would cut into it."
+    );
+    assert!(super::floor_limit_note(-24.5, -23.0, 0.0).contains("cuts down to Z-23.000."));
 }
