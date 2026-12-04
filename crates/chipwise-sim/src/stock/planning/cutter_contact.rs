@@ -1,5 +1,7 @@
 //! Intersection of translated flat cutters with the native dexel intervals.
 
+use chipwise_trig::hypot;
+
 use super::{PlanningStock, Point, Range, UNCUT, axes, ray_point};
 
 /// A fixed Cartesian flat cutter swept between two part-frame tips.
@@ -195,9 +197,9 @@ fn cylinder_section(
 ) -> Option<Range> {
     if ray == spindle {
         let (u, v) = axes(spindle);
-        let length = d[u].hypot(d[v]);
+        let length = hypot(d[u], d[v]);
         let (a, b) = if length == 0.0 {
-            (p[u].hypot(p[v]) <= radius).then_some((0.0, 1.0))?
+            (hypot(p[u], p[v]) <= radius).then_some((0.0, 1.0))?
         } else {
             let ux = d[u] / length;
             let uy = d[v] / length;
@@ -235,7 +237,7 @@ fn cylinder_section(
         }
     }
     if d[across] != 0.0 {
-        let length = d[ray].hypot(d[across]);
+        let length = hypot(d[ray], d[across]);
         let nx = -radius * (d[across] / length);
         let ny = radius * (d[ray] / length);
         for (ox, oy) in [(nx, ny), (-nx, -ny)] {

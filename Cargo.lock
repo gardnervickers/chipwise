@@ -611,6 +611,7 @@ dependencies = [
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-tools",
+ "chipwise-trig",
  "rayon",
  "serde",
  "serde_json",
