@@ -1,0 +1,120 @@
+use chipwise_cam::spec::{adaptive, targets};
+
+use crate::common::*;
+
+#[tokio::test]
+async fn experimental_adaptive_is_preview_only() {
+    let manifest = get("/api/manifest").await;
+    let strategy = manifest["toolpathKinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kind| kind["id"] == "rough3d")
+        .unwrap()["schema"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "strategy")
+        .expect("roughing strategy field");
+    assert_eq!(strategy["editable"], true);
+    assert!(
+        strategy["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["value"] == adaptive::EXPERIMENTAL
+                && choice["label"] == adaptive::EXPERIMENTAL_LABEL),
+        "{strategy}"
+    );
+
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let roughing = ops(&initial)
+        .find(|op| op["kind"] == "rough3d" || op["kind"] == targets::ROUGHING)
+        .expect("default roughing operation");
+    let id = roughing["id"].as_str().unwrap();
+    let setup = initial["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| {
+            setup["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["id"] == id)
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+
+    // Start from the blank so this exercises the pinned adapter's established
+    // whole-blank contract, with native audit separate from sibling paths.
+    let mut commands: Vec<_> = ops(&initial)
+        .filter(|op| op["enabled"] == true && op["id"] != id)
+        .map(|op| json!({"action":"edit", "target":op["id"], "body":{"enabled":false}}))
+        .collect();
+    commands.push(json!({
+        "action":"edit", "target":id,
+        "body":{"enabled":true, "params":{"strategy":adaptive::EXPERIMENTAL}}
+    }));
+    let update = job
+        .edit(
+            "POST",
+            "/commands",
+            json!({"commands":commands}),
+            rev(&initial),
+        )
+        .await;
+    let revision = rev(&update);
+    let preview = job.plan(revision).await;
+    let operation = ops(&preview).find(|op| op["id"] == id).unwrap();
+    assert!(
+        preview["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| {
+                blocker["kind"] == "experimental_adaptive_preview"
+                    && blocker["text"] == adaptive::EXPERIMENTAL_EXPORT_BLOCKER
+            }),
+        "{}",
+        preview["readiness"]
+    );
+
+    if cfg!(feature = "prepared-native") {
+        assert_eq!(operation["status"], "generated", "{operation}");
+        let paths = get(&job.path(&format!("/toolpaths?setup={setup}&rev={revision}"))).await;
+        let path = paths["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|path| path["id"] == id)
+            .expect("prepared roughing in the native preview");
+        assert!(
+            path["segments"]
+                .as_str()
+                .is_some_and(|segments| !segments.is_empty())
+        );
+        assert_simulation_available(&job.verify(revision).await);
+    } else {
+        assert_eq!(operation["status"], "refused", "{operation}");
+        assert!(
+            operation["reason"]
+                .as_str()
+                .is_some_and(|reason| { reason.contains("planner not available") }),
+            "{operation}"
+        );
+    }
+
+    let response = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({}),
+        Some(revision),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(response["error"], adaptive::EXPERIMENTAL_EXPORT_BLOCKER);
+    assert!(response.get("files").is_none(), "{response}");
+}

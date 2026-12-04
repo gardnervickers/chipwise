@@ -69,6 +69,9 @@ pub fn post(
     verification: Option<&Value>,
     confirmation_key: Option<&str>,
 ) -> Result<Posted, String> {
+    if let Some(reason) = planned.experimental_export_blocker() {
+        return Err(reason.into());
+    }
     if !planned.has_toolpaths() {
         return Err(NO_TOOLPATHS.into());
     }
@@ -366,6 +369,9 @@ pub(crate) fn post_setup_with_lowering(
         override_comments,
     }: PostHeader<'_>,
 ) -> Result<(tcp::Posted, LoweredSetup), String> {
+    if let Some(reason) = planned.experimental_export_blocker() {
+        return Err(reason.into());
+    }
     let mut options = options.clone();
     if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
         options.path_mode = Some(chipwise_post::PathMode::Off);

@@ -11,7 +11,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chipwise_cam::{Job, NO_TOOLPATHS, Part, Planned, Planner, plan};
+use chipwise_cam::{Job, NO_TOOLPATHS, Part, Planned, Planner};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -146,7 +146,11 @@ fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::
 }
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {
-    plan(part, prepare_job(part, filename, job)?)
+    Planner::default().plan_preview_with_registry(
+        part,
+        prepare_job(part, filename, job)?,
+        sessions::application_registry(),
+    )
 }
 
 #[derive(Serialize)]
@@ -169,6 +173,9 @@ fn post_job(
     draft: Option<&draft::Draft>,
 ) -> Result<PostResult, ApiError> {
     let job = prepare_job(part, filename, job).map_err(ApiError::invalid)?;
+    if let Some(reason) = chipwise_cam::spec::adaptive::export_blocker(&job) {
+        return Err(ApiError::invalid(reason));
+    }
     let planned = Planner::default()
         .plan_with_final_stock(part, job)
         .map_err(ApiError::invalid)?;
