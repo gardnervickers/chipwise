@@ -13,7 +13,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use chipwise_cam::Planned;
+use chipwise_cam::{Planned, spec::SettingFamily};
 use serde_json::{Value, json};
 
 use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
@@ -155,6 +155,7 @@ workbench_assets!(
     "contracts/ladder.js",
     "contracts/replan.js",
     "ui/route.js",
+    "ui/opsteps.js",
     "view/viewport.js",
     "view/volume.js",
     "view/paths.js",
@@ -498,13 +499,100 @@ fn with_steps(mut kinds: Value) -> Value {
     kinds
 }
 
+/// The steps of a toolpath, in the order a programmer thinks in. `targets`
+/// marks the step that holds what the toolpath cuts.
+fn operation_route() -> Value {
+    json!([
+        {"id":"tool","label":"Tool","hint":"The cutter, its stickout and its speeds"},
+        {"id":"geometry","label":"Geometry","hint":"What it cuts, and where it stays","targets":true},
+        {"id":"heights","label":"Heights","hint":"Where it starts, stops and retracts"},
+        {"id":"passes","label":"Passes","hint":"Stepover, stepdown and stock to leave"},
+        {"id":"linking","label":"Linking","hint":"Leads, ramps and moves between cuts"},
+    ])
+}
+
+/// The toolpath step for each field family, matched on the spec's own
+/// families so a new family has to choose a step. Hole fields that say how
+/// deep go with Heights; the rest of a hole cycle goes with Passes.
+fn family_step(family: SettingFamily) -> &'static str {
+    use SettingFamily as F;
+    match family {
+        F::Tool | F::Feeds | F::Coolant => "tool",
+        F::FinishLimits | F::Rest | F::Tabs | F::Geometry => "geometry",
+        F::Heights => "heights",
+        F::Cut | F::Allowances | F::Threads | F::Swarf | F::Orientation | F::Holes => "passes",
+        F::Leads | F::Links => "linking",
+    }
+}
+
+const FAMILIES: [SettingFamily; 16] = {
+    use SettingFamily as F;
+    [
+        F::Cut,
+        F::Feeds,
+        F::Heights,
+        F::Leads,
+        F::Links,
+        F::Orientation,
+        F::Coolant,
+        F::Tool,
+        F::Allowances,
+        F::Holes,
+        F::Threads,
+        F::Tabs,
+        F::FinishLimits,
+        F::Rest,
+        F::Swarf,
+        F::Geometry,
+    ]
+};
+const DEPTH_FIELDS: &[&str] = &[
+    "depthZ",
+    "drillDepth",
+    "drillTipZ",
+    "holeEntryZ",
+    "boreEntryZ",
+    "fullDiameterDepth",
+    "modelBoreDepth",
+    "modelBoreEndZ",
+];
+
+/// Tags every toolpath field with its step, and with `core` when it is one
+/// of the few always shown (the rest sit behind More in their step).
+fn with_operation_steps(mut kinds: Value) -> Value {
+    for kind in kinds.as_array_mut().into_iter().flatten() {
+        for field in kind["schema"]["fields"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            let name = field["family"].as_str().unwrap_or_default();
+            let key = field["key"].as_str().unwrap_or_default();
+            let family = FAMILIES
+                .into_iter()
+                .find(|family| family.as_str() == name)
+                .unwrap_or_else(|| panic!("field family {name:?} ({key}) is not a spec family"));
+            let step = if family == SettingFamily::Holes && DEPTH_FIELDS.contains(&key) {
+                "heights"
+            } else {
+                family_step(family)
+            };
+            let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
+            field["step"] = json!(step);
+            field["core"] = json!(core);
+        }
+    }
+    kinds
+}
+
 pub(crate) fn manifest() -> &'static Value {
     static MANIFEST: OnceLock<Value> = OnceLock::new();
     MANIFEST.get_or_init(|| {
         let libraries = presentation::libraries();
         json!({
             "version": 1,
-            "toolpathKinds": libraries["operationKinds"],
+            "toolpathKinds": with_operation_steps(libraries["operationKinds"].clone()),
+            "operationRoute": operation_route(),
             "entityKinds": with_steps(entity_kinds()),
             "setupRoute": setup_route(),
             "featureKinds": feature_kinds(),
@@ -524,6 +612,31 @@ pub(crate) fn manifest() -> &'static Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every toolpath field has a step from the route, and every kind shows
+    /// at least one core field in its first step that has fields.
+    #[test]
+    fn every_toolpath_field_has_a_step_from_the_route() {
+        let manifest = manifest();
+        let route: Vec<&str> = manifest["operationRoute"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["id"].as_str().unwrap())
+            .collect();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            for field in kind["schema"]["fields"].as_array().unwrap() {
+                let step = field["step"].as_str().unwrap_or_default();
+                assert!(route.contains(&step), "{} {}", kind["id"], field["key"]);
+                assert!(
+                    field["core"].is_boolean(),
+                    "{} {}",
+                    kind["id"],
+                    field["key"]
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_listed_asset_exists_and_every_module_is_listed() {
