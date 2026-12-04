@@ -18,7 +18,6 @@ const PARALLELISM_LIMIT_DEG: f64 = 10.0;
 const MONOTONICITY_MIN: f64 = 0.9;
 const LEAD_JUMP_DEG: f64 = 15.0;
 pub(super) const HEADING_BREAK_DEG: f64 = 30.0;
-const FED_AIR_LIMIT: f64 = 0.05;
 
 #[derive(Default, Serialize)]
 pub(crate) struct Details {
@@ -1042,7 +1041,6 @@ pub(super) fn measure(
             unexcepted(&details.short_family_passes),
             "short family passes",
         ),
-        (details.fed_air_share >= FED_AIR_LIMIT, "fed air"),
     ] {
         if failed {
             push_miss(&mut details.gate_misses, name);

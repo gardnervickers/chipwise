@@ -209,7 +209,7 @@ def exec_logged(argv, log, env, timeout=None):
         return proc.returncode
 
 
-def post_environment(mode):
+def post_environment(mode, link_choice=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("S5_")}
     env.update(RAYON_NUM_THREADS="1", RUST_TEST_THREADS="1", S5_TRACE_CUT_COVERAGE="1")
     if mode == "flag-on":
@@ -217,6 +217,8 @@ def post_environment(mode):
     if mode == TRACKER_AUTO:
         env.update(RAYON_NUM_THREADS="4", RUST_TEST_THREADS="8", S5_LEVEL_TRACK="1",
                    S5_LEVEL_FAMILY="auto", S5_LEVEL_BRIDGES="1")
+    if link_choice:
+        env["S5_LINK_CHOICE"] = "1"
     return env
 
 
@@ -242,7 +244,7 @@ def coupon_case(spike, poster, out, mode, name, variant, source):
     state = {"mode": mode, "case": name, "variant": variant,
              "input_sha256": hashlib.sha256(input_file.read_bytes()).hexdigest()}
     log = folder / "commands.log"
-    env = post_environment(mode)
+    env = post_environment(mode, args.link_choice)
     model = folder / "model.json"
     after = folder / "level-0-after.json"
     nc = folder / "nc-coverage.json"
@@ -270,7 +272,7 @@ def sample_case(args, mode, sample):
     else:
         folder.mkdir(parents=True, exist_ok=True)
         log = folder / "commands.log"
-        env = post_environment(mode)
+        env = post_environment(mode, args.link_choice)
         env["S5_POST_MODEL"] = str(POST_MODELS / sample / "after-camcheck.json")
         env["S5_SAMPLE"] = sample
         env["S5_AFTER_DIR"] = str(folder)
@@ -370,6 +372,7 @@ def main():
     parser.add_argument("--coupon", choices=COUPONS, nargs="+", default=COUPONS)
     parser.add_argument("--variant", choices=VARIANTS, nargs="+", default=VARIANTS)
     parser.add_argument("--mode", choices=MODES, nargs="+", default=MODES)
+    parser.add_argument("--link-choice", action="store_true")
     parser.add_argument("--sample", choices=SAMPLES, nargs="+", default=SAMPLES)
     parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()

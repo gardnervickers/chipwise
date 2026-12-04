@@ -310,6 +310,8 @@ def main():
     parser.add_argument("--fronts", choices=("default", "harmonic-trial", "wavefront"),
                         help="planner mode for coupon-twins (historical default: harmonic-trial)")
     parser.add_argument("--coupon-poster", type=Path, help="native NC verifier for posted-coupon-twins")
+    parser.add_argument("--link-choice", action="store_true",
+                        help="enable removal-free link choice in posted-coupon-twins")
     parser.add_argument("--bin", type=Path, default=BIN)
     args = parser.parse_args()
     phase = args.phase
@@ -324,9 +326,11 @@ def main():
         ]
         if args.coupon_dir:
             command.extend(("--extra-fixtures", args.coupon_dir.resolve()))
+        if args.link_choice:
+            command.append("--link-choice")
         raise SystemExit(subprocess.run(command, check=False).returncode)
-    if args.coupon_poster:
-        parser.error("--coupon-poster requires posted-coupon-twins")
+    if args.coupon_poster or args.link_choice:
+        parser.error("--coupon-poster and --link-choice require posted-coupon-twins")
     if phase != "coupon-twins" and any((args.out, args.coupon_dir, args.coupon, args.fronts)):
         parser.error("--out, --coupon-dir, --coupon and --fronts require coupon-twins")
     if phase == "coupon-twins":

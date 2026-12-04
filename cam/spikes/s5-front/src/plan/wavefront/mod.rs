@@ -56,7 +56,6 @@ use super::{
     order::RegionPose,
 };
 
-pub(super) use bites::enabled as bites_enabled;
 pub(super) use chart::certificate_frame;
 pub(crate) use chart::cleaned_wall_offsets;
 pub(super) use chart::plan_in_chart;

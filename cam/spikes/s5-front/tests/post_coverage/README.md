@@ -28,6 +28,8 @@ python3 cam/spikes/s5-front/run16.py posted-coupon-twins --bin /path/to/frozen/s
   --out /private/tmp/s5-default-posted-coupons
 ```
 
+Add `--link-choice` to audit `S5_LINK_CHOICE=1` with bites still disabled.
+
 The level tracker runs the same strict verifier on Auto's full frozen coupon
 archive. The family comparison includes posting when it runs Auto coupons.
 Use `posted-coupons` to run the posting gate by itself.

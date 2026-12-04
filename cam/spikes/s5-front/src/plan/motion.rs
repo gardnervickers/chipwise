@@ -18,6 +18,9 @@ use super::{
     ring::LAP_LOADED_LENGTH,
 };
 
+#[path = "link/choice_commit.rs"]
+mod link_choice;
+
 const CHORDS_PER_BLOCK: usize = 16;
 
 impl Planner<'_> {
@@ -1051,6 +1054,8 @@ pub(crate) struct LinkChecks {
     lifts: Vec<Lift>,
     pub(crate) boundary_fed_chords: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    link_choices: Vec<link_choice::Receipt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     departures: Vec<super::wavefront::departure::Receipt>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     bite_blocks: Vec<PostedBiteBlock>,
@@ -1374,6 +1379,7 @@ struct Connections<'a> {
     rapid: usize,
     seconds: f64,
     boundary_fed_chords: Vec<usize>,
+    link_choices: Vec<link_choice::Receipt>,
     tangents: Vec<LeadTag>,
     lower_shelves: usize,
     routing_ms: f64,
@@ -1525,29 +1531,13 @@ impl Connections<'_> {
         source_chord: usize,
         source_seconds: f64,
     ) -> bool {
-        let start = output.len();
-        let seconds = self.seconds;
-        let (fed, rapid, lower_shelves, regular_returns) = (
-            self.fed,
-            self.rapid,
-            self.lower_shelves,
-            self.regular_returns,
-        );
-        let lifts = self.lifts.len();
-        let boundary = self.boundary_fed_chords.len();
+        let saved = self.checkpoint(output);
         if self.connect(output, target, stock, source_chord)
-            && self.seconds - seconds < source_seconds
+            && self.seconds - saved.seconds < source_seconds
         {
             return true;
         }
-        output.truncate(start);
-        self.seconds = seconds;
-        self.fed = fed;
-        self.rapid = rapid;
-        self.lower_shelves = lower_shelves;
-        self.regular_returns = regular_returns;
-        self.lifts.truncate(lifts);
-        self.boundary_fed_chords.truncate(boundary);
+        self.restore(output, &saved);
         false
     }
 
@@ -1560,7 +1550,7 @@ impl Connections<'_> {
     ) -> bool {
         let started = std::time::Instant::now();
         self.record_travel_stock(output);
-        let connected = self.choose_connection(output, target, stock, source_chord);
+        let connected = link_choice::connect(self, output, target, stock, source_chord);
         self.routing_ms += started.elapsed().as_secs_f64() * 1000.0;
         connected
     }
@@ -1908,7 +1898,7 @@ impl super::Planned {
             .iter()
             .filter(|p| p.kind.is_cut_pass())
             .count();
-        let frame = if self.wavefront.is_some() && super::wavefront::bites_enabled() {
+        let frame = if !self.bite_receipts.is_empty() {
             super::wavefront::certificate_frame(level)
         } else {
             None
@@ -1935,7 +1925,7 @@ impl super::Planned {
             planar_transfer: self
                 .wavefront
                 .as_ref()
-                .map(|_| super::wavefront::PlanarTransfer::new(level))
+                .map(|_| super::wavefront::PlanarTransfer::new(level, frame))
                 .transpose()?,
             radius: level.tool_radius,
             depth: level.depth,
@@ -1945,6 +1935,7 @@ impl super::Planned {
             rapid: 0,
             seconds: 0.0,
             boundary_fed_chords: Vec::new(),
+            link_choices: Vec::new(),
             tangents: Vec::new(),
             lower_shelves: 0,
             routing_ms: 0.0,
@@ -2880,6 +2871,7 @@ impl super::Planned {
         stats.chosen_connection_s = connections.seconds;
         stats.lifts = connections.lifts;
         stats.boundary_fed_chords = connections.boundary_fed_chords;
+        stats.link_choices = connections.link_choices;
         stats.lower_shelf_lifts = connections.lower_shelves;
         stats.routing_ms = connections.routing_ms;
         stats.regular_returns = connections.regular_returns;

@@ -36,14 +36,15 @@ pub(in super::super) struct PlanarTransfer {
 }
 
 impl PlanarTransfer {
-    pub(in super::super) fn new(level: &Level) -> Result<Self, String> {
+    pub(in super::super) fn new(
+        level: &Level,
+        frame: Option<crate::eval::Frame>,
+    ) -> Result<Self, String> {
         // Additional radial budget for cutter diameter tolerance and runout.
         const TOOL_TOLERANCE_MM: f64 = 0.005;
         Ok(Self {
             material: Material::new(level, false)?,
-            intrinsic: super::bites::enabled()
-                .then(|| super::certificate_frame(level))
-                .flatten()
+            intrinsic: frame
                 .map(|frame| SectionTravelStock::with_frame(level, frame))
                 .transpose()?,
             depth: level.depth,
@@ -123,6 +124,7 @@ pub(in super::super) struct Replay {
     consumed: usize,
     entries: Vec<std::ops::Range<usize>>,
     bite_level: Option<Rc<Level>>,
+    bite_trial: bool,
 }
 
 impl Replay {
@@ -132,19 +134,15 @@ impl Replay {
         chart: Chart,
         wall_retry: bool,
     ) -> Result<Self, String> {
-        let frame = super::bites::enabled().then(|| chart.certificate_frame());
         Ok(Self {
             chart,
             depth: level.depth,
             wall_retry,
             stock: stock.cloned(),
             section: (stock.is_some() || super::bites::enabled())
-                .then(|| CutReplay::new(level, frame))
+                .then(|| CutReplay::new(level, None))
                 .transpose()?,
-            travel: match frame {
-                Some(frame) => SectionTravelStock::with_frame(level, frame)?,
-                None => SectionTravelStock::new(level, &level.before_path)?,
-            },
+            travel: SectionTravelStock::new(level, &level.before_path)?,
             routes: stock.map(|_| Routes {
                 domain: Rc::new(TravelDomain::new(&level.section, level.tool_radius)),
                 router: RefCell::default(),
@@ -153,7 +151,21 @@ impl Replay {
             consumed: 1,
             entries: Vec::new(),
             bite_level: super::bites::enabled().then(|| Rc::new(level.clone())),
+            bite_trial: false,
         })
+    }
+
+    /// Set up the alternate certificate before planning its first pass.
+    /// The caller keeps the ordinary scout as the fallback for this level.
+    pub(super) fn begin_bite_trial(&mut self) -> Option<()> {
+        let level = self.bite_level.as_ref()?;
+        let frame = self.chart.certificate_frame();
+        let section = CutReplay::new(level, Some(frame)).ok()?;
+        let travel = SectionTravelStock::with_frame(level, frame).ok()?;
+        self.section = Some(section);
+        self.travel = travel;
+        self.bite_trial = true;
+        Some(())
     }
 
     pub(super) fn inline_state(
@@ -225,7 +237,7 @@ impl Replay {
         .map(|(_, verification)| verification)
     }
 
-    fn sync(&mut self, path: &[PathPoint]) {
+    pub(super) fn sync(&mut self, path: &[PathPoint]) {
         for i in self.consumed..path.len() {
             let [a, b] = [path[i - 1], path[i]].map(|p| self.chart.world_pose(p));
             self.travel.stamp(a, b);
@@ -580,7 +592,7 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
     // Section stock includes the projected entry sweep. The chronological
     // sweep can leave material inside that footprint at the cutting floor.
     let check_air = (trial.spiral
-        || (super::bites::enabled() && trial.wall_contour_start.is_some()))
+        || (replay.bite_trial && trial.wall_contour_start.is_some()))
         && trial.clear_chords.contains(&true);
     let mut wall_stock = check_air.then(|| stock.clone());
     if let Some(stock) = &mut wall_stock {
