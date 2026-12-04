@@ -98,10 +98,12 @@ def test_round_captures_served_registry_and_catalogs(tmp_path, workbench):
     assert snapshot["server_commit"] == "fake-server-commit"
     assert snapshot["server_url"] == url
     assert before <= datetime.fromisoformat(snapshot["fetched_utc"]) <= datetime.now(timezone.utc)
+    # User-facing kinds from the picker, once each; registry IDs with no
+    # picker row (here drilling) are aliases and never appear by raw ID.
     assert snapshot["operations"] == [
-        {"id": "drilling", "label": "drilling"},
+        {"id": "adaptive", "label": "Adaptive pocket"},
         {"id": "facing", "label": "Face stock"},
-        {"id": "roughing", "label": "3D roughing / Adaptive pocket"},
+        {"id": "rough3d", "label": "3D roughing"},
     ]
     assert snapshot["materials"] == [{"id": "acetal", "label": "Acetal / Delrin"}]
     assert snapshot["posts"] == [{"id": "linuxcnc", "label": "LinuxCNC"}]
@@ -109,7 +111,7 @@ def test_round_captures_served_registry_and_catalogs(tmp_path, workbench):
     assert {row["id"] for row in snapshot["machines"]} == {"mill", "table", "trunnion"}
     feature_md = (round_dir / "feature-set.md").read_text(encoding="utf-8")
     assert "fake-server-commit" in feature_md
-    assert "`roughing` (3D roughing / Adaptive pocket)" in feature_md
+    assert "`rough3d` (3D roughing)" in feature_md
     assert "Unbuilt operation" not in feature_md
 
     responses["/api/machines"][-1]["axisModes"] = ["5-axis-continuous"]

@@ -88,6 +88,10 @@ pub enum Switch {
         /// TCP disengage M-code, followed by G49 at a tool change.
         off: u16,
     },
+    /// The controller has no tool-centre-point control. The post applies
+    /// the machine's kinematics itself and writes the linear axes in the
+    /// machine-aligned work frame, with G43 for tool length.
+    Pivot,
 }
 
 /// Degree distance used for a pure-angular G94 command.
@@ -309,6 +313,9 @@ impl Dialect for LinuxCnc {
         if options.orientation != Orientation::Angles {
             return Err("LinuxCNC switchkins requires rotary angles".into());
         }
+        if !machine.has_tcp() {
+            return Err("This machine profile declares no TCP. Use the LinuxCNC pivot post".into());
+        }
         let codes = machine.tcp();
         let profile_code = |words: &[String]| {
             words.iter().find_map(|word| {
@@ -335,9 +342,51 @@ impl Dialect for LinuxCnc {
     }
 }
 
-/// Discover the built-in TCP posts.
+/// LinuxCNC with identity kinematics (`trivkins`) and unwrapped rotary
+/// coordinates. The post does the pivot arithmetic the controller does not.
+struct LinuxCncPivot;
+
+impl Dialect for LinuxCncPivot {
+    fn id(&self) -> &'static str {
+        "linuxcnc-pivot"
+    }
+    fn display_name(&self) -> &'static str {
+        "LinuxCNC without TCP (pivot math)"
+    }
+    fn options_schema(&self) -> Value {
+        schema(false, false)
+    }
+    fn descriptor(&self) -> Descriptor {
+        LinuxCnc.descriptor()
+    }
+    fn supports_wear_compensation(&self) -> bool {
+        true
+    }
+    fn coolant_code(&self, mode: CoolantMode, options: &Options) -> Option<&'static str> {
+        LinuxCnc.coolant_code(mode, options)
+    }
+    fn supports_xy_cubic_splines(&self) -> bool {
+        true
+    }
+    fn switch(&self, _machine: &MachineModel, options: &Options) -> Result<Switch, String> {
+        if !options.controller.is_empty() {
+            return Err(
+                "The LinuxCNC pivot post does not define additional controller options".into(),
+            );
+        }
+        if options.orientation != Orientation::Angles {
+            return Err("The pivot post writes rotary angles".into());
+        }
+        if options.tcp_on_m.is_some() || options.tcp_off_m.is_some() {
+            return Err("The pivot post does not switch TCP".into());
+        }
+        Ok(Switch::Pivot)
+    }
+}
+
+/// Discover the built-in posts.
 pub fn registry() -> Vec<Box<dyn Dialect>> {
-    vec![Box::new(Iso), Box::new(LinuxCnc)]
+    vec![Box::new(Iso), Box::new(LinuxCnc), Box::new(LinuxCncPivot)]
 }
 
 /// Resolve a TCP post by stable dialect ID.

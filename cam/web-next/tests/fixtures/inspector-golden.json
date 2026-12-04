@@ -413,6 +413,15 @@
       "placeholder": "Unset"
     },
     {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
       "section": "More parameters / Cutting data",
       "key": "plunge",
       "label": "Plunge / ramp",
@@ -623,6 +632,15 @@
       "disabled": true
     },
     {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
       "section": "More parameters / Cutting data",
       "key": "plunge",
       "label": "Plunge / ramp",
@@ -805,6 +823,15 @@
       "key": "leaveFloors",
       "label": "Leave on floors",
       "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
       "type": "number",
       "value": "",
       "placeholder": "Unset"
@@ -2192,6 +2219,15 @@
       "unit": "",
       "type": "text",
       "value": ""
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Cutting data",
@@ -3878,6 +3914,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "cutDirection",
       "label": "Cut Direction",
       "unit": "",
@@ -5370,6 +5415,95 @@
       "disabled": true
     }
   ],
+  "wrapped_pocket": [
+    {
+      "section": "Operation geometry",
+      "key": "targets",
+      "label": "Geometry",
+      "type": "button",
+      "value": "Automatic"
+    },
+    {
+      "section": "Feeds & speeds",
+      "key": "rpm",
+      "label": "Spindle",
+      "unit": "rpm",
+      "type": "number",
+      "value": "",
+      "placeholder": "10000"
+    },
+    {
+      "section": "Feeds & speeds",
+      "key": "feed",
+      "label": "Feed",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "2130"
+    },
+    {
+      "section": "More parameters / Operation",
+      "key": "name",
+      "label": "Operation name",
+      "unit": "",
+      "type": "text",
+      "value": "wrapped_pocket"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "",
+      "type": "number",
+      "value": "",
+      "placeholder": "4"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "cutDirection",
+      "label": "Cut Direction",
+      "unit": "",
+      "type": "text",
+      "value": "climb",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Cutting data",
+      "key": "plunge",
+      "label": "Plunge / ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "640"
+    },
+    {
+      "section": "More parameters / Cutting data",
+      "key": "stickout",
+      "label": "Stickout",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "22"
+    },
+    {
+      "section": "More parameters / Heights & linking",
+      "key": "clearance",
+      "label": "Clearance Z",
+      "unit": "mm",
+      "type": "number",
+      "value": "8",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Heights & linking",
+      "key": "retract",
+      "label": "Retract Z",
+      "unit": "mm",
+      "type": "number",
+      "value": "3",
+      "disabled": true
+    }
+  ],
   "contour / roughing passes": [
     {
       "section": "Operation geometry",
@@ -5704,6 +5838,15 @@
       "unit": "",
       "type": "text",
       "value": ""
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Cutting data",
@@ -6448,11 +6591,12 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "chipClearance",
-      "label": "Clear chips in deep closed cavities",
-      "unit": "",
-      "type": "checkbox",
-      "value": true
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Cutting data",
@@ -6652,11 +6796,12 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "chipClearance",
-      "label": "Clear chips in deep closed cavities",
-      "unit": "",
-      "type": "checkbox",
-      "value": true
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Cutting data",
@@ -6847,11 +6992,12 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "chipClearance",
-      "label": "Clear chips in deep closed cavities",
-      "unit": "",
-      "type": "checkbox",
-      "value": true
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Cutting data",
@@ -7027,6 +7173,15 @@
       "key": "floorZ",
       "label": "Depth limit Z",
       "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
       "type": "number",
       "value": "",
       "placeholder": "Unset"
@@ -7501,6 +7656,15 @@
       "value": ""
     },
     {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
       "section": "More parameters / Cutting data",
       "key": "plunge",
       "label": "Plunge / ramp",
@@ -7862,6 +8026,15 @@
       "unit": "",
       "type": "text",
       "value": ""
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Cutting data",

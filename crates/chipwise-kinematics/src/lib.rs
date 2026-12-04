@@ -9,6 +9,7 @@ pub mod inverse;
 pub mod jerk_time;
 pub mod lower;
 mod machine_clearance;
+mod pose_clearance;
 pub mod profile;
 pub mod profiles;
 pub mod table_seat;
@@ -21,6 +22,7 @@ pub use lower::{
     PoseClearance, Source, TcpMotion, TcpMove, lower, lower_with_control,
 };
 pub use machine_clearance::{MachineBodyChecker, MachineCollision, MachineGeometry};
+pub use pose_clearance::{MachineHit, MachinePoseClearance};
 pub use profile::{
     BodyMount, BodyProfileError, MachineBody, MachineModel, ProfileError, RotaryProfile,
     RotaryTravel, Setup,

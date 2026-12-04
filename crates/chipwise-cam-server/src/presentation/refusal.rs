@@ -143,6 +143,21 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             }
             "Tool assembly clearance blocked"
         }
+        "fixture_clearance" => {
+            actions.push(field("Move the fixture clear…", "fixtures"));
+            actions.push(field("Choose a cutter with more reach…", "toolId"));
+            "Tool assembly would hit a fixture"
+        }
+        "machine_collision" => {
+            actions.push(field("Change tool axis…", "orientation"));
+            actions.push(field("Review workholding…", "fixtures"));
+            "Machine would collide"
+        }
+        "machine_travel" => {
+            actions.push(field("Change tool axis…", "orientation"));
+            actions.push(field("Review stock and origin…", "stock"));
+            "Outside machine travel"
+        }
         "empty_region" => {
             if kind == "facing" {
                 actions.push(field("Change depth limit…", "floorZ"));
@@ -176,7 +191,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     };
     let mut result =
         json!({"code":code,"stage":stage,"title":title,"detail":detail,"actions":actions});
-    for key in ["at", "contactAt", "component", "penetrationMm"] {
+    for key in ["at", "contactAt", "component", "penetrationMm", "bodies"] {
         if let Some(value) = diagnostic.get(key) {
             result[key] = value.clone();
         }

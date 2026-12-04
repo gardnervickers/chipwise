@@ -81,6 +81,7 @@ fn simultaneous_fidelity_with_tilt_translation_work_offsets_and_gauge_on_all_pro
             ("iso-tcp", Orientation::Angles),
             ("linuxcnc-tcp", Orientation::Angles),
             ("iso-tcp", Orientation::Vector),
+            ("linuxcnc-pivot", Orientation::Angles),
         ] {
             let opts = Options {
                 orientation,

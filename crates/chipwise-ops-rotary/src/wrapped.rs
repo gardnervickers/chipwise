@@ -11,7 +11,10 @@ pub mod pocket;
 use std::fmt;
 
 use chipwise_camcore::chart::{ChartGeometry, CylinderChart};
-use chipwise_geom::{FaceId, GeomError, Point2, Point3, Polyline2, SurfaceHint, TriMesh, Unit3};
+use chipwise_geom::{
+    FaceId, GeomError, Point2, Point3, Polyline2, SurfaceHint, TriMesh, Unit3,
+    plane2d::{Contour2, Region2, Seg2},
+};
 use chipwise_kinematics::{Admissible, MachineModel, Setup};
 use chipwise_tools::RotarySide;
 
@@ -36,6 +39,8 @@ pub enum WrapError {
         /// Angular distance to the nearest admissible direction, in radians.
         error_rad: f64,
     },
+    /// An unrolled outline does not form a valid region.
+    Region(String),
     /// A point to unroll lies off the reference cylinder.
     OffCylinder {
         /// The offending part-frame point.
@@ -53,6 +58,7 @@ impl fmt::Display for WrapError {
             }
             Self::NoPartRotary => f.write_str("The machine has no rotary table carrying the part"),
             Self::Geometry(error) => error.fmt(f),
+            Self::Region(error) => write!(f, "The unrolled floor outline is not a region: {error}"),
             Self::Unreachable { axis, error_rad } => write!(
                 f,
                 "The machine cannot hold the tool radial to the wrap cylinder at {:?}. Nearest orientation is {:.3}° away",
@@ -191,6 +197,172 @@ impl WrapFrame {
         Ok(())
     }
 
+    /// The pocket region and floor level of a wrapped pocket whose floor is
+    /// a coaxial cylindrical face of the part.
+    ///
+    /// The face's outline is unrolled about this frame's axis. Arc lengths
+    /// are measured at the reference radius, so the region is the one a
+    /// pocket with radial walls through that outline would have. The floor
+    /// level is the face's radius less the reference radius. A face that is
+    /// not a coaxial cylinder within `tolerance_mm` is refused.
+    ///
+    /// A floor that runs all the way around the part, as a groove's does, is
+    /// bounded by two loops around the axis. Its region is the turn from
+    /// minus to plus half a period, with `around` set.
+    pub fn floor_face(
+        &self,
+        mesh: &TriMesh,
+        face: FaceId,
+        tolerance_mm: f64,
+    ) -> Result<WrappedFloor, WrapError> {
+        let ranges = mesh.face_triangle_ranges(face);
+        let triangles: Vec<[u32; 3]> = ranges
+            .iter()
+            .cloned()
+            .flatten()
+            .filter_map(|index| mesh.triangles().get(index as usize).copied())
+            .collect();
+        if triangles.is_empty() {
+            return Err(WrapError::NotCylindrical(face));
+        }
+        // Boundary edges are used by one triangle of the face. Key them by
+        // position so seams between duplicated vertices still match.
+        let key = |index: u32| {
+            mesh.vertices()[index as usize]
+                .to_array()
+                .map(|value| (value * 1e6).round() as i64)
+        };
+        let mut uses = std::collections::BTreeMap::<([i64; 3], [i64; 3]), (u32, u32, i32)>::new();
+        for [a, b, c] in &triangles {
+            for (from, to) in [(*a, *b), (*b, *c), (*c, *a)] {
+                let (ka, kb) = (key(from), key(to));
+                let entry = uses.entry(if ka < kb { (ka, kb) } else { (kb, ka) });
+                entry
+                    .and_modify(|(_, _, count)| *count += 1)
+                    .or_insert((from, to, 1));
+            }
+        }
+        let mut next = std::collections::BTreeMap::<[i64; 3], u32>::new();
+        let mut point = std::collections::BTreeMap::<[i64; 3], Point3>::new();
+        for &(from, to, count) in uses.values() {
+            if count == 1 {
+                next.insert(key(from), to);
+                point.insert(key(from), mesh.vertices()[from as usize]);
+                point.insert(key(to), mesh.vertices()[to as usize]);
+            }
+        }
+        let mut radius_sum = 0.0;
+        let mut radius_count = 0.0;
+        let mut loops = Vec::new();
+        while let Some((&start, _)) = next.iter().next() {
+            let mut chain = Vec::new();
+            let mut at = start;
+            while let Some(to) = next.remove(&at) {
+                let p = point[&at];
+                let offset = p - self.origin;
+                let radial = offset - self.axis.get() * offset.dot(self.axis.get());
+                radius_sum += radial.length();
+                radius_count += 1.0;
+                chain.push(p);
+                at = key(to);
+                if at == start {
+                    break;
+                }
+            }
+            if chain.len() >= 3 {
+                loops.push(chain);
+            }
+        }
+        if loops.is_empty() {
+            return Err(WrapError::NotCylindrical(face));
+        }
+        let floor = radius_sum / radius_count;
+        let at_floor = Self::on_cylinder(self.origin, self.axis, floor, self.seam())?;
+        let scale = self.radius / floor;
+        let period = std::f64::consts::TAU * self.radius;
+        let unrolled = loops
+            .iter()
+            .map(|chain| {
+                let path = at_floor.unroll(chain, tolerance_mm)?;
+                Ok(path
+                    .points()
+                    .iter()
+                    .map(|q| Point2::new(q.x, q.y * scale))
+                    .collect::<Vec<_>>())
+            })
+            .collect::<Result<Vec<_>, WrapError>>()?;
+        // Loops that wind around the part bound a floor around it.
+        let winding = |points: &[Point2]| {
+            let (first, last) = (points[0], points[points.len() - 1]);
+            ((last.y - first.y) / period).round()
+        };
+        let (around, unrolled): (Vec<_>, Vec<_>) = unrolled
+            .into_iter()
+            .partition(|points| winding(points) != 0.0);
+        if !around.is_empty() {
+            let region = band(&around, &unrolled, period, winding)?;
+            return Ok(WrappedFloor {
+                region,
+                level: floor - self.radius,
+                around: true,
+            });
+        }
+        // Put every loop on the branch of the first, then centre the region
+        // on the seam so arc zero faces the spindle at the home angle.
+        let reference = unrolled[0][0].y;
+        let mut unrolled: Vec<Vec<Point2>> = unrolled
+            .into_iter()
+            .map(|points| {
+                let shift = ((reference - points[0].y) / period).round() * period;
+                points
+                    .into_iter()
+                    .map(|q| Point2::new(q.x, q.y + shift))
+                    .collect()
+            })
+            .collect();
+        let (low, high) = unrolled
+            .iter()
+            .flatten()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), q| {
+                (low.min(q.y), high.max(q.y))
+            });
+        let centre = ((low + high) / 2.0 / period).round() * period;
+        for points in &mut unrolled {
+            for q in points.iter_mut() {
+                q.y -= centre;
+            }
+        }
+        let contours = unrolled
+            .iter()
+            .map(|points| {
+                let segments = (0..points.len())
+                    .map(|i| Seg2::Line {
+                        from: points[i],
+                        to: points[(i + 1) % points.len()],
+                    })
+                    .filter(|segment| segment.from() != segment.to())
+                    .collect();
+                Contour2::new(segments, true, 1e-9)
+                    .map_err(|error| WrapError::Region(error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let region = Region2::from_contours(contours, 1e-9)
+            .map_err(|error| WrapError::Region(error.to_string()))?;
+        Ok(WrappedFloor {
+            region,
+            level: floor - self.radius,
+            around: false,
+        })
+    }
+
+    fn seam(&self) -> Unit3 {
+        let at = self
+            .chart
+            .lift(Point2::new(0.0, 0.0), 0.0)
+            .expect("the chart lifts its own origin");
+        at.normal
+    }
+
     /// Unroll part-frame points on the cylinder into one continuous chart
     /// polyline. Winding is preserved: each point takes the branch nearest
     /// its predecessor, so a path that circles the part keeps every turn.
@@ -217,6 +389,92 @@ impl WrapFrame {
         }
         Ok(Polyline2::new(unrolled)?)
     }
+}
+
+/// A wrapped pocket's region and floor level from a picked floor face.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrappedFloor {
+    /// Pocket region in chart millimetres at the reference radius.
+    pub region: Region2,
+    /// Floor level, signed from the reference radius.
+    pub level: f64,
+    /// The region spans one turn and continues around the part.
+    pub around: bool,
+}
+
+/// The region of one turn, from minus to plus half a period, between two
+/// boundary loops that each wind once around the part. Other loops are
+/// islands, moved onto that turn.
+fn band(
+    around: &[Vec<Point2>],
+    islands: &[Vec<Point2>],
+    period: f64,
+    winding: impl Fn(&[Point2]) -> f64,
+) -> Result<Region2, WrapError> {
+    let refuse = || {
+        WrapError::Region(
+            "A floor around the part needs two boundary loops that each wind once around it."
+                .into(),
+        )
+    };
+    let [first, second] = around else {
+        return Err(refuse());
+    };
+    let start = -0.5 * period;
+    // One turn of a winding loop as a chain rising from `start` to `start +
+    // period`: the closed loop is unwrapped into a periodic path, cut where
+    // it first rises through `start`, and followed for one period.
+    let turn = |points: &[Point2]| -> Result<Vec<Point2>, WrapError> {
+        let mut points = points.to_vec();
+        let turns = winding(&points);
+        if turns == -1.0 {
+            points.reverse();
+        } else if turns != 1.0 {
+            return Err(refuse());
+        }
+        // The loop closes from its last point to its first one turn on.
+        let rise = period;
+        let m = points.len();
+        let base = ((start - points[0].y) / rise).floor() - 1.0;
+        let at = |i: usize| {
+            let copy = base + (i / m) as f64;
+            let q = points[i % m];
+            Point2::new(q.x, q.y + copy * rise)
+        };
+        let cross = (0..3 * m)
+            .find(|&i| at(i).y <= start && at(i + 1).y > start)
+            .ok_or_else(refuse)?;
+        let (a, b) = (at(cross), at(cross + 1));
+        let entry = a.lerp(b, (start - a.y) / (b.y - a.y));
+        let mut chain = vec![entry];
+        chain.extend((cross + 1..=cross + m).map(at));
+        chain.push(Point2::new(entry.x, entry.y + period));
+        chain.dedup_by(|b, a| a.distance(*b) <= 1e-9);
+        Ok(chain)
+    };
+    let mut outline = turn(first)?;
+    outline.extend(turn(second)?.into_iter().rev());
+    let contour = |points: &[Point2]| {
+        let segments = (0..points.len())
+            .map(|i| Seg2::Line {
+                from: points[i],
+                to: points[(i + 1) % points.len()],
+            })
+            .filter(|segment| segment.from() != segment.to())
+            .collect();
+        Contour2::new(segments, true, 1e-9).map_err(|error| WrapError::Region(error.to_string()))
+    };
+    let mut contours = vec![contour(&outline)?];
+    for island in islands {
+        let middle = island.iter().map(|q| q.y).sum::<f64>() / island.len() as f64;
+        let shift = ((middle - start) / period).floor() * period;
+        let moved: Vec<_> = island
+            .iter()
+            .map(|q| Point2::new(q.x, q.y - shift))
+            .collect();
+        contours.push(contour(&moved)?);
+    }
+    Region2::from_contours(contours, 1e-9).map_err(|error| WrapError::Region(error.to_string()))
 }
 
 #[cfg(test)]

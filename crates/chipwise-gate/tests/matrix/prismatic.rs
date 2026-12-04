@@ -13,7 +13,7 @@ use chipwise_geom::{
     TriMesh,
 };
 use chipwise_ops_prismatic::{
-    adaptive::{self, Adaptive, PlanarLevels, RoughingParams},
+    adaptive::{self, Adaptive, DEFAULT_RAMP_ANGLE, PlanarLevels, RoughingParams},
     chamfer::{Bevel, Chamfer, Edge, Settings},
     contour::{Boundary, Compensation, Contour, Direction, Lead, Ordering, Side, StockCutting},
     facing::{self, CutDirection, Facing, FacingParams},
@@ -62,6 +62,8 @@ fn facing(probe: &Probe<'_>) -> Observation {
         feed_mm_min: FEED,
         part: probe.part,
         blank: None,
+        keep_outs: &[],
+        assembly: None,
     };
     probe.plan(
         &pattern,
@@ -95,6 +97,7 @@ fn roughing(strategy: Strategy, probe: &Probe<'_>) -> Observation {
                 levels: &levels,
                 feed_mm_min: FEED,
                 entry_feed_mm_min: FEED / 2.0,
+                ramp_angle: DEFAULT_RAMP_ANGLE,
             },
             FLAT,
             adaptive::link_options(),
@@ -106,6 +109,7 @@ fn roughing(strategy: Strategy, probe: &Probe<'_>) -> Observation {
                 levels: &levels,
                 feed_mm_min: FEED,
                 entry_feed_mm_min: FEED / 2.0,
+                ramp_angle: DEFAULT_RAMP_ANGLE,
             },
             FLAT,
             adaptive::link_options(),

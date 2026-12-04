@@ -5,7 +5,7 @@ import test from 'node:test';
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
-import { changeKind } from '../contracts/proposals.js';
+import { changeKind, withoutCarriedTargets } from '../contracts/proposals.js';
 
 const manifest = new Manifest({
   toolpathKinds: [
@@ -37,6 +37,18 @@ test('changing kind drops features the new kind does not cut, and says so', () =
   const none = changeKind(manifest, 's1', {id:'a', kind:'k1', targets:{features:['f1']}}, 'k2', features);
   assert.equal(none.commands[0].body.targets, undefined);
   assert.deepEqual(none.dropped, ['Fillet']);
+});
+
+test('a kind that cannot reach the old picks is tried again cutting its defaults (#48)', () => {
+  // An Outside profile's outer walls are not walls Finish walls can reach.
+  const op = {id:'a', kind:'k1', targets:{faces:['face-9', 'face-11']}, params:{stepdown:{value:3, source:'override'}}};
+  const {commands} = changeKind(manifest, 's1', op, 'k2');
+  assert.deepEqual(withoutCarriedTargets(commands), [
+    {action:'add', body:{kind:'k2', setup:'s1', after:'a', params:{stepdown:3}}},
+    {action:'delete', target:'a'},
+  ]);
+  // Nothing carried, nothing to try again.
+  assert.equal(withoutCarriedTargets(changeKind(manifest, 's1', {id:'a', kind:'k1', targets:{}}, 'k2').commands), null);
 });
 
 test('changing kind leaves an automatic tool and empty targets to the new kind', () => {

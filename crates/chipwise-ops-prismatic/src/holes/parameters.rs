@@ -74,13 +74,6 @@ impl Holes {
                 "Choose a compatible hole cycle, peck, chip-break lift and dwell.",
             ));
         }
-        if env.pose_obstacles.is_some() {
-            return Err(invalid(
-                job,
-                location,
-                "Moving clearance obstacles are unavailable.",
-            ));
-        }
         Ok(())
     }
 

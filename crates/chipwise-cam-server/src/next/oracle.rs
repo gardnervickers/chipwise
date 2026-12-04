@@ -66,9 +66,16 @@ pub(super) fn operation_case(
         &operation.id,
         &operation.name,
         mesh,
-        StockShape::Box {
-            min: stock.min,
-            max: stock.max,
+        match planned.job.stock.bar(part.bbox)? {
+            Some(bar) => StockShape::Cylinder {
+                start: bar.start,
+                end: bar.end,
+                radius: bar.radius,
+            },
+            None => StockShape::Box {
+                min: stock.min,
+                max: stock.max,
+            },
         },
     );
     case.tolerance_mm = planned.job.finish_tolerance_mm;

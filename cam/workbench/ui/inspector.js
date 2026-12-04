@@ -137,13 +137,21 @@ export class Inspector {
     const t = kind?.schema?.targets;
     const needs = !cuts && t && (t.minCount > 0 || t.picksTargetFaces);
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
-    out += `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}
+    // At most one quiet way to grow it, from what recognition found.
+    const grow = !ctx.live && ctx.grow ? `<div class="acts"><button class="btn quiet" data-action="grow">${h(ctx.grow.text)}</button></div>` : '';
+    out += `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}${grow}
       ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
-        : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away.`
+        : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away. Tab picks a bigger or smaller piece.`
         : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
     // Where the plan stopped short of what the settings ask for, and why.
     const stops = op.readouts?.limitNotes ?? [];
     if (stops.length) out += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
+    // On a machine that turns the part, what it cuts can be divided among
+    // the fewest fixed rotary positions that reach it.
+    if (cuts && job.rotaryAxes?.length && indexes(kind)) {
+      out += `<div class="sec"><span class="label">Rotary</span><p class="note">Turn the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>
+        <div class="acts"><button class="btn quiet" data-action="auto-index">Choose rotary positions</button></div></div>`;
+    }
     const lead = tiers(['panel']).filter((f) => widgetOf(f) === 'tool');
     if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
       <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
@@ -195,7 +203,7 @@ export class Inspector {
       return [f.key, {...state, source:source === 'auto' ? 'calc' : source, unsupported}];
     }));
     const fctx = {scope:entity.id, manifest, setupScoped:entity.type === 'fixture' || entity.type === 'setup',
-      widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.job.fixtures?.items, editable)}};
+      widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.items ?? ctx.job.fixtures?.items, editable)}};
     const shown = fields.filter((f) => f.editable || values[f.key].value != null || widgetOf(f));
     let out = entity.type === 'setup' ? setupLead(entity, ctx.focus === entity.record.id) : '';
     // Fields that name a group get a section each, in the order they appear.
@@ -242,6 +250,9 @@ function setupActions({manifest, job}, entity) {
   }
   return out;
 }
+
+// Whether the app plans this kind at a fixed rotary index away from the setup's axis.
+const indexes = (kind) => kind?.schema?.app_supported?.some((c) => c.chart === 'tilted' && c.axis === 'fixed');
 
 const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="11" width="18" height="13" rx="1.5" stroke-dasharray="3 3"/></svg>';
 

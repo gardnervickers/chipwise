@@ -64,6 +64,14 @@ pub fn libraries() -> &'static Value {
                     "bt30-carousel-vmc" => "BT30 carousel VMC",
                     "pm728vt" => "Precision Matthews PM-728VT",
                     "tormach_770" | "tormach-770" => "Tormach 770",
+                    "generic-tcp-trunnion" => "Generic AC trunnion with TCP",
+                    "xyz" => "Generic 3-axis mill",
+                    "xyz-rigid-tap" => "Generic 3-axis mill with rigid tapping",
+                    "xyza-table" => "Generic 4-axis mill, A rotary table",
+                    "xyzac-table-table" => "Generic 5-axis mill, AC table-table",
+                    "xyzac-tight" => "Compact 5-axis mill, AC table-table",
+                    "xyzbc-head-table" => "Generic 5-axis mill, BC head-table",
+                    "xyzbc-head-head" => "Generic 5-axis mill, BC head-head",
                     _ => id,
                 };
                 let motion = cutting::machine(id).unwrap_or_default();
@@ -81,8 +89,10 @@ pub fn libraries() -> &'static Value {
                     .filter_map(|axis| axis["name"].as_str())
                     .map(str::to_ascii_uppercase)
                     .collect();
-                if !rotaries.is_empty() && machine["tcp"].is_object() {
+                // Without TCP the post does the pivot arithmetic itself.
+                if !rotaries.is_empty() {
                     view["rotaryAxes"] = json!(rotaries);
+                    view["tcp"] = json!(machine["tcp"].is_object());
                 }
                 view
             })
@@ -960,7 +970,7 @@ pub(crate) fn snapshot(
     } else {
         "ready"
     };
-    json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
+    let mut view = json!({"jobId":id, "rev":rev, "programEmpty":program_empty,
         "programMessage":program_empty.then_some(NO_TOOLPATHS),
         "file":{"name":job.step.filename, "sha256":job.step.sha256, "size":size, "bounds":bounds,
             "modelBounds":part.map(|part| part.bbox),
@@ -970,7 +980,12 @@ pub(crate) fn snapshot(
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
             "leftoverCount":leftover_count, "unfinished":unfinished, "blockedCoverage":blocked_coverage,
             "coverage":{"switchedOff":switched_off, "materialLeft":material_left,
-                "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}})
+                "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
+    // Turning the part is offered only on a machine that can.
+    if let Some(axes) = profile.get("rotaryAxes") {
+        view["rotaryAxes"] = axes.clone();
+    }
+    view
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
@@ -1075,7 +1090,18 @@ fn operation_view(
         .and_then(|edit| edit.targets.clone())
         .or_else(|| saved_targets(op));
     let targets_authored = requested.as_ref().is_some_and(has_targets);
-    let targets = requested.unwrap_or_else(|| geometry_targets(geometry));
+    // Whole-part roughing lists what it covers, not picks: only pockets,
+    // bores and floors aim it, so offering its coverage as picks would make
+    // every edit of them fail validation.
+    let whole_part_roughing =
+        op.kind == spec::targets::ROUGHING && geometry["roughing_region"].is_null();
+    let targets = requested.unwrap_or_else(|| {
+        if whole_part_roughing {
+            json!({})
+        } else {
+            geometry_targets(geometry)
+        }
+    });
     let resolved_targets = targets
         .get("filter")
         .filter(|_| !geometry.is_null())
@@ -1572,7 +1598,6 @@ fn calculated_params(
                 Some(strategy) => strategy,
             };
             add("strategy", &json!(strategy), "auto");
-            add("chipClearance", &json!(true), "auto");
         }
         CalculatedParams::Chamfer => add("chamferWidth", &geometry["width"], "auto"),
         CalculatedParams::Depth { top, bottom } => {
@@ -2146,6 +2171,18 @@ mod tests {
     }
 
     #[test]
+    fn every_library_machine_and_picker_kind_has_a_label_once() {
+        for machine in rows(&libraries()["machines"]) {
+            assert_ne!(machine["name"], machine["id"], "{machine}");
+        }
+        let mut seen = BTreeSet::new();
+        for kind in rows(&libraries()["operationKinds"]) {
+            assert!(seen.insert(kind["id"].as_str().unwrap()), "{}", kind["id"]);
+            assert_ne!(kind["name"], kind["id"], "{}", kind["id"]);
+        }
+    }
+
+    #[test]
     fn rotary_machine_picker_exposes_joint_addresses() {
         let machine = |id| {
             rows(&libraries()["machines"])
@@ -2158,6 +2195,10 @@ mod tests {
             json!(["A", "C"])
         );
         assert!(machine("generic-mill").get("rotaryAxes").is_none());
+        // A 4th axis without TCP still turns; its post uses pivot math.
+        assert_eq!(machine("pm728vt")["rotaryAxes"], json!(["A"]));
+        assert_eq!(machine("pm728vt")["tcp"], json!(false));
+        assert_eq!(machine("xyza-table")["tcp"], json!(true));
     }
 
     #[test]
@@ -2277,10 +2318,8 @@ mod tests {
         assert_eq!(view["params"]["radialEngagementPct"]["value"], 27.3);
         assert_eq!(view["readouts"]["chipLoad"], 0.0035);
         assert_eq!(op.calculated.unwrap()["stepdown_mm"], 4.12459);
-        assert_eq!(
-            view["targets"]["features"],
-            json!(["pockets:3.4", "fillets:7"])
-        );
+        // Whole-part roughing lists what it covers, not picks.
+        assert_eq!(view["targets"], json!({}));
     }
 
     #[test]

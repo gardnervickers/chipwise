@@ -57,6 +57,7 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &CUT_DIRECTION,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
+    &RAMP_ANGLE,
     &TOOL,
 ];
 pub(super) const POCKET_FIELDS: &[&Setting] = &[
@@ -66,6 +67,7 @@ pub(super) const POCKET_FIELDS: &[&Setting] = &[
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
     &ENTRY,
+    &RAMP_ANGLE,
     &REST_FROM,
     &TOOL,
 ];
@@ -75,6 +77,7 @@ pub(super) const SLOT_FIELDS: &[&Setting] = &[
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
     &FLOOR_Z,
+    &RAMP_ANGLE,
     &TOOL,
 ];
 pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
@@ -125,6 +128,7 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &LEAD_OUT_TYPE,
     &LEAD_OUT_SIZE,
     &START_POINT,
+    &RAMP_ANGLE,
     &TOOL,
     &TABS,
     &TAB_COUNT,

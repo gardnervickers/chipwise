@@ -264,6 +264,10 @@ pub struct LinkOptions {
     pub max_stay_down_distance: f64,
     /// Height of the local lift in mm. Default is 1.
     pub min_lift_height: f64,
+    /// Gap between a minimum-lift transfer and the stock top under its
+    /// endpoints, in mm, beyond the stock margin. A transfer that only
+    /// reaches the stock top can rub a finished top face. Default is 0.
+    pub min_lift_stock_gap: f64,
     /// Try a tangent-matched fed spline between consecutive pieces at the same
     /// tool orientation. An unavailable or uncleared spline leaves the other
     /// connector choices available. Default is false.
@@ -343,6 +347,7 @@ impl Default for LinkOptions {
             ],
             max_stay_down_distance: 15.0,
             min_lift_height: 1.0,
+            min_lift_stock_gap: 0.0,
             spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
             direct_link_max_length: 2.0,
@@ -398,6 +403,7 @@ impl LinkOptions {
                     && positive(limit.max_width_mm)
             })
             && positive(self.min_lift_height)
+            && nonnegative(self.min_lift_stock_gap)
             && nonnegative(self.reposition_axis_change)
             && self.reposition_axis_change < std::f64::consts::PI
             && self

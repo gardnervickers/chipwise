@@ -56,6 +56,8 @@ fn face(case: &Case, params: FacingParams) -> Facing<'_> {
         feed_mm_min: CUT_FEED,
         part: &case.part,
         blank: None,
+        keep_outs: &[],
+        assembly: None,
     }
 }
 
@@ -686,4 +688,84 @@ fn facing_bar_on_cylinder_chart() {
         final_rows > 1,
         "The final radius needs several axial rows around the bar"
     );
+}
+
+#[test]
+fn facing_clears_up_to_a_keep_out_over_a_corner() {
+    // A block guarding a datum pad, just above the stock top.
+    face_around_keep_out(
+        Point3::new(-1.5, -1.2, fixture::TOP + 0.05),
+        Point3::new(-0.9, -0.6, fixture::TOP + 0.7),
+    );
+}
+
+#[test]
+fn facing_clears_around_a_keep_out_inside_the_stock() {
+    // The loop around an interior block continues the row that reaches it.
+    face_around_keep_out(
+        Point3::new(-0.3, -0.25, fixture::TOP + 0.05),
+        Point3::new(0.3, 0.25, fixture::TOP + 0.7),
+    );
+}
+
+fn face_around_keep_out(low: Point3, high: Point3) {
+    let mut case = fixture::plate();
+    let guard = Fixture::box_from_bounds("datum pad", low, high).unwrap();
+    case.fixtures.push(guard.clone());
+    let blank = fixture::blank(case.stock);
+    let stock = DexelStock::new(
+        blank,
+        DexelSettings {
+            spacing: Some(PITCH),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap();
+    let keep_outs = [guard.mesh.clone()];
+    for direction in [LineDirection::Zigzag, LineDirection::OneWay] {
+        let params = FacingParams {
+            direction,
+            ..PARAMS
+        };
+        let pattern = Facing {
+            keep_outs: &keep_outs,
+            ..face(&case, params)
+        };
+        let path = build(&case, &plane(), &pattern, &stock, Rigid::identity(), params).unwrap();
+        let mut tools = ToolTable::new();
+        tools.insert(path.tool.clone(), case.tools[0].assembly().unwrap());
+        let faced = stock
+            .commit(&path, &tools, CommitOptions::default())
+            .unwrap();
+        assert!(
+            faced.last_commit().unwrap().collisions.is_empty(),
+            "{direction:?}"
+        );
+        // Material beside the guard is cleared up to the keep-out clearance,
+        // with no scallops left by the row ends.
+        let near = 0.1 + 2.0 * PITCH;
+        let mut left = Vec::new();
+        for i in 0..=60 {
+            for j in 0..=48 {
+                let point =
+                    Point3::new(-1.5 + 0.05 * f64::from(i), -1.2 + 0.05 * f64::from(j), 0.05);
+                let outside = (low.x - point.x)
+                    .max(point.x - high.x)
+                    .max(low.y - point.y)
+                    .max(point.y - high.y);
+                if outside > near && faced.occupied(point).unwrap().inside {
+                    left.push(point);
+                }
+            }
+        }
+        assert!(
+            left.is_empty(),
+            "{direction:?}: {} points uncut, first {:?}",
+            left.len(),
+            left.first()
+        );
+        // The pad under the guard keeps its stock.
+        let under = Point3::new(low.x.midpoint(high.x), low.y.midpoint(high.y), 0.5);
+        assert!(faced.occupied(under).unwrap().inside);
+    }
 }

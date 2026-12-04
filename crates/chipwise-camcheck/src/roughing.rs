@@ -251,6 +251,137 @@ pub struct CycleSplit {
     pub entry_s: f64,
     /// Time outside motion, such as machine events.
     pub other_s: f64,
+    /// Non-cutting time by link shape.
+    pub links: LinkSplit,
+}
+
+/// Count and time of one kind of non-cutting event.
+#[derive(Debug, Default, Serialize)]
+pub struct LinkTime {
+    /// Number of events.
+    pub count: usize,
+    /// Fed time in seconds.
+    pub fed_s: f64,
+    /// Rapid time in seconds.
+    pub rapid_s: f64,
+}
+
+impl LinkTime {
+    fn add(&mut self, seconds: f64, rapid: bool) {
+        if rapid {
+            self.rapid_s += seconds;
+        } else {
+            self.fed_s += seconds;
+        }
+    }
+}
+
+/// Non-cutting time by link shape, inferred from the posted geometry.
+///
+/// A link event is the run of non-cutting moves between two cuts of the same
+/// operation. Heights are measured along the tool axis. The posted program
+/// carries no linker provenance, so direct and stay-down links share
+/// `at_depth`, and small lifts and minimum lifts share `lift`.
+#[derive(Debug, Default, Serialize)]
+pub struct LinkSplit {
+    /// Moves before an operation's first cut or after its last.
+    pub approach: LinkTime,
+    /// Links that neither lift nor change level.
+    pub at_depth: LinkTime,
+    /// Links that change level without lifting above the higher end.
+    pub inter_level: LinkTime,
+    /// Links that lift above both ends but stay below the operation's
+    /// highest link height.
+    pub lift: LinkTime,
+    /// Links that reach the operation's highest link height.
+    pub full_retract: LinkTime,
+    /// Periodic withdrawals and returns for chip evacuation.
+    pub chip_clearing: LinkTime,
+    /// Fed ramps and plunges; the count is events with an entry.
+    pub entry: LinkTime,
+}
+
+/// Height tolerance for classifying link shapes, in mm.
+const LINK_HEIGHT_TOL_MM: f64 = 0.01;
+/// A link within this distance of the operation's highest link height is a
+/// full retract, in mm.
+const FULL_RETRACT_TOL_MM: f64 = 0.5;
+
+impl LinkSplit {
+    fn measure(origins: &[MoveOrigin], durations: &[f64], rapid: &[bool]) -> Self {
+        let cutting = |index: usize| {
+            !rapid[index] && matches!(origins[index].kind, MoveKind::Cut | MoveKind::Lead)
+        };
+        let entry = |index: usize| {
+            !rapid[index] && matches!(origins[index].kind, MoveKind::Ramp | MoveKind::Plunge)
+        };
+        let height = |origin: &MoveOrigin, at: Point3| at.dot(origin.from.axis.get());
+        let mut split = Self::default();
+        let mut start = 0;
+        while start < origins.len() {
+            let op = &origins[start].op_id;
+            let end = start
+                + origins[start..]
+                    .iter()
+                    .position(|origin| &origin.op_id != op)
+                    .unwrap_or(origins.len() - start);
+            let peak = (start..end)
+                .filter(|&index| !cutting(index) && !entry(index))
+                .map(|index| height(&origins[index], origins[index].to.tip))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let mut index = start;
+            while index < end {
+                if cutting(index) {
+                    index += 1;
+                    continue;
+                }
+                let first = index;
+                while index < end && !cutting(index) {
+                    index += 1;
+                }
+                let event = first..index;
+                let links: Vec<_> = event.clone().filter(|&i| !entry(i)).collect();
+                let bucket = if first == start || index == end {
+                    &mut split.approach
+                } else if event.clone().any(|i| origins[i].tag.chip_clearance) {
+                    &mut split.chip_clearing
+                } else if let (Some(&head), Some(&tail)) = (links.first(), links.last()) {
+                    let from = height(&origins[head], origins[head].from.tip);
+                    let to = height(&origins[tail], origins[tail].to.tip);
+                    let top = links
+                        .iter()
+                        .map(|&i| height(&origins[i], origins[i].to.tip))
+                        .fold(from, f64::max);
+                    if top >= peak - FULL_RETRACT_TOL_MM {
+                        &mut split.full_retract
+                    } else if top > from.max(to) + LINK_HEIGHT_TOL_MM {
+                        &mut split.lift
+                    } else if (from - to).abs() > LINK_HEIGHT_TOL_MM {
+                        &mut split.inter_level
+                    } else {
+                        &mut split.at_depth
+                    }
+                } else {
+                    // A bare entry between cuts.
+                    &mut split.at_depth
+                };
+                if !links.is_empty() {
+                    bucket.count += 1;
+                    for &i in &links {
+                        bucket.add(durations[i], rapid[i]);
+                    }
+                }
+                if event.clone().any(entry) {
+                    split.entry.count += 1;
+                    for i in event.filter(|&i| entry(i)) {
+                        split.entry.add(durations[i], false);
+                    }
+                }
+            }
+            start = end;
+        }
+        split
+    }
 }
 
 impl CycleSplit {
@@ -282,6 +413,87 @@ impl CycleSplit {
             - split.rapid_s
             - split.entry_s)
             .max(0.0);
+        let durations: Vec<_> = motion
+            .moves
+            .iter()
+            .map(|timed| timed.t1 - timed.t0)
+            .collect();
+        split.links = LinkSplit::measure(&motion.origins, &durations, &replay.commanded_rapid);
         split
+    }
+}
+
+#[cfg(test)]
+mod link_split_tests {
+    use chipwise_geom::Unit3;
+    use chipwise_toolpath::{MoveTag, Pose};
+
+    use super::*;
+
+    fn origin(kind: MoveKind, from: [f64; 3], to: [f64; 3]) -> MoveOrigin {
+        let pose = |tip: [f64; 3]| Pose {
+            tip: Point3::from_array(tip),
+            axis: Unit3::Z,
+        };
+        MoveOrigin {
+            op_id: "op".into(),
+            span: 0,
+            item: 0,
+            kind,
+            from: pose(from),
+            to: pose(to),
+            tag: MoveTag::default(),
+            chord_bound_mm: 0.0,
+        }
+    }
+
+    #[test]
+    fn link_events_are_classified_by_shape() {
+        use MoveKind::*;
+        let moves = [
+            // Approach from the clearance height and ramp in.
+            (Rapid, [0., 0., 20.], [0., 0., 1.], true),
+            (Ramp, [0., 0., 1.], [1., 0., -2.], false),
+            (Cut, [1., 0., -2.], [5., 0., -2.], false),
+            // At depth.
+            (Link, [5., 0., -2.], [5., 1., -2.], false),
+            (Cut, [5., 1., -2.], [1., 1., -2.], false),
+            // Minimum lift.
+            (Retract, [1., 1., -2.], [1., 1., 0.], false),
+            (Link, [1., 1., 0.], [1., 3., -2.], false),
+            (Cut, [1., 3., -2.], [5., 3., -2.], false),
+            // Full retract to clearance, then descend and ramp to the next level.
+            (Retract, [5., 3., -2.], [5., 3., 20.], true),
+            (Rapid, [5., 3., 20.], [0., 0., 20.], true),
+            (Link, [0., 0., 20.], [0., 0., -1.], false),
+            (Ramp, [0., 0., -1.], [1., 0., -4.], false),
+            (Cut, [1., 0., -4.], [5., 0., -4.], false),
+            // Inter-level step down at the wall.
+            (Link, [5., 0., -4.], [5., 0., -6.], false),
+            (Cut, [5., 0., -6.], [1., 0., -6.], false),
+            // Departure.
+            (Retract, [1., 0., -6.], [1., 0., 20.], true),
+        ];
+        let origins: Vec<_> = moves
+            .iter()
+            .map(|&(kind, from, to, _)| origin(kind, from, to))
+            .collect();
+        let rapid: Vec<_> = moves.iter().map(|m| m.3).collect();
+        let durations = vec![1.0; moves.len()];
+        let split = LinkSplit::measure(&origins, &durations, &rapid);
+        assert_eq!(split.approach.count, 2);
+        assert_eq!(split.approach.rapid_s, 2.0);
+        assert_eq!(split.at_depth.count, 1);
+        assert_eq!(split.lift.count, 1);
+        assert_eq!(split.lift.fed_s, 2.0);
+        assert_eq!(split.full_retract.count, 1);
+        assert_eq!(
+            (split.full_retract.rapid_s, split.full_retract.fed_s),
+            (2.0, 1.0)
+        );
+        assert_eq!(split.inter_level.count, 1);
+        assert_eq!(split.entry.count, 2);
+        assert_eq!(split.entry.fed_s, 2.0);
+        assert_eq!(split.chip_clearing.count, 0);
     }
 }

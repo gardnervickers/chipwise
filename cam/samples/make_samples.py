@@ -8,10 +8,14 @@ manifold.step - two-sided valve manifold: deep pocket with an island boss,
                 bottom pocket, side-open step.
 mold.step     - mold/cavity insert: freeform-ish 3D surfaces: filleted dome
                 boss, spherical recess, drafted pocket, filleted floor edges.
+shaft.step    - 24 mm round bar along X for rotary work: a wrapped pocket with
+                radial walls, a flat on the opposite side, a cross hole and a
+                groove all the way around.
 """
-import sys, os
+import math, sys, os
 from build123d import *
 
+# Usage: make_samples.py OUT [NAME ...] writes every sample, or only NAME.
 out = sys.argv[1] if len(sys.argv) > 1 else "."
 BOT = (Align.CENTER, Align.CENTER, Align.MIN)
 
@@ -87,7 +91,34 @@ def mold():
         print("floor fillet skipped", e)
     return p
 
-for name, fn in (("bracket", bracket), ("manifold", manifold), ("mold", mold)):
+def shaft():
+    """A round bar for rotary work, axis along X through the origin."""
+    R, L = 12, 60
+    p = Rot(0, 90, 0) * Cylinder(R, L, align=BOT)
+    # wrapped pocket: 20 long, 40 degrees wide, floor 2 below the surface,
+    # with radial walls; centred on the +Z side at x 10..30
+    half = math.radians(20)
+    reach = 2 * R
+    wedge = Plane.YZ * Polygon(
+        (0, 0),
+        (-reach * math.sin(half), reach * math.cos(half)),
+        (reach * math.sin(half), reach * math.cos(half)),
+        align=None,
+    )
+    wedge = Pos(10, 0, 0) * extrude(wedge, amount=20, dir=(1, 0, 0))
+    shell = Rot(0, 90, 0) * (Cylinder(R + 1, L, align=BOT) - Cylinder(R - 2, L, align=BOT))
+    p -= wedge & shell
+    # a flat on the -Z side, 1.5 deep, x 36..56, for an indexed facing
+    p -= Pos(46, 0, -R + 1.5) * Box(20, 2 * R + 2, 10, align=(Align.CENTER, Align.CENTER, Align.MAX))
+    # a 5 mm cross hole along Y through the flat region at x 46
+    p -= Pos(46, 0, 0) * Rot(90, 0, 0) * Cylinder(2.5, 2 * R + 2)
+    # a groove all the way around, x 3..8, floor 1.5 below the surface
+    p -= Pos(3, 0, 0) * Rot(0, 90, 0) * (Cylinder(R + 1, 5, align=BOT) - Cylinder(R - 1.5, 5, align=BOT))
+    return p
+
+for name, fn in (("bracket", bracket), ("manifold", manifold), ("mold", mold), ("shaft", shaft)):
+    if len(sys.argv) > 2 and name not in sys.argv[2:]:
+        continue
     part = fn()
     path = os.path.join(out, f"{name}.step")
     export_step(part, path)

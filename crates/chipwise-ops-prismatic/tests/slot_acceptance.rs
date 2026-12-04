@@ -249,6 +249,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>) {
             bottom_allowance_mm: 0.0,
             extra_clearance_mm: 0.0,
             chip_clearance: true,
+            ramp_angle_deg: chipwise_ops_prismatic::slot::DEFAULT_RAMP_ANGLE_DEG,
         },
     );
     let job = OpInput {

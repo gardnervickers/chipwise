@@ -46,6 +46,7 @@ pub mod spec;
 mod spindle;
 pub(crate) mod stock;
 mod trace;
+mod wrapped_pocket;
 
 use spec::Chain;
 
@@ -93,6 +94,15 @@ impl NextPlanInput<'_> {
     /// Validated, immutable part mesh shared with the planning chain.
     pub fn part_mesh(&self) -> Result<&chipwise_geom::TriMesh, String> {
         self.chain_geometry.mesh(self.part)
+    }
+
+    /// The mounted assembly the planning chain checks for this tool.
+    pub(crate) fn assembly(&self, tool: &str) -> Result<chipwise_cutter::Assembly, String> {
+        let (env, library) =
+            self.chain_geometry
+                .environment(self.part, self.job, self.chain.inputs.library)?;
+        let definition = tool_definition(library, self.operation, tool)?;
+        assembly_for_machine(library, &definition, &env.machine)
     }
 }
 
@@ -631,8 +641,29 @@ impl OperationChain<'_> {
         if let Some(gauge) = tool.assembly_gauge_length(library.holder_for(&tool)) {
             setup.gauge_lengths.insert(tool.id, gauge);
         }
+        // Lowering holds an indexed operation at its physical index. Use the
+        // same inverse branch for the machine during planning.
+        if let Some(index) = &self.inputs.index {
+            setup.start_joints.get_or_insert(index.joints);
+        }
+        // Seat the work on the table bodies as program lowering does, so
+        // planning and lowering place the machine identically. A setup that
+        // does not fit is reported separately and plans without bodies.
+        let unseated =
+            match environment::table_fit(&env.machine, resolved_setup).map_err(invalid)? {
+                Some(Ok(seat)) => {
+                    setup.table_from_work = Some(seat.table_from_work);
+                    None
+                }
+                Some(Err(_)) => Some(env.machine.without_bodies()),
+                None => None,
+            };
+        let machine = unseated.as_ref().unwrap_or(&env.machine);
         let fixtures = fixture_meshes(resolved_setup, &[&operation.id]).map_err(invalid)?;
         let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        let mut link_options = link_options;
+        raise_transfers_over_keep_outs(&mut link_options, op, resolved_setup, &operation.id)
+            .map_err(invalid)?;
         let rolling_blank;
         let stock: &dyn StockView = match self.stock {
             Some(stock) => stock,
@@ -651,7 +682,7 @@ impl OperationChain<'_> {
             part: &env.part,
             fixtures: &fixtures,
             assembly: &assembly,
-            machine: &env.machine,
+            machine,
             setup: &setup,
             tolerance: env.tolerance,
             stock,
@@ -659,6 +690,39 @@ impl OperationChain<'_> {
             cancellation: self.inputs.cancellation.clone(),
         })
     }
+}
+
+/// Automatic transfers are sized from the part and stock, so they can pass
+/// through a block the user placed above the stock. Keep every automatic
+/// transfer above the authored keep-outs that apply to the operation.
+fn raise_transfers_over_keep_outs(
+    options: &mut LinkOptions,
+    op: &OpInput<'_>,
+    setup: &Value,
+    operation: &str,
+) -> Result<(), String> {
+    use chipwise_camcore::link::ClearanceChoice;
+    if options.clearance != ClearanceChoice::Auto {
+        return Ok(());
+    }
+    let Ok(at) = op.chart.lift(chipwise_geom::Point2::ZERO, op.depth) else {
+        return Ok(());
+    };
+    let axis = at.normal.get();
+    let keep_outs = environment::keep_out_meshes(setup, operation)?;
+    let Some(top) = keep_outs
+        .iter()
+        .flat_map(|keep_out| keep_out.mesh.vertices())
+        .max_by(|a, b| a.dot(axis).total_cmp(&b.dot(axis)))
+    else {
+        return Ok(());
+    };
+    let floor = *top + axis * options.safe_distance;
+    let current = options.minimum_transfer_plane_point;
+    if current.is_none_or(|point| point.dot(axis) < floor.dot(axis)) {
+        options.minimum_transfer_plane_point = Some(floor);
+    }
+    Ok(())
 }
 
 fn prepare_sweep(

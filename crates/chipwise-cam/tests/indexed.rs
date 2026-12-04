@@ -213,6 +213,8 @@ impl Planner<'_> {
                 feed_mm_min: FEED,
                 part: &self.case.part,
                 blank: None,
+                keep_outs: &[],
+                assembly: None,
             },
             floor,
             Projection::CheckOnly,

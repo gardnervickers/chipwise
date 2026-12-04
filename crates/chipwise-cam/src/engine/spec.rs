@@ -5,7 +5,7 @@ use chipwise_contact::ContactBackend;
 
 use super::{
     NextPlanError, NextPlanner, PlannedOperation, chamfer, contour, facing, holes, next_floor,
-    next_slot, next_surface, next_swarf, next_wall, rest, roughing, trace,
+    next_slot, next_surface, next_swarf, next_wall, rest, roughing, trace, wrapped_pocket,
 };
 use crate::chain::{PlanInput, plan_roughing};
 
@@ -491,6 +491,12 @@ impl StrategySpec {
     }
 }
 
+/// Whether an operation turns the rotary while it cuts rather than cutting
+/// at one fixed index.
+pub(crate) fn turns_during_cut(kind: &str) -> bool {
+    kind == targets::WRAPPED_POCKET
+}
+
 /// Geometry supplied directly by an authored operation.
 #[derive(Clone, Copy)]
 pub(crate) struct TemplateSpec {
@@ -627,7 +633,7 @@ static SPECS: &[StrategySpec] = &[
                     &ENGAGEMENT,
                     &STRATEGY,
                     &CUT_DIRECTION,
-                    &CHIP_CLEARANCE,
+                    &RAMP_ANGLE,
                 ],
                 CLEARANCE_LAST,
             ),
@@ -817,6 +823,7 @@ static SPECS: &[StrategySpec] = &[
                     &LEAD_OUT_TYPE,
                     &LEAD_OUT_SIZE,
                     &START_POINT,
+                    &RAMP_ANGLE,
                 ],
                 CLEARANCE_LAST,
             ),
@@ -1004,7 +1011,8 @@ static SPECS: &[StrategySpec] = &[
                     &LEAVE_WALLS,
                     &LEAVE_FLOORS,
                     &FLOOR_Z,
-                    &CHIP_CLEARANCE
+                    &CHIP_CLEARANCE,
+                    &RAMP_ANGLE,
                 ],
                 CLEARANCE_LAST,
             ),
@@ -1151,6 +1159,27 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
+        targets: targets::WRAPPED_FLOOR,
+        cutting: cutting::WRAPPED_POCKET,
+        naming: naming::NamingSpec::Fixed("Wrapped pocket"),
+        app_supported: capabilities::WRAPPED_APP,
+        template: Some(TemplateSpec::new(&[
+            "region",
+            "floor_face",
+            "wrap_face",
+            "wrap_radius_mm",
+            "top_level_mm",
+            "floor_level_mm",
+            "around",
+        ])),
+        ..StrategySpec::new(
+            ui_kinds!("Wrapped pocket", Other, targets::WRAPPED_POCKET),
+            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER]),
+            capabilities::UNMAPPED,
+            || Box::new(wrapped_pocket::Planner),
+        )
+    },
+    StrategySpec {
         listed: false,
         targets: targets::HOLE_TARGETS,
         cutting: cutting::BORE,
@@ -1270,7 +1299,7 @@ mod tests {
     #[test]
     fn production_registry_preserves_kind_order_and_planner_families() {
         let registry = NextRegistry::production();
-        assert_eq!(registry.planners.len(), 23);
+        assert_eq!(registry.planners.len(), 24);
         let former_registry = [
             ("bore", type_name::<holes::Planner>()),
             ("counterbore", type_name::<holes::Planner>()),
@@ -1307,6 +1336,7 @@ mod tests {
                 "waterline_finish",
                 type_name::<next_surface::FinishingPlanner>(),
             ),
+            ("wrapped_pocket", type_name::<wrapped_pocket::Planner>()),
         ];
         assert!(registry.kinds().eq(former_registry.map(|(kind, _)| kind)));
         for (kind, planner) in former_registry {
@@ -1337,7 +1367,7 @@ mod tests {
 
     #[test]
     fn native_and_ui_kinds_are_unique() {
-        assert_eq!(specs().len(), 23);
+        assert_eq!(specs().len(), 24);
         let mut native = BTreeSet::new();
         let mut ui = BTreeSet::new();
         for strategy in specs() {

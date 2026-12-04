@@ -30,7 +30,7 @@ impl Planned {
         operation: &Operation,
         orientation: Option<Orientation>,
     ) -> Result<Value, String> {
-        let machine = crate::catalogs::machine_model(&self.job.machine)?;
+        let machine = crate::catalogs::rotary_machine_model(&self.job.machine)?;
         let setup = self.plan["setups"]
             .as_array()
             .and_then(|setups| setups.iter().find(|setup| setup["id"] == operation.setup))
@@ -214,6 +214,17 @@ pub(crate) fn prepare(
                 target["top_z"] = json!(top);
                 target["full_depth_z"] = setup["stock"]["min"][2].clone();
             }
+            crate::spec::targets::ROUGHING => {
+                // Clear from the stock top seen at the index down to the
+                // part. Recognized levels belong to the physical setup.
+                target["top_z"] = setup["stock"]["max"][2].clone();
+                target["floor_z"] = json!(bottom);
+                if let Some(fields) = target.as_object_mut() {
+                    fields.shift_remove("feature_floor_z");
+                    fields.shift_remove("flat_floor_levels");
+                    fields.shift_remove("web_mm");
+                }
+            }
             "parallel_finish" | "waterline_finish" | "scallop_finish" => {
                 target["top_z"] = setup["stock"]["max"][2].clone();
                 target["floor_z"] = json!(bottom);
@@ -253,6 +264,34 @@ mod tests {
                 .unwrap()
                 .rotaries()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_job_turns_a_rotary_without_tcp_only_when_an_operation_asks() {
+        let mut job = crate::Job {
+            machine: "pm728vt".into(),
+            ..crate::Job::default()
+        };
+        job.operations.push(crate::Operation::default());
+        let plain = crate::catalogs::job_machine_model(&job).unwrap();
+        assert!(plain.rotaries().is_empty());
+        job.operations[0].orientation = Some(crate::Orientation::Rotary {
+            a: Some(90.0),
+            b: None,
+            c: None,
+        });
+        let turning = crate::catalogs::job_machine_model(&job).unwrap();
+        assert_eq!(turning.rotaries().len(), 1);
+        assert!(!turning.has_tcp());
+        // Previews and suggestions see the rotary before any operation uses it.
+        let preview = crate::catalogs::rotary_machine_model("pm728vt").unwrap();
+        assert_eq!(preview.rotaries().len(), 1);
+        // A TCP profile is the same model either way.
+        assert!(
+            crate::catalogs::rotary_machine_model("xyza-table")
+                .unwrap()
+                .has_tcp()
         );
     }
 }

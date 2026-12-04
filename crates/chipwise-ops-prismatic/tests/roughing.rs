@@ -27,8 +27,8 @@ use chipwise_geom::{
 };
 use chipwise_ops_prismatic::{
     adaptive::{
-        Adaptive, AdaptiveSection, LevelFamily, PlanarLevels, RoughingLevel, RoughingParams,
-        link_options,
+        Adaptive, AdaptiveSection, DEFAULT_RAMP_ANGLE, LevelFamily, PlanarLevels, RoughingLevel,
+        RoughingParams, link_options,
     },
     facing::CutDirection,
     pocket::Pocket,
@@ -544,12 +544,14 @@ fn plan_coupon(
         levels: &levels,
         feed_mm_min: FEED,
         entry_feed_mm_min: ENTRY_FEED,
+        ramp_angle: DEFAULT_RAMP_ANGLE,
     };
     let pocket_pattern = Pocket {
         params,
         levels: &levels,
         feed_mm_min: FEED,
         entry_feed_mm_min: ENTRY_FEED,
+        ramp_angle: DEFAULT_RAMP_ANGLE,
     };
     let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adapt };
     let mut reference = None;
@@ -744,7 +746,7 @@ fn assert_pass(gates: &[Gate]) {
 }
 
 #[test]
-fn deep_pocket_chip_evacuation_posts_and_replays() {
+fn deep_pocket_posts_and_replays_without_chip_clearing() {
     let mut case = fixture::deep_annulus();
     case.fixtures.push(
         Fixture::box_from_bounds(
@@ -768,6 +770,7 @@ fn deep_pocket_chip_evacuation_posts_and_replays() {
         levels: &levels,
         feed_mm_min: FEED / 3.0,
         entry_feed_mm_min: ENTRY_FEED,
+        ramp_angle: DEFAULT_RAMP_ANGLE,
     };
     let path = build(
         &case,
@@ -788,37 +791,11 @@ fn deep_pocket_chip_evacuation_posts_and_replays() {
         })
         .flatten()
         .collect();
-    let mut retracts = 0;
-    let mut returns = 0;
-    for (index, motion) in moves.iter().enumerate() {
-        if !motion.tag.chip_clearance {
-            continue;
-        }
-        match motion.kind {
-            MoveKind::Retract => {
-                retracts += 1;
-                let [start, raised] = [motion.curve.start(), motion.curve.end()];
-                let back = moves[index + 1];
-                assert!(back.tag.chip_clearance && back.kind == MoveKind::Link);
-                assert!(matches!(back.feed, Feed::PerMinute(feed) if feed > 0.0));
-                assert!(matches!(motion.feed, Feed::PerMinute(feed) if feed > 0.0));
-                assert_eq!(back.curve.start(), raised);
-                assert_eq!(back.curve.end(), start);
-                assert_eq!(raised.truncate(), start.truncate());
-                assert!(raised.z >= fixture::DEEP_STOCK_TOP + CLEARANCE - TOL);
-                assert!(start.z < -2.5 * 2.0 * RADIUS, "clear at {start:?}");
-                // The other branch of this same part is an open outside band.
-                assert!(
-                    start.truncate().length() < fixture::POCKET_RADIUS,
-                    "clear at {start:?}"
-                );
-            }
-            MoveKind::Link => returns += 1,
-            kind => panic!("unexpected chip evacuation move {kind:?}"),
-        }
-    }
-    assert!(retracts >= 2, "chip evacuation retracts: {retracts}");
-    assert_eq!(returns, retracts);
+    // Adaptive and pocket clearing never withdraw periodically for chips.
+    assert!(
+        moves.iter().all(|motion| !motion.tag.chip_clearance),
+        "chip-clearance moves in roughing"
+    );
 
     case.operations.push(operation(path));
     let posted = post_case(&case, POSTS).unwrap();
@@ -827,22 +804,6 @@ fn deep_pocket_chip_evacuation_posts_and_replays() {
     assert_pass(&replay.fidelity_gates);
     assert!(metrics.collisions.is_empty(), "{:?}", metrics.collisions);
     assert_eq!(metrics.gouge_max_mm, 0.0);
-    let after = posted.program.cycle_time_jerk_s.unwrap();
-    for span in &mut case.operations[0].path.spans {
-        if let Span::ConstantAxis { moves, .. } = span {
-            moves.retain(|motion| !motion.tag.chip_clearance);
-        }
-    }
-    let before = post_case(&case, POSTS)
-        .unwrap()
-        .program
-        .cycle_time_jerk_s
-        .unwrap();
-    assert!(after > before, "cycle time {before:.2} s → {after:.2} s");
-    eprintln!(
-        "Deep pocket coupon: {retracts} chip clears, {before:.2} s → {after:.2} s (+{:.2} s)",
-        after - before
-    );
 }
 
 #[test]
@@ -916,6 +877,7 @@ fn skipped_level_fails_schedule_gate() {
         levels: &levels,
         feed_mm_min: FEED,
         entry_feed_mm_min: ENTRY_FEED,
+        ramp_angle: DEFAULT_RAMP_ANGLE,
     };
     let mutation = Adaptive {
         levels: &skip,
@@ -974,6 +936,7 @@ fn treating_open_edges_as_closed_fails_air_entry_gate() {
             levels: family,
             feed_mm_min: FEED,
             entry_feed_mm_min: ENTRY_FEED,
+            ramp_angle: DEFAULT_RAMP_ANGLE,
         };
         build(
             &case,
@@ -1018,6 +981,7 @@ fn dropping_radial_allowance_fails_the_exact_centre_domain_gate() {
         levels: &levels,
         feed_mm_min: FEED,
         entry_feed_mm_min: ENTRY_FEED,
+        ramp_angle: DEFAULT_RAMP_ANGLE,
     };
     let mutation = Adaptive {
         levels: &no_allowance,

@@ -943,6 +943,12 @@
       "finish": false,
       "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
     },
+    "ramp_angle_deg": {
+      "client": "rampAngle",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
     "raster": {
       "client": "raster",
       "unit": "",
@@ -2041,6 +2047,10 @@
           "TTTTTT"
         ],
         "radial_passes": [
+          null,
+          "TTTTTT"
+        ],
+        "ramp_angle_deg": [
           null,
           "TTTTTT"
         ],
@@ -3179,6 +3189,10 @@
           "radial_allowance_mm",
           "FFFFFF"
         ],
+        "ramp_angle_deg": [
+          "ramp_angle_deg",
+          "FFFFFF"
+        ],
         "roughingFeed": [
           "roughing_feed_mm_min",
           "FFFFFF"
@@ -4035,14 +4049,6 @@
           "bottom_allowance_mm",
           "FFFFFF"
         ],
-        "chipClearance": [
-          "chip_clearance",
-          "FFFFFF"
-        ],
-        "chip_clearance": [
-          "chip_clearance",
-          "FFFFFF"
-        ],
         "clearance": [
           "clearance_z_mm",
           "FFFFFF"
@@ -4105,6 +4111,10 @@
         ],
         "radial_allowance_mm": [
           "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "ramp_angle_deg": [
+          "ramp_angle_deg",
           "FFFFFF"
         ],
         "rpm": [
@@ -4329,6 +4339,10 @@
         ],
         "radial_allowance_mm": [
           "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "ramp_angle_deg": [
+          "ramp_angle_deg",
           "FFFFFF"
         ],
         "rpm": [
@@ -4978,6 +4992,61 @@
           "FFFFFF"
         ]
       }
+    },
+    "wrapped_pocket": {
+      "native": "wrapped_pocket",
+      "display": "wrapped_pocket",
+      "supported": true,
+      "params": {
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ]
+      }
     }
   },
   "operationKinds": [
@@ -5023,7 +5092,7 @@
         "radialEngagementPct",
         "strategy",
         "cutDirection",
-        "chipClearance",
+        "rampAngle",
         "clearance",
         "heights"
       ]
@@ -5046,7 +5115,7 @@
         "radialEngagementPct",
         "strategy",
         "cutDirection",
-        "chipClearance",
+        "rampAngle",
         "clearance",
         "heights"
       ]
@@ -5069,7 +5138,7 @@
         "radialEngagementPct",
         "strategy",
         "cutDirection",
-        "chipClearance",
+        "rampAngle",
         "clearance",
         "heights"
       ]
@@ -5228,6 +5297,7 @@
         "leadOutType",
         "leadOutSize",
         "profileStart",
+        "rampAngle",
         "clearance",
         "heights"
       ]
@@ -5412,6 +5482,7 @@
         "leaveFloors",
         "floorZ",
         "chipClearance",
+        "rampAngle",
         "clearance",
         "heights"
       ]
@@ -5563,6 +5634,20 @@
         "avoid",
         "height",
         "offsetPasses"
+      ]
+    },
+    {
+      "id": "wrapped_pocket",
+      "name": "Wrapped pocket",
+      "nativeKind": "wrapped_pocket",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover"
       ]
     }
   ]

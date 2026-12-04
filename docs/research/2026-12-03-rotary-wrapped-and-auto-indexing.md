@@ -77,6 +77,17 @@ An alternative is to wrap finished planar toolpaths (Fusion's approach). It is s
 - **Mechanism.** Per sample, an interval (single rotary) or box (two rotaries) of certified joint values around a seed branch, from the accessibility samples. A shortest path picks the homotopy class when the admissible set is disconnected. A banded quadratic program then minimises squared third differences (jerk) with a small pull to the preferred direction, subject to the corridor. Across neighbouring passes a coupling term keeps the field smooth over the part, which is the "across the part" requirement.
 - **Dependency.** Clearance queries come from the general collision work (#22). This layer needs exactly two queries, both of which exist today for part, fixtures and stock: a certified pose check and an accessibility map per point. When #22 adds machine bodies at a pose, the corridor narrows with no change here.
 
+### 4. Posting for controllers without TCP (#44)
+
+Decided by Gardner on Dec 3: Chipwise does the pivot arithmetic for 4-axis machines that do not enable TCP, and keeps TCP posting for machines that do. The choice is made per machine profile.
+
+**Semantics.** Lowered motion is unchanged: tip in the part frame plus physical rotary angles. The `linuxcnc-pivot` post writes, for each block, where the linear axes must be for the tip to be at that point of the turned part, with unwrapped rotary words.
+
+- **Correctness.** (a) Block ends: programmed linear coordinates equal the profile's kinematics applied to the lowered tip and angles, within the rounding budget. (b) Between ends the controller moves every axis linearly, so a turning move is split until the tip's deviation from the lowered path is within the post's chord budget; the bound is analytic and readback recomputes it per block. (c) Winding: A is unwrapped and compared without reduction. (d) Time: turning blocks use inverse time, so the block duration, not a feed along some path, is what the controller is told. All four are checked by the post's own readback, and (a) to (c) again by replaying the posted text through the simulator's independent kinematics.
+- **Assumption.** The controller interpolates all axes linearly in one block and applies tool length along machine Z (`G43`). That is LinuxCNC `trivkins` with `WRAPPED_ROTARY = 0`.
+- **Cost, not correctness.** Each turning block is timed as an exact-stop block, which is the shared timing model. Short blocks therefore run slower than the programmed feed. Blending them would need a bound on the error relative to the turning part, which nothing provides yet.
+- **Compatibility guard.** A rotary profile without TCP stays the plain XYZ model for a job that never asks for an orientation, so existing three-axis jobs on that machine do not change.
+
 ## Order of work
 
 1. Wrap frame, unroll and reachability in `chipwise-ops-rotary::wrapped`, with a wrapped pocket pattern; gate tests on `xyza-table` and a two-rotary profile; Lab case with pictures.

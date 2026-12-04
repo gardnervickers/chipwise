@@ -242,6 +242,10 @@ impl Contour {
                 self.direction.clear_side()
             },
             entry: Vec::new(),
+            // A lead reaching the wall cuts the last of the finishing skin,
+            // so its cutting edge may touch stock. Its outer end stays in air.
+            // Wear leads keep their own fallback to cutting leads.
+            cutting_leads: self.compensation != Compensation::Wear,
             ..LinkOptions::default()
         }
     }

@@ -229,7 +229,7 @@ fn operation_hasher(
     incoming_stock: Option<StockFingerprint>,
     options: &PlanOptions,
 ) -> Option<FingerprintHasher> {
-    if env.pose_obstacles.is_some() || env.stock.is_some() != incoming_stock.is_some() {
+    if env.stock.is_some() != incoming_stock.is_some() {
         return None;
     }
 
@@ -277,6 +277,10 @@ fn operation_hasher(
     h.write_bytes(component_key(|key| job.pattern.fingerprint(key))?.as_bytes());
     h.write_bytes(component_key(|key| job.policy.fingerprint(key))?.as_bytes());
     h.write_bytes(component_key(|key| env.admissible.fingerprint(key))?.as_bytes());
+    if let Some(obstacles) = env.pose_obstacles {
+        h.write_str("pose-obstacles");
+        h.write_bytes(component_key(|key| obstacles.fingerprint(key))?.as_bytes());
+    }
     if !h.cacheable {
         return None;
     }

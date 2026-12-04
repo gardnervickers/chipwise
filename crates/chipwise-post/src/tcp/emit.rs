@@ -16,7 +16,7 @@ use chipwise_geom::{
 };
 use chipwise_kinematics::{
     IDENTITY, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion, TcpMove,
-    add, norm, sub,
+    add, norm, scale, sub,
 };
 use chipwise_toolpath::{
     CompensationChange, CompensationSide, CubicSpline, Feed, MAX_WEAR_RADIUS_MM, MachineEvent,
@@ -24,6 +24,7 @@ use chipwise_toolpath::{
 };
 
 use super::curve::{ArcBlock, Curve, grid, plane_axes, plane_word};
+use super::pivot;
 use super::{
     AngularFeed, Checks, Descriptor, Dialect, Error, ErrorKind, Frame, Lines, MoveLines,
     OperationHeights, OperationPathControl, Options, Orientation, Posted, Request, Switch,
@@ -62,8 +63,19 @@ pub fn blend_tolerance_mm(budget: ToleranceBudget, cap: f64) -> f64 {
 pub(super) enum Rate {
     Rapid,
     Linear(f64),
-    PerRev { feed: f64, rpm: f64 },
-    Rotary { feed: f64, seconds: f64 },
+    PerRev {
+        feed: f64,
+        rpm: f64,
+    },
+    Rotary {
+        feed: f64,
+        seconds: f64,
+    },
+    /// G93 block completed in the given time, with F in reciprocal minutes.
+    Inverse {
+        per_minute: f64,
+        seconds: f64,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +130,8 @@ pub(super) struct Plan<'a> {
     pub kin: Box<dyn Kinematics>,
     pub tool_table: Vec<&'a ToolAssignment>,
     pub multi: bool,
+    /// The post applies the machine's kinematics because the controller has no TCP.
+    pub pivot: bool,
     pub vector: bool,
     pub rotary_epsilon: f64,
     pub feed_epsilon: f64,
@@ -376,6 +390,7 @@ pub(super) fn emit<'a>(
             tool_table,
             moves,
             multi,
+            pivot: switch == Some(Switch::Pivot),
             vector: multi && options.orientation == Orientation::Vector,
             pieces: Vec::new(),
             dwells: Vec::new(),
@@ -509,7 +524,7 @@ fn machine_config(
             None,
         ),
         Some(Switch::SeparateM { on, off }) => (None, Some([on, off])),
-        None => (None, None),
+        Some(Switch::Pivot) | None => (None, None),
     };
     MachineConfig {
         rotary_a,
@@ -518,7 +533,11 @@ fn machine_config(
         tcp,
         tcp_m,
         tools,
-        tcp_cycles: !desc.tcp_cycle_planes.is_empty() && switch.is_some(),
+        tcp_cycles: !desc.tcp_cycle_planes.is_empty()
+            && matches!(
+                switch,
+                Some(Switch::LengthG { .. } | Switch::SeparateM { .. })
+            ),
         rapid_rate_mm_min: machine.machine().max_rapid_mm_min.unwrap_or(3000.0),
         work_offsets: BTreeMap::from([(
             request.work_offset.code().into(),
@@ -875,7 +894,7 @@ impl<'a> Writer<'a> {
             Some(Switch::LengthG { off, .. }) => {
                 self.tool_length(&g_word(off), None)?;
             }
-            None => {
+            Some(Switch::Pivot) | None => {
                 self.tool_length("G49", None)?;
             }
         }
@@ -1280,6 +1299,13 @@ impl<'a> Writer<'a> {
             }
             let planes = if self.wear_active.is_some() {
                 &[Plane::Xy]
+            } else if self.plan.pivot {
+                // A turned part turns its arcs out of the principal planes.
+                if self.pivot_is_identity(motion, &[curve.from, curve.to, curve.center])? {
+                    &[Plane::Xy, Plane::Zx, Plane::Yz][..]
+                } else {
+                    &[]
+                }
             } else if self.plan.multi {
                 self.desc.tcp_arc_planes
             } else {
@@ -1484,6 +1510,9 @@ impl<'a> Writer<'a> {
         fraction: [f64; 2],
         wear: Option<CompensationChange>,
     ) -> Result<(), Error> {
+        if self.plan.pivot {
+            return self.pivot_line(motion, from, to, fraction);
+        }
         let still_tip = grid(self.linear, from).map_err(|e| self.bad(e))?
             == grid(self.linear, to).map_err(|e| self.bad(e))?;
         let a = grid(self.rotary, abc(motion.from)).map_err(|e| self.bad(e))?;
@@ -1559,6 +1588,147 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn gauge(&self, motion: &TcpMove) -> Result<f64, Error> {
+        let number = self
+            .plan
+            .tool_table
+            .get(motion.tool)
+            .ok_or_else(|| self.bad("Unknown lowered tool index"))?
+            .number;
+        Ok(self
+            .plan
+            .posted
+            .gauge_lengths
+            .get(&number)
+            .copied()
+            .unwrap_or_default())
+    }
+
+    /// Whether the machine's kinematics leave these work points where they
+    /// are at the move's rotary angles, so an arc through them keeps its plane.
+    fn pivot_is_identity(&self, motion: &TcpMove, points: &[Point]) -> Result<bool, Error> {
+        let gauge = self.gauge(motion)?;
+        let angles = abc(motion.from);
+        Ok(points.iter().all(|&point| {
+            norm(sub(
+                pivot::carriage(self.plan.kin.as_ref(), point, angles, gauge),
+                point,
+            )) <= 1e-9
+        }))
+    }
+
+    /// Write a straight tip move for a controller without TCP: apply the
+    /// kinematics to each end, and split a turning move into blocks short
+    /// enough that linear axis motion stays on the lowered path.
+    fn pivot_line(
+        &mut self,
+        motion: &TcpMove,
+        from: Point,
+        to: Point,
+        fraction: [f64; 2],
+    ) -> Result<(), Error> {
+        let gauge = self.gauge(motion)?;
+        let rapid = motion.motion == TcpMotion::Rapid;
+        let span = fraction[1] - fraction[0];
+        let angles =
+            |f: f64| pivot::angles_at(abc(motion.from), abc(motion.to), fraction[0] + span * f);
+        let bound = pivot::chord_bound(
+            self.request.machine,
+            gauge,
+            [from, to],
+            [angles(0.0), angles(1.0)],
+        );
+        let budget = self.plan.posted.checks.linearization_mm;
+        let tolerance = if rapid {
+            budget.max(pivot::RAPID_CHORD_MM)
+        } else {
+            budget
+        };
+        let count = pivot::pieces(bound, tolerance)
+            .ok_or_else(|| self.bad("A turning move exceeds the post linearization work limit"))?;
+        let turning = grid(self.rotary, abc(motion.from)).map_err(|e| self.bad(e))?
+            != grid(self.rotary, abc(motion.to)).map_err(|e| self.bad(e))?;
+        let kin = self.plan.kin.as_ref();
+        let mut previous = grid(self.linear, pivot::carriage(kin, from, angles(0.0), gauge))
+            .map_err(|e| self.bad(e))?;
+        for piece in 1..=count {
+            let local = [
+                (piece - 1) as f64 / count as f64,
+                piece as f64 / count as f64,
+            ];
+            let tip = add(from, scale(sub(to, from), local[1]));
+            let target = grid(
+                self.linear,
+                pivot::carriage(self.plan.kin.as_ref(), tip, angles(local[1]), gauge),
+            )
+            .map_err(|e| self.bad(e))?;
+            let rotary = grid(self.rotary, angles(local[1])).map_err(|e| self.bad(e))?;
+            let still = target == previous;
+            if still && rotary == self.angles {
+                continue;
+            }
+            let mut words = vec![if rapid { "G0" } else { "G1" }.to_string()];
+            if !still {
+                self.coordinates(&mut words, XYZ, target, self.linear)?;
+            }
+            for axis in self.request.machine.rotaries() {
+                let i = axis.name.index() - 3;
+                if rotary[i] != self.angles[i] {
+                    let letter = axis.name.as_str().as_bytes()[0].to_ascii_uppercase();
+                    words.push(
+                        self.rotary
+                            .word(letter.into(), rotary[i])
+                            .map_err(|e| self.bad(e))?,
+                    );
+                }
+            }
+            let rate = if rapid || !turning {
+                // With the rotaries still the programmed path has the tip's length.
+                self.rate(motion, None)?
+            } else {
+                // Each block starts and ends at rest, so its time is the
+                // feed time stretched by what the joints need to get moving.
+                let nominal = motion.duration_s * span * (local[1] - local[0]);
+                let seconds = pivot::exact_stop_seconds(
+                    self.plan.kin.as_ref(),
+                    joints(previous, self.angles),
+                    joints(target, rotary),
+                    nominal,
+                );
+                if !(nominal > 0.0 && seconds.is_finite() && seconds > 0.0) {
+                    return Err(self.bad("A turning feed move has no positive duration"));
+                }
+                // Round F down, never up: a block at a joint's rate limit
+                // must not be told to finish sooner than it can.
+                let scale = 10_f64.powi(self.feed.decimals as i32);
+                let per_minute = (60.0 / seconds * scale).floor() / scale;
+                if per_minute <= 0.0 {
+                    return Err(
+                        self.bad("A turning block is too slow for the inverse-time feed word")
+                    );
+                }
+                Rate::Inverse {
+                    per_minute,
+                    seconds: 60.0 / per_minute,
+                }
+            };
+            self.angles = rotary;
+            previous = target;
+            self.feed_words(&mut words, rate)?;
+            let line = self.block(words.join(" "))?;
+            self.plan.pieces.push(Piece {
+                line,
+                move_index: self.move_index,
+                fraction: [fraction[0] + span * local[0], fraction[0] + span * local[1]],
+                rate,
+                arc_plane: None,
+                cycle_code: None,
+                spline: None,
+            });
+        }
+        Ok(())
+    }
+
     fn rate(&mut self, motion: &TcpMove, angular: Option<f64>) -> Result<Rate, Error> {
         let result = if let Some(distance) = angular {
             let seconds = motion.duration_s;
@@ -1600,6 +1770,7 @@ impl<'a> Writer<'a> {
         let (mode, feed) = match rate {
             Rate::Rapid => return Ok(()),
             Rate::Linear(feed) | Rate::Rotary { feed, .. } => ("G94", feed),
+            Rate::Inverse { per_minute, .. } => ("G93", per_minute),
             Rate::PerRev { feed, .. } => ("G95", feed),
         };
         if self.feed.rounded(feed).map_err(|e| self.bad(e))? <= 0.0 {

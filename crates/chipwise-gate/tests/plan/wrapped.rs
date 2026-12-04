@@ -29,6 +29,8 @@ const FLOOR_FACE: u32 = 2;
 const CORE: u32 = 3;
 const WALL: u32 = 4;
 const END: u32 = 5;
+const GROOVE_U: [f64; 2] = [8.0, 16.0];
+const GROOVE_STEPS: u32 = 192;
 
 /// Radial direction at an angle about X measured from +Z, so the pocket
 /// faces the spindle of a table machine at its home orientation.
@@ -48,15 +50,46 @@ fn part() -> Case {
         (1..REST_STEPS)
             .map(|j| HALF_ANGLE + (TAU - 2.0 * HALF_ANGLE) * f64::from(j) / f64::from(REST_STEPS)),
     );
+    bar(
+        "gate/wrapped-pocket",
+        "Bar with a radial-walled pocket",
+        &angles,
+        |lo, hi, j| lo >= POCKET_U[0] && hi <= POCKET_U[1] && j < POCKET_STEPS as usize,
+        |lo, hi, j| {
+            lo >= POCKET_U[0] + 2.0
+                && hi <= POCKET_U[1] - 2.0
+                && (CORE_STEPS as usize..(POCKET_STEPS - CORE_STEPS) as usize).contains(&j)
+        },
+    )
+}
+
+/// A bar with a groove all the way around it between two axial walls.
+fn grooved() -> Case {
+    let angles: Vec<f64> = (0..GROOVE_STEPS)
+        .map(|j| -std::f64::consts::PI + TAU * f64::from(j) / f64::from(GROOVE_STEPS))
+        .collect();
+    bar(
+        "gate/wrapped-groove",
+        "Bar with a groove around it",
+        &angles,
+        |lo, hi, _| lo >= GROOVE_U[0] && hi <= GROOVE_U[1],
+        |lo, hi, _| lo >= GROOVE_U[0] + 2.0 && hi <= GROOVE_U[1] - 2.0,
+    )
+}
+
+/// A closed bar meshed on 1 mm stations and the given angles about X. Cells
+/// for which `pocket(start, end, column)` holds lie at the floor radius;
+/// those for which `core` holds also form the target face set.
+fn bar(
+    id: &str,
+    name: &str,
+    angles: &[f64],
+    pocket_cell: impl Fn(f64, f64, usize) -> bool,
+    core_cell: impl Fn(f64, f64, usize) -> bool,
+) -> Case {
     let stations: Vec<f64> = (0..=24).map(f64::from).collect();
-    let pocket_cell = |i: usize, j: usize| {
-        stations[i] >= POCKET_U[0] && stations[i + 1] <= POCKET_U[1] && j < POCKET_STEPS as usize
-    };
-    let core_cell = |i: usize, j: usize| {
-        stations[i] >= POCKET_U[0] + 2.0
-            && stations[i + 1] <= POCKET_U[1] - 2.0
-            && (CORE_STEPS as usize..(POCKET_STEPS - CORE_STEPS) as usize).contains(&j)
-    };
+    let pocket_cell = |i: usize, j: usize| pocket_cell(stations[i], stations[i + 1], j);
+    let core_cell = |i: usize, j: usize| core_cell(stations[i], stations[i + 1], j);
     let radius = |i: usize, j: usize| if pocket_cell(i, j) { FLOOR } else { RADIUS };
     let at = |i: usize, j: usize, r: f64| {
         Vec3::new(stations[i], 0.0, 0.0) + r * radial(angles[j % angles.len()])
@@ -170,8 +203,8 @@ fn part() -> Case {
     .unwrap();
     assert!(part.is_closed());
     let mut case = Case::from_mesh(
-        "gate/wrapped-pocket",
-        "Bar with a radial-walled pocket",
+        id,
+        name,
         part,
         StockShape::Cylinder {
             start: [0.0; 3],
@@ -205,12 +238,22 @@ fn pocket_pattern() -> WrappedPocket {
         ramp_angle: 5.0_f64.to_radians(),
         wall_pass: true,
         cut_feed_mm_min: 240.0,
+        around: false,
     }
 }
 
 const TARGET: &[&str] = &["floor-core"];
 
 fn slice<'a>(case: &'a Case, operation: &'a OpInput<'a>, machine: &'a str) -> Slice<'a> {
+    slice_for(case, operation, machine, "iso-tcp")
+}
+
+fn slice_for<'a>(
+    case: &'a Case,
+    operation: &'a OpInput<'a>,
+    machine: &'a str,
+    dialect: &'a str,
+) -> Slice<'a> {
     static FACES: std::sync::LazyLock<Vec<String>> =
         std::sync::LazyLock::new(|| TARGET.iter().map(|face| face.to_string()).collect());
     Slice {
@@ -218,7 +261,7 @@ fn slice<'a>(case: &'a Case, operation: &'a OpInput<'a>, machine: &'a str) -> Sl
         case,
         operation,
         machine,
-        dialect: "iso-tcp",
+        dialect,
         setup: Default::default(),
         assembly: None,
         target_faces: &FACES,
@@ -287,6 +330,35 @@ fn pocket_on(machine_name: &str) {
     }
 }
 
+/// A controller without TCP gets the same pocket: the post does the pivot
+/// arithmetic and the independent replay of its program still passes.
+#[test]
+fn wrapped_pocket_posts_for_a_controller_without_tcp() {
+    let case = part();
+    let frame = WrapFrame::from_face(&case.part, FaceId(OUTER), Unit3::Z).unwrap();
+    let pattern = pocket_pattern();
+    let mut op = operation(
+        &case,
+        "wrapped-pocket",
+        frame.chart(),
+        &pattern,
+        &ChartNormal,
+    );
+    op.allowance = 0.0;
+    op.depth = FLOOR - RADIUS;
+    let report = GateRun::verify(&slice_for(&case, &op, "xyza-table", "linuxcnc-pivot")).unwrap();
+    let text = report.posted_text.unwrap();
+    // No TCP switching, inverse-time feed on turning blocks, unwrapped A words.
+    assert!(!text.contains("G43.4") && !text.contains("M428"));
+    assert!(
+        text.lines()
+            .any(|line| line.contains("G93") && line.contains(" A"))
+    );
+    assert!(text.lines().any(|line| line.contains("G94")));
+    let preview: Vec<_> = text.lines().take(40).collect();
+    eprintln!("{}", preview.join("\n"));
+}
+
 /// Write the planned pocket as a static Lab case for viewing:
 /// `CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data cargo test -p chipwise-gate --test plan export_wrapped -- --ignored`
 #[test]
@@ -320,4 +392,62 @@ fn export_wrapped_pocket_lab_case() {
         &chipwise_camcheck::lab::metrics_root(),
     )
     .unwrap();
+}
+
+/// A groove all the way around the bar: rows turn full circles and the two
+/// axial walls are finished as closed circles, with no seam left behind.
+#[test]
+fn wrapped_groove_runs_all_the_way_around() {
+    let case = grooved();
+    let frame = WrapFrame::from_face(&case.part, FaceId(OUTER), Unit3::Z).unwrap();
+    let half = std::f64::consts::PI * RADIUS;
+    let pattern = WrappedPocket {
+        region: Region2::rectangle(
+            Point2::new(GROOVE_U[0], -half),
+            Point2::new(GROOVE_U[1], half),
+        )
+        .unwrap(),
+        around: true,
+        ..pocket_pattern()
+    };
+    let mut op = operation(
+        &case,
+        "wrapped-groove",
+        frame.chart(),
+        &pattern,
+        &ChartNormal,
+    );
+    op.allowance = 0.0;
+    op.depth = FLOOR - RADIUS;
+    let report = GateRun::verify(&slice(&case, &op, "xyza-table")).unwrap();
+    let path = report.canonical.unwrap();
+    let cuts: Vec<_> = cut_spans(&path)
+        .filter_map(|span| match span {
+            Span::Simultaneous { samples, .. } => Some(samples),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(cuts.iter().all(|sample| sample.axis.get().x.abs() < 1e-9));
+    assert!(
+        cuts.iter()
+            .all(|sample| sample.tip.dot(sample.axis.get()) > FLOOR - 1e-9)
+    );
+    // The floor is cut at every angle around the bar.
+    let mut seen = [false; 36];
+    for sample in &cuts {
+        let axis = sample.axis.get();
+        let angle = (-axis.y).atan2(axis.z).rem_euclid(TAU);
+        seen[((angle / TAU * 36.0) as usize).min(35)] = true;
+    }
+    assert!(seen.iter().all(|&hit| hit), "{seen:?}");
+    // Both axial walls get a flank pass: the tip a cutter radius in from each.
+    for wall in GROOVE_U {
+        let inside = if wall == GROOVE_U[0] { CUTTER } else { -CUTTER };
+        assert!(
+            cuts.iter()
+                .any(|sample| (sample.tip.x - (wall + inside)).abs() < 0.01),
+            "no flank pass at the wall at X{wall}"
+        );
+    }
 }

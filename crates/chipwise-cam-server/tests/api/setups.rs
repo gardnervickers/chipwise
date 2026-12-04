@@ -993,3 +993,38 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
         clear["readiness"]
     );
 }
+
+/// A block over a datum pad at the stock corner costs a detour, not the job:
+/// roughing and finishing plan around it, transfers pass over it, and the
+/// material it protects is reported (issue 49).
+#[tokio::test]
+async fn keep_out_over_a_datum_pad_plans_around_it() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    // The setup origin is the stock's low corner; the pad guards the part's
+    // -X/-Y top corner, its lower face just above the stock.
+    let pad = json!({"items":[{"id":"pad","name":"Datum pad","kind":"box","center":[-50,-30],
+        "size":[20,20],"zMin":26.1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]});
+    let edit = job.edit("PUT", "/fixtures", pad, rev(&initial)).await;
+    let guarded = job.plan(rev(&edit)).await;
+    assert_eq!(
+        guarded["readiness"]["blockers"],
+        json!([]),
+        "{}",
+        guarded["readiness"]
+    );
+    let ops = guarded["setups"][0]["ops"].as_array().unwrap();
+    for kind in ["facing", "rough3d", "flatFinish"] {
+        for op in ops.iter().filter(|op| op["kind"] == kind) {
+            assert_eq!(op["status"], "generated", "{kind}: {op}");
+        }
+    }
+    let notes = guarded["readiness"]["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note["kind"] == "left" && note["target"]["fixture"] == "pad"),
+        "{}",
+        guarded["readiness"]
+    );
+}

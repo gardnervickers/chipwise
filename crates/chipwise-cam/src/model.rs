@@ -69,6 +69,44 @@ pub enum Stock {
     Box {
         size: [f64; 3],
     },
+    /// Round bar stock coaxial with a part-frame axis through the centre of
+    /// the part's bounds.
+    Bar {
+        axis: BarAxis,
+        /// Bar diameter in millimetres. It must enclose the part, which the
+        /// part's bounds alone cannot prove, so it is never inferred.
+        diameter: f64,
+        /// Extra length beyond the part at each end, in millimetres.
+        ends: f64,
+    },
+}
+
+/// The part-frame axis a bar runs along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarAxis {
+    #[default]
+    X,
+    Y,
+    Z,
+}
+
+impl BarAxis {
+    pub const fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+            Self::Z => 2,
+        }
+    }
+}
+
+/// A bar blank in some frame: the centres of its end faces and its radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarBlank {
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+    pub radius: f64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -96,6 +134,12 @@ enum StockShape {
     Box {
         size: [f64; 3],
     },
+    Bar {
+        axis: BarAxis,
+        diameter: f64,
+        #[serde(default)]
+        ends: f64,
+    },
 }
 
 impl From<Stock> for StockShape {
@@ -116,6 +160,15 @@ impl From<Stock> for StockShape {
                 per_side,
             },
             Stock::Box { size } => Self::Box { size },
+            Stock::Bar {
+                axis,
+                diameter,
+                ends,
+            } => Self::Bar {
+                axis,
+                diameter,
+                ends,
+            },
         }
     }
 }
@@ -148,6 +201,15 @@ impl<'de> Deserialize<'de> for Stock {
                 per_side,
             },
             StockShape::Box { size } => Self::Box { size },
+            StockShape::Bar {
+                axis,
+                diameter,
+                ends,
+            } => Self::Bar {
+                axis,
+                diameter,
+                ends,
+            },
         })
     }
 }
@@ -191,6 +253,28 @@ impl Stock {
                 min: *min,
                 max: *max,
             },
+            Self::Bar { .. } => {
+                let bar = self.bar(part)?.expect("a bar stock has a bar blank");
+                let along = (0..3)
+                    .find(|&i| bar.start[i] != bar.end[i])
+                    .unwrap_or_default();
+                Bounds {
+                    min: std::array::from_fn(|i| {
+                        if i == along {
+                            bar.start[i].min(bar.end[i])
+                        } else {
+                            bar.start[i] - bar.radius
+                        }
+                    }),
+                    max: std::array::from_fn(|i| {
+                        if i == along {
+                            bar.start[i].max(bar.end[i])
+                        } else {
+                            bar.start[i] + bar.radius
+                        }
+                    }),
+                }
+            }
         }
         .validate("stock")?;
         if (0..3).any(|i| bounds.min[i] > part.min[i] + 1e-7 || bounds.max[i] < part.max[i] - 1e-7)
@@ -198,6 +282,50 @@ impl Stock {
             return Err("stock must enclose the part".into());
         }
         Ok(bounds)
+    }
+}
+
+impl Stock {
+    /// The bar blank in part coordinates, for bar stock.
+    ///
+    /// The bar is centred on the part's bounds across its axis. Its diameter
+    /// must at least span the part across that axis; a part with corners
+    /// outside the circle is reported by the planner and the verifier.
+    pub fn bar(&self, part: Bounds) -> Result<Option<BarBlank>, String> {
+        let &Self::Bar {
+            axis,
+            diameter,
+            ends,
+        } = self
+        else {
+            return Ok(None);
+        };
+        if !(diameter.is_finite() && diameter > 0.0 && diameter <= 1e6) {
+            return Err("bar stock needs a positive diameter in millimetres".into());
+        }
+        if !(ends.is_finite() && (0.0..=1e6).contains(&ends)) {
+            return Err("bar stock end allowance must be nonnegative millimetres".into());
+        }
+        let along = axis.index();
+        let center: [f64; 3] = std::array::from_fn(|i| (part.min[i] + part.max[i]) / 2.);
+        let span = (0..3)
+            .filter(|&i| i != along)
+            .map(|i| part.max[i] - part.min[i])
+            .fold(0.0, f64::max);
+        if diameter + 1e-7 < span {
+            return Err(format!(
+                "a {diameter} mm bar is narrower than the part's {span:.3} mm across its axis"
+            ));
+        }
+        let mut start = center;
+        let mut end = center;
+        start[along] = part.min[along] - ends;
+        end[along] = part.max[along] + ends;
+        Ok(Some(BarBlank {
+            start,
+            end,
+            radius: diameter / 2.,
+        }))
     }
 }
 

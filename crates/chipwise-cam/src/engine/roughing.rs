@@ -7,7 +7,10 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{Point3, PointIn, Region2};
 use chipwise_ops_prismatic::{
-    adaptive::{Adaptive, LevelFamily, PlanarFloor, PlanarLevels, RoughingParams, link_options},
+    adaptive::{
+        Adaptive, DEFAULT_RAMP_ANGLE, LevelFamily, PlanarFloor, PlanarLevels, RoughingParams,
+        link_options,
+    },
     facing::CutDirection,
     pocket::Pocket,
 };
@@ -23,12 +26,13 @@ use crate::{
 };
 
 use super::spec::params::{
-    CHIP_CLEARANCE, CLEARANCE, CONTAINMENT, CUT_DIRECTION, ENGAGEMENT, FEED, FLOOR_Z, LEAVE_FLOORS,
-    LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER, STRATEGY,
+    CLEARANCE, CONTAINMENT, CUT_DIRECTION, ENGAGEMENT, FEED, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS,
+    PLUNGE, Param, RAMP_ANGLE, SPINDLE_RPM, STEPDOWN, STEPOVER, STRATEGY, ramp_angle_deg,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 mod bores;
+mod keep_outs;
 
 #[derive(Default)]
 pub(super) struct Planner {
@@ -93,6 +97,9 @@ impl NextPlanner for Planner {
                 ));
             }
         };
+        let ramp_angle = ramp_angle_deg(parameter(op, &RAMP_ANGLE))
+            .map_err(invalid)?
+            .map_or(DEFAULT_RAMP_ANGLE, f64::to_radians);
         let params = RoughingParams {
             floor,
             stepdown: number(&STEPDOWN)?,
@@ -133,7 +140,9 @@ impl NextPlanner for Planner {
                 "Roughing containment requires selected pocket features or floor faces.".into(),
             ));
         }
+        // An oriented operation's picks resolve in its own index frame.
         if region.is_some()
+            && op.orientation.is_none()
             && ["rotation", "origin_model"]
                 .iter()
                 .any(|key| input.operation_setup[*key] != input.resolved_setup[*key])
@@ -173,7 +182,21 @@ impl NextPlanner for Planner {
         let chart = resolved.chart();
         let axis = resolved.policy();
         let part = input.part_mesh().map_err(invalid)?;
-        let planar = PlanarLevels { part };
+        // Level sections treat the part as geometry to plan around. Add the
+        // setup's authored keep-outs so the clearing kernel routes around
+        // them, with its own entries and links, instead of having its passes
+        // clipped into pieces afterwards.
+        let guarded = keep_outs::retained_geometry(
+            part,
+            input.resolved_setup,
+            &op.id,
+            resolved.axis,
+            params.radial_allowance,
+        )
+        .map_err(invalid)?;
+        let planar = PlanarLevels {
+            part: guarded.as_ref().unwrap_or(part),
+        };
         let picked = bores::picked_levels(
             &planar,
             input.geometry,
@@ -186,7 +209,7 @@ impl NextPlanner for Planner {
         } else {
             Vec::new()
         };
-        let floor_levels: Vec<PlanarFloor> =
+        let mut floor_levels: Vec<PlanarFloor> =
             if region.is_none() && !pocket && op.orientation.is_none() {
                 input
                     .geometry
@@ -198,6 +221,18 @@ impl NextPlanner for Planner {
             } else {
                 Vec::new()
             };
+        // Facing owns the skin over the part's top face, but it cannot reach
+        // as close to a keep-out as this tool can. Clear what it leaves there
+        // as rest stock over the top face, like any other shelf.
+        if guarded.is_some()
+            && region.is_none()
+            && !pocket
+            && op.orientation.is_none()
+            && let Some(top) = keep_outs::top_floor(part, frame.inverse())
+            && floor_levels.iter().all(|floor| floor.z < top.z)
+        {
+            floor_levels.push(top);
+        }
         let picked_floor = approach_region.as_ref().and(region.as_ref());
         let reserved = planar.with_features(&reservations, &floor_levels, picked_floor);
         let levels: &dyn LevelFamily = match &picked {
@@ -217,12 +252,14 @@ impl NextPlanner for Planner {
             levels,
             feed_mm_min: feed,
             entry_feed_mm_min: plunge,
+            ramp_angle,
         };
         let pocket_pattern = Pocket {
             params,
             levels,
             feed_mm_min: feed,
             entry_feed_mm_min: plunge,
+            ramp_angle,
         };
         let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adaptive };
         let mut options = link_options();
@@ -243,11 +280,6 @@ impl NextPlanner for Planner {
             // level kernel. Proving their links against that snapshot avoids
             // rebuilding stock after each batch of supplemental shelf cuts.
             options.stock_linking = StockLinking::Incoming;
-        }
-        if let Some(value) = parameter(op, &CHIP_CLEARANCE) {
-            options.chip_clearance = CHIP_CLEARANCE
-                .decode(Some(value))
-                .ok_or_else(|| invalid("Roughing chip clearance must be true or false.".into()))?;
         }
         let mut planned = chain(
             &OpInput {
@@ -277,7 +309,10 @@ impl NextPlanner for Planner {
                 parameters: Default::default(),
             },
             options,
-        )?;
+        )
+        .map_err(|error| {
+            keep_outs::blocked(error, input.resolved_setup, input.operation_setup, &op.id)
+        })?;
         if planned.path.is_none() {
             return Err(invalid("Roughing did not produce a toolpath.".into()));
         }

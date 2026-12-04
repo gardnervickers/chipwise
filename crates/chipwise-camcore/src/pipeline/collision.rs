@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    CollisionResponse, OpInput, PlanError, PlanErrorKind, Stage,
+    CollisionResponse, OpInput, PlanError, PlanErrorKind, PoseHit, Stage,
     precedence::{GuideCast, contact_floor, select},
     resolve::{PassResolver, ResolveCtx, pose},
 };
@@ -38,7 +38,8 @@ impl PassResolver<'_, '_, '_> {
     fn recovered_pose_clear(&self, sample: &PoseSample) -> Result<bool, PlanError> {
         Ok(
             self.pose_clear(&self.pose_report(sample, Stage::Clearance)?)
-                && self.avoid_pose(sample, Stage::Clearance)?.is_none(),
+                && self.avoid_pose(sample, Stage::Clearance)?.is_none()
+                && self.machine_pose(sample).is_none(),
         )
     }
 
@@ -58,6 +59,7 @@ impl PassResolver<'_, '_, '_> {
             report,
             pass_id,
             avoid,
+            machine,
             accept,
         } = recovery;
         // Use the failing certified assembly margin, with scene insertion
@@ -75,7 +77,8 @@ impl PassResolver<'_, '_, '_> {
             })
             .or_else(|| {
                 (report.gouge.lower_bound < -env.tolerance.total()).then_some(ObstacleKind::Part)
-            });
+            })
+            .or_else(|| machine.map(|_| ObstacleKind::Machine));
         let mut blocked_contact = None;
         for response in responses(job) {
             env.cancellation.check(&job.op, Stage::Clearance)?;
@@ -144,6 +147,9 @@ impl PassResolver<'_, '_, '_> {
                 PlanErrorKind::CollisionUnresolved,
                 "The incoming tilted cutting chord exceeds or could not certify the contact allowance.",
             ));
+        }
+        if let Some(hit) = machine.filter(|_| self.pose_clear(report)) {
+            return Err(PlanError::machine(&job.op, Stage::Clearance, hit.clone()));
         }
         let message = if report.clearance.ok {
             "The cutting edge cannot be certified clear of the part and its allowance.".into()
@@ -356,8 +362,10 @@ impl PassResolver<'_, '_, '_> {
     ) -> Result<bool, PlanError> {
         let ResolveCtx { env, .. } = self.context;
         from.map_or(Ok(true), |from| {
-            self.changed_chord_gouge_bound(from, to, stage, env.tolerance.total())
-                .map(|bound| bound.is_some())
+            Ok(self
+                .changed_chord_gouge_bound(from, to, stage, env.tolerance.total())?
+                .is_some()
+                && self.machine_chord(from, to).is_none())
         })
     }
 }
@@ -373,6 +381,7 @@ pub(super) struct Recovery<'a, 'mesh> {
     pub report: &'a PoseReport,
     pub pass_id: u32,
     pub avoid: Option<AvoidHit<'a>>,
+    pub machine: Option<&'a PoseHit>,
     pub accept: &'a dyn Fn(&PoseSample) -> bool,
 }
 
@@ -447,6 +456,15 @@ pub(super) fn collision(
             PlanErrorKind::CollisionUnresolved,
             message,
         ))
+    }
+}
+
+/// Fail on a machine finding along a cutting chord unless the job trims.
+pub(super) fn machine_collision(job: &OpInput<'_>, hit: PoseHit) -> Result<(), PlanError> {
+    if trims(job) {
+        Ok(())
+    } else {
+        Err(PlanError::machine(&job.op, Stage::Clearance, hit))
     }
 }
 

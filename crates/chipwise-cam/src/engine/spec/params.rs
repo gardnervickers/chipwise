@@ -57,6 +57,19 @@ impl Param<f64> {
     }
 }
 
+/// The user's ramp angle in degrees, or `None` for the strategy's default.
+/// Strategies keep their own defaults; they never derive the angle.
+pub fn ramp_angle_deg(value: Option<&Value>) -> Result<Option<f64>, String> {
+    match value.filter(|value| !value.is_null()) {
+        None => Ok(None),
+        Some(value) => RAMP_ANGLE
+            .decode(Some(value))
+            .filter(|deg| *deg > 0.0 && *deg < 90.0)
+            .map(Some)
+            .ok_or_else(|| "Ramp angle must be greater than 0 and less than 90 degrees.".into()),
+    }
+}
+
 impl Param<str> {
     pub fn decode<'a>(&self, value: Option<&'a Value>) -> Option<&'a str> {
         value?.as_str()
@@ -71,6 +84,7 @@ impl Param<bool> {
 
 pub const FEED: Param<f64> = Param::new(&settings::FEED);
 pub const PLUNGE: Param<f64> = Param::new(&settings::PLUNGE);
+pub const RAMP_ANGLE: Param<f64> = Param::new(&settings::RAMP_ANGLE);
 pub const SPINDLE_RPM: Param<f64> = Param::new(&settings::SPINDLE_RPM);
 pub const FLOOR_Z: Param<f64> = Param::new(&settings::FLOOR_Z);
 pub const CLEARANCE: Param<f64> = Param::new(&settings::CLEARANCE);

@@ -28,7 +28,7 @@ use chipwise_camcore::{
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{
     Point2, Point3, Unit2, Unit3, Vec2,
-    plane2d::{Contour2, OffsetOptions, Region2, Seg2},
+    plane2d::{BooleanOp, Contour2, OffsetOptions, Region2, Seg2},
     tolerance::ToleranceStage,
 };
 use chipwise_toolpath::{Feed, MoveKind, MoveTag, PoseSample};
@@ -48,6 +48,14 @@ const WALL_LEAD_FRACTION: f64 = 0.75;
 const WALL_LEAD_LIFT_MM: f64 = 0.5;
 /// Spacing of the containment samples on a connection between rows.
 const CONNECTOR_SAMPLE_MM: f64 = 0.05;
+/// Turns repeated to either side of a region that runs around the part.
+const TURNS: i32 = 2;
+/// Parameter distance within which a row piece meets the end of a turn.
+const SEAM_EPS: f64 = 1e-9;
+/// Gap between neighbouring turns of a region that is closed as roundoff, in mm.
+const SEAM_CLOSE_MM: f64 = 1e-3;
+/// Distance within which wall chains meet across the turn's ends, in mm.
+const SEAM_JOIN_MM: f64 = 1e-4;
 
 /// Clear a pocket whose walls are radial to the chart's cylinder.
 ///
@@ -74,6 +82,10 @@ pub struct WrappedPocket {
     pub wall_pass: bool,
     /// Tool-tip feed in millimetres per minute.
     pub cut_feed_mm_min: f64,
+    /// The region spans one full turn and carries on across its edges in
+    /// the arc coordinate, as a groove around the part does. Those edges
+    /// are not walls.
+    pub around: bool,
 }
 
 /// Finish each level before descending, in the generated row order.
@@ -179,32 +191,67 @@ impl WrappedPocket {
     }
 
     /// The region with its circumferential coordinate scaled, as closed
-    /// polygons, and the chord error of the polygons in scaled millimetres.
-    fn scaled(&self, ctx: &PatternCtx<'_>, scale: f64, flatten: f64) -> Result<Region2, PlanError> {
+    /// polygons within `flatten` of its curves. A region that runs around
+    /// the part is repeated over neighbouring turns of `period` chart
+    /// millimetres, so its arc edges join the next turn instead of bounding it.
+    fn scaled(
+        &self,
+        ctx: &PatternCtx<'_>,
+        scale: f64,
+        flatten: f64,
+        period: f64,
+    ) -> Result<Region2, PlanError> {
         let failed = |error: chipwise_geom::plane2d::Plane2dError| {
             Self::error(ctx, None, PlanErrorKind::InvalidInput, error.to_string())
         };
-        let mut loops = Vec::new();
-        for component in self.region.components() {
-            for contour in std::iter::once(&component.outer).chain(&component.holes) {
-                let points = contour.flatten(flatten).map_err(failed)?;
-                let points: Vec<_> = points
-                    .points()
-                    .iter()
-                    .map(|p| Point2::new(p.x, p.y * scale))
-                    .collect();
-                let segments = points
-                    .windows(2)
-                    .filter(|pair| pair[0] != pair[1])
-                    .map(|pair| Seg2::Line {
-                        from: pair[0],
-                        to: pair[1],
-                    })
-                    .collect();
-                loops.push(Contour2::new(segments, true, 1e-9).map_err(failed)?);
+        let turns = if self.around { -TURNS..=TURNS } else { 0..=0 };
+        let mut region = Region2::default();
+        for turn in turns {
+            let shift = f64::from(turn) * period;
+            let mut loops = Vec::new();
+            for component in self.region.components() {
+                for contour in std::iter::once(&component.outer).chain(&component.holes) {
+                    let points = contour.flatten(flatten).map_err(failed)?;
+                    let points: Vec<_> = points
+                        .points()
+                        .iter()
+                        .map(|p| Point2::new(p.x, (p.y + shift) * scale))
+                        .collect();
+                    let segments = points
+                        .windows(2)
+                        .filter(|pair| pair[0] != pair[1])
+                        .map(|pair| Seg2::Line {
+                            from: pair[0],
+                            to: pair[1],
+                        })
+                        .collect();
+                    loops.push(Contour2::new(segments, true, 1e-9).map_err(failed)?);
+                }
+            }
+            let copy = Region2::from_contours(loops, 1e-9).map_err(failed)?;
+            region = region
+                .boolean(&copy, BooleanOp::Union, OffsetOptions::default())
+                .map_err(failed)?
+                .region;
+        }
+        if self.around {
+            // Neighbouring turns only touch. Close any hairline left between
+            // them by roundoff so the region runs on without a seam.
+            for distance in [SEAM_CLOSE_MM, -SEAM_CLOSE_MM] {
+                region = region
+                    .offset(distance, OffsetOptions::default())
+                    .map_err(failed)?
+                    .region;
             }
         }
-        Region2::from_contours(loops, 1e-9).map_err(failed)
+        Ok(region)
+    }
+
+    /// The scaled arc interval of one turn, starting at the region's lowest
+    /// arc coordinate, for a region that runs around the part.
+    fn turn(&self, scale: f64, period: f64) -> Option<(f64, f64)> {
+        let start = self.region.bounds().min.y * scale;
+        self.around.then_some((start, start + period * scale))
     }
 
     /// Append the lift of a straight chart run whose depth varies linearly.
@@ -289,7 +336,8 @@ impl WrappedPocket {
         // Scale arc length so the footprint's two half-widths are both the cutter radius.
         let scale = cutter / (reference * chipwise_trig::atan(ratio));
         let flatten = 0.25 * tolerance;
-        let region = self.scaled(ctx, scale, flatten)?;
+        let period = std::f64::consts::TAU * reference;
+        let region = self.scaled(ctx, scale, flatten, period)?;
         let margin = cutter * (1.0 + footprint_excess(ratio)) + self.wall_allowance + flatten;
         let eroded = region
             .offset(-margin, OffsetOptions::default())
@@ -316,7 +364,9 @@ impl WrappedPocket {
         // Rows exactly on the eroded boundary would be collinear with it.
         let inset = (0.25 * tolerance).min(0.25 * width);
         let (first, width) = (bounds.min.x + inset, width - 2.0 * inset);
-        let (low, high) = (bounds.min.y - 1.0, bounds.max.y + 1.0);
+        // Around the part, each row covers one turn and its ends meet.
+        let turn = self.turn(scale, period);
+        let (low, high) = turn.unwrap_or((bounds.min.y - 1.0, bounds.max.y + 1.0));
         let lift = 0.5 * tolerance;
         // The pass continues from the level above while the way down is cleared.
         let mut carried = carried;
@@ -338,6 +388,17 @@ impl WrappedPocket {
                 to: Point2::new(u, high),
             };
             let mut intervals = eroded.segment_intervals(line).map_err(invalid)?;
+            // Pieces that meet across the turn's ends are one run around it.
+            if turn.is_some()
+                && intervals.len() > 1
+                && intervals[0].start <= SEAM_EPS
+                && intervals[intervals.len() - 1].end >= 1.0 - SEAM_EPS
+            {
+                let first = intervals.remove(0);
+                if let Some(last) = intervals.last_mut() {
+                    last.end = first.end + 1.0;
+                }
+            }
             let at = |t: f64| Point2::new(u, low + (high - low) * t);
             if last.is_some_and(|last| last.y > 0.5 * (low + high)) {
                 intervals.reverse();
@@ -482,23 +543,34 @@ impl WrappedPocket {
         // Develop the level isometrically: arc length at the level's own radius.
         let scale = level.radius / reference;
         let flatten = 0.25 * tolerance;
-        let region = self.scaled(ctx, scale, flatten)?;
+        let period = std::f64::consts::TAU * reference;
+        let failed = |error: chipwise_geom::plane2d::Plane2dError| {
+            Self::error(ctx, None, PlanErrorKind::InvalidInput, error.to_string())
+        };
+        let region = self.scaled(ctx, scale, flatten, period)?;
         let offset = cutter + self.wall_allowance + flatten;
-        let eroded = region
+        let mut eroded = region
             .offset(-offset, OffsetOptions::default())
-            .map_err(|error| {
-                Self::error(ctx, None, PlanErrorKind::InvalidInput, error.to_string())
-            })?
+            .map_err(failed)?
             .region;
-        let max_angle = (8.0 * 0.5 * tolerance / (level.radius + cutter)).sqrt();
+        let turn = self.turn(scale, period);
+        if let Some((start, end)) = turn {
+            let bounds = eroded.bounds();
+            let strip = Region2::rectangle(
+                Point2::new(bounds.min.x - 1.0, start),
+                Point2::new(bounds.max.x + 1.0, end),
+            )
+            .map_err(failed)?;
+            eroded = eroded
+                .boolean(&strip, BooleanOp::Intersection, OffsetOptions::default())
+                .map_err(failed)?
+                .region;
+        }
+        let mut loops = Vec::new();
         for component in eroded.components() {
-            let loops = std::iter::once((&component.outer, true))
+            let contours = std::iter::once((&component.outer, true))
                 .chain(component.holes.iter().map(|hole| (hole, false)));
-            for (contour, outer) in loops {
-                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-                let failed = |error: chipwise_geom::plane2d::Plane2dError| {
-                    Self::error(ctx, None, PlanErrorKind::InvalidInput, error.to_string())
-                };
+            for (contour, outer) in contours {
                 // Climb milling with a right-hand spindle: around the pocket
                 // counterclockwise seen from the tool. The chart is seen
                 // from the tool with its arc coordinate mirrored.
@@ -512,26 +584,63 @@ impl WrappedPocket {
                 if points.first() == points.last() {
                     points.pop();
                 }
-                if points.len() < 3 {
+                loops.push(points);
+            }
+        }
+        let loops = match turn {
+            Some(turn) => around_loops(loops, turn).ok_or_else(|| {
+                Self::error(
+                    ctx,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    "A pocket wall does not close around the part.",
+                )
+            })?,
+            None => loops.into_iter().map(|points| (points, 0.0)).collect(),
+        };
+        let max_angle = (8.0 * 0.5 * tolerance / (level.radius + cutter)).sqrt();
+        for (mut points, shift) in loops {
+            {
+                ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+                points.dedup_by(|b, a| a.distance(*b) <= SEAM_JOIN_MM);
+                if let (Some(&first), Some(&last)) = (points.first(), points.last())
+                    && points.len() > 1
+                    && last.distance(first + Vec2::new(0.0, shift)) <= SEAM_JOIN_MM
+                {
+                    points.pop();
+                }
+                if points.is_empty() || (points.len() < 3 && shift == 0.0) {
                     continue;
                 }
+                // A loop around the part ends one turn on from its start.
+                let shift = Vec2::new(0.0, shift);
                 // Start in the middle of the longest edge, away from corners
                 // that the clearing rows cannot reach.
                 let n = points.len();
+                let next = |points: &[Point2], i: usize| {
+                    if i + 1 < points.len() {
+                        points[i + 1]
+                    } else {
+                        points[0] + shift
+                    }
+                };
                 let longest = (0..n)
                     .max_by(|&a, &b| {
-                        let length = |i: usize| points[i].distance(points[(i + 1) % n]);
+                        let length = |i: usize| points[i].distance(next(&points, i));
                         length(a).total_cmp(&length(b))
                     })
                     .unwrap_or(0);
-                let middle = points[longest].midpoint(points[(longest + 1) % n]);
-                points.rotate_left((longest + 1) % n);
+                let middle = points[longest].midpoint(next(&points, longest));
+                let split = longest + 1;
+                let mut turned: Vec<Point2> = points[split..].to_vec();
+                turned.extend(points[..split].iter().map(|&p| p + shift));
+                points = turned;
                 points.insert(0, middle);
                 // Both loop kinds now run with the pocket interior on their right.
                 let n = points.len();
                 let inward: Vec<Vec2> = (0..n)
                     .map(|i| {
-                        let edge = points[(i + 1) % n] - points[i];
+                        let edge = next(&points, i) - points[i];
                         Vec2::new(edge.y, -edge.x).normalize()
                     })
                     .collect();
@@ -545,7 +654,7 @@ impl WrappedPocket {
                         stations.push((points[i], after));
                     }
                 }
-                stations.push(stations[0]);
+                stations.push((stations[0].0 + shift, stations[0].1));
                 let mut samples: Vec<PoseSample> = Vec::new();
                 for pair in stations.windows(2) {
                     let [(qa, na), (qb, nb)] = [pair[0], pair[1]];
@@ -711,6 +820,82 @@ struct Open {
     last_depth: f64,
 }
 
+/// Join wall contours cut at the ends of one turn `(start, end)` into loops.
+///
+/// Contour edges along either end of the turn are not walls: they are where
+/// the region carries on into the next turn. The remaining chains end on
+/// those lines and are joined across them. Each loop is returned without
+/// its closing point, with the arc distance between its last point and the
+/// copy of its first that closes it. Contours inside the turn close as they
+/// are, with no shift. None when a chain finds no continuation.
+fn around_loops(
+    loops: Vec<Vec<Point2>>,
+    (start, end): (f64, f64),
+) -> Option<Vec<(Vec<Point2>, f64)>> {
+    let period = end - start;
+    let on_end =
+        |p: Point2| (p.y - start).abs() <= SEAM_JOIN_MM || (p.y - end).abs() <= SEAM_JOIN_MM;
+    let mut closed = Vec::new();
+    let mut chains: Vec<Vec<Point2>> = Vec::new();
+    for points in loops {
+        let n = points.len();
+        let seam = |i: usize| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            on_end(a) && on_end(b) && (a.y - b.y).abs() <= SEAM_JOIN_MM
+        };
+        let Some(cut) = (0..n).find(|&i| seam(i)) else {
+            closed.push((points, 0.0));
+            continue;
+        };
+        // Walk from just after a seam edge, starting a chain after each one.
+        let mut chain = Vec::new();
+        for step in 1..=n {
+            let i = (cut + step) % n;
+            chain.push(points[i]);
+            if seam(i) {
+                if chain.len() > 1 {
+                    chains.push(std::mem::take(&mut chain));
+                }
+                chain.clear();
+            }
+        }
+    }
+    let mut used = vec![false; chains.len()];
+    for first in 0..chains.len() {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        let mut points = chains[first].clone();
+        loop {
+            let tail = *points.last()?;
+            // The chain that carries on from this end, as it lies one turn on.
+            let follow = |chain: &Vec<Point2>| {
+                let head = chain[0];
+                let turns = ((tail.y - head.y) / period).round();
+                ((head.x - tail.x).abs() <= SEAM_JOIN_MM
+                    && turns != 0.0
+                    && (head.y + turns * period - tail.y).abs() <= SEAM_JOIN_MM)
+                    .then_some(turns * period)
+            };
+            if let Some(shift) = follow(&chains[first]) {
+                points.pop();
+                closed.push((points, shift));
+                break;
+            }
+            let next = (0..chains.len()).find(|&i| !used[i] && follow(&chains[i]).is_some())?;
+            used[next] = true;
+            let shift = follow(&chains[next])?;
+            points.extend(
+                chains[next][1..]
+                    .iter()
+                    .map(|&p| Point2::new(p.x, p.y + shift)),
+            );
+        }
+    }
+    Some(closed)
+}
+
 /// Whether a straight tool-centre move stays inside a cleared region.
 /// Rows end on the region's boundary, so a move may run along it; sample
 /// it densely against the filled area instead of intersecting edges.
@@ -779,7 +964,16 @@ impl Pattern for WrappedPocket {
         let period = std::f64::consts::TAU * reference;
         // The widest footprint, at the floor, must not meet itself around the part.
         let reach = 2.0 * reference * chipwise_trig::atan(cutter / floor);
-        if bounds.max.y - bounds.min.y > period - reach {
+        let span = bounds.max.y - bounds.min.y;
+        if self.around && (span - period).abs() > 1e-6 * period {
+            return Err(Self::error(
+                ctx,
+                location,
+                PlanErrorKind::InvalidInput,
+                "A pocket region around the part must span exactly one turn.",
+            ));
+        }
+        if !self.around && span > period - reach {
             return Err(Self::error(
                 ctx,
                 location,
@@ -845,5 +1039,6 @@ impl Pattern for WrappedPocket {
             h.write_f64(value);
         }
         h.write_u64(u64::from(self.wall_pass));
+        h.write_u64(u64::from(self.around));
     }
 }

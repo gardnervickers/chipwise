@@ -5,6 +5,11 @@
 
 //! Parallel rows at successive stock sections with certified exterior entry.
 //! A programmed floor below retained geometry in the facing region is refused.
+//!
+//! Rows stop short of a keep-out, and a pass along that boundary clears the
+//! scallops the row ends leave. At each level the rows that enter from air
+//! come first, then the boundary passes, then any row that starts at a
+//! keep-out, whose entry column the boundary pass has cleared.
 
 use chipwise_camcore::{
     link::LinkOptions,
@@ -12,11 +17,11 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_contact::DistanceSource;
-use chipwise_cutter::CutterShape;
+use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_geom::{
     Aabb2, Point2, Point3, PointIn, Region2, TriMesh, Unit3, Vec2,
     plane2d::{
-        EdgeKind, LeadEnd, LeadLine, LeadRequest, OffsetOptions, OffsetSide, Seg2,
+        BooleanOp, EdgeKind, LeadEnd, LeadLine, LeadRequest, OffsetOptions, OffsetSide, Seg2,
         classify_open_edges, lead_at,
     },
 };
@@ -68,9 +73,22 @@ pub struct Facing<'a> {
     pub part: &'a TriMesh,
     /// Fallback when there is no stock view in the planning environment.
     pub blank: Option<&'a dyn StockView>,
+    /// Part-frame solids no tool may enter, such as a block guarding a datum
+    /// pad. Empty when there are none.
+    pub keep_outs: &'a [TriMesh],
+    /// The mounted assembly. Its widest radius beside each keep-out sets the
+    /// clearance there. Without it the cutter radius is used.
+    pub assembly: Option<&'a Assembly>,
 }
 
 const AIR_GAP: f64 = 0.4;
+/// Reported when keep-outs leave no facing row at any level.
+pub const KEEP_OUTS_COVER: &str =
+    "The keep-outs cover the whole facing region, so no facing row can run.";
+
+/// Distance in mm the cutter keeps from a keep-out. Finishing passes that a
+/// keep-out clips keep more, so they meet faced stock.
+const KEEP_OUT_CLEARANCE: f64 = 0.1;
 const MAX_ROWS: usize = 1_000_000;
 
 /// Link through the row's programmed air entry, with full retracts for one-way cuts.
@@ -236,6 +254,7 @@ impl Pattern for Facing<'_> {
                 .collect::<Vec<_>>()
         };
         let obstacles = triangles(self.part);
+        let keep_outs: Vec<_> = self.keep_outs.iter().map(|mesh| triangles(mesh)).collect();
         for points in &obstacles {
             if let Some((high, projection)) = above_plane(*points, params.floor + tolerance)
                 && projection.intersects(&floor_bounds)
@@ -251,6 +270,7 @@ impl Pattern for Facing<'_> {
             }
         }
         let mut passes = Vec::new();
+        let mut guarded = false;
         for depth in levels {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let section = section(depth)?;
@@ -263,6 +283,10 @@ impl Pattern for Facing<'_> {
                     above_plane(*points, depth + tolerance).map(|(_, bounds)| bounds)
                 })
                 .collect();
+            let guard = self
+                .guard(&keep_outs, depth, radius, tolerance)
+                .map_err(|e| geometry_error(format!("Projecting the keep-outs: {e}")))?;
+            guarded |= guard.is_some();
             LevelRows {
                 ctx,
                 params,
@@ -272,16 +296,75 @@ impl Pattern for Facing<'_> {
                 tangent,
                 stock_along: along,
                 obstacles: &level_obstacles,
+                guard: guard.as_ref(),
             }
             .append(&section.region, &mut passes)?;
         }
         if passes.is_empty() {
-            return Err(error(
-                PlanErrorKind::RegionEmpty,
-                "No usable stock section intersects the facing levels.".into(),
-            ));
+            return Err(if guarded {
+                error(PlanErrorKind::CollisionUnresolved, KEEP_OUTS_COVER.into())
+            } else {
+                error(
+                    PlanErrorKind::RegionEmpty,
+                    "No usable stock section intersects the facing levels.".into(),
+                )
+            });
         }
         Ok(passes)
+    }
+}
+
+impl Facing<'_> {
+    /// Where cutter centres may not go at this level: each keep-out's
+    /// footprint, grown by the assembly's widest radius over the keep-out's
+    /// height above the tip, plus the clearance. `None` without keep-outs.
+    fn guard(
+        &self,
+        keep_outs: &[Vec<[Point3; 3]>],
+        depth: f64,
+        cutter_radius: f64,
+        tolerance: f64,
+    ) -> Result<Option<Region2>, chipwise_geom::plane2d::Plane2dError> {
+        let options = OffsetOptions {
+            tolerance_mm: tolerance.clamp(1e-7, 0.01),
+        };
+        let bands = self.assembly.map(Assembly::bounding_cylinders);
+        let mut guard: Option<Region2> = None;
+        for triangles in keep_outs {
+            let (low, high) = triangles
+                .iter()
+                .flatten()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
+                    (low.min(point.z), high.max(point.z))
+                });
+            // Only material above the tip can meet the assembly.
+            if high <= depth + tolerance {
+                continue;
+            }
+            let reach = bands.as_ref().map_or(cutter_radius, |bands| {
+                bands
+                    .iter()
+                    .filter(|band| band.z_high >= low - depth && band.z_low <= high - depth)
+                    .map(|band| band.r_max)
+                    .fold(cutter_radius, f64::max)
+            });
+            let projected: Vec<_> = triangles
+                .iter()
+                .map(|points| points.map(|point| point.truncate()))
+                .filter(|[a, b, c]| (*b - *a).perp_dot(*c - *a).abs() > 1e-12)
+                .collect();
+            if projected.is_empty() {
+                continue;
+            }
+            let grown = Region2::union_triangles(&projected, options)?
+                .offset(reach + KEEP_OUT_CLEARANCE, options)?
+                .region;
+            guard = Some(match guard {
+                Some(guard) => guard.boolean(&grown, BooleanOp::Union, options)?.region,
+                None => grown,
+            });
+        }
+        Ok(guard.filter(|guard| !guard.components().is_empty()))
     }
 }
 
@@ -352,32 +435,47 @@ struct LevelRows<'a, 'ctx> {
     tangent: Vec2,
     stock_along: [f64; 2],
     obstacles: &'a [Aabb2],
+    guard: Option<&'a Region2>,
 }
 
 impl LevelRows<'_, '_> {
     fn append(&self, stock: &Region2, passes: &mut Vec<Pass>) -> Result<(), PlanError> {
         let geom_tol = self.ctx.tolerance.total().clamp(1e-7, 0.01);
+        let options = OffsetOptions {
+            tolerance_mm: geom_tol,
+        };
         let geom_error = |message: String| {
             self.error(Point2::ZERO, PlanErrorKind::ToleranceNotAchievable, message)
         };
         // A half-pitch dilation gets a scan row within tool reach of even
         // small islands and tips, regardless of the scan grid's alignment.
-        let raster = stock
-            .offset(
-                self.params.overhang + self.params.stepover / 2.0,
-                OffsetOptions {
-                    tolerance_mm: geom_tol,
-                },
-            )
+        let envelope = stock
+            .offset(self.params.overhang + self.params.stepover / 2.0, options)
             .map_err(|e| geom_error(e.to_string()))?
             .region;
-        let open_edges: Vec<_> = classify_open_edges(&raster, stock, geom_tol)
+        let open_edges: Vec<_> = classify_open_edges(&envelope, stock, geom_tol)
             .map_err(|e| geom_error(e.to_string()))?
             .into_iter()
             .filter(|edge| edge.kind == EdgeKind::Open)
             .map(|edge| edge.subsegment(geom_tol))
             .collect::<Result<_, _>>()
             .map_err(|e| geom_error(e.to_string()))?;
+        let guard = self.guard;
+        let raster = match guard {
+            Some(guard) => {
+                envelope
+                    .boolean(guard, BooleanOp::Difference, options)
+                    .map_err(|e| geom_error(e.to_string()))?
+                    .region
+            }
+            None => envelope.clone(),
+        };
+        if raster.components().is_empty() {
+            return Ok(());
+        }
+        let at_guard = |point: Point2| {
+            guard.is_some_and(|guard| guard.signed_clearance(point).abs() <= 16.0 * geom_tol)
+        };
         let pattern = ParallelLines {
             angle: self.params.angle,
             stepover: self.params.stepover,
@@ -394,6 +492,7 @@ impl LevelRows<'_, '_> {
                 "The facing operation generates too many rows.".into(),
             ));
         }
+        let mut rows: Vec<(Point2, Point2, Vec<PoseSample>)> = Vec::new();
         for pass in clipped {
             let Pass::Chart { path, .. } = pass else {
                 return Err(geom_error(
@@ -412,10 +511,18 @@ impl LevelRows<'_, '_> {
             {
                 std::mem::swap(&mut from, &mut to);
             }
-            let row_id = u32::try_from(passes.len()).map_err(|e| geom_error(e.to_string()))?;
-            let mut endpoints = self.endpoints(from, to, &open_edges, geom_tol)?;
-            if endpoints.is_none() && self.params.direction == LineDirection::Zigzag {
-                endpoints = self.endpoints(to, from, &open_edges, geom_tol)?;
+            // Every row enters from air. A row cut short by a keep-out runs
+            // away from it, even against the one-way direction, and one
+            // between two keep-outs has no entry at all.
+            match (at_guard(from), at_guard(to)) {
+                (true, true) => continue,
+                (true, false) => std::mem::swap(&mut from, &mut to),
+                _ => {}
+            }
+            let fixed = [false, at_guard(to)];
+            let mut endpoints = self.endpoints(from, to, fixed, &open_edges, geom_tol)?;
+            if endpoints.is_none() && self.params.direction == LineDirection::Zigzag && !fixed[1] {
+                endpoints = self.endpoints(to, from, [false, false], &open_edges, geom_tol)?;
             }
             let Some((start, end)) = endpoints else {
                 return Err(self.error(
@@ -423,46 +530,219 @@ impl LevelRows<'_, '_> {
                     PlanErrorKind::NoAdmissibleEntry,
                     format!(
                         "Facing row {} has no clear approach and exit. Move the fixture, change the pass angle, or use a different tool.",
-                        u64::from(row_id) + 1
+                        passes.len() + rows.len() + 1
                     ),
                 ));
             };
-            let mut info = PassInfo::cut(row_id, self.depth);
-            if (end - start).dot(self.tangent) < 0.0 {
-                info.direction = DirectionHint::Reverse;
+            rows.push((start, end, vec![self.sample(start)?, self.sample(end)?]));
+        }
+        let mut boundaries = Vec::new();
+        if let Some(guard) = guard {
+            let guard_ends: Vec<_> = rows
+                .iter()
+                .map(|&(_, end, _)| end)
+                .filter(|&end| at_guard(end))
+                .collect();
+            for (path, closed) in
+                self.boundary_passes(guard, stock, &envelope, &guard_ends, geom_tol)?
+            {
+                let (Some(&start), Some(&end)) = (path.first(), path.last()) else {
+                    continue;
+                };
+                let samples = path
+                    .into_iter()
+                    .map(|point| self.sample(point))
+                    .collect::<Result<Vec<_>, _>>()?;
+                // A loop inside the stock has no air entry of its own. It
+                // continues the row that ends where it starts.
+                if closed {
+                    if let Some(row) = rows
+                        .iter_mut()
+                        .find(|(_, row_end, _)| row_end.distance(start) <= geom_tol)
+                    {
+                        row.2.extend(samples.into_iter().skip(1));
+                    }
+                    continue;
+                }
+                boundaries.push((start, end, samples));
             }
-            let sample = |q| {
-                self.ctx
-                    .chart
-                    .lift(q, self.depth)
-                    .map(|point| PoseSample {
-                        tip: point.point,
-                        axis: point.normal,
-                        kind: MoveKind::Cut,
-                        feed: Feed::PerMinute(self.feed_mm_min),
-                        contact: None,
-                        tag: Default::default(),
-                    })
-                    .map_err(|e| self.error(q, PlanErrorKind::InvalidInput, e.to_string()))
-            };
-            passes.push(Pass::Poses {
-                info,
-                samples: vec![sample(start)?, sample(end)?],
-            });
+        }
+        for (start, end, samples) in rows.into_iter().chain(boundaries) {
+            self.push(passes, start, end, samples)?;
         }
         Ok(())
     }
 
+    fn sample(&self, q: Point2) -> Result<PoseSample, PlanError> {
+        self.ctx
+            .chart
+            .lift(q, self.depth)
+            .map(|point| PoseSample {
+                tip: point.point,
+                axis: point.normal,
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(self.feed_mm_min),
+                contact: None,
+                tag: Default::default(),
+            })
+            .map_err(|e| self.error(q, PlanErrorKind::InvalidInput, e.to_string()))
+    }
+
+    fn push(
+        &self,
+        passes: &mut Vec<Pass>,
+        start: Point2,
+        end: Point2,
+        samples: Vec<PoseSample>,
+    ) -> Result<(), PlanError> {
+        let row_id = u32::try_from(passes.len())
+            .map_err(|e| self.error(start, PlanErrorKind::ToleranceNotAchievable, e.to_string()))?;
+        let mut info = PassInfo::cut(row_id, self.depth);
+        if (end - start).dot(self.tangent) < 0.0 {
+            info.direction = DirectionHint::Reverse;
+        }
+        passes.push(Pass::Poses { info, samples });
+        Ok(())
+    }
+
+    /// Cutter-centre paths along the guarded boundary, inside the row
+    /// envelope, with the material on the side the cut direction needs, and
+    /// whether each is a closed loop. A closed loop starts where a row ends.
+    fn boundary_passes(
+        &self,
+        guard: &Region2,
+        stock: &Region2,
+        envelope: &Region2,
+        guard_ends: &[Point2],
+        tol: f64,
+    ) -> Result<Vec<(Vec<Point2>, bool)>, PlanError> {
+        let geom_error = |message: String| {
+            self.error(Point2::ZERO, PlanErrorKind::ToleranceNotAchievable, message)
+        };
+        let chord = tol.max(1e-3);
+        let mut paths = Vec::new();
+        for component in guard.components() {
+            for contour in std::iter::once(&component.outer).chain(&component.holes) {
+                // Region boundaries keep the filled side on their left, so
+                // the material beside the keep-out is on the right: climb.
+                let mut points = Vec::new();
+                for segment in contour.segments() {
+                    points.extend(polyline(*segment, chord).into_iter().skip(1));
+                }
+                if let Some(&last) = points.last() {
+                    points.insert(0, last);
+                }
+                if self.params.cut_direction == CutDirection::Conventional {
+                    points.reverse();
+                }
+                let mut pieces: Vec<Vec<Point2>> = Vec::new();
+                let mut open = false;
+                for pair in points.windows(2) {
+                    let [a, b] = [pair[0], pair[1]];
+                    let inside = envelope
+                        .segment_intervals(Seg2::Line { from: a, to: b })
+                        .map_err(|e| geom_error(e.to_string()))?;
+                    let mut joined = false;
+                    for range in inside {
+                        let [p, q] = [range.start, range.end].map(|t| a.lerp(b, t));
+                        if open && range.start <= 1e-9 && !joined {
+                            pieces.last_mut().expect("open piece").push(q);
+                        } else {
+                            pieces.push(vec![p, q]);
+                        }
+                        joined = true;
+                        open = range.end >= 1.0 - 1e-9;
+                    }
+                    if !joined {
+                        open = false;
+                    }
+                }
+                let closed = pieces.len() == 1
+                    && pieces[0].len() == points.len()
+                    && pieces[0].first() == pieces[0].last();
+                if closed {
+                    let mut loop_points = pieces.pop().expect("closed loop");
+                    loop_points.pop();
+                    if let Some(start) = guard_ends.iter().find_map(|&end| {
+                        nearest_chord(&loop_points, end).filter(|&(_, at)| at.distance(end) <= tol)
+                    }) {
+                        let (index, at) = start;
+                        loop_points.rotate_left(index + 1);
+                        loop_points.insert(0, at);
+                        loop_points.push(at);
+                    } else if let Some(&first) = loop_points.first() {
+                        loop_points.push(first);
+                    }
+                    paths.push((loop_points, true));
+                } else {
+                    // Join a piece that wraps through the loop's start.
+                    if pieces.len() > 1
+                        && pieces[0].first() == points.first()
+                        && pieces.last().and_then(|piece| piece.last()) == points.last()
+                    {
+                        let first = pieces.remove(0);
+                        pieces
+                            .last_mut()
+                            .expect("wrapped piece")
+                            .extend(first.into_iter().skip(1));
+                    }
+                    for mut piece in pieces {
+                        let length: f64 =
+                            piece.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
+                        if length <= tol {
+                            continue;
+                        }
+                        // Begin where the cutter is clear of stock, as rows do.
+                        if let [start, next, ..] = piece[..]
+                            && let Some(lead) = self.air_lead(stock, guard, start, next)
+                        {
+                            piece.insert(0, lead);
+                        }
+                        paths.push((piece, false));
+                    }
+                }
+            }
+        }
+        Ok(paths)
+    }
+
+    /// A point back along the path's start tangent where the cutter stands
+    /// clear of the stock section with the row air gap, without entering the
+    /// guard. `None` when the start is already clear or no such point exists.
+    fn air_lead(
+        &self,
+        stock: &Region2,
+        guard: &Region2,
+        start: Point2,
+        next: Point2,
+    ) -> Option<Point2> {
+        let clear = self.radius + 2.0 * self.ctx.tolerance.total() + AIR_GAP;
+        let outside = |point: Point2| -stock.signed_clearance(point) >= clear;
+        if outside(start) {
+            return None;
+        }
+        let back = (start - next).try_normalize()?;
+        let step = (self.radius / 8.0).max(0.05);
+        (1..=64)
+            .map(|i| start + back * (step * f64::from(i)))
+            .take_while(|point| guard.signed_clearance(*point) <= 0.0)
+            .find(|&point| outside(point))
+    }
+
+    /// Row ends extended into air. A `fixed` end stops at a keep-out
+    /// boundary instead, where the linker certifies its vertical motion.
     fn endpoints(
         &self,
         from: Point2,
         to: Point2,
+        fixed: [bool; 2],
         open_edges: &[Seg2],
         tol: f64,
     ) -> Result<Option<(Point2, Point2)>, PlanError> {
-        if !open_edges
-            .iter()
-            .any(|edge| edge.closest_point(from).distance(from) <= tol)
+        if !fixed[0]
+            && !open_edges
+                .iter()
+                .any(|edge| edge.closest_point(from).distance(from) <= tol)
         {
             return Ok(None);
         }
@@ -505,10 +785,18 @@ impl LevelRows<'_, '_> {
             })
             .map_err(|e| self.error(q, PlanErrorKind::ToleranceNotAchievable, e.to_string()))
         };
-        let Some(start) = extend(from, 0.0, LeadEnd::In, entry)? else {
+        let Some(start) = (if fixed[0] {
+            Some(from)
+        } else {
+            extend(from, 0.0, LeadEnd::In, entry)?
+        }) else {
             return Ok(None);
         };
-        let Some(end) = extend(to, 1.0, LeadEnd::Out, exit)? else {
+        let Some(end) = (if fixed[1] {
+            Some(to)
+        } else {
+            extend(to, 1.0, LeadEnd::Out, exit)?
+        }) else {
             return Ok(None);
         };
         let blocked = |point: Point2, clearance: f64| {
@@ -516,7 +804,7 @@ impl LevelRows<'_, '_> {
                 .iter()
                 .any(|bounds| bounds.expanded(clearance).contains_point(point))
         };
-        if blocked(start, margin + AIR_GAP) || blocked(end, margin) {
+        if (!fixed[0] && blocked(start, margin + AIR_GAP)) || (!fixed[1] && blocked(end, margin)) {
             return Ok(None);
         }
         Ok(Some((start, end)))
@@ -526,4 +814,32 @@ impl LevelRows<'_, '_> {
         let location = self.ctx.chart.lift(point, self.depth).ok().map(|p| p.point);
         PlanError::new(self.ctx.op, Stage::Pattern, location, kind, message)
     }
+}
+
+/// Points along a segment, chords within `chord` mm of an arc.
+fn polyline(segment: Seg2, chord: f64) -> Vec<Point2> {
+    let sweep = segment.sweep().abs();
+    let count = if sweep == 0.0 {
+        1
+    } else {
+        let radius = segment.length() / sweep;
+        let step = 2.0 * chipwise_trig::acos((1.0 - chord / radius).clamp(-1.0, 1.0));
+        ((sweep / step.max(1e-3)).ceil() as usize).clamp(1, 4096)
+    };
+    (0..=count)
+        .map(|i| segment.point_at(i as f64 / count as f64))
+        .collect()
+}
+
+/// The chord nearest a point, with the closest point on it.
+fn nearest_chord(points: &[Point2], target: Point2) -> Option<(usize, Point2)> {
+    (0..points.len())
+        .map(|i| {
+            let line = Seg2::Line {
+                from: points[i],
+                to: points[(i + 1) % points.len()],
+            };
+            (i, line.closest_point(target))
+        })
+        .min_by(|a, b| a.1.distance(target).total_cmp(&b.1.distance(target)))
 }

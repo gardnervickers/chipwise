@@ -95,6 +95,11 @@ between two named machine bodies on different links, such as a slide and
 its guideway. An exclusion applies to that pair throughout travel. Machine
 body errors are reported as typed `ProfileError::Body` variants.
 
+A setup's stock and workholding are seated on the innermost table rotary's
+bodies: centred across that rotary's axis and resting against the bodies
+along it. `work_standoff_mm` leaves a gap there, for example the stock a
+chuck grips behind the part. It defaults to zero.
+
 This example describes an XYZ machine with a moving XY table, a fixed bed
 and a spindle casting carried by Z. `casting.stl` sits next to the profile
 and places its vertices relative to the head's zero-gauge reference.

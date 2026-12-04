@@ -52,7 +52,7 @@ Errors are JSON `{"error":"message","details":null}` unless an HTTP extractor re
 | `GET /api/jobs/{id}/toolpaths?ops=1,2` | Optional comma-separated display operation numbers and `setup`. | `{ops:[{id,segments,kinds,lineMap,motions,toolAxis}]}`. The empty response is `{ops:[]}`. |
 | `GET /api/next/kinds` | | Array of registered operation kind IDs, including `swarf_finish` |
 | `POST /api/jobs/{id}/ops/{op}/next/plan` | Optional `If-Match` revision | `{rev,toolpath,gates,gatesReason}` with `swarfDeviation` for planned swarf operations. Unsupported kinds return **422** with `details.kind`. |
-| `POST /api/jobs/{id}/setups/suggest-indexes` | `{tool,setup?,faces?,maxIndexes?,minGainFraction?,allowedNormalAngleRad?}` with optional `If-Match` | Read-only ranked fixed-index coverage suggestions. |
+| `POST /api/jobs/{id}/setups/suggest-indexes` | `{tool,setup?,faces?,maxIndexes?,minGainFraction?,allowedNormalAngleRad?,tangentContact?,visits?}` with optional `If-Match` | Read-only ranked fixed-index coverage suggestions. `tangentContact` tests each orientation with the cutter tangent to the surface, which covers sloped and curved faces. `visits:true` adds `visits` (each with `orientation`, `index`, whole `faces`, `sharedFaces`, `areaMm2`, `meanNormalAngleRad`) in the visiting order with the least rotary travel, and `rotaryTravelDeg`. |
 
 Imports receive a job ID and queue for the planner when its worker is occupied. Follow the job's event stream for progress.
 
@@ -197,6 +197,7 @@ All paths in this table are relative to `/api/jobs/{id}`, except the history rou
 | `POST /ops/{opId}/axis-preview` | `{face,flip?}` or `{orientation}`, with optional `If-Match` or `rev`. | `rev,orientation,axis,nearestAxis,previousAngles,angles,errorDeg,inTravel,codes` |
 | `DELETE /ops/{opId}` | | `job` |
 | `POST /ops/{opId}/duplicate` | Optional empty object | `op,job` |
+| `POST /ops/{opId}/split-indexes` | `{visits:[{orientation,faces,sharedFaces?}]}`, normally the `visits` from `suggest-indexes` | `opIds,job`. The operation takes the first visit and copies take the rest, in order, each with its orientation and faces. |
 | `POST /ops/reorder` | `{setup,order:[opIds]}` | `job` |
 | `POST /suggest` | `{setup,keepEdited:true}` | `diff:{added,removed,changed},job` |
 | `POST /setups` | `{side:"bottom",fixture:"vise"}` | `setup,job` |
@@ -283,7 +284,7 @@ Send `"orientation":null` to restore the setup's default orientation.
 The operation snapshot includes the authored `orientation` and the planned
 physical positions in `readouts.rotaryIndex`, keyed by uppercase joint
 letter. When the index resolves, `readouts.selectionFrame` has the same
-`originModel` and row-wise model-to-work `rotation` convention as the setup frame. Rotary machine picker records list their letters in `rotaryAxes`.
+`originModel` and row-wise model-to-work `rotation` convention as the setup frame. Rotary machine picker records list their letters in `rotaryAxes` and say in `tcp` whether the controller has tool centre point control; without it the post does the pivot arithmetic. A job snapshot on such a machine carries the same `rotaryAxes`.
 The Tool axis panel previews a planar STEP face's outward normal, its flipped
 normal, or authored joint angles. The read-only preview returns the exact
 `orientation` for PATCH. The requested `axis` and `nearestAxis` are in model

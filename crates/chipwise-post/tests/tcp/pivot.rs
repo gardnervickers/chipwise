@@ -1,0 +1,203 @@
+//! Posting for controllers without tool-centre-point control.
+
+use chipwise_kinematics::{LoweredItem, MachineModel, TcpMotion, TcpMove, norm, sub};
+
+use super::{ErrorKind, Job, Options, at, line, movement, mutate};
+
+const PIVOT: &str = "linuxcnc-pivot";
+
+/// The tip stays at one point of the part while the table turns a quarter
+/// turn, then cuts along the axis with the table still.
+fn quarter_turn() -> Job {
+    Job::new(
+        "xyza-table",
+        vec![
+            line([10., 5., 30., 0., 0., 0.], [10., 5., 30., 90., 0., 0.]),
+            line([10., 5., 30., 90., 0., 0.], [20., 5., 30., 90., 0., 0.]),
+        ],
+    )
+}
+
+fn words(block: &str, letter: char) -> Option<f64> {
+    block
+        .split_ascii_whitespace()
+        .find_map(|word| word.strip_prefix(letter)?.parse().ok())
+}
+
+#[test]
+fn turning_blocks_follow_the_pivot_in_inverse_time() {
+    let job = quarter_turn();
+    let options = Options::default();
+    let post = job.post(PIVOT, &options);
+    assert_eq!(post.text, job.post(PIVOT, &options).text);
+    // Tool length only. Nothing switches TCP.
+    assert!(post.text.contains("G43 H7"));
+    for absent in ["G43.4", "G43.5", "M428", "M429"] {
+        assert!(!post.text.contains(absent), "{absent}\n{}", post.text);
+    }
+    let turning = post.move_lines[0].lines.unwrap();
+    let blocks: Vec<_> = post
+        .text
+        .lines()
+        .skip(turning.first - 1)
+        .take(turning.last - turning.first + 1)
+        .collect();
+    assert!(blocks.len() > 4, "one block cannot follow a quarter turn");
+    // The table pivot of this profile is 20 mm above the work origin on the
+    // X axis. The tip keeps its distance from that axis and its X position.
+    let radius = 5.0_f64.hypot(30.0 - 20.0);
+    let mut angle = 0.0;
+    let mut seconds = 0.0;
+    for block in &blocks {
+        assert!(block.starts_with("G1 ") && block.contains("G93"), "{block}");
+        let (y, z) = (words(block, 'Y').unwrap(), words(block, 'Z').unwrap());
+        assert!((y.hypot(z - 20.0) - radius).abs() < 1e-3, "{block}");
+        assert!(words(block, 'X').is_none_or(|x| (x - 10.0).abs() < 1e-9));
+        let a = words(block, 'A').unwrap();
+        assert!(a > angle, "A must advance unwrapped: {block}");
+        angle = a;
+        seconds += 60.0 / words(block, 'F').unwrap();
+    }
+    assert_eq!(angle, 90.0);
+    // The blocks take at least the lowered two seconds between them. Each
+    // starts and ends at rest, so they may take longer.
+    assert!(seconds >= 2.0 - 1e-6, "{seconds}");
+    // With the table still the programmed path has the tip's own length,
+    // so the cut along the axis is an ordinary feed-per-minute block.
+    let still = post.move_lines[1].lines.unwrap();
+    assert_eq!(still.first, still.last);
+    let block = post.text.lines().nth(still.first - 1).unwrap();
+    assert!(
+        block.contains("X20") && block.contains("G94 F120"),
+        "{block}"
+    );
+    assert!(words(block, 'A').is_none());
+    assert!(post.checks.max_tip_error_mm <= post.checks.rounding_mm + post.checks.linearization_mm);
+}
+
+#[test]
+fn edited_pivot_blocks_fail_readback_at_their_line() {
+    let job = quarter_turn();
+    let options = Options::default();
+    let post = job.post(PIVOT, &options);
+    let turning = post.move_lines[0].lines.unwrap();
+    let middle = (turning.first + turning.last) / 2;
+    let block = post.text.lines().nth(middle - 1).unwrap().to_owned();
+    let replace = |letter: char, with: String| {
+        let old = block
+            .split_ascii_whitespace()
+            .find(|word| word.starts_with(letter))
+            .unwrap()
+            .to_owned();
+        mutate(&post.text, middle, |s| s.replace(&old, &with))
+    };
+    let y = words(&block, 'Y').unwrap();
+    let a = words(&block, 'A').unwrap();
+    let f = words(&block, 'F').unwrap();
+    for text in [
+        // A linear axis off its pivoted position.
+        replace('Y', format!("Y{:.4}", y + 0.05)),
+        // The right orientation reached the other way round.
+        replace('A', format!("A{:.4}", a - 360.0)),
+        // A block that would run at twice the speed.
+        replace('F', format!("F{:.6}", 2.0 * f)),
+        // Feed per minute on a turning block.
+        mutate(&post.text, middle, |s| s.replace("G93", "G94")),
+    ] {
+        at(
+            job.verify(PIVOT, &options, &text),
+            ErrorKind::Readback,
+            Some(middle),
+            0,
+        );
+    }
+}
+
+#[test]
+fn a_profile_without_tcp_posts_with_pivot_math_only() {
+    let mut record = chipwise_kinematics::profiles::named("xyza-table")
+        .unwrap()
+        .machine()
+        .clone();
+    record.tcp = None;
+    let mut job = quarter_turn();
+    job.machine = MachineModel::from_machine(&record).unwrap();
+    assert!(!job.machine.has_tcp());
+    let options = Options::default();
+    let plain = job.post(PIVOT, &options);
+    assert_eq!(plain.text, quarter_turn().post(PIVOT, &options).text);
+    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
+        let error = super::tcp::post(
+            &job.request(),
+            super::tcp::lookup(dialect).unwrap().as_ref(),
+            &options,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Input, "{error}");
+    }
+}
+
+#[test]
+fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
+    let arc = |angle: f64| TcpMove {
+        motion: TcpMotion::Arc {
+            center: [10., 0., 30.],
+            normal: [0., 0., 1.],
+            sweep: std::f64::consts::FRAC_PI_2,
+        },
+        ..movement(
+            TcpMotion::Linear,
+            [15., 0., 30., angle, 0., 0.],
+            [10., 5., 30., angle, 0., 0.],
+        )
+    };
+    let job = Job::new(
+        "xyza-table",
+        vec![
+            LoweredItem::Move(arc(0.0)),
+            LoweredItem::Move(movement(
+                TcpMotion::Rapid,
+                [10., 5., 30., 0., 0., 0.],
+                [10., 5., 30., 40., 0., 0.],
+            )),
+            line([10., 5., 30., 40., 0., 0.], [15., 0., 30., 40., 0., 0.]),
+            LoweredItem::Move(arc(40.0)),
+        ],
+    );
+    let post = job.post(PIVOT, &Options::default());
+    let count = |index: usize| {
+        let lines = post.move_lines[index].lines.unwrap();
+        lines.last - lines.first + 1
+    };
+    // Flat on the table the arc is an arc.
+    assert_eq!(count(0), 1);
+    assert_eq!(post.checks.arcs, 1);
+    // A rapid follows its path to a looser bound than a cut would.
+    let rapid = count(1);
+    assert!((2..=12).contains(&rapid), "{rapid} blocks");
+    let lines = post.move_lines[1].lines.unwrap();
+    for block in post.text.lines().skip(lines.first - 1).take(rapid) {
+        assert!(block.starts_with("G0 ") && !block.contains('F'), "{block}");
+    }
+    // Turned 40 degrees the same arc leaves the principal planes and is chorded.
+    assert!(count(3) > 1);
+    assert_eq!(post.checks.linearized_arcs, 1);
+    let lines = post.move_lines[3].lines.unwrap();
+    let first = post.text.lines().nth(lines.first - 1).unwrap();
+    assert!(
+        first.starts_with("G1 ") && first.contains("G94 F120"),
+        "{first}"
+    );
+    // The chorded arc ends where the pivot puts the arc's end.
+    let last = post.text.lines().nth(lines.last - 1).unwrap();
+    let kin = job
+        .machine
+        .kinematics(&chipwise_kinematics::Setup::default())
+        .unwrap();
+    let end = kin.joints_for_tip([10., 5., 30.], [0., 0., 0., 40., 0., 0.], 12.0);
+    let programmed = ['X', 'Y', 'Z'].map(|letter| words(last, letter).unwrap());
+    assert!(
+        norm(sub(programmed, [end[0], end[1], end[2]])) < 1e-3,
+        "{last}"
+    );
+}
