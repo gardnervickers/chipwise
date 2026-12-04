@@ -214,6 +214,17 @@ pub(crate) fn prepare(
                 target["top_z"] = json!(top);
                 target["full_depth_z"] = setup["stock"]["min"][2].clone();
             }
+            crate::spec::targets::ROUGHING => {
+                // Clear from the stock top seen at the index down to the
+                // part. Recognized levels belong to the physical setup.
+                target["top_z"] = setup["stock"]["max"][2].clone();
+                target["floor_z"] = json!(bottom);
+                if let Some(fields) = target.as_object_mut() {
+                    fields.shift_remove("feature_floor_z");
+                    fields.shift_remove("flat_floor_levels");
+                    fields.shift_remove("web_mm");
+                }
+            }
             "parallel_finish" | "waterline_finish" | "scallop_finish" => {
                 target["top_z"] = setup["stock"]["max"][2].clone();
                 target["floor_z"] = json!(bottom);
