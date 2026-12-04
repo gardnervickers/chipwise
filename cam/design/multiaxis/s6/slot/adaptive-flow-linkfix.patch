@@ -1,0 +1,1016 @@
+From 91e56486528ea90ab927ed6ad5aca40e897deca5 Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 15:37:34 -0500
+Subject: [PATCH 1/2] Summarize prepared stock audit timings by level
+
+---
+ .../chipwise-camcore/src/pipeline/prepared.rs | 37 ++++++++++--
+ crates/chipwise-sim/src/stock/planning.rs     |  7 ++-
+ crates/chipwise-stockview/src/commit.rs       | 59 +++++++++++++++++--
+ crates/chipwise-stockview/src/lib.rs          |  2 +-
+ 4 files changed, 89 insertions(+), 16 deletions(-)
+
+diff --git a/crates/chipwise-camcore/src/pipeline/prepared.rs b/crates/chipwise-camcore/src/pipeline/prepared.rs
+index d95b9b9e..ff016599 100644
+--- a/crates/chipwise-camcore/src/pipeline/prepared.rs
++++ b/crates/chipwise-camcore/src/pipeline/prepared.rs
+@@ -1,6 +1,6 @@
+ //! Audit the assembled prepared path against the operation's chronological stock.
+ 
+-use std::time::Instant;
++use std::{collections::BTreeMap, time::Instant};
+ 
+ use chipwise_contact::{
+     ClearanceChecker, ClearanceScene, Contact, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
+@@ -8,7 +8,8 @@ use chipwise_contact::{
+ use chipwise_cutter::CutterShape;
+ use chipwise_geom::Point3;
+ use chipwise_stockview::{
+-    CommitOptions, CutterColumnVerdict, FlatCutterSweep, StockView, ToolTable, swept_stock_clear,
++    CommitOptions, CutterColumnVerdict, FlatCutterSweep, StockTimingSummary, StockView, ToolTable,
++    swept_stock_clear,
+ };
+ use chipwise_toolpath::Toolpath;
+ 
+@@ -82,10 +83,28 @@ pub(super) fn finish(
+     if timing {
+         eprintln!("prepared audit: start");
+     }
++    let mut stock_timings = timing.then(BTreeMap::new);
+     let start = Instant::now();
+-    let verdict = audit(env, incoming, &path, &stream, step, &mut report);
++    let verdict = audit(
++        env,
++        incoming,
++        &path,
++        &stream,
++        step,
++        &mut report,
++        stock_timings.as_mut(),
++    );
+     report.audit_ms = start.elapsed().as_secs_f64() * 1_000.0;
+-    if timing {
++    if let Some(stock_timings) = stock_timings {
++        for (level, summary) in stock_timings {
++            for (phase, count, elapsed) in summary.phases() {
++                eprintln!(
++                    "chipwise-stockview timing: {} prepared audit level {level} {phase} {count} calls {:.3} ms total",
++                    path.op.0,
++                    elapsed.as_secs_f64() * 1000.0,
++                );
++            }
++        }
+         eprintln!("prepared audit: end");
+     }
+     report.failure = verdict.as_ref().err().map(ToString::to_string);
+@@ -143,6 +162,7 @@ fn audit(
+     stream: &PreparedStream,
+     step: f64,
+     report: &mut PreparedAudit,
++    mut stock_timings: Option<&mut BTreeMap<u32, StockTimingSummary>>,
+ ) -> Result<(), PlanError> {
+     let init_error = |detail: &str| {
+         PlanError::new(
+@@ -181,7 +201,7 @@ fn audit(
+             },
+             stream.axis,
+         );
+-        let result = (|| {
++        let mut check = || {
+             certify_scene(leg, &curve, &checker, sweep)?;
+             if let Some(hit) = env
+                 .pose_obstacles
+@@ -265,7 +285,12 @@ fn audit(
+             // collisions. Its provisional removals must never enter the stock
+             // used by the next move. The column audit decides cutter contact.
+             Ok((!travel && actual.removed_mm3 > 0.0).then_some(next))
+-        })();
++        };
++        let result = if let Some(timings) = stock_timings.as_deref_mut() {
++            timings.entry(leg.source.level).or_default().measure(check)
++        } else {
++            check()
++        };
+         match result {
+             Ok(next) => {
+                 row.clear += 1;
+diff --git a/crates/chipwise-sim/src/stock/planning.rs b/crates/chipwise-sim/src/stock/planning.rs
+index 2f78868a..4de7be70 100644
+--- a/crates/chipwise-sim/src/stock/planning.rs
++++ b/crates/chipwise-sim/src/stock/planning.rs
+@@ -251,10 +251,11 @@ fn sweep_continuation(
+             Ok((id, layers))
+         })
+         .collect::<Result<BTreeMap<_, _>, String>>()?;
+-    let profiling = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+-    let start = std::time::Instant::now();
++    // Prepared replay times compilation as part of the stock view's sweep total.
++    let profiling = !prepared && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
++    let start = profiling.then(std::time::Instant::now);
+     let sweeps = pose::compile(moves, &layers, grid, &NEVER_CANCELED)?;
+-    if profiling {
++    if let Some(start) = start {
+         eprintln!(
+             "planning stock: {} moves compiled to {} slabs in {:.3} ms",
+             moves.len(),
+diff --git a/crates/chipwise-stockview/src/commit.rs b/crates/chipwise-stockview/src/commit.rs
+index ac426bc8..8d07f4dc 100644
+--- a/crates/chipwise-stockview/src/commit.rs
++++ b/crates/chipwise-stockview/src/commit.rs
+@@ -20,8 +20,10 @@ use chipwise_toolpath::{
+ };
+ use serde::Serialize;
+ use std::{
++    cell::RefCell,
+     collections::BTreeMap,
+     sync::{Arc, OnceLock},
++    time::{Duration, Instant},
+ };
+ 
+ /// Toolpath IDs are strings and have no controller-number semantics.
+@@ -116,16 +118,61 @@ impl Drop for History {
+     }
+ }
+ 
+-fn timed<T>(stage: &str, work: impl FnOnce() -> T) -> T {
++/// Aggregated stock-view phase timings for a series of synchronous queries.
++#[derive(Default)]
++pub struct StockTimingSummary(BTreeMap<&'static str, (usize, Duration)>);
++
++thread_local! {
++    static TIMING_SUMMARY: RefCell<Option<StockTimingSummary>> = const { RefCell::new(None) };
++}
++
++impl StockTimingSummary {
++    /// Collect timing samples from this call on the current thread.
++    pub fn measure<T>(&mut self, work: impl FnOnce() -> T) -> T {
++        struct Restore(Option<StockTimingSummary>);
++        impl Drop for Restore {
++            fn drop(&mut self) {
++                TIMING_SUMMARY.replace(self.0.take());
++            }
++        }
++
++        let _restore = Restore(TIMING_SUMMARY.replace(Some(std::mem::take(self))));
++        let result = work();
++        *self = TIMING_SUMMARY.take().unwrap_or_default();
++        result
++    }
++
++    /// Each observed phase, with its invocation count and elapsed total.
++    pub fn phases(&self) -> impl Iterator<Item = (&str, usize, Duration)> + '_ {
++        self.0
++            .iter()
++            .map(|(&phase, &(count, elapsed))| (phase, count, elapsed))
++    }
++}
++
++fn timed<T>(stage: &'static str, work: impl FnOnce() -> T) -> T {
+     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     let enabled = *ENABLED.get_or_init(|| std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some());
+-    let start = enabled.then(std::time::Instant::now);
++    let start = enabled.then(Instant::now);
+     let result = work();
+     if let Some(start) = start {
+-        eprintln!(
+-            "chipwise-stockview timing: {stage} {:.3} ms",
+-            start.elapsed().as_secs_f64() * 1000.0
+-        );
++        let elapsed = start.elapsed();
++        let summarized = TIMING_SUMMARY.with_borrow_mut(|slot| {
++            if let Some(summary) = slot {
++                let (count, total) = summary.0.entry(stage).or_default();
++                *count += 1;
++                *total += elapsed;
++                true
++            } else {
++                false
++            }
++        });
++        if !summarized {
++            eprintln!(
++                "chipwise-stockview timing: {stage} {:.3} ms",
++                elapsed.as_secs_f64() * 1000.0
++            );
++        }
+     }
+     result
+ }
+diff --git a/crates/chipwise-stockview/src/lib.rs b/crates/chipwise-stockview/src/lib.rs
+index 512ffae5..162e673d 100644
+--- a/crates/chipwise-stockview/src/lib.rs
++++ b/crates/chipwise-stockview/src/lib.rs
+@@ -22,7 +22,7 @@ pub use clearance::{
+     LocalClearanceStats, LocalStockClearance, StockAbove, StockDistance, StockScenes,
+     swept_stock_above, swept_stock_clear,
+ };
+-pub use commit::{CommitOptions, CommitRecord, DexelStock, ToolTable};
++pub use commit::{CommitOptions, CommitRecord, DexelStock, StockTimingSummary, ToolTable};
+ pub use engagement::{
+     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
+     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
+-- 
+2.56.0
+
+
+From 7b8c422902a9f6bcee45d8ff9ed7e43358df5991 Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 15:39:59 -0500
+Subject: [PATCH 2/2] Choose certified adaptive links at work clearance
+
+---
+ cam/spikes/s5-front/src/certification.rs      |  13 +-
+ .../src/certification/travel_stock.rs         |   4 -
+ cam/spikes/s5-front/src/native.rs             |   8 +-
+ cam/spikes/s5-front/src/native/prepared.rs    |  37 ++-
+ cam/spikes/s5-front/src/plan/link.rs          | 210 ++++--------------
+ cam/spikes/s5-front/src/plan/link/choice.rs   | 103 ++++-----
+ cam/spikes/s5-front/src/plan/mod.rs           |   5 +-
+ crates/chipwise-cam/src/chain.rs              |  43 ++--
+ crates/chipwise-cam/src/engine.rs             |  24 ++
+ 9 files changed, 180 insertions(+), 267 deletions(-)
+
+diff --git a/cam/spikes/s5-front/src/certification.rs b/cam/spikes/s5-front/src/certification.rs
+index 55333197..2e18aa7b 100644
+--- a/cam/spikes/s5-front/src/certification.rs
++++ b/cam/spikes/s5-front/src/certification.rs
+@@ -91,19 +91,15 @@ fn lerp(a: Point, b: Point, t: f64) -> Point {
+     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+ }
+ 
+-fn rapid(kind: MoveKind) -> bool {
+-    matches!(kind, MoveKind::Rapid | MoveKind::Retract)
+-}
+-
+ /// Exact-stop block cost for the bundled XYZ machine profile.
+ pub(crate) fn posted_block_seconds(
+     a: PathPoint,
+     b: PathPoint,
+     model: crate::clearance::PostedModel,
+ ) -> f64 {
+-    let feed = if rapid(b.kind) {
++    let feed = if b.kind == MoveKind::Rapid {
+         f64::INFINITY
+-    } else if b.kind.is_entry() {
++    } else if uses_entry_feed(a, b) {
+         model.entry_feed_mm_min
+     } else {
+         model.cut_feed_mm_min
+@@ -111,8 +107,9 @@ pub(crate) fn posted_block_seconds(
+     exact_stop_block_seconds(a, b, feed)
+ }
+ 
+-pub(crate) fn posted_rapid_seconds(a: PathPoint, b: PathPoint) -> f64 {
+-    exact_stop_block_seconds(a, b, f64::INFINITY)
++pub(crate) fn uses_entry_feed(a: PathPoint, b: PathPoint) -> bool {
++    b.kind.is_entry()
++        || (b.kind == MoveKind::Link && a.xy() == b.xy() && b.z_chart_depth < a.z_chart_depth)
+ }
+ 
+ fn exact_stop_block_seconds(a: PathPoint, b: PathPoint, feed_mm_min: f64) -> f64 {
+diff --git a/cam/spikes/s5-front/src/certification/travel_stock.rs b/cam/spikes/s5-front/src/certification/travel_stock.rs
+index b3b42313..32289de6 100644
+--- a/cam/spikes/s5-front/src/certification/travel_stock.rs
++++ b/cam/spikes/s5-front/src/certification/travel_stock.rs
+@@ -42,10 +42,6 @@ impl SectionTravelStock {
+         })
+     }
+ 
+-    pub(crate) fn at_plane(&self, z: f64) -> bool {
+-        (z - self.depth) / self.frame.mm_per_unit <= DEPTH_TOL
+-    }
+-
+     pub(crate) fn clear(&self, from: Point, to: Point) -> bool {
+         self.clear_at(from, to, self.radius * (1.0 + LINK_MARGIN_FRACTION))
+     }
+diff --git a/cam/spikes/s5-front/src/native.rs b/cam/spikes/s5-front/src/native.rs
+index 1a3a2ec3..6b12c1d1 100644
+--- a/cam/spikes/s5-front/src/native.rs
++++ b/cam/spikes/s5-front/src/native.rs
+@@ -77,6 +77,9 @@ impl NextPlanner for NativeAdapter {
+                 invalid("Experimental adaptive requires a positive spindle speed.".into())
+             })?;
+         let recipe = inputs::Recipe::resolve(&input).map_err(invalid)?;
++        // Leave one output step for work-frame transformation and NC rounding.
++        let rapid_floor = input.roughing_work_clearance_z().map_err(invalid)?
++            + crate::tolerance::POSTED_TOLERANCE_MM;
+         let chart = recipe.frame.chart();
+         let axis = recipe.frame.policy();
+         let tool = input
+@@ -93,6 +96,7 @@ impl NextPlanner for NativeAdapter {
+             planner: self.planner.as_ref(),
+             tool: ToolId(tool.into()),
+             clearance_margin,
++            rapid_floor,
+         };
+         let operation = OpInput {
+             op: OpId(op.id.clone()),
+@@ -127,6 +131,7 @@ struct LivePattern<'a> {
+     planner: &'a dyn LevelPlanner,
+     tool: ToolId,
+     clearance_margin: f64,
++    rapid_floor: f64,
+ }
+ 
+ impl Pattern for LivePattern<'_> {
+@@ -184,8 +189,9 @@ impl LivePattern<'_> {
+                 &self.recipe.frame,
+                 stock,
+                 self.clearance_margin,
++                self.rapid_floor,
+             )?;
+-            let certified = plan.certify(&level, stock)?;
++            let certified = plan.certify(&level, stock, self.rapid_floor)?;
+             prepared.append(index, pass_count, &certified, &self.recipe.frame, model)?;
+             pass_count += certified.pass_ends.len();
+         }
+diff --git a/cam/spikes/s5-front/src/native/prepared.rs b/cam/spikes/s5-front/src/native/prepared.rs
+index d42f955f..8ba20a8c 100644
+--- a/cam/spikes/s5-front/src/native/prepared.rs
++++ b/cam/spikes/s5-front/src/native/prepared.rs
+@@ -6,8 +6,9 @@ use chipwise_geom::{Point3, PointIn, Unit3};
+ use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
+ 
+ use crate::{
++    certification::uses_entry_feed,
+     clearance::{ClearedColumns, PostedModel},
+-    plan::Certified,
++    plan::{Certified, lifted_path, path_seconds},
+     section::{MoveKind, PathPoint},
+ };
+ 
+@@ -37,6 +38,7 @@ impl Schedule {
+         frame: &OperationFrame,
+         stock: &ClearedColumns,
+         clearance: f64,
++        rapid_floor: f64,
+     ) -> Result<(), String> {
+         let (Some((from, _)), Some(to)) = (self.tail, anchor) else {
+             return Ok(());
+@@ -51,24 +53,18 @@ impl Schedule {
+         let high = (stock.model.blank_max[2] + clearance)
+             .max(from.z_chart_depth)
+             .max(to.z_chart_depth);
+-        let left = PathPoint {
+-            z_chart_depth: high,
+-            kind: MoveKind::Link,
+-            ..from
+-        };
+-        let right = PathPoint {
+-            z_chart_depth: high,
+-            kind: MoveKind::Rapid,
+-            ..to
+-        };
+-        let descent = PathPoint {
+-            kind: MoveKind::Link,
+-            ..to
+-        };
+-        for (j, pair) in [from, left, right, descent].windows(2).enumerate() {
++        let mut transfer = lifted_path(from, to, stock, high, rapid_floor, [to.xy()]);
++        if rapid_floor > high && from.xy() != to.xy() {
++            let full = lifted_path(from, to, stock, rapid_floor, rapid_floor, [to.xy()]);
++            if path_seconds(from, &full, stock) < path_seconds(from, &transfer, stock) {
++                transfer = full;
++            }
++        }
++        let mut previous = from;
++        for (j, point) in transfer.into_iter().enumerate() {
+             self.push(
+-                pair[0],
+-                pair[1],
++                previous,
++                point,
+                 frame,
+                 stock.model,
+                 PreparedSource {
+@@ -77,6 +73,7 @@ impl Schedule {
+                     chord: id(j)?,
+                 },
+             );
++            previous = point;
+         }
+         Ok(())
+     }
+@@ -105,7 +102,7 @@ impl Schedule {
+                 PreparedSource {
+                     level: id(level)?,
+                     pass: id(pass)?,
+-                    chord: id(chord + 2)?,
++                    chord: id(chord + 3)?,
+                 },
+             );
+         }
+@@ -175,7 +172,7 @@ impl Schedule {
+         let (kind, feed, intent) = match to.kind {
+             MoveKind::Rapid => (Kind::Rapid, Feed::Rapid, PreparedIntent::Travel),
+             MoveKind::Retract => (Kind::Retract, cut_feed, PreparedIntent::Travel),
+-            MoveKind::Link if from.xy() == to.xy() && to.z_chart_depth < from.z_chart_depth => {
++            MoveKind::Link if uses_entry_feed(from, to) => {
+                 (Kind::Plunge, entry_feed, PreparedIntent::Travel)
+             }
+             MoveKind::Link => (Kind::Link, cut_feed, PreparedIntent::Travel),
+diff --git a/cam/spikes/s5-front/src/plan/link.rs b/cam/spikes/s5-front/src/plan/link.rs
+index f7fa1ea9..0247d2e9 100644
+--- a/cam/spikes/s5-front/src/plan/link.rs
++++ b/cam/spikes/s5-front/src/plan/link.rs
+@@ -11,8 +11,8 @@ use crate::{
+     section::{Level, MoveKind, PathPoint, Point},
+ };
+ 
+-use super::{EPS, LINK_MARGIN, geometry::distance};
+-use stock_route::{Router, Search};
++use super::{EPS, LINK_MARGIN};
++use stock_route::Router;
+ 
+ pub(super) fn at([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
+     PathPoint {
+@@ -27,64 +27,73 @@ fn same_pose(a: PathPoint, b: PathPoint) -> bool {
+     a.xy() == b.xy() && (a.z_chart_depth - b.z_chart_depth).abs() <= EPS
+ }
+ 
+-fn lifted_path(
++pub(crate) fn lifted_path(
+     from: PathPoint,
+     target: PathPoint,
+     stock: &ClearedColumns,
+     transit: f64,
++    rapid_floor: f64,
+     across: impl IntoIterator<Item = Point>,
+ ) -> Vec<PathPoint> {
+-    let stock_top = stock.model.blank_max[2] + LINK_MARGIN;
+-    // Near an earlier cutter column, only the suffix above the inflated
+-    // stock certificate can be a rapid.
+-    let rapid_axial_z = |p| {
+-        if stock.outside_blank(p, p) {
+-            stock.clear_height(p, p, LINK_MARGIN) + LINK_MARGIN
+-        } else {
+-            stock_top
++    let mut path = Vec::with_capacity(5);
++    let mut append = |point| {
++        if !same_pose(path.last().copied().unwrap_or(from), point) {
++            path.push(point);
+         }
+     };
+-    let mut path = Vec::with_capacity(5);
+-    let release = rapid_axial_z(from.xy());
+-    if from.z_chart_depth < release {
+-        path.push(at(from.xy(), transit.min(release), MoveKind::Link));
+-    }
+-    path.push(at(from.xy(), transit, MoveKind::Retract));
+-    let mut a = from.xy();
++    append(at(from.xy(), transit, MoveKind::Retract));
++    let kind = if transit >= rapid_floor {
++        MoveKind::Rapid
++    } else {
++        MoveKind::Link
++    };
+     for b in across {
+-        let kind = if transit >= stock_top || stock.outside_blank(a, b) {
+-            MoveKind::Rapid
+-        } else {
+-            MoveKind::Link
+-        };
+-        path.push(at(b, transit, kind));
+-        a = b;
++        append(at(b, transit, kind));
+     }
+-    let approach = rapid_axial_z(target.xy());
+-    if target.z_chart_depth < approach {
+-        path.push(at(target.xy(), transit.min(approach), MoveKind::Rapid));
+-        path.push(at(target.xy(), target.z_chart_depth, MoveKind::Link));
++    // Use axial rapid descent only above the inflated stock certificate.
++    let approach = if stock.outside_blank(target.xy(), target.xy()) {
++        stock.clear_height(target.xy(), target.xy(), LINK_MARGIN) + LINK_MARGIN
+     } else {
+-        path.push(at(target.xy(), target.z_chart_depth, MoveKind::Rapid));
+-    }
++        stock.model.blank_max[2] + LINK_MARGIN
++    };
++    append(at(
++        target.xy(),
++        target.z_chart_depth.max(transit.min(approach)),
++        MoveKind::Rapid,
++    ));
++    append(at(target.xy(), target.z_chart_depth, MoveKind::Link));
+     path
+ }
+ 
++pub(crate) fn path_seconds(from: PathPoint, path: &[PathPoint], stock: &ClearedColumns) -> f64 {
++    std::iter::once(from)
++        .chain(path.iter().copied())
++        .zip(path.iter().copied())
++        .map(|(a, b)| posted_block_seconds(a, b, stock.model))
++        .sum()
++}
++
+ pub(super) struct Connections<'a> {
+     pub(super) domain: &'a TravelDomain,
+     section: SectionTravelStock,
+     cursor: usize,
+     level: &'a Level,
++    rapid_floor: f64,
+     router: Router,
+ }
+ 
+ impl<'a> Connections<'a> {
+-    pub(super) fn new(level: &'a Level, domain: &'a TravelDomain) -> Result<Self, String> {
++    pub(super) fn new(
++        level: &'a Level,
++        domain: &'a TravelDomain,
++        rapid_floor: f64,
++    ) -> Result<Self, String> {
+         Ok(Self {
+             domain,
+             section: SectionTravelStock::new(level, &[])?,
+             cursor: 0,
+             level,
++            rapid_floor,
+             router: Router::default(),
+         })
+     }
+@@ -104,147 +113,20 @@ impl<'a> Connections<'a> {
+         if same_pose(from, target) {
+             return true;
+         }
+-        let Some((path, seconds)) = self.connection(from, target, stock) else {
+-            return false;
+-        };
+         let request = choice::Request {
+             from,
+             to: target,
+             depth: self.level.depth,
+             radius: self.level.tool_radius,
++            rapid_floor: self.rapid_floor,
+             stock,
+             section: &self.section,
+             domain: self.domain,
+         };
+-        for point in choice::choose(request, seconds).unwrap_or(path) {
+-            if !same_pose(*output.last().unwrap(), point) {
+-                output.push(point);
+-            }
+-        }
+-        true
+-    }
+-
+-    fn connection(
+-        &mut self,
+-        from: PathPoint,
+-        to: PathPoint,
+-        stock: &ClearedColumns,
+-    ) -> Option<(Vec<PathPoint>, f64)> {
+-        let radius = self.level.tool_radius;
+-        let depth = self.level.depth;
+-        let [a, b] = [from.xy(), to.xy()];
+-        let rate_path = |points: &[PathPoint]| {
+-            std::iter::once(from)
+-                .chain(points.iter().copied())
+-                .zip(points.iter().copied())
+-                .map(|(a, b)| posted_block_seconds(a, b, stock.model))
+-                .sum::<f64>()
+-        };
+-        let lift = stock.clear_arrival(b, to.z_chart_depth).then(|| {
+-            let end_height = from.z_chart_depth.max(to.z_chart_depth);
+-            let clear = stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN;
+-            let section_blocks =
+-                self.section.at_plane(end_height) && a != b && !self.section.clear(a, b);
+-            let transit = if clear > end_height || section_blocks {
+-                clear.max(end_height + 1.0)
+-            } else {
+-                end_height
+-            };
+-            let direct = lifted_path(from, to, stock, transit, [b]);
+-            let direct_time = rate_path(&direct);
+-            let shelf = (stock
+-                .clear_height(a, a, LINK_MARGIN)
+-                .max(stock.clear_height(b, b, LINK_MARGIN))
+-                + LINK_MARGIN)
+-                .max(end_height + 1.0);
+-            if shelf + 0.2 < transit
+-                && let Search::Found(route) =
+-                    self.router
+-                        .search(stock, self.domain, a, b, shelf - LINK_MARGIN, radius)
+-            {
+-                let lower = lifted_path(from, to, stock, shelf, route);
+-                let lower_time = rate_path(&lower);
+-                if lower_time < direct_time {
+-                    return (lower, lower_time);
+-                }
+-            }
+-            (direct, direct_time)
+-        });
+-        if (from.z_chart_depth - depth).abs() > EPS || (to.z_chart_depth - depth).abs() > EPS {
+-            return lift;
+-        }
+-
+-        let clear = |a, b| {
+-            self.domain.legal(a, b)
+-                && self.section.clear(a, b)
+-                && (stock.clear_link(a, b, depth)
+-                    || stock.retraces_cut(a, b, depth)
+-                    || stock.clear_fed_strip(a, b, depth)
+-                    || stock.exterior_leg(a, b, depth))
+-        };
+-        let edges = |route: &[Point]| {
+-            std::iter::once(a)
+-                .chain(route.iter().copied())
+-                .zip(route.iter().copied())
+-                .collect::<Vec<_>>()
+-        };
+-        let kind = |a, b| {
+-            if stock.outside_blank(a, b) && stock.clear_link(a, b, depth) {
+-                MoveKind::Rapid
+-            } else {
+-                MoveKind::Link
+-            }
+-        };
+-        let rate_route = |route: &[Point]| {
+-            edges(route)
+-                .into_iter()
+-                .map(|(a, b)| {
+-                    posted_block_seconds(
+-                        at(a, depth, MoveKind::Link),
+-                        at(b, depth, kind(a, b)),
+-                        stock.model,
+-                    )
+-                })
+-                .sum::<f64>()
+-        };
+-        let mut search = if clear(a, b) {
+-            Search::Found(vec![b])
+-        } else {
+-            self.router
+-                .with_retrace(stock, self.domain, a, b, depth, radius)
++        let Some(path) = choice::choose(request, &mut self.router) else {
++            return false;
+         };
+-        if distance(a, b) > radius && !stock.outside_blank(a, b) {
+-            let section_clear = |route: &[Point]| {
+-                edges(route)
+-                    .into_iter()
+-                    .all(|(a, b)| self.section.clear(a, b))
+-            };
+-            for route in self
+-                .router
+-                .around_blank(stock, self.domain, a, b, depth, radius)
+-            {
+-                if section_clear(&route)
+-                    && !matches!(&search, Search::Found(prior) if section_clear(prior) && rate_route(prior) <= rate_route(&route))
+-                {
+-                    search = Search::Found(route);
+-                }
+-            }
+-        }
+-        if let Search::Found(route) = search
+-            && edges(&route).into_iter().all(|(a, b)| clear(a, b))
+-        {
+-            let path: Vec<_> = edges(&route)
+-                .into_iter()
+-                .map(|(a, b)| at(b, depth, kind(a, b)))
+-                .collect();
+-            let seconds = rate_path(&path);
+-            if lift
+-                .as_ref()
+-                .is_none_or(|(_, lift_time)| seconds <= *lift_time)
+-            {
+-                return Some((path, seconds));
+-            }
+-        }
+-        lift
++        output.extend(path);
++        true
+     }
+ }
+diff --git a/cam/spikes/s5-front/src/plan/link/choice.rs b/cam/spikes/s5-front/src/plan/link/choice.rs
+index d0d44c9a..fcd25388 100644
+--- a/cam/spikes/s5-front/src/plan/link/choice.rs
++++ b/cam/spikes/s5-front/src/plan/link/choice.rs
+@@ -1,7 +1,7 @@
+ //! Compare floor connections on the committed stock without stamping travel.
+ 
+ use crate::{
+-    certification::{SectionTravelStock, TravelDomain, posted_block_seconds, posted_rapid_seconds},
++    certification::{SectionTravelStock, TravelDomain, posted_block_seconds},
+     clearance::ClearedColumns,
+     section::{MoveKind, PathPoint, Point},
+     tolerance::posted_coordinate,
+@@ -11,7 +11,7 @@ use super::{
+     super::{
+         EPS, LINK_MARGIN,
+         geometry::{add, distance, left, scale, sub, unit},
+-        link::{at, lifted_path},
++        link::{at, lifted_path, path_seconds},
+     },
+     stock_route::{Router, Search},
+ };
+@@ -31,6 +31,7 @@ pub(super) struct Request<'a> {
+     pub to: PathPoint,
+     pub depth: f64,
+     pub radius: f64,
++    pub rapid_floor: f64,
+     pub stock: &'a ClearedColumns,
+     pub section: &'a SectionTravelStock,
+     pub domain: &'a TravelDomain,
+@@ -58,15 +59,16 @@ impl Request<'_> {
+ 
+     fn price(&self, points: Vec<PathPoint>, stays_down: bool) -> Choice {
+         let mut from = self.from;
+-        let mut seconds = 0.0;
+         let mut fed_air_mm = 0.0;
+-        for &to in &points {
+-            seconds += posted_block_seconds(from, to, self.stock.model);
+-            if stays_down && to.kind == MoveKind::Link {
+-                fed_air_mm += distance(from.xy(), to.xy());
++        if stays_down {
++            for &to in &points {
++                if to.kind == MoveKind::Link && !self.stock.outside_blank(from.xy(), to.xy()) {
++                    fed_air_mm += distance(from.xy(), to.xy());
++                }
++                from = to;
+             }
+-            from = to;
+         }
++        let seconds = path_seconds(self.from, &points, self.stock);
+         Choice {
+             points,
+             seconds,
+@@ -114,12 +116,14 @@ impl Request<'_> {
+                 .find(|&i| a == route[i] || self.fed_air(a, route[i]))?;
+             let b = route[next];
+             if a != b {
+-                let kind =
+-                    if self.stock.outside_blank(a, b) && self.stock.clear_link(a, b, self.depth) {
+-                        MoveKind::Rapid
+-                    } else {
+-                        MoveKind::Link
+-                    };
++                let kind = if self.depth >= self.rapid_floor
++                    && self.stock.outside_blank(a, b)
++                    && self.stock.clear_link(a, b, self.depth)
++                {
++                    MoveKind::Rapid
++                } else {
++                    MoveKind::Link
++                };
+                 points.push(at(b, self.depth, kind));
+             }
+             a = b;
+@@ -129,53 +133,47 @@ impl Request<'_> {
+     }
+ }
+ 
+-/// Find the least exact-stop cost among certified same-floor travel options.
+-/// Pass the existing connection's cost to retain it when none of the offered
+-/// options improves it. Both poses must be at the exact certificate depth.
+-/// Each returned floor chord is proved removal-free.
+-pub(super) fn choose(query: Request<'_>, existing_seconds: f64) -> Option<Vec<PathPoint>> {
++/// Pick the fastest certified transfer using the feed each block will emit.
++/// At equal cost, keep the earlier candidate: floor, minimum lift, full retract.
++pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<PathPoint>> {
+     let Request {
+         from,
+         to,
+         depth,
+         radius,
++        rapid_floor,
+         stock,
+         domain,
+         ..
+     } = query;
+     let [a, b] = [from.xy(), to.xy()];
+-    if from.z_chart_depth != depth
+-        || to.z_chart_depth != depth
+-        || a == b
+-        || !domain.legal(a, a)
+-        || !domain.legal(b, b)
+-    {
+-        return None;
+-    }
+     let max_fed_mm = MAX_FED_AIR_DIAMETERS * 2.0 * radius;
+     let mut best: Option<Choice> = None;
+     let mut offer = |choice: Option<Choice>| {
+         if let Some(choice) = choice
+             && choice.fed_air_mm <= max_fed_mm
+-            && choice.seconds + EPS < best.as_ref().map_or(existing_seconds, |best| best.seconds)
++            && best
++                .as_ref()
++                .is_none_or(|best| choice.seconds + EPS < best.seconds)
+         {
+             best = Some(choice);
+         }
+     };
+-    let mut router = Router::default();
+-    let direct = distance(a, b) <= max_fed_mm && query.fed_air(a, b);
+-    if direct {
+-        offer(Some(query.price(vec![at(b, depth, MoveKind::Link)], true)));
+-    }
+-    if posted_rapid_seconds(from, to) < existing_seconds {
+-        if !direct {
++    let at_floor = from.z_chart_depth == depth && to.z_chart_depth == depth && a != b;
++    if at_floor && domain.legal(a, a) && domain.legal(b, b) {
++        let near = distance(a, b) <= max_fed_mm;
++        let exterior = stock.outside_blank(a, b);
++        let direct = (near || exterior) && query.fed_air(a, b);
++        if direct {
++            offer(query.floor_route(&[b]));
++        } else {
+             if let Search::Found(route) = router.with_retrace(stock, domain, a, b, depth, radius) {
+                 offer(query.floor_route(&route));
+             }
+             for route in router.around_blank(stock, domain, a, b, depth, radius) {
+                 offer(query.floor_route(&route));
+             }
+-            if distance(a, b) <= max_fed_mm {
++            if near {
+                 let first = query.portals(a, b);
+                 let last = query.portals(b, a);
+                 for &start in &first {
+@@ -194,39 +192,32 @@ pub(super) fn choose(query: Request<'_>, existing_seconds: f64) -> Option<Vec<Pa
+                     }
+                 }
+             }
+-        } else if stock.outside_blank(a, b) && stock.clear_link(a, b, depth) {
+-            offer(query.floor_route(&[b]));
+         }
+     }
+-    if stock.clear_arrival(b, depth) {
+-        let full_height = stock.model.blank_max[2] + LINK_MARGIN;
+-        let clear_height = stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN;
+-        let minimum = if clear_height > depth || !query.section.clear(a, b) {
+-            clear_height.max(depth + 1.0)
++    if stock.clear_arrival(b, to.z_chart_depth) {
++        let end_height = from.z_chart_depth.max(to.z_chart_depth);
++        let minimum_lift = if at_floor {
++            end_height + 1.0
+         } else {
+-            depth
++            end_height
+         };
+-        // A zero-height lift would bypass the floor domain and air-length
+-        // checks. Floor chords only enter through the floor candidates above.
+-        if minimum > depth + EPS {
+-            let path = lifted_path(from, to, stock, minimum, [b]);
+-            offer(Some(query.price(path, false)));
+-        }
++        let minimum = (stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN).max(minimum_lift);
++        let lift = |height, route| lifted_path(from, to, stock, height, rapid_floor, route);
++        offer(Some(query.price(lift(minimum, vec![b]), false)));
+         let shelf = (stock
+             .clear_height(a, a, LINK_MARGIN)
+             .max(stock.clear_height(b, b, LINK_MARGIN))
+             + LINK_MARGIN)
+-            .max(depth + 1.0);
++            .max(minimum_lift);
+         if shelf + 0.2 < minimum
+             && let Search::Found(route) =
+                 router.search(stock, domain, a, b, shelf - LINK_MARGIN, radius)
+         {
+-            let path = lifted_path(from, to, stock, shelf, route);
+-            offer(Some(query.price(path, false)));
++            offer(Some(query.price(lift(shelf, route), false)));
+         }
+-        if full_height > depth + EPS {
+-            let path = lifted_path(from, to, stock, full_height, [b]);
+-            offer(Some(query.price(path, false)));
++        let full_height = rapid_floor.max(stock.model.blank_max[2] + LINK_MARGIN);
++        if a != b && full_height > minimum + EPS {
++            offer(Some(query.price(lift(full_height, vec![b]), false)));
+         }
+     }
+     best.map(|choice| choice.points)
+diff --git a/cam/spikes/s5-front/src/plan/mod.rs b/cam/spikes/s5-front/src/plan/mod.rs
+index a191ebd6..a5184877 100644
+--- a/cam/spikes/s5-front/src/plan/mod.rs
++++ b/cam/spikes/s5-front/src/plan/mod.rs
+@@ -4,6 +4,8 @@ mod arrival;
+ mod geometry;
+ mod link;
+ 
++pub(super) use link::{lifted_path, path_seconds};
++
+ use crate::{
+     certification::TravelDomain,
+     clearance::ClearedColumns,
+@@ -47,6 +49,7 @@ impl Planned {
+         self,
+         level: &Level,
+         stock: &mut ClearedColumns,
++        rapid_floor: f64,
+     ) -> Result<Certified, String> {
+         level.validate(&self.points)?;
+         if self.lead_tags.iter().any(|tag| {
+@@ -57,7 +60,7 @@ impl Planned {
+             return Err("Invalid level lead chord range".into());
+         }
+         let domain = TravelDomain::new(&level.section, level.tool_radius);
+-        let mut connections = link::Connections::new(level, &domain)?;
++        let mut connections = link::Connections::new(level, &domain, rapid_floor)?;
+         let mut path = Vec::new();
+         let mut pass_ends = Vec::new();
+         let mut cursor = 1;
+diff --git a/crates/chipwise-cam/src/chain.rs b/crates/chipwise-cam/src/chain.rs
+index 3e7bc9e2..8dfb5f04 100644
+--- a/crates/chipwise-cam/src/chain.rs
++++ b/crates/chipwise-cam/src/chain.rs
+@@ -281,7 +281,24 @@ fn lower_program(
+         ..LowerOptions::default()
+     };
+     if input.machine.rotaries().is_empty() && input.setup.start_joints.is_none() {
+-        options.xyz_entry_clearance_z = Some(xyz_setup_top(&input)? + options.rewind_distance_mm);
++        let stock = input.stock.distance_source().map_err(|e| e.to_string())?;
++        let stock = stock.bounds().ok_or("Missing stock clearance bounds")?;
++        let obstacles = input
++            .scene
++            .obstacles()
++            .map(|obstacle| {
++                let bounds = obstacle
++                    .source
++                    .bounds()
++                    .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
++                Ok((
++                    bounds,
++                    obstacle.required_clearance + obstacle.allowance.max(0.0),
++                ))
++            })
++            .collect::<Result<Vec<_>, String>>()?;
++        options.xyz_entry_clearance_z =
++            Some(xyz_setup_top(input.setup, stock, obstacles) + options.rewind_distance_mm);
+     }
+     let all = AssemblyClearance {
+         tools: &clearances,
+@@ -308,8 +325,12 @@ fn lower_program(
+     })
+ }
+ 
+-fn xyz_setup_top(input: &LowerInput<'_>) -> Result<f64, String> {
+-    let [x, y, z, offset] = input.setup.work_from_part[8..12].try_into().unwrap();
++pub(crate) fn xyz_setup_top(
++    setup: &Setup,
++    stock: Aabb3,
++    obstacles: impl IntoIterator<Item = (Aabb3, f64)>,
++) -> f64 {
++    let [x, y, z, offset] = setup.work_from_part[8..12].try_into().unwrap();
+     let normal = Vec3::new(x, y, z);
+     let support = |bounds: Aabb3| {
+         normal.dot(Vec3::new(
+@@ -318,16 +339,12 @@ fn xyz_setup_top(input: &LowerInput<'_>) -> Result<f64, String> {
+             if z < 0.0 { bounds.min.z } else { bounds.max.z },
+         ))
+     };
+-    let stock = input.stock.distance_source().map_err(|e| e.to_string())?;
+-    let mut top = support(stock.bounds().ok_or("Missing stock clearance bounds")?);
+-    for obstacle in input.scene.obstacles() {
+-        let bounds = obstacle
+-            .source
+-            .bounds()
+-            .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
+-        top = top.max(support(bounds) + obstacle.required_clearance + obstacle.allowance.max(0.0));
+-    }
+-    Ok(top + offset)
++    obstacles
++        .into_iter()
++        .fold(support(stock), |top, (bounds, margin)| {
++            top.max(support(bounds) + margin)
++        })
++        + offset
+ }
+ 
+ pub struct PostInput<'a> {
+diff --git a/crates/chipwise-cam/src/engine.rs b/crates/chipwise-cam/src/engine.rs
+index 4b16b7e1..3804c115 100644
+--- a/crates/chipwise-cam/src/engine.rs
++++ b/crates/chipwise-cam/src/engine.rs
+@@ -99,6 +99,30 @@ impl NextPlanInput<'_> {
+         self.chain_geometry.mesh(self.part)
+     }
+ 
++    /// Setup clearance for a fixed-axis roughing strategy, in work Z.
++    /// Use the original blank so earlier cuts cannot lower the post's plane.
++    pub fn roughing_work_clearance_z(&self) -> Result<f64, String> {
++        let (env, _) =
++            self.chain_geometry
++                .environment(self.part, self.job, self.chain.inputs.library)?;
++        let stock = env
++            .stock
++            .clearance_bounds()
++            .map_err(|error| error.to_string())?
++            .ok_or("Missing stock clearance bounds")?;
++        let setup = setup_mount(self.resolved_setup)?;
++        let fixtures = environment::collect_fixture_meshes(self.resolved_setup, |_| true)?;
++        let obstacles = std::iter::once((env.part.bounds(), 0.0))
++            .chain(fixtures.iter().map(|fixture| (fixture.mesh.bounds(), 0.0)));
++        let automatic = chain::xyz_setup_top(&setup, stock, obstacles)
++            + chipwise_kinematics::LowerOptions::default().rewind_distance_mm;
++        let key = spec::settings::CLEARANCE.native;
++        let requested = self.operation.params[key]["value"]
++            .as_f64()
++            .or_else(|| self.operation.overrides.get(key)?.as_f64());
++        Ok(requested.map_or(automatic, |z| z.max(automatic)))
++    }
++
+     /// The mounted assembly the planning chain checks for this tool.
+     pub(crate) fn assembly(&self, tool: &str) -> Result<chipwise_cutter::Assembly, String> {
+         let (env, library) =
+-- 
+2.56.0
+
