@@ -1,0 +1,3707 @@
+From 84cbca6560f96a5923d3da5a5836262e1d92a045 Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 18:02:45 -0500
+Subject: [PATCH 1/2] Update the experimental adaptive polygon flow planner
+
+---
+ cam/spikes/s5-front/src/native.rs             |  55 +-
+ cam/spikes/s5-front/src/native/inputs.rs      |  13 +-
+ cam/spikes/s5-front/src/native/prepared.rs    |  29 +-
+ cam/spikes/s5-front/src/plan/helix.rs         | 166 ++++++
+ cam/spikes/s5-front/src/plan/mod.rs           |  61 ++-
+ cam/spikes/s5-front/src/polygon_flow.rs       | 389 ++++++++++----
+ .../s5-front/src/polygon_flow/closed.rs       | 462 ++++++++++++++++
+ .../s5-front/src/polygon_flow/open_bay.rs     | 139 +++++
+ .../s5-front/src/polygon_flow/open_exit.rs    |  66 +++
+ .../s5-front/src/polygon_flow/pocket.rs       | 496 ++++++++++++++++++
+ cam/web-next/app.js                           |   3 +-
+ cam/web-next/tests/problems.test.mjs          |   4 +-
+ cam/web-next/ui.js                            |   6 +-
+ cam/web-next/viewport.js                      |  17 +-
+ crates/chipwise-cam-server/src/geometry.rs    |  18 +-
+ .../src/output/verification.rs                |  37 +-
+ .../tests/api/adaptive_experimental.rs        |  25 +-
+ crates/chipwise-cam/src/engine.rs             |  35 ++
+ .../chipwise-cam/src/engine/adaptive_gap.rs   |  65 +++
+ crates/chipwise-cam/src/engine/refusal.rs     |   6 +
+ crates/chipwise-cam/src/lib.rs                |  25 +-
+ crates/chipwise-ops-prismatic/src/adaptive.rs |   8 +-
+ .../src/adaptive/refinement.rs                |  25 +-
+ 23 files changed, 2013 insertions(+), 137 deletions(-)
+ create mode 100644 cam/spikes/s5-front/src/plan/helix.rs
+ create mode 100644 cam/spikes/s5-front/src/polygon_flow/closed.rs
+ create mode 100644 cam/spikes/s5-front/src/polygon_flow/open_bay.rs
+ create mode 100644 cam/spikes/s5-front/src/polygon_flow/open_exit.rs
+ create mode 100644 cam/spikes/s5-front/src/polygon_flow/pocket.rs
+ create mode 100644 crates/chipwise-cam/src/engine/adaptive_gap.rs
+
+diff --git a/cam/spikes/s5-front/src/native.rs b/cam/spikes/s5-front/src/native.rs
+index 6b12c1d1..32972159 100644
+--- a/cam/spikes/s5-front/src/native.rs
++++ b/cam/spikes/s5-front/src/native.rs
+@@ -2,9 +2,14 @@
+ mod inputs;
+ mod prepared;
+ 
++use std::sync::Mutex;
++
+ use chipwise_cam::{
+     Operation,
+-    engine::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation},
++    engine::{
++        AdaptiveGap, AdaptiveGapReason, NextPlanError, NextPlanInput, NextPlanner, PlanChain,
++        PlannedOperation,
++    },
+ };
+ use chipwise_camcore::{
+     link::{OrderingMode, PreparedStream, StockLinking},
+@@ -97,6 +102,7 @@ impl NextPlanner for NativeAdapter {
+             tool: ToolId(tool.into()),
+             clearance_margin,
+             rapid_floor,
++            gaps: Mutex::new(None),
+         };
+         let operation = OpInput {
+             op: OpId(op.id.clone()),
+@@ -122,16 +128,40 @@ impl NextPlanner for NativeAdapter {
+             clearance_margin,
+             parameters: Default::default(),
+         };
+-        chain(&operation, options).map(|planned| planned.with_spindle_rpm(rpm))
++        let result = chain(&operation, options);
++        let gaps = pattern.gaps.into_inner().expect("prepared gap collection");
++        match (result, gaps) {
++            (Err(_), Some(GapReport::NoCuts(gaps))) if !gaps.is_empty() => {
++                Err(NextPlanError::NoAdaptiveCuts {
++                    operation: op.id.clone(),
++                    gaps,
++                })
++            }
++            (result, gaps) => result.map(|planned| {
++                let planned = planned.with_spindle_rpm(rpm);
++                match gaps {
++                    Some(GapReport::Generated(gaps)) => planned.with_adaptive_gaps(gaps),
++                    _ => planned,
++                }
++            }),
++        }
+     }
+ }
+ 
++enum GapReport {
++    Generated(Vec<AdaptiveGap>),
++    NoCuts(Vec<AdaptiveGap>),
++}
++
+ struct LivePattern<'a> {
+     recipe: &'a inputs::Recipe<'a>,
+     planner: &'a dyn LevelPlanner,
+     tool: ToolId,
+     clearance_margin: f64,
+     rapid_floor: f64,
++    // The synchronous chain receives motion through Pattern and hands the
++    // operation's certified level sidecars back to the caller here.
++    gaps: Mutex<Option<GapReport>>,
+ }
+ 
+ impl Pattern for LivePattern<'_> {
+@@ -181,7 +211,13 @@ impl LivePattern<'_> {
+             let stock = incoming
+                 .as_mut()
+                 .ok_or("Live stock enclosure exceeds adapter limits")?;
+-            let plan = self.planner.plan(&level, stock)?;
++            let mut plan = self.planner.plan(&level, stock)?;
++            let gaps = plan.take_gaps().filter(|gap| {
++                // Refinement limits the centre domain to the selected pocket.
++                // Material outside that scope belongs to the base levels.
++                scheduled.source != "additional"
++                    || gap.reason != AdaptiveGapReason::OutsideToolReach
++            });
+             prepared.bridge(
+                 index,
+                 pass_count,
+@@ -192,15 +228,26 @@ impl LivePattern<'_> {
+                 self.rapid_floor,
+             )?;
+             let certified = plan.certify(&level, stock, self.rapid_floor)?;
+-            prepared.append(index, pass_count, &certified, &self.recipe.frame, model)?;
++            prepared.append(
++                index,
++                pass_count,
++                &certified,
++                &self.recipe.frame,
++                model,
++                gaps,
++            )?;
+             pass_count += certified.pass_ends.len();
+         }
+         if pass_count == 0 {
++            *self.gaps.lock().expect("prepared gap collection") =
++                Some(GapReport::NoCuts(prepared.gaps));
+             return Err("Native adapter did not generate a cutting pass".into());
+         }
+         if let Some(stock) = incoming.as_ref() {
+             prepared.retract(&self.recipe.frame, stock, self.clearance_margin)?;
+         }
++        *self.gaps.lock().expect("prepared gap collection") =
++            Some(GapReport::Generated(prepared.gaps));
+         Ok(prepared.stream)
+     }
+ }
+diff --git a/cam/spikes/s5-front/src/native/inputs.rs b/cam/spikes/s5-front/src/native/inputs.rs
+index a7e3a2af..5f8d027f 100644
+--- a/cam/spikes/s5-front/src/native/inputs.rs
++++ b/cam/spikes/s5-front/src/native/inputs.rs
+@@ -8,7 +8,7 @@ use chipwise_geom::{Point3, PointIn, Region2, Unit3, Vec3, VecIn};
+ use chipwise_ops_prismatic::{
+     adaptive::{
+         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
+-        RoughingParams,
++        RoughingParams, refined_sections,
+     },
+     facing::CutDirection,
+ };
+@@ -118,6 +118,17 @@ impl<'a> Recipe<'a> {
+                 source: "base",
+             });
+         }
++        let sections: Vec<_> = schedule
++            .iter()
++            .map(|scheduled| &scheduled.section)
++            .collect();
++        let refined = refined_sections(ctx, &family, &self.params, &base, &sections)
++            .map_err(|e| e.to_string())?;
++        schedule.extend(refined.into_iter().map(|(level, section)| Scheduled {
++            level,
++            section,
++            source: "additional",
++        }));
+         let floors = family
+             .floor_sections(ctx, &self.params, &base)
+             .map_err(|e| e.to_string())?;
+diff --git a/cam/spikes/s5-front/src/native/prepared.rs b/cam/spikes/s5-front/src/native/prepared.rs
+index 8ba20a8c..05fa5727 100644
+--- a/cam/spikes/s5-front/src/native/prepared.rs
++++ b/cam/spikes/s5-front/src/native/prepared.rs
+@@ -1,6 +1,6 @@
+ //! Preserve the spike's certified connectors at the prepared native boundary.
+ 
+-use chipwise_cam::engine::OperationFrame;
++use chipwise_cam::engine::{AdaptiveGap, OperationFrame};
+ use chipwise_camcore::link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream};
+ use chipwise_geom::{Point3, PointIn, Unit3};
+ use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
+@@ -8,12 +8,13 @@ use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
+ use crate::{
+     certification::uses_entry_feed,
+     clearance::{ClearedColumns, PostedModel},
+-    plan::{Certified, lifted_path, path_seconds},
++    plan::{Certified, LevelGap, lifted_path, path_seconds},
+     section::{MoveKind, PathPoint},
+ };
+ 
+ pub(super) struct Schedule {
+     pub(super) stream: PreparedStream,
++    pub(super) gaps: Vec<AdaptiveGap>,
+     tail: Option<(PathPoint, PreparedSource)>,
+ }
+ 
+@@ -26,6 +27,7 @@ impl Schedule {
+                 axis,
+                 legs: Vec::new(),
+             },
++            gaps: Vec::new(),
+             tail: None,
+         }
+     }
+@@ -85,6 +87,7 @@ impl Schedule {
+         certified: &Certified,
+         frame: &OperationFrame,
+         model: PostedModel,
++        gaps: impl Iterator<Item = LevelGap>,
+     ) -> Result<(), String> {
+         let mut pass = first_pass;
+         let mut ends = certified.pass_ends.iter().copied().peekable();
+@@ -116,6 +119,28 @@ impl Schedule {
+                 },
+             ));
+         }
++        self.gaps.extend(gaps.map(|gap| {
++            AdaptiveGap {
++                reason: gap.reason,
++                area_mm2: gap.area_mm2,
++                level_depth_mm: gap.depth,
++                rings: gap
++                    .rings
++                    .into_iter()
++                    .map(|ring| {
++                        ring.into_iter()
++                            .map(|[x, y]| {
++                                frame
++                                    .frame
++                                    .apply_point(PointIn::new(Point3::new(x, y, gap.depth)))
++                                    .into_inner()
++                                    .to_array()
++                            })
++                            .collect()
++                    })
++                    .collect(),
++            }
++        }));
+         Ok(())
+     }
+ 
+diff --git a/cam/spikes/s5-front/src/plan/helix.rs b/cam/spikes/s5-front/src/plan/helix.rs
+new file mode 100644
+index 00000000..dc062206
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/helix.rs
+@@ -0,0 +1,166 @@
++//! Expand pocket entries against the stock left by the preceding motion.
++
++use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
++
++use crate::{
++    certification::TravelDomain,
++    clearance::ClearedColumns,
++    section::{Level, MoveKind, Path, PathPoint, Point},
++    tolerance::POSTED_TOLERANCE_MM,
++};
++
++use super::{
++    LINK_MARGIN,
++    geometry::distance,
++    link::{at, lifted_path},
++};
++
++pub(crate) struct HelixEntry {
++    pub(crate) before_pass: usize,
++    /// One counterclockwise turn, closed by repeating the first point.
++    pub(crate) orbit: Vec<Point>,
++}
++
++impl HelixEntry {
++    pub(crate) fn anchor(
++        &self,
++        level: &Level,
++        stock: &ClearedColumns,
++    ) -> Result<PathPoint, String> {
++        let descent = self.descent(level, stock)?;
++        Ok(at(
++            descent[0].xy(),
++            stock.model.blank_max[2] + LINK_MARGIN,
++            MoveKind::Rapid,
++        ))
++    }
++
++    pub(super) fn append(
++        &self,
++        path: &mut Path,
++        level: &Level,
++        stock: &mut ClearedColumns,
++        domain: &TravelDomain,
++        rapid_floor: f64,
++    ) -> Result<(), String> {
++        if !self
++            .orbit
++            .windows(2)
++            .all(|edge| domain.legal(edge[0], edge[1]))
++        {
++            return Err(format!(
++                "Level {} helix leaves the cutter-centre domain",
++                level.level
++            ));
++        }
++        let descent = self.descent(level, stock)?;
++        let start = descent[0];
++        let from = *path.last().ok_or("Level helix has no arrival anchor")?;
++        if from.xy() != start.xy() {
++            if !stock.clear_posted_axial(from.xy(), from.z_chart_depth) {
++                return Err(format!(
++                    "Level {} helix transfer has no clear departure",
++                    level.level
++                ));
++            }
++            let transit = rapid_floor
++                .max(stock.model.blank_max[2] + LINK_MARGIN)
++                .max(from.z_chart_depth);
++            let target = at(start.xy(), transit, MoveKind::Rapid);
++            path.extend(lifted_path(
++                from,
++                target,
++                stock,
++                transit,
++                rapid_floor,
++                [start.xy()],
++            ));
++        }
++
++        let current = *path.last().unwrap();
++        if current.z_chart_depth != start.z_chart_depth {
++            let kind = if current.z_chart_depth < start.z_chart_depth {
++                if !stock.clear_posted_axial(start.xy(), current.z_chart_depth) {
++                    return Err(format!(
++                        "Level {} helix has no clear departure",
++                        level.level
++                    ));
++                }
++                MoveKind::Retract
++            } else {
++                MoveKind::Rapid
++            };
++            path.push(PathPoint { kind, ..start });
++        }
++        for pair in descent.windows(2) {
++            stock.stamp(pair[0], pair[1]);
++            path.push(pair[1]);
++        }
++
++        // The floor lap is a linear sweep with no native curve uncertainty.
++        // Keep Ramp on the motion so it uses the programmed entry feed.
++        for &point in &self.orbit[1..] {
++            let swept = at(point, level.depth, MoveKind::Cut);
++            stock.stamp(*path.last().unwrap(), swept);
++            path.push(PathPoint {
++                kind: MoveKind::Ramp,
++                ..swept
++            });
++        }
++        Ok(())
++    }
++
++    fn descent(&self, level: &Level, stock: &ClearedColumns) -> Result<Path, String> {
++        let orbit = &self.orbit;
++        if orbit.len() < 4
++            || orbit.first() != orbit.last()
++            || orbit.iter().flatten().any(|x| !x.is_finite())
++            || orbit.windows(2).any(|edge| edge[0] == edge[1])
++        {
++            return Err("Invalid pocket helix orbit".into());
++        }
++        let top = orbit
++            .windows(2)
++            .map(|edge| stock.clear_height(edge[0], edge[1], LINK_MARGIN))
++            .fold(level.top, f64::max)
++            .min(stock.model.blank_max[2])
++            + POSTED_TOLERANCE_MM;
++        let run = (top - level.depth) / DEFAULT_RAMP_ANGLE.tan();
++        let circumference: f64 = orbit
++            .windows(2)
++            .map(|edge| distance(edge[0], edge[1]))
++            .sum();
++        let segments = orbit.len() - 1;
++        let budget = segments.saturating_mul(1_000).min(200_000);
++        if !(run.is_finite() && run > 0.0 && circumference.is_finite() && circumference > 0.0)
++            || run > circumference * (budget / segments) as f64
++        {
++            return Err("Pocket helix exceeds the entry motion budget".into());
++        }
++        // Work backwards from the fixed landing phase, taking whole chords
++        // until the complete depth change fits within the ramp angle.
++        let mut reverse = vec![(orbit[0], 0.0)];
++        let mut length = 0.0;
++        for edge in orbit.windows(2).rev().cycle().take(budget) {
++            length += distance(edge[0], edge[1]);
++            reverse.push((edge[0], length));
++            if length >= run {
++                break;
++            }
++        }
++        if length < run {
++            return Err("Pocket helix exceeds the entry motion budget".into());
++        }
++        Ok(reverse
++            .into_iter()
++            .rev()
++            .map(|(point, remaining)| {
++                at(
++                    point,
++                    level.depth + (top - level.depth) * remaining / length,
++                    MoveKind::Ramp,
++                )
++            })
++            .collect())
++    }
++}
+diff --git a/cam/spikes/s5-front/src/plan/mod.rs b/cam/spikes/s5-front/src/plan/mod.rs
+index a5184877..bd7aac7e 100644
+--- a/cam/spikes/s5-front/src/plan/mod.rs
++++ b/cam/spikes/s5-front/src/plan/mod.rs
+@@ -2,8 +2,10 @@
+ 
+ mod arrival;
+ mod geometry;
++mod helix;
+ mod link;
+ 
++pub(crate) use helix::HelixEntry;
+ pub(super) use link::{lifted_path, path_seconds};
+ 
+ use crate::{
+@@ -19,6 +21,16 @@ pub struct Planned {
+     points: Path,
+     pass_tags: Vec<PassTag>,
+     lead_tags: Vec<LeadTag>,
++    gaps: Option<Vec<LevelGap>>,
++    entries: Vec<HelixEntry>,
++}
++
++pub(crate) struct LevelGap {
++    pub(crate) reason: chipwise_cam::engine::AdaptiveGapReason,
++    pub(crate) area_mm2: f64,
++    /// Rings in the level chart, with holes wound in the opposite direction.
++    pub(crate) rings: Vec<Vec<[f64; 2]>>,
++    pub(crate) depth: f64,
+ }
+ 
+ pub(super) struct Certified {
+@@ -38,9 +50,25 @@ impl Planned {
+             points,
+             pass_tags,
+             lead_tags,
++            gaps: None,
++            entries: Vec::new(),
+         }
+     }
+ 
++    pub(crate) fn with_entries(mut self, entries: Vec<HelixEntry>) -> Self {
++        self.entries = entries;
++        self
++    }
++
++    pub(crate) fn with_gaps(mut self, gaps: Vec<LevelGap>) -> Self {
++        self.gaps = (!gaps.is_empty()).then_some(gaps);
++        self
++    }
++
++    pub(super) fn take_gaps(&mut self) -> impl Iterator<Item = LevelGap> + use<> {
++        self.gaps.take().into_iter().flatten()
++    }
++
+     pub(super) fn anchor(&self) -> Option<PathPoint> {
+         self.points.first().copied()
+     }
+@@ -61,11 +89,25 @@ impl Planned {
+         }
+         let domain = TravelDomain::new(&level.section, level.tool_radius);
+         let mut connections = link::Connections::new(level, &domain, rapid_floor)?;
+-        let mut path = Vec::new();
++        let mut path: Path = self.anchor().into_iter().collect();
++        if path
++            .first()
++            .is_some_and(|anchor| anchor.z_chart_depth < stock.model.blank_max[2] + LINK_MARGIN)
++        {
++            return Err("Level anchor is below blank clearance".into());
++        }
+         let mut pass_ends = Vec::new();
+         let mut cursor = 1;
++        let mut entries = self.entries.into_iter().peekable();
+ 
+-        for tag in &self.pass_tags {
++        for index in 0..=self.pass_tags.len() {
++            while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
++                entry.append(&mut path, level, stock, &domain, rapid_floor)?;
++                pass_ends.push(path.len() - 1);
++            }
++            let Some(tag) = self.pass_tags.get(index) else {
++                break;
++            };
+             let first = tag.first_chord;
+             let last = tag.last_chord;
+             if first < cursor || first > last || last >= self.points.len() || first - cursor > 1 {
+@@ -79,13 +121,6 @@ impl Planned {
+             {
+                 return Err("Level pass must start at its proposed floor station".into());
+             }
+-            if path.is_empty() {
+-                let anchor = self.points[0];
+-                if anchor.z_chart_depth < stock.model.blank_max[2] + LINK_MARGIN {
+-                    return Err("Level anchor is below blank clearance".into());
+-                }
+-                path.push(anchor);
+-            }
+             if !connections.connect(&mut path, start, stock)
+                 && !arrival::recover_open_lead(
+                     &mut path,
+@@ -107,7 +142,7 @@ impl Planned {
+                 return Err(format!(
+                     "Level {} pass {} has no certified arrival at {:?}",
+                     level.level,
+-                    pass_ends.len(),
++                    index,
+                     start.xy(),
+                 ));
+             }
+@@ -122,9 +157,15 @@ impl Planned {
+             pass_ends.push(path.len() - 1);
+             cursor = last + 1;
+         }
++        if entries.next().is_some() {
++            return Err("Level helix order does not match its planar passes".into());
++        }
+         if cursor != self.points.len() && !(self.points.is_empty() && pass_ends.is_empty()) {
+             return Err("Level contains motion outside the submitted passes".into());
+         }
++        if pass_ends.is_empty() {
++            path.clear();
++        }
+         Ok(Certified { path, pass_ends })
+     }
+ }
+diff --git a/cam/spikes/s5-front/src/polygon_flow.rs b/cam/spikes/s5-front/src/polygon_flow.rs
+index 4e9aa2bd..c6ce831c 100644
+--- a/cam/spikes/s5-front/src/polygon_flow.rs
++++ b/cam/spikes/s5-front/src/polygon_flow.rs
+@@ -1,4 +1,4 @@
+-//! Polygon flow geometry from the S6 Bracket candidate at 770b5bda.
++//! Polygon fronts, circular pocket entries and residual stock for experimental adaptive.
+ 
+ use clipper2_rust::{
+     ClipType, Clipper64, EndType, FillRule, JoinType, Path64, Paths64, Point64,
+@@ -8,49 +8,76 @@ use clipper2_rust::{
+ };
+ use std::f64::consts::TAU;
+ 
++use chipwise_cam::engine::AdaptiveGapReason;
++
+ use crate::{
+     ClearedColumns, LeadTag, Level, LevelPlanner, MoveKind, PassFamily, PassTag, PathPoint,
+-    Planned, Point, Section, plan::LINK_MARGIN,
++    Planned, Point, Section,
++    plan::{HelixEntry, LINK_MARGIN, LevelGap},
+ };
+ 
++mod closed;
++mod open_bay;
++mod open_exit;
++mod pocket;
++
++use pocket::Gap;
++const GRID: f64 = 100_000.0;
++const SAG: f64 = 0.008;
++const WALL_MARGIN: f64 = 4.0 * SAG;
++const WALL_RAIL_MARGIN: f64 = 5.0 * SAG;
++const SAMPLE: f64 = 0.40;
++const ANGLE_SAMPLES: usize = 72;
++const MIN_CHORD: f64 = 0.020;
++const CONTACT_ON: usize = 2;
++const CONTACT_OFF: usize = 0;
++
+ pub struct PolygonFlow;
+ 
+ impl LevelPlanner for PolygonFlow {
+     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
+-        let mut points = Vec::new();
+-        let mut passes = Vec::new();
+-        let mut leads = Vec::new();
+-        let point = |[x, y]: Point, z_chart_depth, kind| PathPoint {
++        level.validate(&[])?;
++        let plan = plan(level)?;
++        let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
+             x,
+             y,
+             z_chart_depth,
+             kind,
+         };
+-        for pass in plan(level)? {
+-            let start = pass.points[0];
+-            if points.is_empty() {
+-                points.push(point(
+-                    start,
++        let anchor = if let Some(entry) = plan.entries.first().filter(|e| e.before_pass == 0) {
++            Some(entry.anchor(level, incoming)?)
++        } else {
++            plan.passes.first().map(|pass| {
++                at(
++                    pass.points[0],
+                     incoming.model.blank_max[2] + LINK_MARGIN,
+                     MoveKind::Rapid,
+-                ));
+-            }
+-            points.push(point(start, level.depth, MoveKind::Link));
+-            let first_chord = points.len();
+-            let kind = if pass.family == PassFamily::WallOffset {
+-                MoveKind::WallContour
++                )
++            })
++        };
++        let mut points: Vec<_> = anchor.into_iter().collect();
++        let mut passes = Vec::with_capacity(plan.passes.len());
++        let mut leads = Vec::new();
++        for pass in plan.passes {
++            let (kind, family) = if pass.wall {
++                (MoveKind::WallContour, PassFamily::WallOffset)
++            } else if pass.cleanup {
++                (MoveKind::Cut, PassFamily::CornerPeel)
+             } else {
+-                MoveKind::Cut
++                (MoveKind::Cut, PassFamily::OffsetRing)
+             };
++            points.push(at(pass.points[0], level.depth, MoveKind::Link));
++            let first_chord = points.len();
+             points.extend(
+                 pass.points[1..]
+                     .iter()
+-                    .map(|&at| point(at, level.depth, kind)),
++                    .map(|&point| at(point, level.depth, kind)),
+             );
++            let last_chord = points.len() - 1;
+             passes.push(PassTag {
+                 first_chord,
+-                last_chord: points.len() - 1,
+-                family: pass.family,
++                last_chord,
++                family,
+             });
+             if pass.approach_chords > 0 {
+                 leads.push(LeadTag {
+@@ -58,25 +85,42 @@ impl LevelPlanner for PolygonFlow {
+                     last_chord: first_chord + pass.approach_chords - 1,
+                 });
+             }
++            if pass.departure_chords > 0 {
++                leads.push(LeadTag {
++                    first_chord: last_chord + 1 - pass.departure_chords,
++                    last_chord,
++                });
++            }
+         }
+-        Ok(Planned::from_path(points, passes, leads))
++        let gaps = plan
++            .gaps
++            .into_iter()
++            .map(|gap| LevelGap {
++                reason: gap.reason,
++                area_mm2: gap.area_mm2,
++                rings: gap.polylines,
++                depth: level.depth,
++            })
++            .collect();
++        Ok(Planned::from_path(points, passes, leads)
++            .with_entries(plan.entries)
++            .with_gaps(gaps))
+     }
+ }
+ 
+-const GRID: f64 = 100_000.0;
+-const SAG: f64 = 0.008;
+-const WALL_MARGIN: f64 = 4.0 * SAG;
+-const WALL_RAIL_MARGIN: f64 = 5.0 * SAG;
+-const SAMPLE: f64 = 0.40;
+-const ANGLE_SAMPLES: usize = 72;
+-const MIN_CHORD: f64 = 0.020;
+-const CONTACT_ON: usize = 2;
+-const CONTACT_OFF: usize = 0;
+-
+ struct Pass {
+     points: Vec<Point>,
+-    family: PassFamily,
++    wall: bool,
++    cleanup: bool,
+     approach_chords: usize,
++    departure_chords: usize,
++    air_exit: Option<usize>,
++}
++
++struct Plan {
++    passes: Vec<Pass>,
++    entries: Vec<HelixEntry>,
++    gaps: Vec<Gap>,
+ }
+ 
+ fn scaled(point: Point) -> Point64 {
+@@ -546,14 +590,16 @@ fn lead(
+         })
+ }
+ 
+-fn turn_peel(pivot: Point, tangent: Point, size: f64, angle: f64) -> Path64 {
+-    let chord_angle = 2.0 * (1.0 - SAG / size).acos();
+-    let steps = (angle / chord_angle).ceil().max(2.0) as usize;
+-    (0..=2 * steps)
++fn tapered_turn(pivot: Point, tangent: Point, width: f64, setback: f64, shape: f64) -> Path64 {
++    // The quartic bend tapers away from the stock. The straight clearance
++    // extensions follow its end chords.
++    let steps = (2.0 * (width + setback) / (SAMPLE / 2.0)).ceil().max(8.0) as usize;
++    (0..=steps)
+         .map(|i| {
+-            let theta = (i as f64 / steps as f64 - 1.0) * angle;
+-            let p = shifted(pivot, tangent, size * (1.0 - theta.cos()));
+-            let along = size * theta.sin();
++            let t = i as f64 * 2.0 / steps as f64 - 1.0;
++            let across = t * t;
++            let p = shifted(pivot, tangent, setback * across * (1.0 + across) / 2.0);
++            let along = width * t * (1.0 + shape * (1.0 - across));
+             scaled([p[0] + along * tangent[0], p[1] + along * tangent[1]])
+         })
+         .collect()
+@@ -645,6 +691,7 @@ impl Flow<'_> {
+             );
+         }
+         let stretches = active_stretches(&path, &live, &self.directions, radius);
++        let blank = Region::new(&rings(&self.level.section.stock_polylines));
+         for mut stretch in stretches {
+             let live = Region::new(&self.live);
+             let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+@@ -655,6 +702,32 @@ impl Flow<'_> {
+             if side < 0.0 {
+                 stretch.reverse();
+             }
++            if !wall {
++                let aim = self.level.max_engagement_rad;
++                let step = self.level.stepover.min(radius * (1.0 - aim.cos()));
++                let trimmed = open_bay::trim_close_ends(stretch.clone(), self, step);
++                // A converging start may be in stock. Retain the original
++                // approach if the trimmed start has no bounded climb lead.
++                if trimmed.len() < 2
++                    || trimmed.first() == stretch.first()
++                    || lead(
++                        &trimmed,
++                        &domain,
++                        &live,
++                        &blocked,
++                        &self.directions,
++                        radius,
++                        limit,
++                        true,
++                    )
++                    .is_some()
++                {
++                    stretch = trimmed;
++                }
++            }
++            if stretch.len() < 2 {
++                continue;
++            }
+             let mut approach_len = 0;
+             if stretch.first() == stretch.last() {
+                 let mut indices: Vec<_> = (0..stretch.len() - 1).collect();
+@@ -697,7 +770,7 @@ impl Flow<'_> {
+                 approach_len = approach.len();
+                 stretch.splice(..1, approach);
+             }
+-            if let Some(departure) = lead(
++            let departure = lead(
+                 &stretch,
+                 &domain,
+                 &live,
+@@ -706,21 +779,47 @@ impl Flow<'_> {
+                 radius,
+                 limit,
+                 false,
+-            ) {
+-                stretch.extend(departure.into_iter().skip(1));
++            )
++            .unwrap_or_default();
++            stretch.extend(departure.iter().copied().skip(1));
++            let previous = self
++                .passes
++                .last()
++                .is_some_and(|pass| pass.air_exit.is_some());
++            let before = (previous || departure.len() >= 3).then(|| self.live.clone());
++            if self.commit_with_leads(stretch, wall, false, approach_len, departure.len())
++                && let Some(before) = before
++            {
++                let (current, prior) = self.passes.split_last_mut().unwrap();
++                if let Some(prior) = prior.last_mut() {
++                    open_exit::pair(
++                        prior,
++                        current.points[0],
++                        &before,
++                        &self.domain,
++                        &blank,
++                        radius,
++                    );
++                }
++                current.air_exit =
++                    open_exit::air_exit(current, &departure, &blank, &before, radius);
+             }
+-            let family = if wall {
+-                PassFamily::WallOffset
+-            } else {
+-                PassFamily::OffsetRing
+-            };
+-            self.commit_pass(stretch, family, approach_len);
+         }
+     }
+ 
+-    fn commit_pass(&mut self, path: Path64, family: PassFamily, approach_len: usize) -> bool {
+-        let approach = &path[..approach_len];
+-        let mut path = ramer_douglas_peucker(&path, MIN_CHORD * GRID / 20.0);
++    fn commit_pass(&mut self, path: Path64, wall: bool, cleanup: bool) -> bool {
++        self.commit_with_leads(path, wall, cleanup, 0, 0)
++    }
++
++    fn commit_with_leads(
++        &mut self,
++        source: Path64,
++        wall: bool,
++        cleanup: bool,
++        approach_len: usize,
++        departure_len: usize,
++    ) -> bool {
++        let mut path = ramer_douglas_peucker(&source, MIN_CHORD * GRID / 20.0);
+         remove_short_chords(&mut path);
+         if path.len() < 2 {
+             return false;
+@@ -730,24 +829,39 @@ impl Flow<'_> {
+         if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
+             return false;
+         }
++        let approach = &source[..approach_len];
++        let departure = &source[source.len() - departure_len.saturating_sub(1)..];
+         let approach_chords = path
+             .iter()
+             .skip(1)
+             .take_while(|point| approach.contains(point))
+             .count();
++        let departure_chords = path[1..]
++            .iter()
++            .rev()
++            .take_while(|point| departure.contains(point))
++            .count();
+         self.passes.push(Pass {
+             points: path.into_iter().map(mm).collect(),
+-            family,
++            wall,
++            cleanup,
+             approach_chords,
++            departure_chords,
++            air_exit: None,
+         });
+         self.live = remaining;
+         true
+     }
+ 
+-    fn finish_wall(&mut self, wall: &Paths64) -> Result<(), String> {
++    fn finish_wall(
++        &mut self,
++        wall: &Paths64,
++        protected: &Paths64,
++        step: f64,
++    ) -> Result<usize, String> {
+         let radius = self.level.tool_radius;
+         let aim = self.level.max_engagement_rad;
+-        let limit = 1.20 * aim * self.directions.len() as f64 / (TAU / 2.0);
++        let limit = 1.23 * aim * self.directions.len() as f64 / (TAU / 2.0);
+         let rail = cuttable_contours(wall.clone(), &self.domain)?;
+         let samples: Vec<_> = rail
+             .iter()
+@@ -760,8 +874,8 @@ impl Flow<'_> {
+             .collect();
+         let domain = Region::new(&self.domain);
+ 
+-        // Peel a tight turn from a cleared approach. The rail on both sides
+-        // of peak load sets the tangent and the direction of stock advance.
++        // Relieve a tight turn from a cleared approach. The rail on both
++        // sides of peak load sets the tangent and the direction of advance.
+         for _ in 0..24 {
+             let live = Region::new(&self.live);
+             let worst = samples
+@@ -805,18 +919,28 @@ impl Flow<'_> {
+                 .unwrap();
+             let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+             let mut best = None;
+-            let mut best_reserve = radius;
++            let mut best_removal = 0.0;
+             for scale in [0.05, 0.10, 0.18, 0.30, 0.45, 0.68, 1.0] {
+-                for angle in [60.0_f64, 75.0, 85.0, 90.0, 120.0, 150.0] {
++                for (setback, shape) in [
++                    (0.3, 0.0),
++                    (0.55, 0.0),
++                    (0.75, 0.15),
++                    (1.0, 0.3),
++                    (1.2, 0.45),
++                    (1.6, 0.60),
++                    (2.0, 0.75),
++                ] {
+                     let mut closest = MIN_CHORD;
+-                    let mut farthest = best_reserve;
++                    let mut farthest = radius;
++                    let mut relief = None;
+                     while farthest - closest > 2.0 * SAG {
+                         let reserve = (closest + farthest) / 2.0;
+-                        let curve = turn_peel(
++                        let curve = tapered_turn(
+                             shifted(pivot, tangent, reserve),
+                             tangent,
+                             radius * scale,
+-                            angle.to_radians(),
++                            radius * scale * setback,
++                            shape,
+                         );
+                         let mut peak = 0;
+                         let trial = extend_to_clear(curve, &domain, &blocked, radius);
+@@ -831,21 +955,33 @@ impl Flow<'_> {
+                         }) {
+                             farthest = reserve;
+                             if peak > CONTACT_ON {
+-                                best_reserve = reserve;
+-                                best = Some(curve);
++                                relief = Some(curve);
+                             }
+                         } else {
+                             closest = reserve;
+                         }
+                     }
++                    if let Some(curve) = relief {
++                        let removed =
++                            intersect_64(&self.live, &sweep(&curve, radius), FillRule::NonZero);
++                        let area = area_paths(&removed);
++                        if area > best_removal {
++                            best_removal = area;
++                            best = Some(curve);
++                        }
++                    }
+                 }
+             }
+             let Some(curve) = best else { break };
+-            if !self.commit_pass(curve, PassFamily::CornerPeel, 0) {
++            if best_removal < (step / 8.0) * radius * GRID.powi(2) {
++                break;
++            }
++            if !self.commit_pass(curve, false, true) {
+                 break;
+             }
+         }
+         let live = Region::new(&self.live);
++        let limit = 1.245 * aim * self.directions.len() as f64 / (TAU / 2.0);
+         let mut finish = rail;
+         let mut best_peak = peak_load(&finish, &live, &self.directions, radius);
+         if best_peak as f64 > limit {
+@@ -870,10 +1006,24 @@ impl Flow<'_> {
+                 }
+             }
+         }
++        if best_peak as f64 > 1.25 * aim * self.directions.len() as f64 / (TAU / 2.0) + 1.0
++            && let Some(position) = self
++                .passes
++                .last()
++                .and_then(|pass| pass.points.last())
++                .copied()
++        {
++            // A rounded rail could slot where two walls approach. Advance
++            // bounded offsets from the already-cleared shoulders.
++            let support = offset(&self.domain, radius + step, EndType::Polygon);
++            let solid = union_64(&self.live, protected, FillRule::NonZero);
++            let cleared = difference_64(&support, &solid, FillRule::NonZero);
++            return pocket::grow_open_wall(self, cleared, scaled(position), step);
++        }
+         for cut in finish {
+             self.add(cut, true);
+         }
+-        Ok(())
++        Ok(0)
+     }
+ }
+ 
+@@ -971,7 +1121,7 @@ fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
+     union_subjects_64(&live, FillRule::NonZero)
+ }
+ 
+-fn plan(level: &Level) -> Result<Vec<Pass>, String> {
++fn plan(level: &Level) -> Result<Plan, String> {
+     let radius = level.tool_radius;
+     let aim = level.max_engagement_rad;
+     let step = level.stepover.min(radius * (1.0 - aim.cos()));
+@@ -1006,33 +1156,88 @@ fn plan(level: &Level) -> Result<Vec<Pass>, String> {
+         EndType::Polygon,
+     );
+     let rough_wall = offset(&wall, radius / 4.0, EndType::Polygon);
+-    let mut bands = 0;
+-    loop {
+-        let solid = union_64(&flow.live, &protected, FillRule::NonZero);
+-        let band = next_band(&solid, &wall, radius, step);
+-        if band.wall {
+-            break;
+-        }
+-        let envelope = union_64(&band.front, &rough_wall, FillRule::NonZero);
+-        // Closing the envelope rounds re-entrant joins on the cleared side.
+-        let round = offset(
+-            &offset(&envelope, radius, EndType::Polygon),
+-            -radius,
+-            EndType::Polygon,
+-        );
+-        let frontier = union_64(&envelope, &round, FillRule::NonZero);
+-        let before = flow.passes.len();
+-        for cut in cuttable_contours(frontier, &flow.domain)? {
+-            flow.add(cut, false);
++    let blank = rings(&section.stock_polylines);
++    let (open, pockets) = pocket::divide(&flow.domain, &blank, radius);
++    let mut gaps = pocket::unreachable(section, radius, &flow.domain);
++    let mut entries = Vec::new();
++    let reach = offset(&flow.domain, radius, EndType::Polygon);
++    flow.domain = open;
++    flow.run_bands(&protected, &wall, &rough_wall, step)?;
++    let open_reach = offset(&flow.domain, radius, EndType::Polygon);
++    let open_rest = intersect_64(&flow.live, &open_reach, FillRule::NonZero);
++    if area_paths(&open_rest) > radius * SAG * GRID.powi(2) {
++        gaps.push(Gap::new(AdaptiveGapReason::BoundedOpenFront, &open_rest));
++    }
++    for component in pockets {
++        flow.domain = component;
++        let reach = offset(&flow.domain, radius, EndType::Polygon);
++        if area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) < (SAG * GRID).powi(2) {
++            continue;
+         }
+-        if flow.passes.len() == before {
+-            break;
++        closed::plan(&mut flow, &reach, step, &mut entries, &mut gaps)?;
++    }
++    gaps.extend(pocket::clearance_margin(
++        section, &flow.live, &reach, radius,
++    ));
++    Ok(Plan {
++        passes: flow.passes,
++        entries,
++        gaps,
++    })
++}
++
++impl Flow<'_> {
++    fn run_bands(
++        &mut self,
++        protected: &Paths64,
++        wall: &Paths64,
++        rough_wall: &Paths64,
++        step: f64,
++    ) -> Result<usize, String> {
++        if self.domain.is_empty() {
++            return Ok(0);
+         }
+-        bands += 1;
+-        if bands == 256 {
+-            return Err("flow reached the band limit without exhausting the open front".into());
++        let radius = self.level.tool_radius;
++        let mut bands = 0;
++        loop {
++            let solid = union_64(&self.live, protected, FillRule::NonZero);
++            let band = next_band(&solid, wall, radius, step);
++            if band.wall {
++                break;
++            }
++            let envelope = union_64(&band.front, rough_wall, FillRule::NonZero);
++            // Closing the envelope rounds re-entrant joins on the cleared side.
++            let round = offset(
++                &offset(&envelope, radius, EndType::Polygon),
++                -radius,
++                EndType::Polygon,
++            );
++            let frontier = union_64(&envelope, &round, FillRule::NonZero);
++            let before = self.passes.len();
++            let mut contours = cuttable_contours(frontier, &self.domain)?;
++            while !contours.is_empty() {
++                let at = self
++                    .passes
++                    .last()
++                    .and_then(|pass| pass.points.last())
++                    .copied();
++                let cut = open_bay::next_contour(
++                    &mut contours,
++                    at,
++                    &Region::new(&self.live),
++                    &self.directions,
++                    radius,
++                );
++                self.add(cut, false);
++            }
++            if self.passes.len() == before {
++                break;
++            }
++            bands += 1;
++            if bands == 256 {
++                return Err("flow reached the band limit without exhausting the open front".into());
++            }
+         }
++        Ok(bands + self.finish_wall(wall, protected, step)?)
+     }
+-    flow.finish_wall(&wall)?;
+-    Ok(flow.passes)
+ }
+diff --git a/cam/spikes/s5-front/src/polygon_flow/closed.rs b/cam/spikes/s5-front/src/polygon_flow/closed.rs
+new file mode 100644
+index 00000000..786a094e
+--- /dev/null
++++ b/cam/spikes/s5-front/src/polygon_flow/closed.rs
+@@ -0,0 +1,462 @@
++use super::pocket::{PocketPass, length};
++use super::*;
++
++/// Grow each connected pocket from the floor lap. The clipped contour stays
++/// intact through short air intervals and through contact with the final wall.
++pub(super) fn plan(
++    flow: &mut Flow<'_>,
++    reach: &Paths64,
++    step: f64,
++    entries: &mut Vec<HelixEntry>,
++    gaps: &mut Vec<Gap>,
++) -> Result<usize, String> {
++    let radius = flow.level.tool_radius;
++    let narrow = is_slot(&flow.domain, radius, step);
++    let Some(entry) = pocket::helix(&flow.domain, radius, flow.passes.len()) else {
++        gaps.push(Gap::no_helix(&flow.domain));
++        if narrow {
++            record_slot(flow, reach, gaps);
++        }
++        return Ok(0);
++    };
++    let orbit: Path64 = entry.orbit.iter().copied().map(scaled).collect();
++    let footprint = sweep(&orbit, radius);
++    flow.live = difference_64(&flow.live, &footprint, FillRule::NonZero);
++    let bands = if narrow {
++        let cuts = slot_sides(flow, &footprint, orbit[0]);
++        record_slot(flow, reach, gaps);
++        cuts
++    } else {
++        let bands = grow_rings(flow, footprint, orbit[0], step)?;
++        let rest = intersect_64(&flow.live, reach, FillRule::NonZero);
++        if area_paths(&rest) > radius * SAG * GRID.powi(2) {
++            gaps.push(Gap::uncut_pocket(&rest));
++        }
++        bands
++    };
++    entries.push(entry);
++    Ok(bands)
++}
++
++fn is_slot(domain: &Paths64, radius: f64, step: f64) -> bool {
++    if !offset(domain, -step, EndType::Polygon).is_empty() {
++        return false;
++    }
++    let (a, b) = long_axis(&domain[0]);
++    distance(mm(a), mm(b)) > radius
++}
++
++fn record_slot(flow: &Flow<'_>, reach: &Paths64, gaps: &mut Vec<Gap>) {
++    let rest = intersect_64(&flow.live, reach, FillRule::NonZero);
++    if area_paths(&rest) > flow.level.tool_radius * SAG * GRID.powi(2) {
++        gaps.push(Gap::new(AdaptiveGapReason::EngagementLimitedSlot, &rest));
++    }
++}
++
++/// The opposite extremes of the rail separate the two climb sides. Each
++/// side must be reachable from the floor lap or the first side's footprint.
++fn slot_sides(flow: &mut Flow<'_>, footprint: &Paths64, mut position: Point64) -> usize {
++    let mut sides = flow.domain[0].clone();
++    let (a, b) = long_axis(&sides);
++    let start = sides.iter().position(|&p| p == a).unwrap();
++    sides.rotate_left(start);
++    let split = sides.iter().position(|&p| p == b).unwrap();
++    sides.push(a);
++    let mut cleared = footprint.clone();
++    let mut count = 0;
++    // The nearer climb start gets first use of the floor lap.
++    let mut rails = [sides[..=split].to_vec(), sides[split..].to_vec()];
++    rails.sort_by(|a, b| {
++        distance(mm(a[0]), mm(position)).total_cmp(&distance(mm(b[0]), mm(position)))
++    });
++    for rail in rails {
++        let trial = trial(flow, &cleared, position);
++        let mut rail = sampled(&rail);
++        remove_short_chords(&mut rail);
++        let Some(cut) = (!rail.is_empty() && trial.fits(&rail))
++            .then(|| trial.pass().approach(rail))
++            .flatten()
++        else {
++            continue;
++        };
++        count += usize::from(commit(flow, cut, &mut cleared, &mut position));
++    }
++    count
++}
++
++fn long_axis(path: &Path64) -> (Point64, Point64) {
++    let mut best = (path[0], path[0]);
++    let mut span = 0.0;
++    for (index, &a) in path.iter().enumerate() {
++        for &b in &path[index + 1..] {
++            let candidate = distance(mm(a), mm(b));
++            if candidate > span {
++                best = (a, b);
++                span = candidate;
++            }
++        }
++    }
++    best
++}
++
++fn grow_rings(
++    flow: &mut Flow<'_>,
++    mut cleared: Paths64,
++    mut position: Point64,
++    step: f64,
++) -> Result<usize, String> {
++    let min_advance = (step / 16.0).max(4.0 * SAG);
++    for band in 0..256 {
++        let mut advance = step;
++        let mut complete = Vec::new();
++        let mut partial = Vec::new();
++        while advance >= min_advance {
++            let (full, split) = offer(flow, &cleared, position, advance);
++            if !full.is_empty() {
++                complete = full;
++                break;
++            }
++            if split.iter().map(length).sum::<f64>() > partial.iter().map(length).sum::<f64>() {
++                partial = split;
++            }
++            advance /= 2.0;
++        }
++        let mut paths = if complete.is_empty() {
++            partial
++        } else {
++            complete
++        };
++        paths.sort_by(|a, b| {
++            distance(mm(a[0]), mm(position)).total_cmp(&distance(mm(b[0]), mm(position)))
++        });
++        let mut advanced = false;
++        for path in paths {
++            advanced |= commit(flow, path, &mut cleared, &mut position);
++        }
++        if !advanced {
++            let remaining = finish_pinches(flow, cleared, position, step, 256 - band)?;
++            return Ok(band + remaining);
++        }
++    }
++    Err("pocket reached the band limit".into())
++}
++
++/// Try finer rounded offsets where the ordinary band cannot turn within
++/// the engagement limit. Keep each accepted contour as one pass.
++fn finish_pinches(
++    flow: &mut Flow<'_>,
++    mut cleared: Paths64,
++    mut position: Point64,
++    step: f64,
++    bands_left: usize,
++) -> Result<usize, String> {
++    let radius = flow.level.tool_radius;
++    for band in 0..bands_left {
++        let trial = trial(flow, &cleared, position);
++        let mut advance = step;
++        let mut accepted = None;
++        while advance >= 4.0 * SAG && accepted.is_none() {
++            let front = offset(&cleared, advance - radius, EndType::Polygon);
++            let envelope = intersect_64(&front, &flow.domain, FillRule::NonZero);
++            accepted = [0.0, radius / 32.0, radius / 16.0, radius / 8.0]
++                .into_iter()
++                .flat_map(|blend| rounded_ring_paths(&envelope, blend))
++                .filter(|path| trial.active(path) && trial.fits(path))
++                .find_map(|path| {
++                    let swept = sweep(&path, radius);
++                    let removed = intersect_64(&flow.live, &swept, FillRule::NonZero);
++                    if area_paths(&removed) < radius * SAG * GRID.powi(2) {
++                        return None;
++                    }
++                    trial
++                        .trim_air(&path, advance)
++                        .or_else(|| trial.enter(path, advance))
++                });
++            advance /= 2.0;
++        }
++        let Some(path) = accepted else {
++            return Ok(band);
++        };
++        if !commit(flow, path, &mut cleared, &mut position) {
++            return Ok(band);
++        }
++    }
++    Err("pocket reached the band limit".into())
++}
++
++fn offer(
++    flow: &Flow<'_>,
++    cleared: &Paths64,
++    position: Point64,
++    advance: f64,
++) -> (Paths64, Paths64) {
++    let radius = flow.level.tool_radius;
++    let trial = trial(flow, cleared, position);
++    let front = offset(cleared, advance - radius, EndType::Polygon);
++    let envelope = intersect_64(&front, &flow.domain, FillRule::NonZero);
++    let mut complete = Vec::new();
++    let mut split = Vec::new();
++    for blend in [0.0, radius / 4.0, radius / 2.0, 0.75 * radius] {
++        for path in rounded_ring_paths(&envelope, blend) {
++            if !trial.active(&path) {
++                continue;
++            }
++            if trial.fits(&path) {
++                if let Some(cut) = trial
++                    .trim_air(&path, advance)
++                    .or_else(|| trial.enter(path, advance))
++                {
++                    complete.push(cut);
++                }
++            } else if blend == 0.0 {
++                let minimum = (length(&path) * 0.33).min(6.0 * radius).max(2.0 * radius);
++                for piece in trial.pass().split(path.clone()) {
++                    if length(&piece) >= minimum
++                        && trial.active(&piece)
++                        && trial.fits(&piece)
++                        && let Some(cut) = trial.enter_piece(&path, piece, advance)
++                    {
++                        split.push(cut);
++                    }
++                }
++            }
++        }
++        if !complete.is_empty() {
++            break;
++        }
++    }
++    (complete, split)
++}
++
++fn rounded_ring_paths(envelope: &Paths64, blend: f64) -> impl Iterator<Item = Path64> {
++    let rounded = if blend == 0.0 {
++        envelope.clone()
++    } else {
++        offset(
++            &offset(envelope, -blend, EndType::Polygon),
++            blend,
++            EndType::Polygon,
++        )
++    };
++    rounded.into_iter().filter_map(|ring| {
++        let mut path = simplify_path(&ring, SAG * GRID / 2.0, true);
++        if path.len() < 3 {
++            return None;
++        }
++        path.push(path[0]);
++        let mut path = sampled(&path);
++        remove_short_chords(&mut path);
++        Some(path)
++    })
++}
++
++struct Trial<'a> {
++    flow: &'a Flow<'a>,
++    available: Region,
++    domain: Region,
++    live: Region,
++    position: Point64,
++}
++
++fn trial<'a>(flow: &'a Flow<'a>, cleared: &Paths64, position: Point64) -> Trial<'a> {
++    let free_centres = offset(
++        cleared,
++        -flow.level.tool_radius - WALL_MARGIN,
++        EndType::Polygon,
++    );
++    Trial {
++        flow,
++        available: Region::new(&free_centres),
++        domain: Region::new(&flow.domain),
++        live: Region::new(&flow.live),
++        position,
++    }
++}
++
++impl Trial<'_> {
++    fn pass(&self) -> PocketPass<'_, '_> {
++        PocketPass {
++            flow: self.flow,
++            available: &self.available,
++            domain: &self.domain,
++            live: &self.live,
++            limit: (1.22 * self.flow.level.max_engagement_rad * self.flow.directions.len() as f64
++                / (TAU / 2.0))
++                .floor() as usize,
++            position: self.position,
++        }
++    }
++
++    /// Follow the preceding stations of the same offset while approaching
++    /// it from the cleared side. The setback tapers to zero at the seam.
++    fn entry_lead(&self, ring: &[Point64], seam: usize, advance: f64) -> Option<Path64> {
++        let radius = self.flow.level.tool_radius;
++        for (setback, span) in [
++            (advance + 6.0 * SAG, radius),
++            (advance + 6.0 * SAG, 1.5 * radius),
++            (advance + 6.0 * SAG, 2.0 * radius),
++            (1.5 * advance + 6.0 * SAG, 2.0 * radius),
++        ] {
++            let mut lead = vec![ring[seam]];
++            let mut travelled = 0.0;
++            for offset in 1..ring.len() {
++                let i = (seam + ring.len() - offset) % ring.len();
++                let p = mm(ring[i]);
++                let next = mm(ring[(i + 1) % ring.len()]);
++                travelled += distance(p, next);
++                let fraction = (travelled / span).min(1.0);
++                let easing = fraction * fraction * (3.0 - 2.0 * fraction);
++                let previous = mm(ring[(i + ring.len() - 1) % ring.len()]);
++                let q = shifted(p, direction(previous, next), setback * easing);
++                lead.push(scaled(q));
++                if self.available.contains(q) {
++                    lead.reverse();
++                    if lead.iter().all(|&p| self.domain.contains(mm(p))) && self.fits(&lead) {
++                        return Some(lead);
++                    }
++                    break;
++                }
++                if travelled >= span {
++                    break;
++                }
++            }
++        }
++        None
++    }
++
++    fn enter(&self, path: Path64, advance: f64) -> Option<Path64> {
++        let ring = &path[..path.len() - 1];
++        let mut seams: Vec<_> = (0..ring.len()).collect();
++        seams.sort_by(|&a, &b| {
++            distance(mm(self.position), mm(ring[a]))
++                .total_cmp(&distance(mm(self.position), mm(ring[b])))
++        });
++        for seam in seams.into_iter().step_by(2) {
++            if let Some(mut lead) = self.entry_lead(ring, seam, advance) {
++                lead.extend(ring.iter().copied().cycle().skip(seam + 1).take(ring.len()));
++                return Some(lead);
++            }
++        }
++        self.pass().approach(path)
++    }
++
++    /// Remove an idle return along a finished wall when this leaves one
++    /// sustained cut. The skipped cutter sweep must already be in air.
++    fn trim_air(&self, full: &Path64, advance: f64) -> Option<Path64> {
++        let radius = self.flow.level.tool_radius;
++        let ring = &full[..full.len() - 1];
++        let perimeter = length(full);
++        let skip_limit = perimeter - 6.0 * radius;
++        if skip_limit <= radius {
++            return None;
++        }
++        let in_air: Vec<_> = full
++            .windows(2)
++            .map(|edge| edge_contact(&self.live, &self.flow.directions, edge, radius).total() == 0)
++            .collect();
++        let start = in_air.iter().position(|&clear| !clear)?;
++        let mut removed = 0.0;
++        let mut first = start;
++        let mut best = (0.0, 0, 0);
++        for i in start..start + ring.len() {
++            let j = i % ring.len();
++            if !in_air[j] {
++                removed = 0.0;
++                first = i + 1;
++                continue;
++            }
++            removed += distance(mm(ring[j]), mm(ring[(j + 1) % ring.len()]));
++            while removed > skip_limit && first <= i {
++                removed -= distance(
++                    mm(ring[first % ring.len()]),
++                    mm(ring[(first + 1) % ring.len()]),
++                );
++                first += 1;
++            }
++            if removed > best.0 {
++                best = (removed, first, i + 1);
++            }
++        }
++        let (removed, before, after) = best;
++        if removed < radius {
++            return None;
++        }
++        let piece = ring
++            .iter()
++            .copied()
++            .cycle()
++            .skip(after % ring.len())
++            .take(ring.len() - (after - before) + 1)
++            .collect();
++        let cut = self.enter_piece(full, piece, advance)?;
++        let replaced = difference_64(
++            &sweep(full, radius),
++            &sweep(&cut, radius),
++            FillRule::NonZero,
++        );
++        let skipped_stock = intersect_64(&self.flow.live, &replaced, FillRule::NonZero);
++        (area_paths(&skipped_stock) <= (SAG * GRID).powi(2)).then_some(cut)
++    }
++
++    fn enter_piece(&self, full: &Path64, piece: Path64, advance: f64) -> Option<Path64> {
++        let ring = &full[..full.len() - 1];
++        let seam = ring.iter().position(|&point| point == piece[0])?;
++        if let Some(mut lead) = self.entry_lead(ring, seam, advance) {
++            lead.extend(piece.into_iter().skip(1));
++            return Some(lead);
++        }
++        self.pass().approach(piece)
++    }
++
++    fn fits(&self, path: &Path64) -> bool {
++        let radius = self.flow.level.tool_radius;
++        let pass = self.pass();
++        path.len() >= 2
++            && path.windows(2).all(|edge| {
++                pass.edge_bounded(edge)
++                    && turn_contacts(&self.live, &self.flow.directions, edge, radius)
++                        .all(|c| c.left == 0 || c.right > c.left)
++            })
++    }
++
++    fn active(&self, path: &Path64) -> bool {
++        path.windows(2)
++            .filter(|edge| {
++                edge_contact(
++                    &self.live,
++                    &self.flow.directions,
++                    edge,
++                    self.flow.level.tool_radius,
++                )
++                .total()
++                    > CONTACT_ON
++            })
++            .map(|edge| distance(mm(edge[0]), mm(edge[1])))
++            .sum::<f64>()
++            >= self.flow.level.stepover
++    }
++}
++
++fn commit(
++    flow: &mut Flow<'_>,
++    path: Path64,
++    cleared: &mut Paths64,
++    position: &mut Point64,
++) -> bool {
++    // Earlier components of a split ring may change which side of this
++    // component still has stock.
++    if !trial(flow, cleared, *position).fits(&sampled(&path))
++        || !flow.commit_pass(path, false, false)
++    {
++        return false;
++    }
++    let pass = flow.passes.last().unwrap();
++    let path = pass.points.iter().copied().map(scaled).collect::<Path64>();
++    *position = *path.last().unwrap();
++    *cleared = union_64(
++        cleared,
++        &sweep(&path, flow.level.tool_radius),
++        FillRule::NonZero,
++    );
++    true
++}
+diff --git a/cam/spikes/s5-front/src/polygon_flow/open_bay.rs b/cam/spikes/s5-front/src/polygon_flow/open_bay.rs
+new file mode 100644
+index 00000000..8111a294
+--- /dev/null
++++ b/cam/spikes/s5-front/src/polygon_flow/open_bay.rs
+@@ -0,0 +1,139 @@
++use super::{
++    FillRule, Flow, GRID, Path64, Paths64, Point, Region, area_paths, difference_64, direction,
++    distance, dot, edge_contact, intersect_64, mix, mm, near_segment, sampled, sweep,
++};
++use std::ops::Range;
++
++/// End an open cut where its rail converges onto an earlier climb pass.
++pub(super) fn trim_close_ends(path: Path64, flow: &Flow<'_>, step: f64) -> Path64 {
++    if path.len() < 3 || path.first() == path.last() {
++        return path;
++    }
++    let radius = flow.level.tool_radius;
++    let spacing = step / 4.0;
++    let close = |edge: &[super::Point64]| {
++        let [a, b] = [mm(edge[0]), mm(edge[1])];
++        let p = mix(a, b, 0.5);
++        let tangent = direction(a, b);
++        flow.passes
++            .iter()
++            .rev()
++            .filter(|pass| !pass.cleanup)
++            .any(|pass| {
++                pass.points.windows(2).any(|near| {
++                    let [u, v] = [near[0], near[1]];
++                    p[0] >= u[0].min(v[0]) - spacing
++                        && p[0] <= u[0].max(v[0]) + spacing
++                        && p[1] >= u[1].min(v[1]) - spacing
++                        && p[1] <= u[1].max(v[1]) + spacing
++                        && dot(tangent, direction(u, v)) >= 0.866
++                        && near_segment(p, u, v) < spacing
++                })
++            })
++    };
++    // A short break between adjacent rail chords is not a new band.
++    let separated = |edges: &mut dyn Iterator<Item = (usize, &[super::Point64])>| {
++        let mut start = 0;
++        let mut span = 0.0;
++        for (index, edge) in edges {
++            if close(edge) {
++                span = 0.0;
++            } else {
++                if span == 0.0 {
++                    start = index;
++                }
++                span += distance(mm(edge[0]), mm(edge[1]));
++                if span >= spacing {
++                    return Some(start);
++                }
++            }
++        }
++        None
++    };
++    let first = separated(&mut path.windows(2).enumerate());
++    let last = separated(&mut path.windows(2).enumerate().rev());
++    let (start, end) = match (first, last) {
++        (Some(first), Some(last)) => (first, last + 2),
++        _ => (0, 0),
++    };
++    let len = path.len();
++    if (start, end) == (0, len) {
++        return path;
++    }
++    let full = sweep(&path, radius);
++    let try_trim = |retained: Range<usize>| {
++        let trimmed = path[retained.clone()].to_vec();
++        let kept = if trimmed.is_empty() {
++            Vec::new()
++        } else {
++            sweep(&trimmed, radius)
++        };
++        let skipped = difference_64(&full, &kept, FillRule::NonZero);
++        let lost_area = area_paths(&intersect_64(&skipped, &flow.live, FillRule::NonZero));
++        // Bound the average width of stock a shortened rail leaves behind.
++        let lost_length = path[..=retained.start]
++            .windows(2)
++            .chain(path[retained.end.saturating_sub(1)..].windows(2))
++            .map(|edge| distance(mm(edge[0]), mm(edge[1])))
++            .sum::<f64>();
++        (lost_area <= lost_length * spacing * GRID.powi(2)).then_some(trimmed)
++    };
++    if let Some(trimmed) = try_trim(start..end) {
++        return trimmed;
++    }
++    if start > 0 && end > 0 && end < len {
++        let [one, other] = if start > len - end {
++            [start..len, 0..end]
++        } else {
++            [0..end, start..len]
++        };
++        if let Some(trimmed) = try_trim(one).or_else(|| try_trim(other)) {
++            return trimmed;
++        }
++    }
++    path
++}
++
++/// Choose the closest climb arrival among contours of one concurrent front.
++pub(super) fn next_contour(
++    paths: &mut Paths64,
++    at: Option<Point>,
++    live: &Region,
++    directions: &[Point],
++    radius: f64,
++) -> Path64 {
++    let Some(at) = at.filter(|_| paths.len() > 1) else {
++        return paths.remove(0);
++    };
++    let score = |path: &Path64| {
++        if path.len() < 2 {
++            return f64::INFINITY;
++        }
++        let path = sampled(path);
++        let mut side = 0.0;
++        let mut ends = None;
++        for edge in path.windows(2) {
++            if edge[0] == edge[1] {
++                continue;
++            }
++            let [a, b] = [mm(edge[0]), mm(edge[1])];
++            let contact = edge_contact(live, directions, edge, radius);
++            side += (contact.right as f64 - contact.left as f64) * distance(a, b);
++            if contact.total() > super::CONTACT_ON {
++                let ends = ends.get_or_insert([a, b]);
++                ends[1] = b;
++            }
++        }
++        ends.map_or(f64::INFINITY, |[first, last]| {
++            distance(at, if side >= 0.0 { first } else { last })
++        })
++    };
++    let next = paths
++        .iter()
++        .map(score)
++        .enumerate()
++        .min_by(|(_, a), (_, b)| a.total_cmp(b))
++        .unwrap()
++        .0;
++    paths.remove(next)
++}
+diff --git a/cam/spikes/s5-front/src/polygon_flow/open_exit.rs b/cam/spikes/s5-front/src/polygon_flow/open_exit.rs
+new file mode 100644
+index 00000000..2b45ef3c
+--- /dev/null
++++ b/cam/spikes/s5-front/src/polygon_flow/open_exit.rs
+@@ -0,0 +1,66 @@
++//! Leave an open-boundary air tail to the floor-link chooser when its next
++//! approach is alongside it.
++
++use super::*;
++
++/// Locate the longest suffix of the lead arc that has no stock of its own.
++pub(super) fn air_exit(
++    pass: &Pass,
++    departure: &Path64,
++    blank: &Region,
++    incoming: &Paths64,
++    radius: f64,
++) -> Option<usize> {
++    if departure.len() < 3 || blank.contains(*pass.points.last()?) {
++        return None;
++    }
++    let path: Path64 = pass.points.iter().copied().map(scaled).collect();
++    let after_full = difference_64(incoming, &sweep(&path, radius), FillRule::NonZero);
++    // Search only the authored departure arc. A straight cut followed by a
++    // low-load patch is still part of the cutting pass.
++    (1..path.len() - 2)
++        .filter(|&i| departure.contains(&path[i]) && !blank.contains(pass.points[i]))
++        .find(|&i| {
++            let after_core = difference_64(
++                incoming,
++                &sweep(&path[..=i].to_vec(), radius),
++                FillRule::NonZero,
++            );
++            let lost = difference_64(&after_core, &after_full, FillRule::NonZero);
++            area_paths(&lost) <= 1.0
++        })
++}
++
++pub(super) fn pair(
++    previous: &mut Pass,
++    next: Point,
++    incoming: &Paths64,
++    domain: &Paths64,
++    blank: &Region,
++    radius: f64,
++) {
++    let Some(end_index) = previous.air_exit.take() else {
++        return;
++    };
++    let end = previous.points[end_index];
++    if end == next
++        || blank.contains(next)
++        || distance(*previous.points.last().unwrap(), next) > radius
++        || distance(end, next) > radius
++    {
++        return;
++    }
++    let path = vec![scaled(end), scaled(next)];
++    if !clip_open(&path, domain).is_ok_and(|pieces| pieces == vec![path.clone()])
++        || area_paths(&intersect_64(
++            &sweep(&path, radius),
++            incoming,
++            FillRule::NonZero,
++        )) > (SAG * GRID).powi(2)
++    {
++        return;
++    }
++    let discarded = previous.points.len() - 1 - end_index;
++    previous.departure_chords = previous.departure_chords.saturating_sub(discarded);
++    previous.points.truncate(end_index + 1);
++}
+diff --git a/cam/spikes/s5-front/src/polygon_flow/pocket.rs b/cam/spikes/s5-front/src/polygon_flow/pocket.rs
+new file mode 100644
+index 00000000..2a661b61
+--- /dev/null
++++ b/cam/spikes/s5-front/src/polygon_flow/pocket.rs
+@@ -0,0 +1,496 @@
++use super::*;
++use std::collections::BinaryHeap;
++
++pub struct Gap {
++    pub reason: AdaptiveGapReason,
++    pub area_mm2: f64,
++    /// Closed XY rings in the level chart. Opposite winding denotes holes.
++    pub polylines: Vec<Vec<Point>>,
++}
++
++impl Gap {
++    pub(super) fn new(reason: AdaptiveGapReason, paths: &Paths64) -> Self {
++        Self {
++            reason,
++            area_mm2: area_paths(paths) / GRID.powi(2),
++            polylines: paths
++                .iter()
++                .map(|p| p.iter().copied().map(mm).collect())
++                .collect(),
++        }
++    }
++
++    pub(super) fn no_helix(component: &Paths64) -> Self {
++        Self::new(AdaptiveGapReason::NoLegalHelix, component)
++    }
++
++    pub(super) fn uncut_pocket(stock: &Paths64) -> Self {
++        Self::new(AdaptiveGapReason::BoundedPocketFront, stock)
++    }
++}
++
++fn components(paths: &Paths64) -> Vec<Paths64> {
++    let mut tree = PolyTree64::new();
++    boolean_op_tree_64(
++        ClipType::Union,
++        FillRule::NonZero,
++        paths,
++        &Vec::new(),
++        &mut tree,
++    );
++    tree.nodes
++        .iter()
++        .enumerate()
++        .skip(1)
++        .filter(|&(index, _)| !tree.is_hole(index))
++        .map(|(_, node)| {
++            std::iter::once(node.polygon().clone())
++                .chain(
++                    node.children()
++                        .iter()
++                        .map(|&child| tree.nodes[child].polygon().clone()),
++                )
++                .collect()
++        })
++        .collect()
++}
++
++pub(super) fn divide(domain: &Paths64, blank: &Paths64, radius: f64) -> (Paths64, Vec<Paths64>) {
++    let blocked = offset(blank, radius + WALL_MARGIN, EndType::Polygon);
++    let mut open = Vec::new();
++    let mut closed = Vec::new();
++    for component in components(domain) {
++        let air = difference_64(&component, &blocked, FillRule::NonZero);
++        if area_paths(&air) > (SAG * GRID).powi(2) {
++            open.extend(component);
++        } else {
++            closed.push(component);
++        }
++    }
++    // Keep the incoming rings, including their seams, when there is no pocket.
++    if closed.is_empty() {
++        open.clone_from(domain);
++    }
++    (open, closed)
++}
++
++fn nominal_reach(section: &Section, radius: f64) -> Paths64 {
++    offset(
++        &rings(&section.centre_domain_polylines),
++        radius + SAG,
++        EndType::Polygon,
++    )
++}
++
++/// Report the wall skin between the nominal and inset cutter reach.
++pub(super) fn clearance_margin(
++    section: &Section,
++    remaining: &Paths64,
++    inset_reach: &Paths64,
++    radius: f64,
++) -> Vec<Gap> {
++    let nominal = intersect_64(
++        remaining,
++        &nominal_reach(section, radius),
++        FillRule::NonZero,
++    );
++    let margin = difference_64(&nominal, inset_reach, FillRule::NonZero);
++    components(&margin)
++        .into_iter()
++        .filter(|part| area_paths(part) > (SAG * GRID).powi(2))
++        .map(|part| Gap::new(AdaptiveGapReason::CentreClearanceMargin, &part))
++        .collect()
++}
++
++pub(super) fn unreachable(section: &Section, radius: f64, inset: &Paths64) -> Vec<Gap> {
++    let target = rings(&section.removable_polylines);
++    let domain = rings(&section.centre_domain_polylines);
++    let reach = nominal_reach(section, radius);
++    let skipped = difference_64(&target, &reach, FillRule::NonZero);
++    let mut gaps: Vec<_> = components(&skipped)
++        .into_iter()
++        // Ignore polygon-sag scallops within the section approximation.
++        .filter(|part| area_paths(part) > (radius * SAG * GRID.powi(2)))
++        .map(|part| Gap::new(AdaptiveGapReason::OutsideToolReach, &part))
++        .collect();
++    for component in components(&domain) {
++        if intersect_64(&component, inset, FillRule::NonZero).is_empty() {
++            gaps.push(Gap::no_helix(&component));
++        }
++    }
++    gaps
++}
++
++#[derive(Clone, Copy)]
++struct Cell {
++    centre: Point,
++    half: f64,
++    clearance: f64,
++}
++
++impl Cell {
++    fn ceiling(self) -> f64 {
++        self.clearance + self.half * 2.0_f64.sqrt()
++    }
++}
++
++impl PartialEq for Cell {
++    fn eq(&self, other: &Self) -> bool {
++        self.ceiling().total_cmp(&other.ceiling()).is_eq()
++    }
++}
++
++impl Eq for Cell {}
++
++impl PartialOrd for Cell {
++    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
++        Some(self.cmp(other))
++    }
++}
++
++impl Ord for Cell {
++    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
++        self.ceiling().total_cmp(&other.ceiling())
++    }
++}
++
++/// The signed boundary distance is 1-Lipschitz. A square's half diagonal
++/// bounds its best possible improvement over the centre sample.
++fn inscribed_circle(component: &Paths64) -> Cell {
++    let region = Region::new(component);
++    let [x0, y0, x1, y1] = region.0[0].1.map(|v| v as f64 / GRID);
++    let edges: Vec<_> = component
++        .iter()
++        .flat_map(|path| {
++            path.iter()
++                .copied()
++                .zip(path.iter().copied().cycle().skip(1))
++                .filter(|(a, b)| a != b)
++                .map(|(a, b)| (mm(a), mm(b)))
++        })
++        .collect();
++    let cell = |centre, half| {
++        let distance = edges
++            .iter()
++            .map(|&(a, b)| near_segment(centre, a, b))
++            .fold(f64::INFINITY, f64::min);
++        let clearance = if region.contains(centre) {
++            distance
++        } else {
++            -distance
++        };
++        Cell {
++            centre,
++            half,
++            clearance,
++        }
++    };
++    let mut best = cell(
++        [(x0 + x1) / 2.0, (y0 + y1) / 2.0],
++        (x1 - x0).max(y1 - y0) / 2.0,
++    );
++    let mut pending = BinaryHeap::from([best]);
++    while let Some(parent) = pending.pop() {
++        if parent.ceiling() <= best.clearance + SAG {
++            break;
++        }
++        let half = parent.half / 2.0;
++        for dx in [-half, half] {
++            for dy in [-half, half] {
++                let child = cell([parent.centre[0] + dx, parent.centre[1] + dy], half);
++                if child.clearance > best.clearance {
++                    best = child;
++                }
++                if child.ceiling() > best.clearance + SAG {
++                    pending.push(child);
++                }
++            }
++        }
++    }
++    best
++}
++
++pub(super) fn helix(
++    component: &Paths64,
++    tool_radius: f64,
++    before_pass: usize,
++) -> Option<HelixEntry> {
++    let best = inscribed_circle(component);
++    let radius = (best.clearance - SAG).min(tool_radius / 2.0);
++    if radius < 4.0 * SAG {
++        return None;
++    }
++    let chord_angle = 2.0 * (1.0 - SAG / radius).acos();
++    let count = (TAU / chord_angle).ceil().max(12.0) as usize;
++    let mut orbit: Vec<_> = (0..count)
++        .map(|i| {
++            let (sin, cos) = (TAU * i as f64 / count as f64).sin_cos();
++            mm(scaled([
++                best.centre[0] + radius * cos,
++                best.centre[1] + radius * sin,
++            ]))
++        })
++        .collect();
++    orbit.push(orbit[0]);
++    Some(HelixEntry { before_pass, orbit })
++}
++
++/// Offset the actual cleared footprint and retain only rail stretches that
++/// meet the load target. Advance is bisected when the current front pinches.
++pub(super) fn grow_open_wall(
++    flow: &mut Flow<'_>,
++    mut cleared: Paths64,
++    mut position: Point64,
++    step: f64,
++) -> Result<usize, String> {
++    let radius = flow.level.tool_radius;
++    let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
++        .floor() as usize;
++    let domain = Region::new(&flow.domain);
++    let min_advance = 4.0 * SAG;
++    for band in 0..256 {
++        let mut advance = step;
++        let mut offers = Vec::new();
++        let mut best_score = 0.0;
++        let mut selected_advance = 0.0;
++        let live = Region::new(&flow.live);
++        let free_centres = offset(&cleared, -radius - WALL_MARGIN, EndType::Polygon);
++        let available = Region::new(&free_centres);
++        while advance >= min_advance {
++            let trial = PocketPass {
++                flow,
++                available: &available,
++                domain: &domain,
++                live: &live,
++                limit,
++                position,
++            };
++            let front = offset(&cleared, advance - radius, EndType::Polygon);
++            let envelope = intersect_64(&front, &flow.domain, FillRule::NonZero);
++            let mut cuts = Vec::new();
++            let mut requested_length = 0.0;
++            for path in envelope {
++                let mut path = simplify_path(&path, SAG * GRID / 2.0, true);
++                if path.len() < 3 {
++                    continue;
++                }
++                path.push(path[0]);
++                let mut path = sampled(&path);
++                remove_short_chords(&mut path);
++                for stretch in active_stretches(&path, &live, &flow.directions, radius) {
++                    requested_length += length(&stretch);
++                    let stretch = if advance >= step / 4.0 {
++                        super::open_bay::trim_close_ends(stretch, flow, step)
++                    } else {
++                        // A pinched front cannot advance a quarter stepover.
++                        // Preserve its lead and bounded remainder together.
++                        stretch
++                    };
++                    for piece in trial.split(stretch) {
++                        if let Some(cut) = trial.approach(piece)
++                            && open_climb(flow, &live, &cut)
++                        {
++                            cuts.push(cut);
++                        }
++                    }
++                }
++            }
++            let offered_length = cuts.iter().map(length).sum::<f64>();
++            // Compare complete offsets before preferring short fragments of
++            // an overloaded band. Each extra approach has a linking cost.
++            let score = advance * offered_length / (1.0 + cuts.len() as f64);
++            if score > best_score {
++                best_score = score;
++                selected_advance = advance;
++            }
++            if !cuts.is_empty() {
++                offers.push((score, cuts));
++                if offered_length >= 0.85 * requested_length {
++                    break;
++                }
++            }
++            if selected_advance > 2.0 * advance {
++                break;
++            }
++            advance /= 2.0;
++        }
++        offers.sort_by(|a, b| b.0.total_cmp(&a.0));
++        let committed = offers
++            .into_iter()
++            .any(|(_, cuts)| commit_band(flow, &mut cleared, &mut position, cuts));
++        if !committed {
++            return Ok(band);
++        }
++    }
++    Err("pocket reached the band limit".into())
++}
++
++fn commit_band(
++    flow: &mut Flow<'_>,
++    cleared: &mut Paths64,
++    position: &mut Point64,
++    mut cuts: Paths64,
++) -> bool {
++    let radius = flow.level.tool_radius;
++    cuts.sort_by(|a, b| {
++        distance(mm(*position), mm(a[0])).total_cmp(&distance(mm(*position), mm(b[0])))
++    });
++    let mut advanced = false;
++    for cut in cuts {
++        let live = Region::new(&flow.live);
++        if !open_climb(flow, &live, &cut) {
++            continue;
++        }
++        if flow.commit_pass(cut, false, false) {
++            let pass = flow.passes.last().unwrap();
++            let committed = pass.points.iter().copied().map(scaled).collect::<Path64>();
++            *position = *committed.last().unwrap();
++            *cleared = union_64(cleared, &sweep(&committed, radius), FillRule::NonZero);
++            advanced = true;
++        }
++    }
++    advanced
++}
++
++fn open_climb(flow: &Flow<'_>, live: &Region, cut: &Path64) -> bool {
++    let radius = flow.level.tool_radius;
++    cut.windows(2).all(|edge| {
++        let (a, b) = (mm(edge[0]), mm(edge[1]));
++        let heading = direction(a, b);
++        [0.0, 0.25, 0.50, 0.75, 1.0].into_iter().all(|t| {
++            [radius, radius + SAG].into_iter().all(|r| {
++                let engagement = contact(live, &flow.directions, mix(a, b, t), heading, r);
++                engagement.left == 0 || engagement.right > engagement.left
++            })
++        })
++    })
++}
++
++pub(super) fn length(path: &Path64) -> f64 {
++    path.windows(2)
++        .map(|edge| distance(mm(edge[0]), mm(edge[1])))
++        .sum()
++}
++
++pub(super) struct PocketPass<'a, 'level> {
++    pub(super) flow: &'a Flow<'level>,
++    pub(super) available: &'a Region,
++    pub(super) domain: &'a Region,
++    pub(super) live: &'a Region,
++    pub(super) limit: usize,
++    pub(super) position: Point64,
++}
++
++impl PocketPass<'_, '_> {
++    pub(super) fn edge_bounded(&self, edge: &[Point64]) -> bool {
++        let radius = self.flow.level.tool_radius;
++        let (a, b) = (mm(edge[0]), mm(edge[1]));
++        let heading = direction(a, b);
++        [0.0, 0.5, 1.0].into_iter().all(|t| {
++            let c = contact(
++                self.live,
++                &self.flow.directions,
++                mix(a, b, t),
++                heading,
++                radius,
++            );
++            c.total() <= self.limit && c.left <= c.right
++        })
++    }
++
++    fn bounded(&self, path: &Path64) -> bool {
++        path.windows(2).all(|edge| self.edge_bounded(edge))
++    }
++
++    pub(super) fn split(&self, mut path: Path64) -> Paths64 {
++        if path.len() < 2 {
++            return Vec::new();
++        }
++        let mut bounded: Vec<_> = path
++            .windows(2)
++            .map(|edge| self.edge_bounded(edge))
++            .collect();
++        if bounded.iter().all(|&fits| fits) {
++            return vec![path];
++        }
++        if path.first() == path.last()
++            && let Some(seam) = bounded.iter().position(|&fits| !fits)
++        {
++            path.pop();
++            path.rotate_left(seam);
++            path.push(path[0]);
++            bounded.rotate_left(seam);
++        }
++        let mut start = 0;
++        let mut output = Vec::new();
++        for (end, fits) in bounded.into_iter().chain([false]).enumerate() {
++            if !fits {
++                if start < end && distance(mm(path[start]), mm(path[end])) >= MIN_CHORD {
++                    output.push(path[start..=end].to_vec());
++                }
++                start = end + 1;
++            }
++        }
++        output
++    }
++
++    pub(super) fn approach(&self, mut path: Path64) -> Option<Path64> {
++        let closed = path.first() == path.last();
++        let mut indices: Vec<_> = (0..path.len() - 1).collect();
++        if closed {
++            indices.sort_by(|a, b| {
++                distance(mm(path[*a]), mm(self.position))
++                    .total_cmp(&distance(mm(path[*b]), mm(self.position)))
++            });
++        }
++        let radius = self.flow.level.tool_radius;
++        for index in indices {
++            let start = mm(path[index]);
++            let heading = direction(start, mm(path[index + 1]));
++            let approach = if self.available.contains(start) {
++                Some(vec![path[index]])
++            } else {
++                [0.025, 0.05, 0.10, 0.15, 0.25, 0.4, 0.6, 0.9, 1.2]
++                    .into_iter()
++                    .flat_map(|scale| {
++                        [90.0_f64, 60.0, 30.0].map(move |angle| {
++                            short_lead(start, heading, radius * scale, angle.to_radians())
++                        })
++                    })
++                    .find(|arc| {
++                        self.available.contains(mm(arc[0]))
++                            && arc.iter().all(|&p| self.domain.contains(mm(p)))
++                            && self.bounded(arc)
++                    })
++            };
++            if let Some(approach) = approach {
++                if closed {
++                    path.pop();
++                    path.rotate_left(index);
++                    path.push(path[0]);
++                    path.splice(..1, approach);
++                } else {
++                    path.splice(..=index, approach);
++                }
++                return Some(path);
++            }
++        }
++        None
++    }
++}
++
++fn short_lead(at: Point, heading: Point, radius: f64, angle: f64) -> Path64 {
++    let chord_angle = 2.0 * (1.0 - SAG / radius).acos();
++    let count = (angle / chord_angle).ceil().max(2.0) as usize;
++    (0..=count)
++        .rev()
++        .map(|i| {
++            let (sin, cos) = (angle * i as f64 / count as f64).sin_cos();
++            let on_tangent = [
++                at[0] - heading[0] * radius * sin,
++                at[1] - heading[1] * radius * sin,
++            ];
++            scaled(shifted(on_tangent, heading, radius * (1.0 - cos)))
++        })
++        .collect()
++}
+diff --git a/cam/web-next/app.js b/cam/web-next/app.js
+index 44c7f3d2..57ed7901 100644
+--- a/cam/web-next/app.js
++++ b/cam/web-next/app.js
+@@ -232,7 +232,8 @@ function reflectScene(reason) {
+     (s.layers.Part || s.pickingStock);
+   viewport.setPicking(picking && mode || null,hoverGeometry);
+   const finding = paths && currentFinding();
+-  viewport.showFinding(refusalJump?.xyz || (finding && findingLocation(finding)?.center),Boolean(refusalJump || finding && blocksPosting(finding)));
++  viewport.showFinding(refusalJump?.xyz || (finding && findingLocation(finding)?.center),
++    Boolean(refusalJump || finding && blocksPosting(finding)),refusalJump ? undefined : finding?.regionRings);
+   let layers = s.layers;
+   if (paths && !s.timeline) layers = {...layers,Part:true};
+   if ((paths && s.op && s.timeline && !range.playable) || (!paths && s.planning)) {
+diff --git a/cam/web-next/tests/problems.test.mjs b/cam/web-next/tests/problems.test.mjs
+index ccd0695c..a1a0da99 100644
+--- a/cam/web-next/tests/problems.test.mjs
++++ b/cam/web-next/tests/problems.test.mjs
+@@ -49,7 +49,8 @@ test('simulation findings use posted setup coordinates and transform verificatio
+     timeline:{problems:[{id:1,setup,t:1,xyz:[11,-2,-3]}]},
+     verification:{problems:[
+       {id:1,setup,xyz:[1,2,3],accepted:true},
+-      {id:2,setup,xyz:[4,5,6],bounds:{min:[2,4,6],max:[4,5,8]},regionSize:[2,1,2]},
++      {id:2,setup,xyz:[4,5,6],bounds:{min:[2,4,6],max:[4,5,8]},regionSize:[2,1,2],
++        regionRings:[[[2,4,6],[4,4,6],[4,5,6]]]},
+     ]},
+   };
+   const [posted,verification] = simulationProblems(state);
+@@ -58,6 +59,7 @@ test('simulation findings use posted setup coordinates and transform verificatio
+   assert.deepEqual(verification.xyz,[14,-5,-6]);
+   assert.deepEqual(verification.bounds,{min:[12,-5,-8],max:[14,-4,-6]});
+   assert.deepEqual(verification.regionSize,[2,1,2]);
++  assert.deepEqual(verification.regionRings,[[[12,-4,-6],[14,-4,-6],[14,-5,-6]]]);
+   // The job-wide Readiness drawer names a location in its finding's setup even before a jump.
+   assert.deepEqual(simulationProblems({...state,step:'setup',simSetup:'top'})[1].xyz,[14,-5,-6]);
+ });
+diff --git a/cam/web-next/ui.js b/cam/web-next/ui.js
+index 883ead68..69f170d5 100644
+--- a/cam/web-next/ui.js
++++ b/cam/web-next/ui.js
+@@ -190,6 +190,7 @@ export function simulationProblems(s) {
+     const match = findings.get(key);
+     findings.set(key,{...match,...problem,setup:problem.setup ?? match?.setup,op:problem.op ?? match?.op,
+       xyz:match?.xyz ?? problem.xyz,bounds:match?.bounds ?? problem.bounds,regionSize:match?.regionSize ?? problem.regionSize,
++      regionRings:match?.regionRings ?? problem.regionRings,
+       t:Number.isFinite(match?.t) ? match.t : problem.t,line:match?.line || problem.line,simOnly:false});
+   }
+   return [...findings.values()];
+@@ -215,7 +216,7 @@ function reframeVerificationProblem(s, problem) {
+   if (!setup || setup === first?.id) return problem;
+   const from = first?.frame;
+   const to = s.job?.setups.find(({id}) => id === setup)?.frame;
+-  if (!from || !to) return {...problem,xyz:undefined,bounds:undefined,regionSize:undefined};
++  if (!from || !to) return {...problem,xyz:undefined,bounds:undefined,regionSize:undefined,regionRings:undefined};
+   return reframeLocation(problem,from,to);
+ }
+ 
+@@ -240,6 +241,7 @@ function reframeLocation(problem, from, to) {
+     result.bounds = {min:axes.map((i) => center[i]-extent[i]),max:axes.map((i) => center[i]+extent[i])};
+   }
+   if (problem.regionSize) result.regionSize = rotation.map((row) => dot(row.map(Math.abs),problem.regionSize));
++  if (problem.regionRings) result.regionRings = problem.regionRings.map((ring) => ring.map(point));
+   return result;
+ }
+ 
+@@ -304,7 +306,7 @@ export function problemList(s, scope = 'inspector', problems = problemLocations(
+   const priority = (p) => p.accepted ? 2 : blocksPosting(p) ? 0 : 1;
+   const status = (p) => p.accepted ? 'Accepted' : p.stockReviewChanged ? 'Stock changed since acceptance · Blocks posting' :
+     blocksPosting(p) ? 'Blocks posting' : p.severity === 'warning' ? 'Warning' : 'Note';
+-  const jump = (p) => p.regionSize && p.xyz ? 'Zoom to region' : hasProblemMove(s,p) || Number.isFinite(p.t) ?
++  const jump = (p) => (p.regionSize || p.regionRings) && p.xyz ? 'Zoom to region' : hasProblemMove(s,p) || Number.isFinite(p.t) ?
+     'Jump to move' : p.xyz?.length ? 'Show location' : 'View problem';
+   const location = (p, grouped) => {
+     const op = allOps(s.job).find(({id}) => id === (p.op || p.nearestOp?.id));
+diff --git a/cam/web-next/viewport.js b/cam/web-next/viewport.js
+index 0ced6bee..6ab08d4e 100644
+--- a/cam/web-next/viewport.js
++++ b/cam/web-next/viewport.js
+@@ -128,6 +128,8 @@ export class Viewport {
+     this.finding.visible = false;
+     this.finding.renderOrder = 10;
+     this.partFrame.add(this.finding);
++    this.findingOutline = new THREE.Group();
++    this.partFrame.add(this.findingOutline);
+     this.camera = new THREE.OrthographicCamera();
+     this.center = new THREE.Vector3();
+     this.span = 180;
+@@ -218,7 +220,7 @@ export class Viewport {
+     this.setPicking(null);
+     this.fitted = false;
+     this.trail = undefined;
+-    this.finding.visible = false;
++    this.showFinding();
+     this.render();
+   }
+ 
+@@ -496,13 +498,24 @@ export class Viewport {
+     this.layers.Origin.add(axes);
+   }
+ 
+-  showFinding(xyz, danger) {
++  showFinding(xyz, danger, rings) {
+     this.finding.visible = Array.isArray(xyz) && xyz.length === 3 && xyz.every(Number.isFinite);
+     if (this.finding.visible) {
+       this.finding.position.set(...xyz);
+       this.finding.scale.setScalar(this.span * .007);
+       this.finding.material.color.setHex(danger ? 0xff6b6b : 0xffbd60);
+     }
++    if (rings !== this.findingRings) {
++      this.findingRings = rings;
++      clear(this.findingOutline);
++      for (const ring of rings || []) {
++        const geometry = new THREE.BufferGeometry().setFromPoints(ring.map(vector));
++        const material = new THREE.LineBasicMaterial({color:0xffbd60,depthTest:false,depthWrite:false});
++        const outline = new THREE.LineLoop(geometry,material);
++        outline.renderOrder = 10;
++        this.findingOutline.add(outline);
++      }
++    }
+     this.showFindingMap(this.finding.visible && xyz,danger);
+   }
+ 
+diff --git a/crates/chipwise-cam-server/src/geometry.rs b/crates/chipwise-cam-server/src/geometry.rs
+index 84c3cccd..e5dc1f6a 100644
+--- a/crates/chipwise-cam-server/src/geometry.rs
++++ b/crates/chipwise-cam-server/src/geometry.rs
+@@ -6,7 +6,7 @@
+ 
+ use base64::Engine;
+ use chipwise_cam::{Bounds, Operation, Part, Planned};
+-use chipwise_geom::Curve3;
++use chipwise_geom::{Aabb3, Curve3, Point3};
+ use chipwise_toolpath::{Feed, MoveKind, Span, Toolpath};
+ use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
+ use serde_json::{Value, json};
+@@ -807,6 +807,14 @@ pub(crate) fn display_point(planned: &Planned, setup: &str, xyz: Vec3) -> Option
+     display_model_point(planned, setup_model_point(planned, setup, xyz)?)
+ }
+ 
++pub(crate) fn ring_bounds(rings: &[Vec<Vec3>]) -> Option<Bounds> {
++    let bounds = Aabb3::from_points(rings.iter().flatten().copied().map(Point3::from_array));
++    (!bounds.is_empty()).then(|| Bounds {
++        min: bounds.min.to_array(),
++        max: bounds.max.to_array(),
++    })
++}
++
+ /// Simulation problem markers follow the selected stock and part frame.
+ pub(crate) fn reframe_problems(
+     planned: &Planned,
+@@ -827,7 +835,13 @@ pub(crate) fn reframe_problems(
+         if let Ok(xyz) = Vec3::deserialize(&problem["xyz"]) {
+             problem["xyz"] = json!(point(xyz));
+         }
+-        if let Ok(bounds) = Bounds::deserialize(&problem["bounds"]) {
++        if let Ok(mut rings) = Vec::<Vec<Vec3>>::deserialize(&problem["regionRings"]) {
++            for xyz in rings.iter_mut().flatten() {
++                *xyz = point(*xyz);
++            }
++            problem["bounds"] = json!(ring_bounds(&rings));
++            problem["regionRings"] = json!(rings);
++        } else if let Ok(bounds) = Bounds::deserialize(&problem["bounds"]) {
+             let a = point(bounds.min);
+             let b = point(bounds.max);
+             let min: Vec3 = std::array::from_fn(|i| a[i].min(b[i]));
+diff --git a/crates/chipwise-cam-server/src/output/verification.rs b/crates/chipwise-cam-server/src/output/verification.rs
+index 08752bd9..daa7341a 100644
+--- a/crates/chipwise-cam-server/src/output/verification.rs
++++ b/crates/chipwise-cam-server/src/output/verification.rs
+@@ -5,6 +5,7 @@
+ pub(crate) use chipwise_cam::verification::stock_review;
+ use chipwise_cam::verification::{fixture_leftover_message, leftover_count};
+ use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned};
++use serde::Deserialize;
+ use serde_json::{Value, json};
+ use sha2::{Digest, Sha256};
+ use std::collections::{BTreeMap, HashMap};
+@@ -16,6 +17,8 @@ use crate::{
+     simulation::{SimulationError, Simulations},
+ };
+ 
++const ADAPTIVE_STOCK_LEFT: &str = "adaptiveStockLeft";
++
+ pub(crate) fn blocks_post(problem: &Value) -> bool {
+     problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
+ }
+@@ -72,6 +75,14 @@ pub(crate) fn simulation_evidence(
+                         "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
+                         "op":outcome["id"], "contact_body":"stock", "what":"",
+                     })
++                })).chain(outcome.adaptive_gaps().iter().map(|gap| {
++                    json!({
++                        "kind":"left", "severity":"note", "source":ADAPTIVE_STOCK_LEFT,
++                        "message":gap.note(), "gapReason":gap.reason, "areaMm2":gap.area_mm2,
++                        "levelDepthMm":gap.level_depth_mm, "xyzPart":gap.location(),
++                        "regionRingsPart":gap.rings,
++                        "op":outcome["id"], "contact_body":"stock", "what":"",
++                    })
+                 }))
+             })
+             .collect();
+@@ -223,6 +234,7 @@ pub(crate) fn format_verification(
+     let features = feature_anchors(part, planned);
+     let faces = face_anchors(part, planned);
+     let display_setup = planned.plan["setups"].get(0).map(|setup| &setup["id"]);
++    let model_frame = geometry::display_frame(planned, None).ok();
+     let mut deviation_tolerance = None;
+     let mut final_stock = None;
+     let mut problems = Vec::new();
+@@ -237,8 +249,10 @@ pub(crate) fn format_verification(
+         for issue in values(&setup["problems"]) {
+             let kind = issue["kind"].as_str().unwrap_or("limit");
+             let witness: Option<Vec3> = serde_json::from_value(issue["xyz"].clone()).ok();
+-            let xyz = witness
+-                .and_then(|xyz| geometry::display_point(planned, setup_id, xyz))
++            let xyz = Vec3::deserialize(&issue["xyzPart"])
++                .ok()
++                .and_then(|xyz| model_frame.map(|frame| frame.work(xyz)))
++                .or_else(|| witness.and_then(|xyz| geometry::display_point(planned, setup_id, xyz)))
+                 .map(|point| point.map(|value| rounded(value, 1000.)));
+             let message = issue["message"]
+                 .as_str()
+@@ -343,6 +357,9 @@ pub(crate) fn format_verification(
+                 "fixture",
+                 "wallLeftover",
+                 "radiusMm",
++                "gapReason",
++                "areaMm2",
++                "levelDepthMm",
+             ] {
+                 if let Some(value) = issue.get(field) {
+                     problem[field] = value.clone();
+@@ -362,6 +379,15 @@ pub(crate) fn format_verification(
+                     problem["regionDescription"] = json!(labels.text(description));
+                 }
+             }
++            if let Some(frame) = model_frame
++                && let Ok(mut rings) = Vec::<Vec<Vec3>>::deserialize(&issue["regionRingsPart"])
++            {
++                for point in rings.iter_mut().flatten() {
++                    *point = frame.work(*point);
++                }
++                problem["bounds"] = json!(geometry::ring_bounds(&rings));
++                problem["regionRings"] = json!(rings);
++            }
+             if problem["bounds"].is_null()
+                 && let Some(bounds) = display_problem_bounds(planned, setup_id, issue)
+             {
+@@ -385,7 +411,9 @@ pub(crate) fn format_verification(
+         if !matches!(
+             outcome["status"].as_str(),
+             Some("refused" | "uncertain" | "pending" | "noTool")
+-        ) || problems.iter().any(|issue| issue["op"] == outcome["id"])
++        ) || problems
++            .iter()
++            .any(|issue| issue["op"] == outcome["id"] && issue["source"] != ADAPTIVE_STOCK_LEFT)
+         {
+             continue;
+         }
+@@ -551,6 +579,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
+                 problem["blocksPost"] == true,
+                 problem
+                     .get("regionSize")
++                    .or_else(|| problem.get("regionRings"))
+                     .and_then(|_| problem["id"].as_u64()),
+             ))
+             .or_default()
+@@ -574,7 +603,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
+                 "stockReviewChanged":problem["stockReviewChanged"],
+                 "text":problem["text"],
+             });
+-            for field in ["source", "fixture"] {
++            for field in ["source", "fixture", "regionRings"] {
+                 if let Some(value) = problem.get(field) {
+                     location[field] = value.clone();
+                 }
+diff --git a/crates/chipwise-cam-server/tests/api/adaptive_experimental.rs b/crates/chipwise-cam-server/tests/api/adaptive_experimental.rs
+index 46bc12b6..c4d62c54 100644
+--- a/crates/chipwise-cam-server/tests/api/adaptive_experimental.rs
++++ b/crates/chipwise-cam-server/tests/api/adaptive_experimental.rs
+@@ -96,7 +96,30 @@ async fn experimental_adaptive_is_preview_only() {
+                 .as_str()
+                 .is_some_and(|segments| !segments.is_empty())
+         );
+-        assert_simulation_available(&job.verify(revision).await);
++        let notes = operation["readouts"]["operationNotes"].as_array().unwrap();
++        assert!(
++            notes.iter().any(|note| note.as_str().is_some_and(|text| {
++                text.starts_with("stock left: ") && text.contains("mm²") && text.contains("part X")
++            })),
++            "{notes:?}"
++        );
++        let verification = job.verify(revision).await;
++        assert_simulation_available(&verification);
++        assert!(
++            verification["problems"]
++                .as_array()
++                .unwrap()
++                .iter()
++                .any(|problem| {
++                    problem["op"] == id
++                        && problem["source"] == "adaptiveStockLeft"
++                        && problem["areaMm2"].as_f64().is_some_and(|area| area > 0.0)
++                        && problem["regionRings"][0]
++                            .as_array()
++                            .is_some_and(|ring| ring.len() >= 3)
++                }),
++            "{verification}"
++        );
+     } else {
+         assert_eq!(operation["status"], "refused", "{operation}");
+         assert!(
+diff --git a/crates/chipwise-cam/src/engine.rs b/crates/chipwise-cam/src/engine.rs
+index 3804c115..c59c69f8 100644
+--- a/crates/chipwise-cam/src/engine.rs
++++ b/crates/chipwise-cam/src/engine.rs
+@@ -22,6 +22,7 @@ use serde_json::Value;
+ 
+ use crate::{Bounds, Job, Operation, Part, Planned, Setup, Stock, chain};
+ 
++mod adaptive_gap;
+ pub(crate) mod chamfer;
+ mod contour;
+ pub mod environment;
+@@ -53,6 +54,8 @@ mod wrapped_trace;
+ 
+ use spec::Chain;
+ 
++pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
++
+ use environment::{
+     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
+     tool_definition,
+@@ -156,6 +159,10 @@ pub enum NextPlanError {
+         operation: String,
+         readouts: Value,
+     },
++    NoAdaptiveCuts {
++        operation: String,
++        gaps: Vec<AdaptiveGap>,
++    },
+     Index {
+         operation: String,
+         source: std::sync::Arc<chipwise_ops_rotary::indexed::IndexError>,
+@@ -206,6 +213,19 @@ impl fmt::Display for NextPlanError {
+             Self::NoRest { operation, .. } => {
+                 write!(f, "{operation}: No rest cuts in the selected region.")
+             }
++            Self::NoAdaptiveCuts { operation, gaps } => {
++                write!(
++                    f,
++                    "{operation}: Native adapter did not generate a cutting pass"
++                )?;
++                if let Some(gap) = gaps.first() {
++                    write!(f, ". {}", gap.note())?;
++                    if gaps.len() > 1 {
++                        write!(f, "; {} more stock regions", gaps.len() - 1)?;
++                    }
++                }
++                Ok(())
++            }
+             Self::Index { operation, source } => write!(f, "{operation} (Orientation): {source}"),
+             Self::Pipeline {
+                 source,
+@@ -260,6 +280,8 @@ pub struct PlannedOperation {
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub(crate) execution: Option<OperationExecution>,
+     #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub(crate) adaptive_gaps: Vec<AdaptiveGap>,
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+     pub(crate) hole_notes: Vec<chipwise_ops_prismatic::holes::HoleNote>,
+     /// Spindle speed the strategy chose. Dispatch emits the start events.
+     #[serde(skip)]
+@@ -280,6 +302,19 @@ impl PlannedOperation {
+         self
+     }
+ 
++    /// Record the stock a prepared adaptive path deliberately leaves behind.
++    pub fn with_adaptive_gaps(mut self, gaps: Vec<AdaptiveGap>) -> Self {
++        if !gaps.is_empty() {
++            let execution = self.execution.get_or_insert_with(|| OperationExecution {
++                readouts: Value::Null,
++                notes: Vec::new(),
++            });
++            execution.notes.extend(gaps.iter().map(AdaptiveGap::note));
++            self.adaptive_gaps = gaps;
++        }
++        self
++    }
++
+     pub(crate) fn with_path(path: Toolpath, allowance: f64) -> Self {
+         Self {
+             path: Some(path),
+diff --git a/crates/chipwise-cam/src/engine/adaptive_gap.rs b/crates/chipwise-cam/src/engine/adaptive_gap.rs
+new file mode 100644
+index 00000000..1bb43d38
+--- /dev/null
++++ b/crates/chipwise-cam/src/engine/adaptive_gap.rs
+@@ -0,0 +1,65 @@
++use chipwise_geom::{Aabb3, Point3};
++use serde::{Deserialize, Serialize};
++
++/// Why an adaptive level left its recorded stock region in place.
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++pub enum AdaptiveGapReason {
++    #[serde(rename = "engagement_limited_slot")]
++    EngagementLimitedSlot,
++    #[serde(rename = "no_legal_helix_in_centre_domain")]
++    NoLegalHelix,
++    #[serde(rename = "bounded_pocket_front_stalled")]
++    BoundedPocketFront,
++    #[serde(rename = "bounded_open_front_residue")]
++    BoundedOpenFront,
++    #[serde(rename = "centre_clearance_margin")]
++    CentreClearanceMargin,
++    #[serde(rename = "outside_tool_reach")]
++    OutsideToolReach,
++}
++
++impl AdaptiveGapReason {
++    fn explanation(self) -> &'static str {
++        match self {
++            Self::EngagementLimitedSlot => "slot too narrow for the engagement setting",
++            Self::NoLegalHelix => "pocket has no room for a helix entry",
++            Self::BoundedPocketFront => "pocket could not be cleared within the engagement setting",
++            Self::BoundedOpenFront => {
++                "open area could not be cleared within the engagement setting"
++            }
++            Self::CentreClearanceMargin => "cutter clearance margin",
++            Self::OutsideToolReach => "area outside tool reach",
++        }
++    }
++}
++
++/// A level's uncut stock region in the part frame. Opposite ring winding denotes holes.
++#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct AdaptiveGap {
++    pub reason: AdaptiveGapReason,
++    pub area_mm2: f64,
++    pub rings: Vec<Vec<[f64; 3]>>,
++    pub level_depth_mm: f64,
++}
++
++impl AdaptiveGap {
++    /// Centre of the region's part-frame extents, used as a location witness.
++    pub fn location(&self) -> Option<[f64; 3]> {
++        let bounds =
++            Aabb3::from_points(self.rings.iter().flatten().copied().map(Point3::from_array));
++        (!bounds.is_empty()).then(|| bounds.center().to_array())
++    }
++
++    pub fn note(&self) -> String {
++        let mut note = format!(
++            "stock left: {} ({:.2} mm²)",
++            self.reason.explanation(),
++            self.area_mm2
++        );
++        if let Some([x, y, z]) = self.location() {
++            note.push_str(&format!(" near part X {x:.2}, Y {y:.2}, Z {z:.2} mm"));
++        }
++        note
++    }
++}
+diff --git a/crates/chipwise-cam/src/engine/refusal.rs b/crates/chipwise-cam/src/engine/refusal.rs
+index 0c84d8b5..bbd2fb33 100644
+--- a/crates/chipwise-cam/src/engine/refusal.rs
++++ b/crates/chipwise-cam/src/engine/refusal.rs
+@@ -153,6 +153,12 @@ impl NextPlanError {
+             Self::HoldingTabs { message, .. } => {
+                 ("tab_setup", "Holding tabs".into(), message.clone(), None)
+             }
++            Self::NoAdaptiveCuts { gaps, .. } => (
++                "adaptive_stock_left",
++                "Pattern".into(),
++                self.to_string(),
++                gaps.first().and_then(|gap| gap.location()),
++            ),
+             Self::Strategy {
+                 stage, location, ..
+             } => ("unspecified", stage.clone(), String::new(), *location),
+diff --git a/crates/chipwise-cam/src/lib.rs b/crates/chipwise-cam/src/lib.rs
+index 2d7dfeab..ebee9529 100644
+--- a/crates/chipwise-cam/src/lib.rs
++++ b/crates/chipwise-cam/src/lib.rs
+@@ -147,9 +147,11 @@ pub struct ExportEligibility {
+ 
+ /// One operation's deterministic outcome and its activity during this plan.
+ #[derive(Debug, PartialEq, Deserialize, Serialize)]
+-#[serde(transparent)]
+ pub struct OperationOutcome {
++    #[serde(flatten)]
+     value: Value,
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    adaptive_gaps: Vec<engine::AdaptiveGap>,
+     /// Runtime metadata is excluded from the canonical plan bytes.
+     #[serde(skip)]
+     pub planning: Option<OperationPlanning>,
+@@ -184,6 +186,11 @@ impl OperationOutcome {
+             .filter(move |_| self.value["status"] == "planned")
+             .flatten()
+     }
++
++    /// Stock regions left at the adaptive strategy's certified levels.
++    pub fn adaptive_gaps(&self) -> &[engine::AdaptiveGap] {
++        &self.adaptive_gaps
++    }
+ }
+ 
+ impl std::ops::Deref for OperationOutcome {
+@@ -1223,6 +1230,7 @@ fn plan_with_assemblies(
+             remove_internal_mesh(target);
+             let operation = &job.operations[operation_index];
+             let mut planning = None;
++            let mut adaptive_gaps = Vec::new();
+             let mut no_material = false;
+             let mut lengthened_operation = None;
+             let planned = match registry.planner_for(operation) {
+@@ -1427,6 +1435,9 @@ fn plan_with_assemblies(
+                             outcome["status"] = json!("refused");
+                             outcome["reason"] = json!(error.to_string());
+                             outcome["diagnostic"] = error.diagnostic(setup);
++                            if let engine::NextPlanError::NoAdaptiveCuts { gaps, .. } = error {
++                                adaptive_gaps = gaps;
++                            }
+                             if let Some(text) = &shortfall
+                                 && let Some(detail) = outcome["diagnostic"]["detail"].as_str()
+                             {
+@@ -1446,6 +1457,14 @@ fn plan_with_assemblies(
+                 outcome["diagnostic"] = json!({"code":"no_material_remaining","stage":"Stock"});
+             }
+             let operation = &mut job.operations[operation_index];
++            if !adaptive_gaps.is_empty() {
++                operation.readouts["operationNotes"] = json!(
++                    adaptive_gaps
++                        .iter()
++                        .map(engine::AdaptiveGap::note)
++                        .collect::<Vec<_>>()
++                );
++            }
+             done += usize::from(operation.enabled);
+             // A suggestion becomes part of the default job only when the
+             // strategy can plan it against the selected tool and incoming stock.
+@@ -1471,6 +1490,7 @@ fn plan_with_assemblies(
+                 });
+             }
+             if let Some(planned) = planned {
++                adaptive_gaps = planned.adaptive_gaps;
+                 if let Some(execution) = planned.execution {
+                     if let Value::Object(readouts) = execution.readouts {
+                         if let Some(leftovers) = readouts
+@@ -1609,6 +1629,7 @@ fn plan_with_assemblies(
+             }
+             operation_outcomes.push(OperationOutcome {
+                 value: outcome,
++                adaptive_gaps,
+                 planning,
+             });
+         }
+@@ -1653,6 +1674,7 @@ fn plan_with_assemblies(
+             publish_operation(op, &outcome);
+             operation_outcomes.push(OperationOutcome {
+                 value: outcome,
++                adaptive_gaps: Vec::new(),
+                 planning: None,
+             });
+         }
+@@ -1684,6 +1706,7 @@ fn plan_with_assemblies(
+             fields.shift_remove("fixture_leftovers");
+             fields.shift_remove("wall_leftovers");
+         }
++        outcome.adaptive_gaps.clear();
+         operation.tool_ids.clear();
+         publish_operation(operation, outcome);
+         for setup in geometry["setups"].as_array_mut().into_iter().flatten() {
+diff --git a/crates/chipwise-ops-prismatic/src/adaptive.rs b/crates/chipwise-ops-prismatic/src/adaptive.rs
+index d6f195e7..3be388a5 100644
+--- a/crates/chipwise-ops-prismatic/src/adaptive.rs
++++ b/crates/chipwise-ops-prismatic/src/adaptive.rs
+@@ -10,6 +10,7 @@ pub use entry::DEFAULT_RAMP_ANGLE;
+ pub use levels::{
+     AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
+ };
++pub use refinement::refined_sections;
+ 
+ use std::{
+     f64::consts::{FRAC_PI_2, PI},
+@@ -162,11 +163,8 @@ impl Pattern for Adaptive<'_> {
+                         .collect();
+                     let sections: Vec<_> =
+                         sections.into_iter().collect::<Result<_, PlanError>>()?;
+-                    let refined = if self.levels.refines_sloping_pockets() {
+-                        refinement::levels(ctx, self, &schedule, &sections).map(generate_additional)
+-                    } else {
+-                        Ok(Vec::new())
+-                    };
++                    let refined = refined_sections(ctx, self.levels, &params, &schedule, &sections)
++                        .map(generate_additional);
+                     Ok::<_, PlanError>((refined, sections))
+                 })
+             },
+diff --git a/crates/chipwise-ops-prismatic/src/adaptive/refinement.rs b/crates/chipwise-ops-prismatic/src/adaptive/refinement.rs
+index cc768a2c..c271add2 100644
+--- a/crates/chipwise-ops-prismatic/src/adaptive/refinement.rs
++++ b/crates/chipwise-ops-prismatic/src/adaptive/refinement.rs
+@@ -7,18 +7,28 @@ use chipwise_camcore::{
+ use chipwise_geom::{Aabb2, Region2};
+ use rayon::prelude::*;
+ 
+-use super::{Adaptive, AdaptiveSection, RoughingLevel, error};
++use super::{AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams, error};
+ 
+-pub(super) fn levels(
++/// Insert local sections where an enclosed pocket narrows with depth.
++/// Pass the ordered base schedule and its corresponding sections.
++pub fn refined_sections(
+     ctx: &PatternCtx<'_>,
+-    strategy: &Adaptive<'_>,
++    family: &dyn LevelFamily,
++    params: &RoughingParams,
+     schedule: &[RoughingLevel],
+     sections: &[&AdaptiveSection],
+ ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
++    if schedule.len() != sections.len() {
++        return Err(error(
++            ctx,
++            PlanErrorKind::InvalidInput,
++            "Cavity refinement needs a section for each base level.",
++        ));
++    }
+     let tolerance = ctx.tolerance.total();
+     let radius = ctx.cutter.profile().max_radius();
+     let spacing = (radius / 10.0).max(tolerance);
+-    if strategy.params.stepdown <= spacing || schedule.len() < 2 {
++    if !family.refines_sloping_pockets() || params.stepdown <= spacing || schedule.len() < 2 {
+         return Ok(Vec::new());
+     }
+ 
+@@ -51,10 +61,7 @@ pub(super) fn levels(
+             if midpoint.is_none() {
+                 let top = schedule[upper].depth;
+                 let depth = top.midpoint(schedule[upper + 1].depth);
+-                let section =
+-                    strategy
+-                        .levels
+-                        .section(ctx, RoughingLevel { top, depth }, &strategy.params)?;
++                let section = family.section(ctx, RoughingLevel { top, depth }, params)?;
+                 midpoint = Some(enclosed_bounds(&section, radius));
+             }
+             let tapers = midpoint.as_ref().unwrap().iter().any(|&middle| {
+@@ -115,7 +122,7 @@ pub(super) fn levels(
+     let results: Vec<_> = work
+         .par_iter()
+         .map(|&(level, pockets)| {
+-            let mut section = strategy.levels.section(ctx, level, &strategy.params)?;
++            let mut section = family.section(ctx, level, params)?;
+             let contours = section
+                 .centre_domain
+                 .components()
+-- 
+2.56.0
+
+
+From e18c5c339df98a9e62bd79a83d07439e3f671e0f Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 18:21:16 -0500
+Subject: [PATCH 2/2] Recover blocked adaptive arrivals and report skipped
+ stock
+
+---
+ cam/spikes/s5-front/src/native.rs             |  15 ++-
+ cam/spikes/s5-front/src/plan/arrival.rs       |  99 ++++++++++++++++-
+ .../s5-front/src/plan/entry/clearance.rs      |   6 +
+ cam/spikes/s5-front/src/plan/helix.rs         |  14 +--
+ cam/spikes/s5-front/src/plan/link.rs          |  41 +++++++
+ cam/spikes/s5-front/src/plan/mod.rs           |  69 +++++++++---
+ cam/spikes/s5-front/src/plan/tests.rs         | 104 ++++++++++++++++++
+ cam/spikes/s5-front/src/polygon_flow.rs       |  52 ++++++++-
+ .../s5-front/src/polygon_flow/arrival_gap.rs  |  44 ++++++++
+ .../s5-front/src/polygon_flow/pocket.rs       |   2 +-
+ .../chipwise-cam/src/engine/adaptive_gap.rs   |   3 +
+ 11 files changed, 410 insertions(+), 39 deletions(-)
+ create mode 100644 cam/spikes/s5-front/src/plan/tests.rs
+ create mode 100644 cam/spikes/s5-front/src/polygon_flow/arrival_gap.rs
+
+diff --git a/cam/spikes/s5-front/src/native.rs b/cam/spikes/s5-front/src/native.rs
+index 32972159..676d74d0 100644
+--- a/cam/spikes/s5-front/src/native.rs
++++ b/cam/spikes/s5-front/src/native.rs
+@@ -218,7 +218,8 @@ impl LivePattern<'_> {
+                 scheduled.source != "additional"
+                     || gap.reason != AdaptiveGapReason::OutsideToolReach
+             });
+-            prepared.bridge(
++            let bridge_start = prepared.stream.legs.len();
++            let bridge = prepared.bridge(
+                 index,
+                 pass_count,
+                 plan.anchor(),
+@@ -226,15 +227,21 @@ impl LivePattern<'_> {
+                 stock,
+                 self.clearance_margin,
+                 self.rapid_floor,
+-            )?;
+-            let certified = plan.certify(&level, stock, self.rapid_floor)?;
++            );
++            let mut certified = plan.certify(&level, stock, self.rapid_floor)?;
++            if certified.path.is_empty() {
++                prepared.stream.legs.truncate(bridge_start);
++            } else {
++                bridge?;
++            }
++            let skipped = std::mem::take(&mut certified.skipped);
+             prepared.append(
+                 index,
+                 pass_count,
+                 &certified,
+                 &self.recipe.frame,
+                 model,
+-                gaps,
++                gaps.chain(skipped),
+             )?;
+             pass_count += certified.pass_ends.len();
+         }
+diff --git a/cam/spikes/s5-front/src/plan/arrival.rs b/cam/spikes/s5-front/src/plan/arrival.rs
+index 7a817d63..755301f7 100644
+--- a/cam/spikes/s5-front/src/plan/arrival.rs
++++ b/cam/spikes/s5-front/src/plan/arrival.rs
+@@ -1,8 +1,12 @@
+ //! Recover a pass start using conservative, climb-certified lead cuts.
+ 
++use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
++
+ use crate::{
++    certification::TravelDomain,
+     clearance::ClearedColumns,
+     section::{Level, MoveKind, PathPoint, Point},
++    tolerance::POSTED_TOLERANCE_MM,
+ };
+ 
+ use super::{
+@@ -112,6 +116,7 @@ pub(super) fn recover_open_lead(
+     let Some((start, engaged)) = selected else {
+         return false;
+     };
++    let checkpoint = output.len();
+     let start = at(start, depth, MoveKind::Rapid);
+     if !connections.connect(output, start, stock) {
+         return false;
+@@ -120,8 +125,10 @@ pub(super) fn recover_open_lead(
+         let cut = at(end.xy(), depth, MoveKind::Cut);
+         stock.stamp(start, cut);
+         output.push(cut);
+-    } else {
+-        return connections.connect(output, end, stock);
++    } else if !connections.connect(output, end, stock) {
++        output.truncate(checkpoint);
++        connections.rewind();
++        return false;
+     }
+     true
+ }
+@@ -138,14 +145,98 @@ pub(super) fn recover_staged_lead(
+     let Some(route) = check.staged(end.xy(), unit(sub(next.xy(), end.xy()))) else {
+         return false;
+     };
++    let checkpoint = output.len();
++    let mut trial = stock.clone();
+     for [start, finish] in [[route.start, route.prepass_end], [route.station, end.xy()]] {
+         let start = at(start, end.z_chart_depth, MoveKind::Rapid);
+         let finish = at(finish, end.z_chart_depth, MoveKind::Cut);
+-        if !connections.connect(output, start, stock) {
++        if !connections.connect(output, start, &trial) {
++            output.truncate(checkpoint);
++            connections.rewind();
+             return false;
+         }
+-        stock.stamp(start, finish);
++        trial.stamp(start, finish);
+         output.push(finish);
+     }
++    *stock = trial;
+     true
+ }
++
++/// Search outward from the pass start for a legal, shallow ramp. Its starting
++/// cylinder must be clear, and the swept approach stays within this layer.
++pub(super) fn recover_ramp(
++    output: &mut Vec<PathPoint>,
++    end: PathPoint,
++    next: PathPoint,
++    stock: &mut ClearedColumns,
++    level: &Level,
++    connections: &Connections<'_>,
++) -> bool {
++    let depth = end.z_chart_depth;
++    let radius = level.tool_radius;
++    let heading = unit(sub(next.xy(), end.xy()));
++    let neighbours = stock.nearby_floor_arrivals(end.xy(), heading, depth);
++    let radial = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0]
++        .into_iter()
++        .flat_map(|length| {
++            [
++                0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 120.0, -120.0, 150.0, -150.0, 180.0,
++            ]
++            .into_iter()
++            .map(move |angle: f64| {
++                let (sin, cos) = angle.to_radians().sin_cos();
++                let direction = add(scale(heading, cos), scale(left(heading), sin));
++                sub(end.xy(), scale(direction, radius * length))
++            })
++        });
++    let mut starts: Vec<_> = neighbours.into_iter().chain(radial).collect();
++    starts.sort_by(|&a, &b| distance(a, end.xy()).total_cmp(&distance(b, end.xy())));
++    starts.into_iter().any(|start| {
++        if !connections.domain.legal(start, end.xy()) {
++            return false;
++        }
++        let clear = stock.clear_height(start, end.xy(), LINK_MARGIN);
++        if clear > level.top + POSTED_TOLERANCE_MM {
++            return false;
++        }
++        let top = clear.max(depth) + POSTED_TOLERANCE_MM;
++        let rise = top - depth;
++        if rise > distance(start, end.xy()) * DEFAULT_RAMP_ANGLE.tan()
++            || rise + LINK_MARGIN >= stock.model.flute_length_mm
++            || !stock.clear_posted_axial(start, top)
++        {
++            return false;
++        }
++        let start = at(start, top, MoveKind::Link);
++        if !connections.enter_from_above(output, start, stock) {
++            return false;
++        }
++        let end = at(end.xy(), depth, MoveKind::Ramp);
++        stock.stamp(start, end);
++        output.push(end);
++        true
++    })
++}
++
++pub(super) fn recover_plunge(
++    output: &mut Vec<PathPoint>,
++    end: PathPoint,
++    stock: &ClearedColumns,
++    connections: &Connections<'_>,
++) -> bool {
++    connections.domain.legal(end.xy(), end.xy())
++        && stock.clear_posted_axial(end.xy(), end.z_chart_depth)
++        && connections.enter_from_above(output, end, stock)
++}
++
++pub(super) fn checks_climb(
++    from: PathPoint,
++    to: PathPoint,
++    stock: &ClearedColumns,
++    level: &Level,
++    domain: &TravelDomain,
++) -> bool {
++    LeadCheck::new(stock, domain, level)
++        .check_climb(from.xy(), to.xy(), None)
++        .is_some()
++}
+diff --git a/cam/spikes/s5-front/src/plan/entry/clearance.rs b/cam/spikes/s5-front/src/plan/entry/clearance.rs
+index b4bffdfa..7ab2f3bc 100644
+--- a/cam/spikes/s5-front/src/plan/entry/clearance.rs
++++ b/cam/spikes/s5-front/src/plan/entry/clearance.rs
+@@ -181,6 +181,12 @@ impl ClearedColumns {
+         self.sweeps.len()
+     }
+ 
++    pub(crate) fn floor_sweeps(&self, depth: f64) -> impl Iterator<Item = [Point; 2]> + '_ {
++        self.sweeps
++            .iter()
++            .filter_map(move |&[a, b]| clip_sweep(a, b, depth - self.model.flute_length_mm, depth))
++    }
++
+     /// Prove the inflated cutter capsule clear at the connection depth.
+     pub(crate) fn clear_link(&self, a: Point, b: Point, depth: f64) -> bool {
+         let radius = self.radius + MARGIN + self.pad + POSTED_TOLERANCE_MM;
+diff --git a/cam/spikes/s5-front/src/plan/helix.rs b/cam/spikes/s5-front/src/plan/helix.rs
+index dc062206..015fd59d 100644
+--- a/cam/spikes/s5-front/src/plan/helix.rs
++++ b/cam/spikes/s5-front/src/plan/helix.rs
+@@ -42,7 +42,7 @@ impl HelixEntry {
+         stock: &mut ClearedColumns,
+         domain: &TravelDomain,
+         rapid_floor: f64,
+-    ) -> Result<(), String> {
++    ) -> Result<bool, String> {
+         if !self
+             .orbit
+             .windows(2)
+@@ -58,10 +58,7 @@ impl HelixEntry {
+         let from = *path.last().ok_or("Level helix has no arrival anchor")?;
+         if from.xy() != start.xy() {
+             if !stock.clear_posted_axial(from.xy(), from.z_chart_depth) {
+-                return Err(format!(
+-                    "Level {} helix transfer has no clear departure",
+-                    level.level
+-                ));
++                return Ok(false);
+             }
+             let transit = rapid_floor
+                 .max(stock.model.blank_max[2] + LINK_MARGIN)
+@@ -81,10 +78,7 @@ impl HelixEntry {
+         if current.z_chart_depth != start.z_chart_depth {
+             let kind = if current.z_chart_depth < start.z_chart_depth {
+                 if !stock.clear_posted_axial(start.xy(), current.z_chart_depth) {
+-                    return Err(format!(
+-                        "Level {} helix has no clear departure",
+-                        level.level
+-                    ));
++                    return Ok(false);
+                 }
+                 MoveKind::Retract
+             } else {
+@@ -107,7 +101,7 @@ impl HelixEntry {
+                 ..swept
+             });
+         }
+-        Ok(())
++        Ok(true)
+     }
+ 
+     fn descent(&self, level: &Level, stock: &ClearedColumns) -> Result<Path, String> {
+diff --git a/cam/spikes/s5-front/src/plan/link.rs b/cam/spikes/s5-front/src/plan/link.rs
+index 0247d2e9..510ed8b6 100644
+--- a/cam/spikes/s5-front/src/plan/link.rs
++++ b/cam/spikes/s5-front/src/plan/link.rs
+@@ -129,4 +129,45 @@ impl<'a> Connections<'a> {
+         output.extend(path);
+         true
+     }
++
++    pub(super) fn rewind(&mut self) {
++        *self = Self::new(self.level, self.domain, self.rapid_floor)
++            .expect("level already supports clearance tracking");
++    }
++
++    /// Full clearance transfer followed by a stock-checked, fed axial entry.
++    pub(super) fn enter_from_above(
++        &self,
++        output: &mut Vec<PathPoint>,
++        end: PathPoint,
++        stock: &ClearedColumns,
++    ) -> bool {
++        let from = *output.last().expect("entry needs an anchor");
++        if !stock.clear_posted_axial(from.xy(), from.z_chart_depth)
++            || !stock.clear_posted_axial(end.xy(), end.z_chart_depth)
++        {
++            return false;
++        }
++        let high = self
++            .rapid_floor
++            .max(stock.model.blank_max[2] + LINK_MARGIN)
++            .max(from.z_chart_depth)
++            .max(end.z_chart_depth);
++        let approach = at(end.xy(), high, MoveKind::Rapid);
++        output.extend(lifted_path(
++            from,
++            approach,
++            stock,
++            high,
++            self.rapid_floor,
++            [end.xy()],
++        ));
++        if high > end.z_chart_depth {
++            output.push(PathPoint {
++                kind: MoveKind::Link,
++                ..end
++            });
++        }
++        true
++    }
+ }
+diff --git a/cam/spikes/s5-front/src/plan/mod.rs b/cam/spikes/s5-front/src/plan/mod.rs
+index bd7aac7e..51368a53 100644
+--- a/cam/spikes/s5-front/src/plan/mod.rs
++++ b/cam/spikes/s5-front/src/plan/mod.rs
+@@ -4,6 +4,8 @@ mod arrival;
+ mod geometry;
+ mod helix;
+ mod link;
++#[cfg(test)]
++mod tests;
+ 
+ pub(crate) use helix::HelixEntry;
+ pub(super) use link::{lifted_path, path_seconds};
+@@ -38,6 +40,7 @@ pub(super) struct Certified {
+     // One inclusive end chord per source pass. Its ID also covers the
+     // certified travel and recovery leads on the way to that pass.
+     pub(super) pass_ends: Vec<usize>,
++    pub(super) skipped: Vec<LevelGap>,
+ }
+ 
+ impl Planned {
+@@ -97,13 +100,17 @@ impl Planned {
+             return Err("Level anchor is below blank clearance".into());
+         }
+         let mut pass_ends = Vec::new();
++        let mut skipped = Vec::new();
+         let mut cursor = 1;
+         let mut entries = self.entries.into_iter().peekable();
+ 
+         for index in 0..=self.pass_tags.len() {
+             while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
+-                entry.append(&mut path, level, stock, &domain, rapid_floor)?;
+-                pass_ends.push(path.len() - 1);
++                if entry.append(&mut path, level, stock, &domain, rapid_floor)? {
++                    pass_ends.push(path.len() - 1);
++                } else {
++                    skipped.push(entry.orbit);
++                }
+             }
+             let Some(tag) = self.pass_tags.get(index) else {
+                 break;
+@@ -121,12 +128,27 @@ impl Planned {
+             {
+                 return Err("Level pass must start at its proposed floor station".into());
+             }
+-            if !connections.connect(&mut path, start, stock)
++            cursor = last + 1;
++            let cut = &self.points[first - 1..=last];
++            if cut.windows(2).any(|pair| {
++                let [from, to] = [pair[0], pair[1]];
++                !(to.kind.is_cut_pass() || to.kind == MoveKind::Lead) || from.xy() == to.xy()
++            }) {
++                return Err(format!("Invalid level {} removing chord", level.level));
++            }
++            // Later offsets may have been authored assuming the missed sweep.
++            // Run their connectors and cutting checks against the actual stock
++            // on a trial, so a rejected offset leaves no cuts or links behind.
++            let recheck_load = !skipped.is_empty();
++            let checkpoint = path.len();
++            let mut trial = recheck_load.then(|| stock.clone());
++            let active = trial.as_mut().unwrap_or(&mut *stock);
++            if !connections.connect(&mut path, start, active)
+                 && !arrival::recover_open_lead(
+                     &mut path,
+                     start,
+                     next,
+-                    stock,
++                    active,
+                     level,
+                     &mut connections,
+                 )
+@@ -134,28 +156,35 @@ impl Planned {
+                     &mut path,
+                     start,
+                     next,
+-                    stock,
++                    active,
+                     level,
+                     &mut connections,
+                 )
++                && !arrival::recover_ramp(&mut path, start, next, active, level, &connections)
++                && !arrival::recover_plunge(&mut path, start, active, &connections)
+             {
+-                return Err(format!(
+-                    "Level {} pass {} has no certified arrival at {:?}",
+-                    level.level,
+-                    index,
+-                    start.xy(),
+-                ));
++                skipped.push(cut.iter().map(|point| point.xy()).collect());
++                continue;
+             }
+-            for pair in self.points[first - 1..=last].windows(2) {
++            let accepted = cut.windows(2).all(|pair| {
+                 let [from, to] = [pair[0], pair[1]];
+-                if !(to.kind.is_cut_pass() || to.kind == MoveKind::Lead) || from.xy() == to.xy() {
+-                    return Err(format!("Invalid level {} removing chord", level.level));
++                if recheck_load && !arrival::checks_climb(from, to, active, level, &domain) {
++                    return false;
+                 }
+-                stock.stamp(from, to);
+-                path.push(to);
++                active.stamp(from, to);
++                true
++            });
++            if !accepted {
++                path.truncate(checkpoint);
++                connections.rewind();
++                skipped.push(cut.iter().map(|point| point.xy()).collect());
++                continue;
++            }
++            if let Some(trial) = trial {
++                *stock = trial;
+             }
++            path.extend_from_slice(&cut[1..]);
+             pass_ends.push(path.len() - 1);
+-            cursor = last + 1;
+         }
+         if entries.next().is_some() {
+             return Err("Level helix order does not match its planar passes".into());
+@@ -166,6 +195,10 @@ impl Planned {
+         if pass_ends.is_empty() {
+             path.clear();
+         }
+-        Ok(Certified { path, pass_ends })
++        Ok(Certified {
++            path,
++            pass_ends,
++            skipped: crate::polygon_flow::missed_arrival_gaps(level, stock, &skipped),
++        })
+     }
+ }
+diff --git a/cam/spikes/s5-front/src/plan/tests.rs b/cam/spikes/s5-front/src/plan/tests.rs
+new file mode 100644
+index 00000000..97c6c016
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/tests.rs
+@@ -0,0 +1,104 @@
++use chipwise_cam::engine::AdaptiveGapReason;
++
++use super::{Planned, link::at};
++use crate::{ClearedColumns, Level, MoveKind, PassFamily, PassTag, PostedModel, Section};
++
++fn rectangle(x: [f64; 2], y: [f64; 2]) -> Vec<[f64; 2]> {
++    vec![[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]
++}
++
++fn level(top: f64, depth: f64, centre_domain_polylines: Vec<Vec<[f64; 2]>>) -> Level {
++    let blank = rectangle([-20.0, 20.0], [-20.0, 20.0]);
++    Level {
++        level: 0,
++        top,
++        depth,
++        tool_radius: 1.0,
++        stepover: 0.15,
++        max_engagement_rad: 0.7,
++        section: Section {
++            stock_polylines: vec![blank.clone()],
++            removable_polylines: vec![blank],
++            centre_domain_polylines,
++            wall_offset_polylines: vec![],
++            protected_polylines: vec![],
++        },
++    }
++}
++
++fn stock(level: &Level) -> ClearedColumns {
++    ClearedColumns::new(
++        level,
++        PostedModel {
++            cut_feed_mm_min: 1200.0,
++            entry_feed_mm_min: 300.0,
++            flute_length_mm: 12.0,
++            blank_min: [-20.0, -20.0, -8.0],
++            blank_max: [20.0, 20.0, 0.0],
++        },
++    )
++    .unwrap()
++}
++
++fn single_chord(index: usize) -> PassTag {
++    PassTag {
++        first_chord: index,
++        last_chord: index,
++        family: PassFamily::OffsetRing,
++    }
++}
++
++#[test]
++fn missing_arrival_preserves_gap_and_continues_at_independent_pass() {
++    let level = level(
++        -3.0,
++        -4.0,
++        vec![
++            rectangle([-6.0, 6.0], [-6.0, 6.0]),
++            rectangle([22.0, 29.0], [-3.0, 3.0]),
++        ],
++    );
++    let plan = Planned::from_path(
++        vec![
++            at([0.0, 0.0], 1.0, MoveKind::Rapid),
++            at([0.0, 0.0], level.depth, MoveKind::Link),
++            at([2.0, 0.0], level.depth, MoveKind::Cut),
++            at([23.0, 0.0], level.depth, MoveKind::Link),
++            at([25.0, 0.0], level.depth, MoveKind::Cut),
++        ],
++        vec![single_chord(2), single_chord(4)],
++        vec![],
++    );
++
++    let certified = plan.certify(&level, &mut stock(&level), 2.0).unwrap();
++    assert_eq!(certified.pass_ends.len(), 1);
++    assert_eq!(certified.path.last().unwrap().xy(), [25.0, 0.0]);
++    assert_eq!(certified.skipped.len(), 1);
++    let gap = &certified.skipped[0];
++    assert_eq!(gap.reason, AdaptiveGapReason::NoCertifiedArrival);
++    assert_eq!(gap.depth, level.depth);
++    assert!(gap.area_mm2 > 6.0);
++}
++
++#[test]
++fn shallow_ramp_reaches_a_blocked_station_from_a_checked_column() {
++    let level = level(0.0, -0.1, vec![rectangle([-6.0, 6.0], [-6.0, 6.0])]);
++    let plan = Planned::from_path(
++        vec![
++            at([0.0, 0.0], 1.0, MoveKind::Rapid),
++            at([0.0, 0.0], level.depth, MoveKind::Link),
++            at([2.0, 0.0], level.depth, MoveKind::Cut),
++        ],
++        vec![single_chord(2)],
++        vec![],
++    );
++
++    let certified = plan.certify(&level, &mut stock(&level), 2.0).unwrap();
++    assert_eq!(certified.pass_ends.len(), 1);
++    assert!(certified.skipped.is_empty());
++    let [from, end, cut] = certified.path.last_chunk::<3>().unwrap();
++    assert_eq!(end.kind, MoveKind::Ramp);
++    assert_eq!(end.z_chart_depth, level.depth);
++    assert!(from.z_chart_depth > 0.0 && from.xy() != end.xy());
++    assert_eq!(cut.kind, MoveKind::Cut);
++}
+diff --git a/cam/spikes/s5-front/src/polygon_flow.rs b/cam/spikes/s5-front/src/polygon_flow.rs
+index c6ce831c..5378596b 100644
+--- a/cam/spikes/s5-front/src/polygon_flow.rs
++++ b/cam/spikes/s5-front/src/polygon_flow.rs
+@@ -16,11 +16,13 @@ use crate::{
+     plan::{HelixEntry, LINK_MARGIN, LevelGap},
+ };
+ 
++mod arrival_gap;
+ mod closed;
+ mod open_bay;
+ mod open_exit;
+ mod pocket;
+ 
++pub(crate) use arrival_gap::missed_arrival_gaps;
+ use pocket::Gap;
+ const GRID: f64 = 100_000.0;
+ const SAG: f64 = 0.008;
+@@ -432,14 +434,52 @@ fn shifted(point: Point, heading: Point, retreat: f64) -> Point {
+     ]
+ }
+ 
++// Neighbouring stations can move along different normals and exchange their
++// order. Bypass a tiny fold only with a legal, bounded climb chord.
++fn remove_easing_folds(
++    path: &mut Path64,
++    domain: &Paths64,
++    live: &Region,
++    directions: &[Point],
++    radius: f64,
++    limit: f64,
++) {
++    let mut ordered = Vec::with_capacity(path.len());
++    for endpoint in path.drain(..) {
++        if let &[.., a, b, c] = ordered.as_slice() {
++            let [pa, pb, pc, pd] = [a, b, c, endpoint].map(mm);
++            let reverse = sub(pc, pb);
++            if a != endpoint
++                && b != endpoint
++                && distance(pb, pc) < SAMPLE / 4.0
++                && dot(sub(pb, pa), reverse) < 0.0
++                && dot(reverse, sub(pd, pc)) < 0.0
++                && near_segment(pc, pa, pd) <= WALL_MARGIN
++            {
++                let chord = vec![b, endpoint];
++                if clip_open(&chord, domain)
++                    .is_ok_and(|pieces| pieces.len() == 1 && pieces[0] == chord)
++                    && turn_contacts(live, directions, &chord, radius)
++                        .all(|c| c.left <= c.right && c.total() as f64 <= limit)
++                {
++                    ordered.pop();
++                }
++            }
++        }
++        ordered.push(endpoint);
++    }
++    *path = ordered;
++}
++
+ fn ease_rough_front(
+     mut path: Path64,
+     live: &Region,
+-    domain: &Region,
++    domain_paths: &Paths64,
+     directions: &[Point],
+     radius: f64,
+     aim: f64,
+ ) -> Path64 {
++    let domain = Region::new(domain_paths);
+     let aim = aim * directions.len() as f64 / (TAU / 2.0);
+     let closed = path.first() == path.last();
+     for _ in 0..4 {
+@@ -521,6 +561,14 @@ fn ease_rough_front(
+                 eased[index] = scaled(q);
+             }
+         }
++        remove_easing_folds(
++            &mut eased,
++            domain_paths,
++            live,
++            directions,
++            radius,
++            1.25 * aim,
++        );
+         remove_short_chords(&mut eased);
+         if eased.len() < 2 {
+             break;
+@@ -684,7 +732,7 @@ impl Flow<'_> {
+             path = ease_rough_front(
+                 path,
+                 &live,
+-                &domain,
++                &self.domain,
+                 &self.directions,
+                 radius,
+                 self.level.max_engagement_rad,
+diff --git a/cam/spikes/s5-front/src/polygon_flow/arrival_gap.rs b/cam/spikes/s5-front/src/polygon_flow/arrival_gap.rs
+new file mode 100644
+index 00000000..e4cf7b61
+--- /dev/null
++++ b/cam/spikes/s5-front/src/polygon_flow/arrival_gap.rs
+@@ -0,0 +1,44 @@
++use super::*;
++
++/// Project skipped sweeps on the removable section and remove the footprint of
++/// the motion that actually ran. Overlapping skipped passes form one region.
++pub(crate) fn missed_arrival_gaps(
++    level: &Level,
++    stock: &ClearedColumns,
++    skipped: &[Vec<Point>],
++) -> Vec<LevelGap> {
++    let Some((lo, hi)) = crate::section::bounds(skipped) else {
++        return Vec::new();
++    };
++    let radius = level.tool_radius;
++    let skipped: Paths64 = skipped
++        .iter()
++        .flat_map(|path| sweep(&path.iter().copied().map(scaled).collect(), radius))
++        .collect();
++    let target = rings(&level.section.removable_polylines);
++    let missed = intersect_64(&skipped, &target, FillRule::NonZero);
++    if missed.is_empty() {
++        return Vec::new();
++    }
++    let cleared: Paths64 = stock
++        .floor_sweeps(level.depth)
++        .filter(|&[a, b]| {
++            (0..2).all(|i| {
++                a[i].max(b[i]) >= lo[i] - 2.0 * radius && a[i].min(b[i]) <= hi[i] + 2.0 * radius
++            })
++        })
++        .flat_map(|edge| offset(&vec![edge.map(scaled).to_vec()], radius, EndType::Round))
++        .collect();
++    let remaining = difference_64(&missed, &cleared, FillRule::NonZero);
++    pocket::components(&remaining)
++        .into_iter()
++        .filter(|part| area_paths(part) > (SAG * GRID).powi(2))
++        .map(|part| Gap::new(AdaptiveGapReason::NoCertifiedArrival, &part))
++        .map(|gap| LevelGap {
++            reason: gap.reason,
++            area_mm2: gap.area_mm2,
++            rings: gap.polylines,
++            depth: level.depth,
++        })
++        .collect()
++}
+diff --git a/cam/spikes/s5-front/src/polygon_flow/pocket.rs b/cam/spikes/s5-front/src/polygon_flow/pocket.rs
+index 2a661b61..ddf88a17 100644
+--- a/cam/spikes/s5-front/src/polygon_flow/pocket.rs
++++ b/cam/spikes/s5-front/src/polygon_flow/pocket.rs
+@@ -29,7 +29,7 @@ impl Gap {
+     }
+ }
+ 
+-fn components(paths: &Paths64) -> Vec<Paths64> {
++pub(super) fn components(paths: &Paths64) -> Vec<Paths64> {
+     let mut tree = PolyTree64::new();
+     boolean_op_tree_64(
+         ClipType::Union,
+diff --git a/crates/chipwise-cam/src/engine/adaptive_gap.rs b/crates/chipwise-cam/src/engine/adaptive_gap.rs
+index 1bb43d38..f0d46d47 100644
+--- a/crates/chipwise-cam/src/engine/adaptive_gap.rs
++++ b/crates/chipwise-cam/src/engine/adaptive_gap.rs
+@@ -16,6 +16,8 @@ pub enum AdaptiveGapReason {
+     CentreClearanceMargin,
+     #[serde(rename = "outside_tool_reach")]
+     OutsideToolReach,
++    #[serde(rename = "no_certified_arrival")]
++    NoCertifiedArrival,
+ }
+ 
+ impl AdaptiveGapReason {
+@@ -29,6 +31,7 @@ impl AdaptiveGapReason {
+             }
+             Self::CentreClearanceMargin => "cutter clearance margin",
+             Self::OutsideToolReach => "area outside tool reach",
++            Self::NoCertifiedArrival => "no stock-checked arrival to the cutting pass",
+         }
+     }
+ }
+-- 
+2.56.0
+
