@@ -98,7 +98,14 @@ impl Connections<'_> {
             section,
             domain: self.domain,
         };
-        let Some(choice) = choice::choose(request, previous_seconds) else {
+        // The native adapter owns only planar proposals. A checked spike
+        // lift remains in the replay receipt, but is a native pass break.
+        let selected = if self.link_choice == Some(true) {
+            choice::choose_with_policy(request, previous_seconds, false)
+        } else {
+            choice::choose(request, previous_seconds)
+        };
+        let Some(choice) = selected else {
             return;
         };
         let regular_returns = self.regular_returns;

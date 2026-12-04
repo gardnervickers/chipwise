@@ -178,7 +178,7 @@ pub(in crate::plan) fn choose_stay_down(query: Request<'_>) -> Option<Choice> {
     choose_with_policy(query, f64::INFINITY, false)
 }
 
-fn choose_with_policy(
+pub(in crate::plan) fn choose_with_policy(
     query: Request<'_>,
     existing_seconds: f64,
     allow_lift: bool,

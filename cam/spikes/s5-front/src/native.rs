@@ -1,4 +1,5 @@
 //! Headless, preview-only bridge from the production roughing inputs to S5.
+mod floor;
 mod inputs;
 mod poses;
 
@@ -152,7 +153,7 @@ impl LivePattern<'_> {
                 "planner_model": model,
                 "frame": self.recipe.frame.frame,
                 "cut_direction": "climb",
-                "engagement_limit_rad": self.recipe.params.max_engagement,
+                "engagement_aim_rad": self.recipe.params.max_engagement,
                 "stock_seed": "full enclosure of the live StockView",
                 "preview_only": true,
             }),
@@ -162,7 +163,7 @@ impl LivePattern<'_> {
                 .check(ctx.op, Stage::Pattern)
                 .map_err(|e| e.to_string())?;
             let input_start = Instant::now();
-            let level = self.recipe.level(ctx, index, &scheduled)?;
+            let mut level = self.recipe.level(ctx, index, &scheduled)?;
             if incoming.is_none() {
                 incoming = ClearedColumns::new(&level, model);
             }
@@ -174,6 +175,9 @@ impl LivePattern<'_> {
             level_input["section_source"] = json!(scheduled.source);
             save(self.out, format!("level-{index}.json"), &level_input)?;
 
+            let exterior_approach = (scheduled.source == "floor")
+                .then(|| floor::admit(&mut level, stock))
+                .flatten();
             let mut plan = self.planner.plan(&level, stock)?;
             let planning_ms = plan.plan_wall_ms();
             let posting_start = Instant::now();
@@ -205,6 +209,7 @@ impl LivePattern<'_> {
                     "planning_ms": planning_ms, "link_ms": link_ms,
                 "omitted_cut_chords": checks.omitted_cut_chords,
                 "omitted_entry_chords": checks.omitted_entry_chords,
+                "exterior_approach": exterior_approach,
                 "transfers": transfer,
             }));
         }

@@ -1,7 +1,7 @@
 use chipwise_cam::engine::OperationFrame;
 use chipwise_camcore::pattern::{Pass, PassInfo};
 use chipwise_geom::{Curve3, Point3, PointIn};
-use chipwise_toolpath::{Feed, MoveKind as Kind, MoveTag, PoseSample, Span, Toolpath};
+use chipwise_toolpath::{Feed, Move, MoveKind as Kind, MoveTag, PoseSample, Span, Toolpath};
 use serde::Serialize;
 
 use crate::{
@@ -89,12 +89,15 @@ pub(super) fn append(
         }
         // A fed axial withdrawal or clearance descent belongs at a native
         // transfer boundary. Keep the original spike leg in the provenance.
+        let on_floor = from.z_chart_depth == level.depth && to.z_chart_depth == level.depth;
         let motion = match to.kind {
             MoveKind::Cut | MoveKind::WallContour => Some((Kind::Cut, model.cut_feed_mm_min)),
             MoveKind::Lead => Some((Kind::Lead, model.cut_feed_mm_min)),
             MoveKind::Ramp => Some((Kind::Ramp, model.entry_feed_mm_min)),
             MoveKind::Plunge => Some((Kind::Plunge, model.entry_feed_mm_min)),
-            MoveKind::Link if from.xy() != to.xy() => Some((Kind::Link, model.cut_feed_mm_min)),
+            MoveKind::Link | MoveKind::Rapid if on_floor && from.xy() != to.xy() => {
+                Some((Kind::Link, model.cut_feed_mm_min))
+            }
             MoveKind::Link | MoveKind::Rapid | MoveKind::Retract => None,
         };
         let Some((kind, value)) = motion else {
@@ -146,14 +149,49 @@ struct Witness {
     kind: Kind,
 }
 
+fn covered_prefix(samples: &[PoseSample], candidate: &Move) -> Option<usize> {
+    let first = samples.first()?;
+    let Curve3::Line { from, to } = candidate.curve else {
+        return None;
+    };
+    if first.tip != from || from == to {
+        return None;
+    }
+    let delta = to - from;
+    let axis = delta.abs().max_position();
+    // Allow only arithmetic roundoff when checking for coalesced collinear
+    // chords. Any trim, reversal or shortened endpoint needs a new proof.
+    let roundoff = 32.0 * f64::EPSILON * from.abs().max(to.abs()).max_element().max(1.0);
+    let mut previous = 0.0;
+    for (i, sample) in samples.iter().enumerate().skip(1) {
+        if sample.kind != candidate.kind
+            || sample.feed != candidate.feed
+            || sample.axis != first.axis
+        {
+            return None;
+        }
+        if sample.tip == to {
+            return Some(i);
+        }
+        let offset = sample.tip - from;
+        let t = offset[axis] / delta[axis];
+        if t <= previous || t >= 1.0 || (offset - t * delta).abs().max_element() > roundoff {
+            return None;
+        }
+        previous = t;
+    }
+    None
+}
+
 pub(super) fn coverage(passes: &[Pass], path: &Toolpath) -> Coverage {
     let mut actual = path
         .spans
         .iter()
-        .flat_map(|span| match span {
-            Span::ConstantAxis { moves, .. } => moves.iter().collect::<Vec<_>>(),
-            _ => Vec::new(),
+        .filter_map(|span| match span {
+            Span::ConstantAxis { axis, moves } => Some(moves.iter().map(move |m| (*axis, m))),
+            _ => None,
         })
+        .flatten()
         .peekable();
     let mut result = Coverage {
         supplied: 0,
@@ -165,31 +203,49 @@ pub(super) fn coverage(passes: &[Pass], path: &Toolpath) -> Coverage {
         let Pass::Poses { info, samples } = pass else {
             continue;
         };
-        for (i, pair) in samples.windows(2).enumerate() {
-            result.supplied += 1;
+        result.supplied += samples.len().saturating_sub(1);
+        result.fed_links += samples
+            .iter()
+            .skip(1)
+            .filter(|s| s.kind == Kind::Link)
+            .count();
+        let mut i = 0;
+        while i + 1 < samples.len() {
+            let pair = &samples[i..=i + 1];
             let (from, to, kind) = (pair[0].tip, pair[1].tip, pair[1].kind);
-            result.fed_links += usize::from(kind == Kind::Link);
-            while actual.peek().is_some_and(|m| m.tag.pass != Some(info.id)) {
+            while actual
+                .peek()
+                .is_some_and(|(_, m)| m.tag.pass != Some(info.id))
+            {
                 if actual
                     .peek()
-                    .and_then(|m| m.tag.pass)
+                    .and_then(|(_, m)| m.tag.pass)
                     .is_some_and(|id| id > info.id)
                 {
                     break;
                 }
                 actual.next();
             }
-            let mut found = false;
-            while actual.peek().is_some_and(|m| m.tag.pass == Some(info.id)) {
-                let Some(candidate) = actual.next() else {
+            let mut covered = None;
+            let mut trial = actual.clone();
+            while trial
+                .peek()
+                .is_some_and(|(_, m)| m.tag.pass == Some(info.id))
+            {
+                let Some((axis, candidate)) = trial.next() else {
                     break;
                 };
-                if candidate.kind == kind && candidate.curve == (Curve3::Line { from, to }) {
-                    found = true;
+                if axis == pair[0].axis
+                    && let Some(count) = covered_prefix(&samples[i..], candidate)
+                {
+                    covered = Some(count);
                     break;
                 }
             }
-            if !found {
+            if let Some(count) = covered {
+                actual = trial;
+                i += count;
+            } else {
                 result.missing += 1;
                 result.first_missing.get_or_insert(Witness {
                     pass: info.id,
@@ -198,6 +254,7 @@ pub(super) fn coverage(passes: &[Pass], path: &Toolpath) -> Coverage {
                     to,
                     kind,
                 });
+                i += 1;
             }
         }
     }
@@ -209,6 +266,52 @@ mod tests {
     use super::*;
     use crate::section::{Orientation, Section};
     use chipwise_geom::Unit3;
+
+    #[test]
+    fn native_coverage_accepts_collinear_coalescence_and_rejects_a_jog() {
+        let mut samples = [0.0, 1.0, 3.0].map(|x| PoseSample {
+            tip: Point3::new(x, 0.0, 0.0),
+            axis: Unit3::Z,
+            kind: Kind::Cut,
+            feed: Feed::PerMinute(120.0),
+            contact: None,
+            tag: MoveTag::default(),
+        });
+        let motion = Move {
+            curve: Curve3::Line {
+                from: samples[0].tip,
+                to: samples[2].tip,
+            },
+            kind: Kind::Cut,
+            feed: samples[2].feed,
+            tag: MoveTag {
+                pass: Some(0),
+                ..Default::default()
+            },
+        };
+        let path = Toolpath {
+            op: chipwise_toolpath::OpId("test".into()),
+            tool: chipwise_toolpath::ToolId("test".into()),
+            tolerance: Default::default(),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![motion],
+            }],
+        };
+        let check = |samples: &[PoseSample]| {
+            coverage(
+                &[Pass::Poses {
+                    info: PassInfo::cut(0, 0.0),
+                    samples: samples.to_vec(),
+                }],
+                &path,
+            )
+            .missing
+        };
+        assert_eq!(check(&samples), 0);
+        samples[1].tip.y = 0.000001;
+        assert_eq!(check(&samples), 2);
+    }
 
     #[test]
     fn prepared_cut_and_fed_chord_keep_their_endpoints() {
@@ -226,7 +329,11 @@ mod tests {
                 z_chart_depth: 0.0,
                 ..point(0.0, MoveKind::Link)
             },
-            point(2.0, MoveKind::Rapid),
+            PathPoint {
+                z_chart_depth: 0.0,
+                ..point(2.0, MoveKind::Rapid)
+            },
+            point(2.0, MoveKind::Link),
             point(3.0, MoveKind::Cut),
         ];
         let level = Level {
@@ -266,7 +373,7 @@ mod tests {
         let mut passes = Vec::new();
         let mapping = append(&path, &level, &frame, model, &mut passes).unwrap();
         assert_eq!(mapping.fed_links, 1);
-        assert_eq!(mapping.transfers.len(), 2);
+        assert_eq!(mapping.transfers.len(), 3);
         assert_eq!(passes.len(), 2);
         let Pass::Poses { info, samples } = &passes[0] else {
             panic!("expected explicit poses");

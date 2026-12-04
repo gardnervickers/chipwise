@@ -26,7 +26,6 @@ use crate::{
 
 // Match the source section dump's declared curve discretization.
 const SECTION_CHORD_MM: f64 = 0.01;
-const FINISHING_LIMIT_FACTOR: f64 = 1.25;
 
 pub(super) struct Recipe<'a> {
     pub frame: OperationFrame,
@@ -216,7 +215,7 @@ impl<'a> Recipe<'a> {
             depth: scheduled.level.depth,
             tool_radius: ctx.cutter.profile().max_radius(),
             stepover: self.params.stepover,
-            max_engagement_rad: self.params.max_engagement / FINISHING_LIMIT_FACTOR,
+            max_engagement_rad: self.params.max_engagement,
             section,
             // Wavefront proposes its own air entry or geometry-derived
             // enclosed entry. There is no imported floor sweep.
