@@ -9,7 +9,8 @@ manifold.step - two-sided valve manifold: deep pocket with an island boss,
 mold.step     - mold/cavity insert: freeform-ish 3D surfaces: filleted dome
                 boss, spherical recess, drafted pocket, filleted floor edges.
 shaft.step    - 24 mm round bar along X for rotary work: a wrapped pocket with
-                radial walls, a flat on the opposite side and a cross hole.
+                radial walls, a flat on the opposite side, a cross hole and a
+                groove all the way around.
 """
 import math, sys, os
 from build123d import *
@@ -111,6 +112,8 @@ def shaft():
     p -= Pos(46, 0, -R + 1.5) * Box(20, 2 * R + 2, 10, align=(Align.CENTER, Align.CENTER, Align.MAX))
     # a 5 mm cross hole along Y through the flat region at x 46
     p -= Pos(46, 0, 0) * Rot(90, 0, 0) * Cylinder(2.5, 2 * R + 2)
+    # a groove all the way around, x 3..8, floor 1.5 below the surface
+    p -= Pos(3, 0, 0) * Rot(0, 90, 0) * (Cylinder(R + 1, 5, align=BOT) - Cylinder(R - 1.5, 5, align=BOT))
     return p
 
 for name, fn in (("bracket", bracket), ("manifold", manifold), ("mold", mold), ("shaft", shaft)):

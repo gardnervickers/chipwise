@@ -8,7 +8,7 @@ use chipwise_geom::{
     Point2, Point3, Unit3, Vec3,
     plane2d::{Contour2, Region2, Seg2},
 };
-use chipwise_ops_rotary::wrapped::{WrapFrame, WrappedPocket, pocket};
+use chipwise_ops_rotary::wrapped::{WrapFrame, WrappedFloor, WrappedPocket, pocket};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
@@ -147,7 +147,11 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let (region, floor) = match geometry["floor_face"].as_u64().or(picked) {
+        let WrappedFloor {
+            region,
+            level: floor,
+            around,
+        } = match geometry["floor_face"].as_u64().or(picked) {
             Some(face) => {
                 let face = u32::try_from(face)
                     .map_err(|_| invalid(format!("Face {face} is not in the part")))?;
@@ -159,12 +163,13 @@ impl NextPlanner for Planner {
                     )
                     .map_err(|error| invalid(error.to_string()))?
             }
-            None => (
-                region(geometry).map_err(invalid)?,
-                geometry["floor_level_mm"]
+            None => WrappedFloor {
+                region: region(geometry).map_err(invalid)?,
+                level: geometry["floor_level_mm"]
                     .as_f64()
                     .ok_or_else(|| invalid("Give the pocket floor as floor_level_mm".into()))?,
-            ),
+                around: geometry["around"].as_bool().unwrap_or(false),
+            },
         };
         let bounds = region.bounds();
         frame
@@ -197,6 +202,7 @@ impl NextPlanner for Planner {
             ramp_angle: RAMP_ANGLE_DEG.to_radians(),
             wall_pass: true,
             cut_feed_mm_min: feed,
+            around,
         };
         let mut planned = chain(
             &OpInput {

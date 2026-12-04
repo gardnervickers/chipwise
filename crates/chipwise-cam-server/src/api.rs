@@ -397,6 +397,9 @@ async fn create(
                             json!({"mode":"cylinder","axis":"x","diameter":24.,"ends":1.});
                         settings["origin"] = json!({"custom":[0.,0.,0.]});
                         settings["machine"]["profileId"] = json!("pm728vt");
+                        // The bar is held in the rotary's chuck, not a vise.
+                        // The chuck is not modelled yet.
+                        settings["workholding"] = json!("none");
                     })?
                 } else {
                     app.create(&filename, step.to_vec())?

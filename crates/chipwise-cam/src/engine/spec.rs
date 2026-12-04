@@ -1168,6 +1168,7 @@ static SPECS: &[StrategySpec] = &[
             "wrap_radius_mm",
             "top_level_mm",
             "floor_level_mm",
+            "around",
         ])),
         ..StrategySpec::new(
             ui_kinds!("Wrapped pocket", Other, targets::WRAPPED_POCKET),
