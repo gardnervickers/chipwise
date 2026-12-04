@@ -14,7 +14,7 @@ export function forSetup(item, setupId) {
 // Setup frames are {originModel, rotation}, rotation row-wise model→work:
 // work = R (model − o), so model = Rᵀ work + o. Boxes stay axis-aligned under
 // the quarter-turn rotations setups use, so two corners carry a box across.
-const toWork = (frame, p) => {
+export const toWork = (frame, p) => {
   const r = frame?.rotation ?? [[1,0,0],[0,1,0],[0,0,1]], o = frame?.originModel ?? [0,0,0];
   const d = p.map((v, i) => v - o[i]);
   return r.map((row) => row[0]*d[0] + row[1]*d[1] + row[2]*d[2]);
