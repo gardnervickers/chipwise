@@ -1,0 +1,113 @@
+arm,sample,level,kind,reason,x_mm,y_mm
+tracker-off,mold,0,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,76.60026834114807,54.098905561831714
+tracker-off,mold,0,tracker_wall_fallback,no swept-clear station on the wall approach,88.09430555300787,52.31297983601689
+tracker-off,mold,1,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,86.69591214615252,49.31889207805032
+tracker-off,mold,1,tracker_wall_fallback,no swept-clear station on the wall approach,87.75952881015837,52.416988539509475
+tracker-off,mold,3,tracker_region_fallback,stepper found no reachable station with a certified removing step,79.44586611410517,20.04730214446495
+tracker-off,mold,3,tracker_region_fallback,stepper has no converged field adjoining cleared space,90.71319583269208,20.462369624097057
+tracker-off,mold,3,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,77.42868876024185,53.12192981467555
+tracker-off,mold,4,tracker_wall_fallback,no swept-clear station on the wall approach,86.51933065569028,52.38938885740936
+tracker-off,mold,10,tracker_wall_fallback,wall span has no certified approach from cleared stock,80.84078677045181,52.27790039079264
+tracker-off,mold,11,tracker_region_fallback,stepper found no reachable station with a certified removing step,51.1335045682634,85.11244876362201
+tracker-off,mold,11,tracker_region_fallback,stepper found no reachable station with a certified removing step,87.78453420933897,19.678159273133698
+tracker-off,mold,12,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,20.779158679332745,41.797160179324706
+tracker-off,mold,14,tracker_wall_fallback,wall span has no certified approach from cleared stock,79.91073988750577,19.908301626797765
+tracker-off,mold,15,tracker_wall_fallback,reachable wall stock remained after the tracker exhausted its offers,104.09999271297052,30.224992712970526
+tracker-off,mold,17,tracker_wall_fallback,no swept-clear station on the wall approach,-4.335468750447035,2.000156249385327
+tracker-off,manifold,0,tracker_region_fallback,stepper found no reachable station with a certified removing step,84.79109539528393,36.65419472111633
+tracker-off,manifold,0,tracker_region_fallback,stepper scheduled certificate found left-side load,53.5843133270387,36.77316868697583
+tracker-off,manifold,0,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,23.287751582629237,26.10549021276372
+tracker-off,manifold,0,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,23.950703440570614,47.267213138223454
+tracker-off,manifold,1,tracker_region_fallback,stepper scheduled certificate found left-side load,53.740921853350905,36.70455975649889
+tracker-off,manifold,1,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,22.564322403057847,37.21121217046319
+tracker-off,manifold,1,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,52.40532540443534,74.3677437388324
+tracker-off,manifold,2,tracker_region_fallback,stepper scheduled certificate found left-side load,28.76674917476909,24.500247372776677
+tracker-off,manifold,2,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,28.76676965443016,31.00024737274441
+tracker-off,manifold,2,tracker_region_fallback,stepper found no reachable station with a certified removing step,25.68988577971382,43.442564759504464
+tracker-off,manifold,2,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.80380581611892,30.722374956762145
+tracker-off,manifold,2,tracker_region_fallback,stepper scheduled certificate found left-side load,56.31228112747719,49.06834240290222
+tracker-off,manifold,2,tracker_region_fallback,stepper found no reachable station with a certified removing step,84.26678855845722,37.000072507916244
+tracker-off,manifold,2,tracker_wall_fallback,wall span has no certified approach from cleared stock,83.84125000005588,37.0
+tracker-off,manifold,3,tracker_region_fallback,stepper scheduled certificate found left-side load,28.766931687322145,24.500515998914913
+tracker-off,manifold,3,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,28.76697649525265,31.000515998760477
+tracker-off,manifold,3,tracker_region_fallback,stepper found no reachable station with a certified removing step,25.690139189796287,43.44284490162721
+tracker-off,manifold,3,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.80401161670717,30.722531159840333
+tracker-off,manifold,3,tracker_region_fallback,stepper scheduled certificate found left-side load,56.31255559356583,49.06850793115712
+tracker-off,manifold,3,tracker_region_fallback,stepper found no reachable station with a certified removing step,84.26701785510058,37.000133407826645
+tracker-off,manifold,3,tracker_wall_fallback,wall span has no certified approach from cleared stock,83.84125000005588,37.0
+tracker-off,manifold,4,tracker_region_fallback,stepper found no reachable station with a certified removing step,84.50007812469266,37.0
+tracker-off,manifold,4,tracker_wall_fallback,candidate had no sustained right-side cutting,83.84125000005588,41.32937499997206
+tracker-off,manifold,5,tracker_region_fallback,stepper scheduled certificate found left-side load,55.89444319105822,49.1201493360832
+tracker-off,manifold,5,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.8358222644539,30.696570004935857
+tracker-off,manifold,5,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,25.918273729270705,43.30792217977382
+tracker-off,manifold,5,tracker_region_fallback,stepper scheduled certificate found left-side load,29.431043488161926,24.41688710103342
+tracker-off,manifold,5,tracker_wall_fallback,candidate had no sustained right-side cutting,20.341093750670552,47.7833470389443
+tracker-off,manifold,6,tracker_region_fallback,stepper scheduled certificate found left-side load,55.89454379330276,49.12003381297845
+tracker-off,manifold,6,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.83597017807932,30.696462035295653
+tracker-off,manifold,6,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,25.918389257299477,43.30772967847264
+tracker-off,manifold,6,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,29.431207527986903,24.41670362051842
+tracker-off,manifold,6,tracker_wall_fallback,candidate had no sustained right-side cutting,20.341093750670552,44.90778782855915
+tracker-off,manifold,7,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,56.21032515849706,48.712927273474605
+tracker-off,manifold,7,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.87216061227419,31.39530960282974
+tracker-off,manifold,7,tracker_region_fallback,stepper found no reachable station with a certified removing step,25.59752036485329,39.24847540249284
+tracker-off,manifold,7,tracker_wall_fallback,candidate had no sustained right-side cutting,20.341093750670552,44.90778782855915
+tracker-off,manifold,8,tracker_wall_fallback,no swept-clear station on the wall approach,-4.335781250614673,1.999843750614673
+tracker-off,manifold,9,tracker_wall_fallback,no swept-clear station on the wall approach,108.33578125061467,72.00015624938533
+tracker-off,manifold,10,tracker_wall_fallback,no swept-clear station on the wall approach,108.33578125061467,72.00015624938533
+tracker-off,manifold,11,tracker_wall_fallback,no swept-clear station on the wall approach,108.33578125061467,72.00015624938533
+tracker-on,mold,0,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,76.60026834114807,54.098905561831714
+tracker-on,mold,0,tracker_wall_fallback,no swept-clear station on the wall approach,88.09430555300787,52.31297983601689
+tracker-on,mold,1,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,86.69591214615252,49.31889207805032
+tracker-on,mold,1,tracker_wall_fallback,no swept-clear station on the wall approach,87.75952881015837,52.416988539509475
+tracker-on,mold,3,tracker_region_fallback,stepper found no reachable station with a certified removing step,79.44586611410517,20.04730214446495
+tracker-on,mold,3,tracker_region_fallback,stepper has no converged field adjoining cleared space,90.71319583269208,20.462369624097057
+tracker-on,mold,3,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,77.42868876024185,53.12192981467555
+tracker-on,mold,4,tracker_wall_fallback,no swept-clear station on the wall approach,86.51933065569028,52.38938885740936
+tracker-on,mold,10,tracker_wall_fallback,wall span has no certified approach from cleared stock,80.84078677045181,52.27790039079264
+tracker-on,mold,11,tracker_region_fallback,stepper found no reachable station with a certified removing step,51.1335045682634,85.11244876362201
+tracker-on,mold,11,tracker_region_fallback,stepper found no reachable station with a certified removing step,87.78453420933897,19.678159273133698
+tracker-on,mold,12,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,20.779158679332745,41.797160179324706
+tracker-on,mold,14,tracker_wall_fallback,wall span has no certified approach from cleared stock,79.91073988750577,19.908301626797765
+tracker-on,mold,15,tracker_wall_fallback,reachable wall stock remained after the tracker exhausted its offers,104.09999271297052,30.224992712970526
+tracker-on,mold,17,tracker_wall_fallback,no swept-clear station on the wall approach,-4.335468750447035,2.000156249385327
+tracker-on,manifold,0,tracker_region_fallback,stepper found no reachable station with a certified removing step,84.79109539528393,36.65419472111633
+tracker-on,manifold,0,tracker_region_fallback,stepper scheduled certificate found left-side load,53.5843133270387,36.77316868697583
+tracker-on,manifold,0,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,23.287751582629237,26.10549021276372
+tracker-on,manifold,0,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,23.950703440570614,47.267213138223454
+tracker-on,manifold,1,tracker_region_fallback,stepper scheduled certificate found left-side load,53.740921853350905,36.70455975649889
+tracker-on,manifold,1,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,22.564322403057847,37.21121217046319
+tracker-on,manifold,1,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,52.40532540443534,74.3677437388324
+tracker-on,manifold,2,tracker_region_fallback,stepper scheduled certificate found left-side load,28.76674917476909,24.500247372776677
+tracker-on,manifold,2,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,28.76676965443016,31.00024737274441
+tracker-on,manifold,2,tracker_region_fallback,stepper found no reachable station with a certified removing step,25.68988577971382,43.442564759504464
+tracker-on,manifold,2,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.80380581611892,30.722374956762145
+tracker-on,manifold,2,tracker_region_fallback,stepper scheduled certificate found left-side load,56.31228112747719,49.06834240290222
+tracker-on,manifold,2,tracker_region_fallback,stepper found no reachable station with a certified removing step,84.26678855845722,37.000072507916244
+tracker-on,manifold,2,tracker_wall_fallback,wall span has no certified approach from cleared stock,83.84125000005588,37.0
+tracker-on,manifold,3,tracker_region_fallback,stepper scheduled certificate found left-side load,28.766931687322145,24.500515998914913
+tracker-on,manifold,3,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,28.76697649525265,31.000515998760477
+tracker-on,manifold,3,tracker_region_fallback,stepper found no reachable station with a certified removing step,25.690139189796287,43.44284490162721
+tracker-on,manifold,3,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.80401161670717,30.722531159840333
+tracker-on,manifold,3,tracker_region_fallback,stepper scheduled certificate found left-side load,56.31255559356583,49.06850793115712
+tracker-on,manifold,3,tracker_region_fallback,stepper found no reachable station with a certified removing step,84.26701785510058,37.000133407826645
+tracker-on,manifold,3,tracker_wall_fallback,wall span has no certified approach from cleared stock,83.84125000005588,37.0
+tracker-on,manifold,4,tracker_region_fallback,stepper found no reachable station with a certified removing step,84.50007812469266,37.0
+tracker-on,manifold,4,tracker_wall_fallback,candidate had no sustained right-side cutting,83.84125000005588,41.32937499997206
+tracker-on,manifold,5,tracker_region_fallback,stepper scheduled certificate found left-side load,55.89444319105822,49.1201493360832
+tracker-on,manifold,5,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.8358222644539,30.696570004935857
+tracker-on,manifold,5,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,25.918273729270705,43.30792217977382
+tracker-on,manifold,5,tracker_region_fallback,stepper scheduled certificate found left-side load,29.431043488161926,24.41688710103342
+tracker-on,manifold,5,tracker_wall_fallback,candidate had no sustained right-side cutting,20.341093750670552,47.7833470389443
+tracker-on,manifold,6,tracker_region_fallback,stepper scheduled certificate found left-side load,55.89454379330276,49.12003381297845
+tracker-on,manifold,6,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.83597017807932,30.696462035295653
+tracker-on,manifold,6,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,25.918389257299477,43.30772967847264
+tracker-on,manifold,6,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,29.431207527986903,24.41670362051842
+tracker-on,manifold,6,tracker_wall_fallback,candidate had no sustained right-side cutting,20.341093750670552,44.90778782855915
+tracker-on,manifold,7,tracker_region_fallback,stepper chord leaves the centre domain or protected clearance,56.21032515849706,48.712927273474605
+tracker-on,manifold,7,tracker_region_fallback,stepper found no reachable station with a certified removing step,58.87216061227419,31.39530960282974
+tracker-on,manifold,7,tracker_region_fallback,stepper found no reachable station with a certified removing step,25.59752036485329,39.24847540249284
+tracker-on,manifold,7,tracker_wall_fallback,candidate had no sustained right-side cutting,20.341093750670552,44.90778782855915
+tracker-on,manifold,8,tracker_wall_fallback,no swept-clear station on the wall approach,-4.335781250614673,1.999843750614673
+tracker-on,manifold,9,tracker_wall_fallback,no swept-clear station on the wall approach,108.33578125061467,72.00015624938533
+tracker-on,manifold,10,tracker_wall_fallback,no swept-clear station on the wall approach,108.33578125061467,72.00015624938533
+tracker-on,manifold,11,tracker_wall_fallback,no swept-clear station on the wall approach,108.33578125061467,72.00015624938533
