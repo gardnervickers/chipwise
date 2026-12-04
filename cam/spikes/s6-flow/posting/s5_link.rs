@@ -16,6 +16,9 @@ use super::{
     Router, append, at, distance, lifted_path, recover_open_lead, recover_staged_lead,
 };
 
+#[path = "s5_bay_link.rs"]
+mod bay_link;
+
 #[derive(Deserialize)]
 struct PlanInput {
     passes: Vec<PassInput>,
@@ -139,7 +142,7 @@ fn link_level(
         }
         let before_arrival = output.len();
         checks.input_cut_chords += points.len() - 1;
-        if !connections.connect(&mut output, target, stock, source_chord) {
+        if !bay_link::connect(&mut connections, &mut output, target, stock, source_chord) {
             if recover_open_lead(
                 &mut output,
                 target,

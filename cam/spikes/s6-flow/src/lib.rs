@@ -7,6 +7,8 @@ use clipper2_rust::{
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
+mod closed;
+mod open_bay;
 mod pocket;
 
 pub use pocket::{Gap, Helix};
@@ -560,14 +562,16 @@ fn sample_pass(
     }
 }
 
-fn turn_peel(pivot: Point, tangent: Point, size: f64, angle: f64) -> Path64 {
-    let chord_angle = 2.0 * (1.0 - SAG / size).acos();
-    let steps = (angle / chord_angle).ceil().max(2.0) as usize;
-    (0..=2 * steps)
+fn tapered_turn(pivot: Point, tangent: Point, width: f64, setback: f64, shape: f64) -> Path64 {
+    // The quartic bend tapers away from the stock. The straight clearance
+    // extensions follow its end chords.
+    let steps = (2.0 * (width + setback) / (SAMPLE / 2.0)).ceil().max(8.0) as usize;
+    (0..=steps)
         .map(|i| {
-            let theta = (i as f64 / steps as f64 - 1.0) * angle;
-            let p = shifted(pivot, tangent, size * (1.0 - theta.cos()));
-            let along = size * theta.sin();
+            let t = i as f64 * 2.0 / steps as f64 - 1.0;
+            let across = t * t;
+            let p = shifted(pivot, tangent, setback * across * (1.0 + across) / 2.0);
+            let along = width * t * (1.0 + shape * (1.0 - across));
             scaled([p[0] + along * tangent[0], p[1] + along * tangent[1]])
         })
         .collect()
@@ -669,6 +673,14 @@ impl Flow<'_> {
             if side < 0.0 {
                 stretch.reverse();
             }
+            if !wall {
+                let aim = self.level.max_engagement_rad;
+                let step = self.level.stepover.min(radius * (1.0 - aim.cos()));
+                stretch = open_bay::trim_close_ends(stretch, self, &live, step);
+            }
+            if stretch.len() < 2 {
+                continue;
+            }
             if stretch.first() == stretch.last() {
                 let mut indices: Vec<_> = (0..stretch.len() - 1).collect();
                 indices.sort_by_key(|&index| {
@@ -755,7 +767,7 @@ impl Flow<'_> {
     ) -> Result<usize, String> {
         let radius = self.level.tool_radius;
         let aim = self.level.max_engagement_rad;
-        let limit = 1.20 * aim * self.directions.len() as f64 / (TAU / 2.0);
+        let limit = 1.23 * aim * self.directions.len() as f64 / (TAU / 2.0);
         let rail = cuttable_contours(wall.clone(), &self.domain)?;
         let samples: Vec<_> = rail
             .iter()
@@ -768,8 +780,8 @@ impl Flow<'_> {
             .collect();
         let domain = Region::new(&self.domain);
 
-        // Peel a tight turn from a cleared approach. The rail on both sides
-        // of peak load sets the tangent and the direction of stock advance.
+        // Relieve a tight turn from a cleared approach. The rail on both
+        // sides of peak load sets the tangent and the direction of advance.
         for _ in 0..24 {
             let live = Region::new(&self.live);
             let worst = samples
@@ -813,18 +825,23 @@ impl Flow<'_> {
                 .unwrap();
             let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
             let mut best = None;
-            let mut best_reserve = radius;
+            let mut best_removal = 0.0;
             for scale in [0.05, 0.10, 0.18, 0.30, 0.45, 0.68, 1.0] {
-                for angle in [60.0_f64, 75.0, 85.0, 90.0, 120.0, 150.0] {
+                for (setback, shape) in [
+                    (0.3, 0.0), (0.55, 0.0), (0.75, 0.15), (1.0, 0.3),
+                    (1.2, 0.45), (1.6, 0.60), (2.0, 0.75),
+                ] {
                     let mut closest = MIN_CHORD;
-                    let mut farthest = best_reserve;
+                    let mut farthest = radius;
+                    let mut relief = None;
                     while farthest - closest > 2.0 * SAG {
                         let reserve = (closest + farthest) / 2.0;
-                        let curve = turn_peel(
+                        let curve = tapered_turn(
                             shifted(pivot, tangent, reserve),
                             tangent,
                             radius * scale,
-                            angle.to_radians(),
+                            radius * scale * setback,
+                            shape,
                         );
                         let mut peak = 0;
                         let trial = extend_to_clear(curve, &domain, &blocked, radius);
@@ -839,11 +856,22 @@ impl Flow<'_> {
                         }) {
                             farthest = reserve;
                             if peak > CONTACT_ON {
-                                best_reserve = reserve;
-                                best = Some(curve);
+                                relief = Some(curve);
                             }
                         } else {
                             closest = reserve;
+                        }
+                    }
+                    if let Some(curve) = relief {
+                        let removed = intersect_64(
+                            &self.live,
+                            &sweep(&curve, radius),
+                            FillRule::NonZero,
+                        );
+                        let area = area_paths(&removed);
+                        if area > best_removal {
+                            best_removal = area;
+                            best = Some(curve);
                         }
                     }
                 }
@@ -854,6 +882,7 @@ impl Flow<'_> {
             }
         }
         let live = Region::new(&self.live);
+        let limit = 1.245 * aim * self.directions.len() as f64 / (TAU / 2.0);
         let mut finish = rail;
         let mut best_peak = peak_load(&finish, &live, &self.directions, radius);
         if best_peak as f64 > limit {
@@ -885,13 +914,12 @@ impl Flow<'_> {
                 .and_then(|pass| pass.points.last())
                 .copied()
         {
-            // Some walls approach each other so closely that a rounded wall
-            // rail would slot. Start from the existing cleared shoulders and
-            // split the offset into short climb segments through the gap.
+            // A rounded rail could slot where two walls approach. Advance
+            // bounded offsets from the already-cleared shoulders.
             let support = offset(&self.domain, radius + step, EndType::Polygon);
             let solid = union_64(&self.live, protected, FillRule::NonZero);
             let cleared = difference_64(&support, &solid, FillRule::NonZero);
-            return pocket::grow(self, cleared, scaled(position), step, true);
+            return pocket::grow_open_wall(self, cleared, scaled(position), step);
         }
         for cut in finish {
             self.add(cut, true);
@@ -1037,26 +1065,18 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
     let reach = offset(&flow.domain, radius, EndType::Polygon);
     flow.domain = open;
     let mut bands = flow.run_bands(&protected, &wall, &rough_wall, step)?;
+    let open_reach = offset(&flow.domain, radius, EndType::Polygon);
+    let open_rest = intersect_64(&flow.live, &open_reach, FillRule::NonZero);
+    if area_paths(&open_rest) > radius * SAG * GRID.powi(2) {
+        gaps.push(Gap::new("bounded_open_front_residue", &open_rest));
+    }
     for component in pockets {
         flow.domain = component;
         let reach = offset(&flow.domain, radius, EndType::Polygon);
         if area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) < (SAG * GRID).powi(2) {
             continue;
         }
-        let Some(entry) = pocket::helix(&flow.domain, radius, flow.passes.len()) else {
-            gaps.push(pocket::Gap::no_helix(&flow.domain));
-            continue;
-        };
-        let orbit = entry.orbit.iter().copied().map(scaled).collect();
-        let opened = sweep(&orbit, radius);
-        flow.live = difference_64(&flow.live, &opened, FillRule::NonZero);
-        let prefer_complete_offsets = entry.inscribed_radius_mm >= radius / 4.0;
-        bands += pocket::grow(&mut flow, opened, orbit[0], step, prefer_complete_offsets)?;
-        let rest = intersect_64(&flow.live, &reach, FillRule::NonZero);
-        if area_paths(&rest) > radius * SAG * GRID.powi(2) {
-            gaps.push(Gap::uncut_pocket(&rest));
-        }
-        entries.push(entry);
+        bands += closed::plan(&mut flow, &reach, step, &mut entries, &mut gaps)?;
     }
     let reachable_remaining_mm2 =
         area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) / GRID.powi(2);
@@ -1106,7 +1126,16 @@ impl Flow<'_> {
             );
             let frontier = union_64(&envelope, &round, FillRule::NonZero);
             let before = self.passes.len();
-            for cut in cuttable_contours(frontier, &self.domain)? {
+            let mut contours = cuttable_contours(frontier, &self.domain)?;
+            while !contours.is_empty() {
+                let at = self.passes.last().and_then(|pass| pass.points.last()).copied();
+                let cut = open_bay::next_contour(
+                    &mut contours,
+                    at,
+                    &Region::new(&self.live),
+                    &self.directions,
+                    radius,
+                );
                 self.add(cut, false);
             }
             if self.passes.len() == before {
