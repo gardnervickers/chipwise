@@ -149,7 +149,11 @@ pub(crate) fn operation_kinds() -> Vec<Value> {
                 .map(|client| (client.id, client.label.unwrap_or(label), client.creates))
                 .collect();
             if choices.is_empty() {
-                choices.push((clients.first().map_or(kind, |client| client.id), label, None));
+                choices.push((
+                    clients.first().map_or(kind, |client| client.id),
+                    label,
+                    None,
+                ));
             }
             let mut fields = Vec::new();
             for key in rows(&native["editable_params"]).filter_map(Value::as_str) {

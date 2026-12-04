@@ -783,6 +783,10 @@
         {
           "value": "adaptive_experimental",
           "label": "Adaptive (new, experimental)"
+        },
+        {
+          "value": "pocket",
+          "label": "Pocket"
         }
       ],
       "value": ""
@@ -830,6 +834,15 @@
       "unit": "",
       "type": "text",
       "value": "adaptive_experimental"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepover",
+      "label": "Stepover",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",

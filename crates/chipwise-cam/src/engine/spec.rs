@@ -640,16 +640,18 @@ static SPECS: &[StrategySpec] = &[
                 client::ADAPTIVE_FIELDS,
                 client::ADAPTIVE_STRATEGY,
             ),
-            // The new adaptive is a strategy of Adaptive pocket; it is listed
-            // on its own so it can be found where toolpaths are added.
+            // The new adaptive is a strategy of 3D roughing and Adaptive
+            // pocket; it is listed on its own so it can be found where
+            // toolpaths are added. It adds 3D roughing, which cuts the whole
+            // stock until something is picked.
             ClientKind::choice(
                 adaptive::EXPERIMENTAL,
                 adaptive::EXPERIMENTAL_LABEL,
-                client::ADAPTIVE_FIELDS,
-                client::ADAPTIVE_STRATEGY,
+                client::ROUGHING_FIELDS,
+                client::ROUGH3D_STRATEGY,
             )
             .creating(ClientCreate {
-                kind: "adaptive",
+                kind: "rough3d",
                 params: &[(&settings::STRATEGY, adaptive::EXPERIMENTAL)],
             }),
             ClientKind::choice("pocket", "Pocket", client::POCKET_FIELDS, &[]),
