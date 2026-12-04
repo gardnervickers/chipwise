@@ -36,36 +36,44 @@ async fn bracket_roughing_picks_can_be_added_and_taken_away() {
 }
 
 // Every target set a sample's plan offers is one its operation accepts back.
-#[tokio::test]
-async fn suggested_targets_are_accepted_back_on_every_sample() {
-    for sample in ["bracket", "manifold", "mold"] {
-        let job = Job::sample(sample).await;
-        let mut current = job.plan(1).await;
-        let offered: Vec<Value> = ops(&current)
-            .filter(|op| op["status"] == "generated")
-            .filter(|op| op["targets"].as_object().is_some_and(|t| !t.is_empty()))
-            .cloned()
-            .collect();
-        assert!(!offered.is_empty(), "{sample}");
-        for op in offered {
-            let path = format!("/ops/{}", op["id"].as_str().unwrap());
-            let response = json_request(
-                "PATCH",
-                &job.path(&path),
-                json!({"targets":op["targets"]}),
-                Some(rev(&current)),
-                StatusCode::OK,
-            )
-            .await;
-            current = response;
-            assert!(
-                rev(&current) > 0,
-                "{sample} {}: {}",
-                op["name"],
-                op["targets"]
-            );
-        }
+async fn suggested_targets_are_accepted_back(sample: &str) {
+    let job = Job::sample(sample).await;
+    let mut current = job.plan(1).await;
+    let offered: Vec<Value> = ops(&current)
+        .filter(|op| op["status"] == "generated")
+        .filter(|op| op["targets"].as_object().is_some_and(|t| !t.is_empty()))
+        .cloned()
+        .collect();
+    assert!(!offered.is_empty(), "{sample}");
+    for op in offered {
+        let path = format!("/ops/{}", op["id"].as_str().unwrap());
+        current = json_request(
+            "PATCH",
+            &job.path(&path),
+            json!({"targets":op["targets"]}),
+            Some(rev(&current)),
+            StatusCode::OK,
+        )
+        .await;
+        assert!(
+            rev(&current) > 0,
+            "{sample} {}: {}",
+            op["name"],
+            op["targets"]
+        );
     }
+}
+
+#[tokio::test]
+async fn bracket_suggested_targets_are_accepted_back() {
+    suggested_targets_are_accepted_back("bracket").await;
+}
+
+// Slow tier: plans two more samples.
+#[tokio::test]
+async fn manifold_and_mold_suggested_targets_are_accepted_back() {
+    suggested_targets_are_accepted_back("manifold").await;
+    suggested_targets_are_accepted_back("mold").await;
 }
 
 // A new surface finish with no picks, where the plan suggests no surface for
