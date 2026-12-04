@@ -16,11 +16,13 @@ use crate::{
     plan::{HelixEntry, LINK_MARGIN, LevelGap},
 };
 
+mod arrival_gap;
 mod closed;
 mod open_bay;
 mod open_exit;
 mod pocket;
 
+pub(crate) use arrival_gap::missed_arrival_gaps;
 use pocket::Gap;
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
@@ -432,14 +434,52 @@ fn shifted(point: Point, heading: Point, retreat: f64) -> Point {
     ]
 }
 
+// Neighbouring stations can move along different normals and exchange their
+// order. Bypass a tiny fold only with a legal, bounded climb chord.
+fn remove_easing_folds(
+    path: &mut Path64,
+    domain: &Paths64,
+    live: &Region,
+    directions: &[Point],
+    radius: f64,
+    limit: f64,
+) {
+    let mut ordered = Vec::with_capacity(path.len());
+    for endpoint in path.drain(..) {
+        if let &[.., a, b, c] = ordered.as_slice() {
+            let [pa, pb, pc, pd] = [a, b, c, endpoint].map(mm);
+            let reverse = sub(pc, pb);
+            if a != endpoint
+                && b != endpoint
+                && distance(pb, pc) < SAMPLE / 4.0
+                && dot(sub(pb, pa), reverse) < 0.0
+                && dot(reverse, sub(pd, pc)) < 0.0
+                && near_segment(pc, pa, pd) <= WALL_MARGIN
+            {
+                let chord = vec![b, endpoint];
+                if clip_open(&chord, domain)
+                    .is_ok_and(|pieces| pieces.len() == 1 && pieces[0] == chord)
+                    && turn_contacts(live, directions, &chord, radius)
+                        .all(|c| c.left <= c.right && c.total() as f64 <= limit)
+                {
+                    ordered.pop();
+                }
+            }
+        }
+        ordered.push(endpoint);
+    }
+    *path = ordered;
+}
+
 fn ease_rough_front(
     mut path: Path64,
     live: &Region,
-    domain: &Region,
+    domain_paths: &Paths64,
     directions: &[Point],
     radius: f64,
     aim: f64,
 ) -> Path64 {
+    let domain = Region::new(domain_paths);
     let aim = aim * directions.len() as f64 / (TAU / 2.0);
     let closed = path.first() == path.last();
     for _ in 0..4 {
@@ -521,6 +561,14 @@ fn ease_rough_front(
                 eased[index] = scaled(q);
             }
         }
+        remove_easing_folds(
+            &mut eased,
+            domain_paths,
+            live,
+            directions,
+            radius,
+            1.25 * aim,
+        );
         remove_short_chords(&mut eased);
         if eased.len() < 2 {
             break;
@@ -684,7 +732,7 @@ impl Flow<'_> {
             path = ease_rough_front(
                 path,
                 &live,
-                &domain,
+                &self.domain,
                 &self.directions,
                 radius,
                 self.level.max_engagement_rad,

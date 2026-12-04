@@ -218,7 +218,8 @@ impl LivePattern<'_> {
                 scheduled.source != "additional"
                     || gap.reason != AdaptiveGapReason::OutsideToolReach
             });
-            prepared.bridge(
+            let bridge_start = prepared.stream.legs.len();
+            let bridge = prepared.bridge(
                 index,
                 pass_count,
                 plan.anchor(),
@@ -226,15 +227,21 @@ impl LivePattern<'_> {
                 stock,
                 self.clearance_margin,
                 self.rapid_floor,
-            )?;
-            let certified = plan.certify(&level, stock, self.rapid_floor)?;
+            );
+            let mut certified = plan.certify(&level, stock, self.rapid_floor)?;
+            if certified.path.is_empty() {
+                prepared.stream.legs.truncate(bridge_start);
+            } else {
+                bridge?;
+            }
+            let skipped = std::mem::take(&mut certified.skipped);
             prepared.append(
                 index,
                 pass_count,
                 &certified,
                 &self.recipe.frame,
                 model,
-                gaps,
+                gaps.chain(skipped),
             )?;
             pass_count += certified.pass_ends.len();
         }

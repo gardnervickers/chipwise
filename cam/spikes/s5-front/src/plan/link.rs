@@ -129,4 +129,45 @@ impl<'a> Connections<'a> {
         output.extend(path);
         true
     }
+
+    pub(super) fn rewind(&mut self) {
+        *self = Self::new(self.level, self.domain, self.rapid_floor)
+            .expect("level already supports clearance tracking");
+    }
+
+    /// Full clearance transfer followed by a stock-checked, fed axial entry.
+    pub(super) fn enter_from_above(
+        &self,
+        output: &mut Vec<PathPoint>,
+        end: PathPoint,
+        stock: &ClearedColumns,
+    ) -> bool {
+        let from = *output.last().expect("entry needs an anchor");
+        if !stock.clear_posted_axial(from.xy(), from.z_chart_depth)
+            || !stock.clear_posted_axial(end.xy(), end.z_chart_depth)
+        {
+            return false;
+        }
+        let high = self
+            .rapid_floor
+            .max(stock.model.blank_max[2] + LINK_MARGIN)
+            .max(from.z_chart_depth)
+            .max(end.z_chart_depth);
+        let approach = at(end.xy(), high, MoveKind::Rapid);
+        output.extend(lifted_path(
+            from,
+            approach,
+            stock,
+            high,
+            self.rapid_floor,
+            [end.xy()],
+        ));
+        if high > end.z_chart_depth {
+            output.push(PathPoint {
+                kind: MoveKind::Link,
+                ..end
+            });
+        }
+        true
+    }
 }

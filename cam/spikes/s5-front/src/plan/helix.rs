@@ -42,7 +42,7 @@ impl HelixEntry {
         stock: &mut ClearedColumns,
         domain: &TravelDomain,
         rapid_floor: f64,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if !self
             .orbit
             .windows(2)
@@ -58,10 +58,7 @@ impl HelixEntry {
         let from = *path.last().ok_or("Level helix has no arrival anchor")?;
         if from.xy() != start.xy() {
             if !stock.clear_posted_axial(from.xy(), from.z_chart_depth) {
-                return Err(format!(
-                    "Level {} helix transfer has no clear departure",
-                    level.level
-                ));
+                return Ok(false);
             }
             let transit = rapid_floor
                 .max(stock.model.blank_max[2] + LINK_MARGIN)
@@ -81,10 +78,7 @@ impl HelixEntry {
         if current.z_chart_depth != start.z_chart_depth {
             let kind = if current.z_chart_depth < start.z_chart_depth {
                 if !stock.clear_posted_axial(start.xy(), current.z_chart_depth) {
-                    return Err(format!(
-                        "Level {} helix has no clear departure",
-                        level.level
-                    ));
+                    return Ok(false);
                 }
                 MoveKind::Retract
             } else {
@@ -107,7 +101,7 @@ impl HelixEntry {
                 ..swept
             });
         }
-        Ok(())
+        Ok(true)
     }
 
     fn descent(&self, level: &Level, stock: &ClearedColumns) -> Result<Path, String> {
