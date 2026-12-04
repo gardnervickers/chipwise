@@ -18,7 +18,7 @@ import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
-import { STAGES, axisBody, firstUnzeroed, gateStep, routeHtml, routeOf, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
+import { STAGES, axisBody, firstUnzeroed, gateStep, routeHtml, routeOf, setupChips, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
 import { stateOf, widgetOf } from './ui/fields.js';
@@ -149,6 +149,9 @@ async function refresh() {
 
 function onEvent(event) {
   if (event.type === 'phase') { S.phase = event; track(event); renderStatus(); }
+  // The part, its setups and the toolpaths to come are published once the
+  // features are found, long before the toolpaths are made.
+  if (event.type === 'phase' && event.pct >= 100 && event.phase !== 'planning') refreshSoon();
   if (event.type === 'built') void built(event);
   if (event.type === 'verify' && event.pct >= 100) S.issues = null;
   if (event.type === 'rev' || event.type === 'verify' && event.pct >= 100) refreshSoon();
@@ -287,11 +290,12 @@ function apply(job) {
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
   if (S.focus && !job.setups.some((s) => s.id === S.focus)) { S.focus = null; $('#scope').hidden = true; }
-  // A job opens on the Setup stage while a setup still needs its zero.
+  // A job opens on its toolpaths, with each setup's steps above them: as
+  // much as there is to see, as soon as it is there. A setup with no zero
+  // says so on its row.
   if (!S.stage && job.setups.length) {
-    const unzeroed = firstUnzeroed(job);
-    S.stage = unzeroed ? 'setup' : 'toolpaths';
-    S.routeSetup = unzeroed?.id ?? job.setups[0]?.id ?? null;
+    S.stage = 'toolpaths';
+    S.routeSetup = firstUnzeroed(job)?.id ?? job.setups[0]?.id ?? null;
     S.step = gateStep(S.manifest);
   }
   if (!job.setups.some((s) => s.id === S.routeSetup)) S.routeSetup = job.setups[0]?.id ?? null;
@@ -565,7 +569,8 @@ function renderTree() {
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
-    planning:planning(), focus:S.focus, locked:new Set(S.job.setups.filter((x) => !zeroOf(x).set).map((x) => x.id))});
+    planning:planning(), focus:S.focus,
+    chips:(id) => setupChips({manifest:S.manifest, doc:S.doc, job:S.job, setupId:id})});
 }
 
 // ---------- adding a toolpath ----------
@@ -584,7 +589,6 @@ function leaveAdding() {
 
 // "Add a toolpath" takes over the settings pane for one setup.
 function openAdder(setupId) {
-  if (!zeroGate(setupId)) return;
   if (S.stage !== 'toolpaths') { S.stage = 'toolpaths'; renderRoute(); }
   if (S.focus && setupId !== S.focus) setFocus(setupId);
   S.sel?.abort.abort();
@@ -725,7 +729,6 @@ function renderPane() {
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
     grow:op && growOffer(op)};
-  if (op && !zeroOf(S.doc.setups.find((x) => x.id === S.doc.opSetup.get(op.id))?.record).set) return renderLocked(S.doc.opSetup.get(op.id));
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -737,11 +740,12 @@ function renderPane() {
 // The top bar's route and machine. The machine is picked once for the job.
 function renderRoute() {
   const nav = $('#route');
-  const unzeroed = firstUnzeroed(S.job);
+  const unzeroed = S.job && firstUnzeroed(S.job);
   nav.hidden = !S.job;
   nav.innerHTML = STAGES.map(([id, label], i) => {
-    const locked = id === 'toolpaths' && unzeroed;
-    return `${i ? '<span class="dots" aria-hidden="true"></span>' : ''}<button data-stage="${id}" aria-current="${S.stage === id ? 'step' : 'false'}"${locked ? ' class="locked" title="Opens once each setup has its zero"' : ''}><span class="no">${i + 1}</span>${label}</button>`;
+    // A setup with no zero is an error on Setup, not a lock on the rest.
+    const err = id === 'setup' && unzeroed;
+    return `${i ? '<span class="dots" aria-hidden="true"></span>' : ''}<button data-stage="${id}" aria-current="${S.stage === id ? 'step' : 'false'}"${err ? ` class="err" title="Setup ${S.job.setups.indexOf(unzeroed) + 1} has no zero yet"` : ''}><span class="no">${i + 1}</span>${label}</button>`;
   }).join('');
   const field = S.manifest?.entity('machine').fields.find((f) => f.step === 'machine');
   const pick = $('#machinepick');
@@ -815,17 +819,6 @@ function pickAxis(setupId, aim) {
   renderInspector();
 }
 
-// An open toolpath in a setup whose zero is not set: say why, and offer the way.
-function renderLocked(setupId) {
-  const setup = S.doc.setups.find((x) => x.id === setupId);
-  inspector.target = {type:'locked', id:`locked:${setupId}`};
-  inspector.routes = null;
-  inspector.title(`Setup ${setup.index + 1} · ${setup.name}`);
-  inspector.render(`<div class="sec gate"><p class="note">This setup's toolpaths open once its zero is set. The suggested zero is one click.</p>
-    <div class="acts"><button class="btn primary" data-zero-goto="${h(setupId)}">Set Setup ${setup.index + 1}'s zero</button></div></div>`);
-  inspector.open();
-}
-
 // Sets a setup's zero, then goes on to its toolpaths.
 function acceptZero(setupId, {go = true} = {}) {
   const setup = S.job.setups.find((x) => x.id === setupId);
@@ -840,22 +833,14 @@ function acceptZero(setupId, {go = true} = {}) {
   enqueue(`Set Setup ${S.job.setups.indexOf(setup) + 1}'s zero`, (id) => api.commands(id, [{action:'setupSettings', target:setupId, body:zeroBody(setup)}])).then(done);
 }
 
-// Whether toolpaths can be added to this setup now; if not, the way there.
-function zeroGate(setupId) {
-  const setup = S.job?.setups.find((x) => x.id === setupId);
-  if (!setup || zeroOf(setup).set) return true;
-  toast(`Set ${setup.name}'s zero first. Its toolpaths open once it is.`);
-  setStage('setup', {setup:setupId, step:gateStep(S.manifest)});
-  return false;
-}
-
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-stage],[data-step],[data-step-go],[data-route-setup],[data-zero-accept],[data-zero-suggest],[data-zero-goto],[data-axis-pick],[data-axis-reset],[data-axis-use]');
+  const b = e.target.closest('[data-stage],[data-step],[data-step-go],[data-route-setup],[data-zero-accept],[data-zero-suggest],[data-zero-goto],[data-axis-pick],[data-axis-reset],[data-axis-use],[data-route-step]');
   if (!b || !S.job) return;
   const d = b.dataset;
   if (d.stage) setStage(d.stage);
   else if (d.step) { S.step = S.step === d.step && !e.shiftKey ? null : d.step; renderTree(); renderInspector(); }
   else if (d.stepGo) { S.step = d.stepGo; renderTree(); renderInspector(); }
+  else if (d.routeStep) setStage('setup', {setup:d.routeStep, step:d.stepId});
   else if (d.routeSetup) setStage('setup', {setup:d.routeSetup});
   else if (d.zeroAccept) acceptZero(d.zeroAccept);
   else if (d.zeroSuggest) acceptZero(d.zeroSuggest, {go:false});
@@ -1559,7 +1544,6 @@ $('#rbody').addEventListener('click', (e) => {
   if (b.dataset.unpick) { setSelection(S.sel?.setup, S.sel?.ids.filter((id) => id !== b.dataset.unpick)); return; }
   if (b.dataset.pick === 'go') { setSelection(null); select(b.dataset.op); return; }
   if (b.dataset.pick === 'add' && S.sel) {
-    if (!zeroGate(S.sel.setup)) return;
     const proposal = S.sel.options.find((p) => p.id === b.dataset.id);
     if (!proposal) return;
     const commands = aimAt(S.manifest, proposal, S.sel.ids.map(featureById).filter(Boolean));

@@ -65,9 +65,9 @@ export class Tree {
   }
 
   render(doc, opts) {
-    const {selected, current, done, total, planning = null, focus = null, locked = new Set()} = opts;
-    // Stock, workholding and the machine live in the Setup stage and the top
-    // bar now; the tree is the setups and their toolpaths.
+    const {selected, current, done, total, planning = null, focus = null, chips = () => ''} = opts;
+    // Each setup shows its steps (part, stock, workholding, zero) as a row of
+    // chips above its toolpaths; the machine lives in the top bar.
     let out = '';
     this.orders = new Map(doc.setups.map((s) => [s.id, s.ops.map((op) => op.id)]));
     for (const setup of doc.setups) {
@@ -79,7 +79,7 @@ export class Tree {
         <span class="num fade">${clock(setup.time)}</span>
         <span class="lock fade" role="button" data-focus="${h(setup.id)}" title="${lock}" aria-label="${lock}" aria-pressed="${focus === setup.id}">${LOCK}</span>
         <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
-        <div class="kids${shut ? ' shut' : ''}${locked.has(setup.id) ? ' locked' : ''}"><div>${locked.has(setup.id) ? gateRow(setup) : ''}${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id)})).join('')}${locked.has(setup.id) ? '' : addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
+        <div class="kids${shut ? ' shut' : ''}"><div><div class="schips">${chips(setup.id)}</div>${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
     }
     this.list.innerHTML = out;
     $('#total').textContent = total ? clock(total) : '';
@@ -107,12 +107,6 @@ function opRow(op, {selected, current, done, plan}) {
   return `<button class="${cls.filter(Boolean).join(' ')}" data-select="${h(op.id)}" data-type="toolpath" aria-current="${current === op.id}" draggable="true" title="Drag to change the order">
     <span class="n">${h(op.n)}</span><span class="fade" style="min-width:0"><b>${h(op.name)}${op.isNew ? '<span class="new">NEW</span>' : ''}</b>${sub}</span>
     <span class="num fade">${off ? 'off' : time ? clock(time) : ''}</span></button>`;
-}
-
-// A setup whose zero is not set: its toolpaths wait behind this.
-function gateRow(setup) {
-  return `<div class="gaterow"><span>Toolpaths open once Setup ${setup.index+1}'s zero is set.</span>
-    <button class="btn small primary" data-zero-goto="${h(setup.id)}">Set zero</button></div>`;
 }
 
 // The last row of a setup: add a toolpath to this setup.

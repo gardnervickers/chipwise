@@ -111,7 +111,22 @@ export function routeHtml({manifest, doc, job, setupId, open}) {
   return `<div class="routehead"><b>Setup ${setup.index + 1} · ${h(setup.name)}</b>${switcher}</div>
     <div class="steps">${steps}</div>
     <div class="then"><span class="label">Then</span>
-      <button class="link" data-stage="toolpaths">Toolpaths${zero.set ? '' : ' · unlock at zero'}</button></div>`;
+      <button class="link" data-stage="toolpaths">Toolpaths</button></div>`;
+}
+
+// A setup's steps as a row of chips above its toolpaths, each opening its
+// step: an unset zero is an error on the setup, a value not in use yet a
+// warning.
+export function setupChips({manifest, doc, job, setupId}) {
+  const setup = doc.setups.find((s) => s.id === setupId);
+  if (!setup) return '';
+  const zero = zeroOf(setup.record);
+  return routeOf(manifest, setup.record).map((step) => {
+    const err = step.gate && !zero.set;
+    const warn = step.needs && !inUse(get(setup.record, step.needs));
+    const line = stepSummary(manifest, doc, job, setupId, step);
+    return `<button class="schip${err ? ' err' : warn ? ' warn' : ''}" data-route-step="${h(setupId)}" data-step-id="${h(step.id)}" title="${h(`${step.label}: ${line}`)}">${err ? `${h(step.label)} not set` : h(step.label)}</button>`;
+  }).join('');
 }
 
 // The right card for one step: the fields it holds, each section routed to
