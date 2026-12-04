@@ -9,11 +9,14 @@
 use chipwise_camcore::{
     chart::OffsetModel,
     link::{LinkOptions, OrderingMode},
-    pattern::{DirectionHint, LineDirection, Pass, PassInfo, Pattern, PatternCtx},
+    pattern::{
+        ChartPath, DirectionHint, LineDirection, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent,
+    },
     pipeline::{FingerprintHasher, PlanError, PlanErrorKind, Projection, Stage},
 };
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Point2, Polyline2};
+use chipwise_geom::{Point2, Polyline2, plane2d::Seg2};
+use chipwise_toolpath::MoveKind;
 
 const MAX_PASSES: f64 = 100_000.0;
 
@@ -229,6 +232,155 @@ impl Pattern for RotaryFinish {
             LineDirection::OneWay => "one-way",
             LineDirection::Zigzag => "zigzag",
         });
+    }
+}
+
+/// Rough the bar down toward the part in levels around the rotary axis.
+///
+/// Each level is a helical ramp down one turn from just above the previous
+/// level, then rings along the axis that alternate direction, each joined
+/// to the next by a step along the axis. The contact
+/// engine searches down to the level and stops on the part first wherever
+/// the part stands higher, so each level removes at most one stepdown of
+/// stock and follows the part where it reaches the level. All levels make
+/// one continuous pass, returning along the axis just above each level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RotaryRough {
+    /// The layout of each level: its axial range, start arc, envelope and
+    /// stepover. Its `level` is the deepest level and its style is unused.
+    pub finish: RotaryFinish,
+    /// Chart level of the material surface, above the first level.
+    pub top_level: f64,
+    /// Largest level change between levels, in millimetres.
+    pub stepdown: f64,
+}
+
+const MAX_LEVELS: f64 = 10_000.0;
+/// Height above the previous level at which a level's ramp starts, in mm.
+const RAMP_START_MM: f64 = 0.5;
+
+impl Pattern for RotaryRough {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let invalid =
+            |message: &str| RotaryFinish::error(ctx, PlanErrorKind::InvalidInput, message);
+        let Some(OffsetModel::Cylinder { radius: reference }) = ctx.chart.offset_model() else {
+            return Err(invalid("Rotary roughing needs a cylinder chart."));
+        };
+        let layout = &self.finish;
+        let bottom = layout.level;
+        let [first, last] = layout.axial;
+        if !(first.is_finite() && last.is_finite() && first <= last) {
+            return Err(invalid("Give the axial range as two increasing positions."));
+        }
+        if !(self.top_level.is_finite() && self.top_level > bottom) {
+            return Err(invalid(
+                "The material surface must be above the deepest level.",
+            ));
+        }
+        if !(self.stepdown.is_finite() && self.stepdown > 0.0) {
+            return Err(invalid("Stepdown must be finite and positive."));
+        }
+        if reference + bottom <= 0.0 {
+            return Err(invalid("The deepest level is at or below the rotary axis."));
+        }
+        let (along, _) = layout.steps(ctx)?;
+        let count = ((self.top_level - bottom) / self.stepdown).ceil().max(1.0);
+        let rows = ((last - first) / along).ceil().max(0.0);
+        if count > MAX_LEVELS || rows > MAX_PASSES {
+            return Err(invalid(
+                "The stepdown or stepover is too fine for the stock.",
+            ));
+        }
+        let (count, rows) = (count as u32, rows as u32);
+        let period = std::f64::consts::TAU * reference;
+        let mut points = vec![Point2::new(first, layout.start_arc)];
+        let mut depths = vec![self.top_level + RAMP_START_MM];
+        let mut kinds = Vec::new();
+        let mut push = |point: Point2, depth: f64, kind: MoveKind| {
+            points.push(point);
+            depths.push(depth);
+            kinds.push(kind);
+        };
+        let mut arc = layout.start_arc;
+        let mut above = self.top_level;
+        for index in 1..=count {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let level = if index == count {
+                bottom
+            } else {
+                self.top_level - (self.top_level - bottom) * f64::from(index) / f64::from(count)
+            };
+            if index > 1 {
+                // Back along the axis just above the level just cut, which
+                // that level's rings cleared from end to end.
+                // A single ring rises over a quarter turn instead.
+                let lift = above + RAMP_START_MM;
+                if rows == 0 {
+                    arc += 0.25 * period;
+                }
+                push(Point2::new(first, arc), lift, MoveKind::Cut);
+            }
+            // Down one turn in two halves, arriving where the first ring starts.
+            let from = above + RAMP_START_MM;
+            push(
+                Point2::new(first, arc + 0.5 * period),
+                0.5 * (from + level),
+                MoveKind::Ramp,
+            );
+            arc += period;
+            push(Point2::new(first, arc), level, MoveKind::Ramp);
+            // Rings stepping along the axis, alternating direction, each in two halves.
+            for row in 0..=rows {
+                let u = if rows == 0 {
+                    first
+                } else {
+                    first + (last - first) * f64::from(row) / f64::from(rows)
+                };
+                if row > 0 {
+                    push(Point2::new(u, arc), level, MoveKind::Cut);
+                }
+                let turn = if row % 2 == 0 { period } else { -period };
+                push(Point2::new(u, arc + 0.5 * turn), level, MoveKind::Cut);
+                arc += turn;
+                push(Point2::new(u, arc), level, MoveKind::Cut);
+            }
+            above = level;
+        }
+        // All levels make one pass: the linker certifies a new piece against
+        // stock that may not yet include the pieces just before it.
+        let segments = points
+            .windows(2)
+            .map(|pair| Seg2::Line {
+                from: pair[0],
+                to: pair[1],
+            })
+            .collect();
+        let mut info = PassInfo::cut(0, bottom);
+        info.prepared_entry = true;
+        Ok(vec![Pass::Chart {
+            info,
+            path: ChartPath {
+                segments,
+                depths: Some(depths),
+                intent: Some(
+                    kinds
+                        .into_iter()
+                        .map(|kind| SegmentIntent {
+                            kind: Some(kind),
+                            feed: None,
+                        })
+                        .collect(),
+                ),
+            },
+            projection: Some(Projection::ChartNormal),
+        }])
+    }
+
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/rotary-rough");
+        self.finish.fingerprint(h);
+        h.write_f64(self.top_level);
+        h.write_f64(self.stepdown);
     }
 }
 
