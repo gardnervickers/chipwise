@@ -4,7 +4,7 @@ use std::{ops::Range, rc::Rc};
 
 use crate::section::Point;
 
-use super::super::geometry::{dot, sub};
+use super::geometry::{dot, sub};
 
 #[derive(Clone)]
 pub(super) struct Mask {

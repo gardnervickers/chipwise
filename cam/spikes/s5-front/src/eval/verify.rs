@@ -334,6 +334,7 @@ fn protected_chord(edges: &[(Point, Point)], a: Point, b: Point, radius: f64) ->
 }
 
 /// Exact section geometry gate for new stay-down routes.
+#[derive(Clone)]
 pub(crate) struct TravelDomain {
     domain: Vec<(Point, Point)>,
     protected: Vec<(Point, Point)>,

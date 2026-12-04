@@ -169,6 +169,20 @@ impl Request<'_> {
 /// options improves it. Both poses must be at the exact certificate depth.
 /// Each returned floor chord is proved removal-free.
 pub(in crate::plan) fn choose(query: Request<'_>, existing_seconds: f64) -> Option<Choice> {
+    choose_with_policy(query, existing_seconds, true)
+}
+
+/// Reuse the posted floor certificates when the caller treats axial travel
+/// as a separate fallback.
+pub(in crate::plan) fn choose_stay_down(query: Request<'_>) -> Option<Choice> {
+    choose_with_policy(query, f64::INFINITY, false)
+}
+
+fn choose_with_policy(
+    query: Request<'_>,
+    existing_seconds: f64,
+    allow_lift: bool,
+) -> Option<Choice> {
     let Request {
         from,
         to,
@@ -237,7 +251,7 @@ pub(in crate::plan) fn choose(query: Request<'_>, existing_seconds: f64) -> Opti
             offer(query.floor_route(&[b]));
         }
     }
-    if stock.clear_arrival(b, depth) {
+    if allow_lift && stock.clear_arrival(b, depth) {
         let full_height = stock.model.blank_max[2] + LINK_MARGIN;
         let clear_height = stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN;
         let minimum = if clear_height > depth || !query.section.clear(a, b) {

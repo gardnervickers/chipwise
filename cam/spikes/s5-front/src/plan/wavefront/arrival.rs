@@ -10,7 +10,7 @@ use crate::{
 };
 
 use super::super::{
-    Block, EPS, Join, Planner, Trial,
+    Block, EPS, Join, Planner, Trial, continuous_cut,
     geometry::{distance, lerp},
     link::stock_route::{Router, Search},
     material::Material,
@@ -112,6 +112,7 @@ pub(in super::super) struct Replay {
     entries: Vec<std::ops::Range<usize>>,
     bite_level: Option<Rc<Level>>,
     bite_trial: bool,
+    continuous: Option<continuous_cut::Stock>,
 }
 
 impl Replay {
@@ -139,6 +140,7 @@ impl Replay {
             entries: Vec::new(),
             bite_level: super::bites::enabled().then(|| Rc::new(level.clone())),
             bite_trial: false,
+            continuous: None,
         })
     }
 
@@ -151,6 +153,7 @@ impl Replay {
         let travel = SectionTravelStock::with_frame(level, frame).ok()?;
         self.section = Some(section);
         self.travel = travel;
+        self.continuous = Some(continuous_cut::Stock::new(level));
         self.bite_trial = true;
         Some(())
     }
@@ -182,13 +185,52 @@ impl Replay {
     pub(super) fn bite_state(&mut self, path: &[PathPoint]) -> Option<super::bites::Stock> {
         self.sync(path);
         self.bite_level.as_ref()?;
+        let chart = self.chart;
         Some(super::bites::Stock::new(
-            self.chart,
+            move |point| chart.world(point),
             self.section.clone()?,
+            self.bite_continuous()?,
             self.stock.clone(),
             self.routes.as_ref().map(|routes| routes.domain.clone()),
             self.depth,
         ))
+    }
+
+    pub(super) fn bite_continuous(&self) -> Option<continuous_cut::Stock> {
+        self.continuous.clone()
+    }
+
+    /// Check the actual emitted motion after the first bite, for callers
+    /// that change a tentative contour's cut/air classification.
+    pub(super) fn certify_continuous_path(
+        &self,
+        planner: &Planner<'_>,
+    ) -> Result<(), continuous_cut::Refusal> {
+        let Some(level) = &self.bite_level else {
+            return Ok(());
+        };
+        let Some(first) = planner.bite_receipts.first() else {
+            return Ok(());
+        };
+        let allowance: std::collections::HashSet<_> = planner
+            .finish_stretches
+            .iter()
+            .map(|span| (span.from.map(f64::to_bits), span.to.map(f64::to_bits)))
+            .collect();
+        let mut stock = continuous_cut::Stock::new(level);
+        for (i, pair) in planner.path.windows(2).enumerate() {
+            let [from, to] = [pair[0], pair[1]].map(|p| self.chart.world_pose(p));
+            if i >= first.source_chord && to.kind.is_cut_pass() {
+                let key = (
+                    pair[0].xy().map(f64::to_bits),
+                    pair[1].xy().map(f64::to_bits),
+                );
+                let scale = if allowance.contains(&key) { 1.25 } else { 1.10 };
+                stock.certify_chord(from.xy(), to.xy(), planner.aim * scale)?;
+            }
+            stock.stamp(from, to);
+        }
+        Ok(())
     }
 
     pub(super) fn bite_verification(
@@ -228,6 +270,9 @@ impl Replay {
         for i in self.consumed..path.len() {
             let [a, b] = [path[i - 1], path[i]].map(|p| self.chart.world_pose(p));
             self.travel.stamp(a, b);
+            if let Some(continuous) = &mut self.continuous {
+                continuous.stamp(a, b);
+            }
             if b.kind.is_cut_pass() {
                 if let Some(stock) = &mut self.stock {
                     stock.stamp(a, b);
@@ -542,7 +587,60 @@ fn check_approach(
     false
 }
 
+pub(super) fn check_continuous_trial(
+    planner: &mut Planner<'_>,
+    trial: &Trial,
+) -> Result<(), Block> {
+    if planner.bite_receipts.is_empty() {
+        return Ok(());
+    }
+    let air = planner.contour_air(trial);
+    let rest_wall =
+        trial.shape == super::super::Shape::Spiral && trial.wall_contour_start.is_some();
+    let Some(replay) = &mut planner.closed_arrivals else {
+        return Ok(());
+    };
+    replay.sync(&planner.path);
+    let Some(mut stock) = replay.bite_continuous() else {
+        return Ok(());
+    };
+    let chart = replay.chart;
+    let depth = replay.depth;
+    for (i, pair) in trial.chain.windows(2).enumerate() {
+        if trial.clear_chords.get(i) == Some(&true)
+            || air
+                .iter()
+                .any(|&(first, last, _)| (first..last).contains(&i))
+            || (rest_wall && planner.pocket_link_clear(pair[0], pair[1]))
+        {
+            continue;
+        }
+        let [a, b] = [pair[0], pair[1]].map(|p| chart.world(p));
+        let finishing = trial
+            .finish
+            .iter()
+            .any(|span| (span.from, span.to) == (pair[0], pair[1]));
+        let ceiling = planner.aim * if finishing { 1.25 } else { 1.10 };
+        if let Err(refusal) = stock.certify_chord(a, b, ceiling) {
+            mark("arrival.continuous_cut_refused");
+            return Err(Block {
+                at: chart.local(refusal.at()),
+                reason: refusal.reason(),
+            });
+        }
+        let pose = |[x, y]: Point| PathPoint {
+            x,
+            y,
+            z_chart_depth: depth,
+            kind: MoveKind::Cut,
+        };
+        stock.stamp(pose(a), pose(b));
+    }
+    Ok(())
+}
+
 pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), Block> {
+    check_continuous_trial(planner, trial)?;
     let Some(replay) = &mut planner.closed_arrivals else {
         return Ok(());
     };
@@ -578,8 +676,7 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
     let mut section = section.clone();
     // Section stock includes the projected entry sweep. The chronological
     // sweep can leave material inside that footprint at the cutting floor.
-    let check_air = (trial.spiral
-        || (replay.bite_trial && trial.wall_contour_start.is_some()))
+    let check_air = (trial.spiral || (replay.bite_trial && trial.wall_contour_start.is_some()))
         && trial.clear_chords.contains(&true);
     let mut wall_stock = check_air.then(|| stock.clone());
     if let Some(stock) = &mut wall_stock {
@@ -636,6 +733,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &mut Trial) -> Result
     if !wall_retry(planner) {
         return check(planner, trial);
     }
+    check_continuous_trial(planner, trial)?;
     let air = planner.contour_air(trial);
     let Some(replay) = &mut planner.closed_arrivals else {
         return Ok(());

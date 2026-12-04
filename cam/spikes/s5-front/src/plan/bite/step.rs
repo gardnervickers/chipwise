@@ -14,17 +14,18 @@ use crate::{
     tolerance,
 };
 
-use super::super::{
+use super::{
     EPS,
     geometry::{add, distance, dot, left, lerp, scale, sub, unit},
     motion::{CutRejection, CutReplay, at},
 };
-use super::{bite_mask::Mask, chart::Chart};
+use super::{bite_mask::Mask, continuous_cut};
 
 #[derive(Clone)]
 pub(super) struct Stock {
-    chart: Chart,
+    world: Rc<dyn Fn(Point) -> Point>,
     section: CutReplay,
+    continuous: continuous_cut::Stock,
     scheduled: Option<ClearedColumns>,
     world_domain: Option<Rc<TravelDomain>>,
     depth: f64,
@@ -33,18 +34,20 @@ pub(super) struct Stock {
 
 impl Stock {
     pub(super) fn world(&self, point: Point) -> Point {
-        self.chart.world(point)
+        (self.world)(point)
     }
     pub(super) fn new(
-        chart: Chart,
+        world: impl Fn(Point) -> Point + 'static,
         section: CutReplay,
+        continuous: continuous_cut::Stock,
         scheduled: Option<ClearedColumns>,
         world_domain: Option<Rc<TravelDomain>>,
         depth: f64,
     ) -> Self {
         Self {
-            chart,
+            world: Rc::new(world),
             section,
+            continuous,
             scheduled,
             world_domain,
             depth,
@@ -57,9 +60,10 @@ impl Stock {
     }
 
     pub(super) fn stamp(&mut self, a: Point, b: Point) {
-        let [a, b] = [a, b].map(|p| self.chart.world(p));
+        let [a, b] = [a, b].map(|p| self.world(p));
         let _ = self.section.sweep(a, b, false, false);
         let [from, to] = [a, b].map(|p| at(p, self.depth, MoveKind::Cut));
+        self.continuous.stamp(from, to);
         if let Some(stock) = &mut self.scheduled {
             stock.stamp(from, to);
         }
@@ -72,15 +76,25 @@ impl Stock {
         let Some(stock) = &self.scheduled else {
             return true;
         };
-        let [a, b] = [a, b].map(|p| at(self.chart.world(p), self.depth, MoveKind::Cut));
+        let [a, b] = [a, b].map(|p| at(self.world(p), self.depth, MoveKind::Cut));
         [a, b]
             .into_iter()
             .all(|p| stock.station_on_full_sweep(a, b, p.xy(), self.depth))
     }
 
+    /// Borrowed pass knots may have disappeared when the cut was posted.
+    /// Credit only the rounded, retained cut or proved posted swept strip.
+    pub(super) fn posted_border_clear(&self, a: Point, b: Point) -> bool {
+        self.scheduled.as_ref().is_none_or(|stock| {
+            let [a, b] = [a, b].map(|point| self.world(point));
+            stock.retraces_posted_cut(a, b, self.depth)
+                || stock.clear_posted_fed_strip(a, b, self.depth)
+        })
+    }
+
     pub(super) fn legal_world(&self, a: Point, b: Point) -> Result<(), Refusal> {
         if let Some(domain) = &self.world_domain {
-            let [a, b] = [a, b].map(|p| self.chart.world(p));
+            let [a, b] = [a, b].map(|p| self.world(p));
             if !domain.centre_legal(a, b) {
                 return Err(Refusal::Centre);
             }
@@ -98,28 +112,32 @@ pub(super) enum Refusal {
     NoRemoval,
     Centre,
     Protected,
+    Access,
     Direction,
     Load,
     Aim,
     Minimum,
     Budget,
     WorkLimit,
+    Unresolved,
     Sliver,
     ShortStroke,
     Family,
 }
 
 impl Refusal {
-    pub(super) const ALL: [Self; 12] = [
+    pub(super) const ALL: [Self; 14] = [
         Self::NoRemoval,
         Self::Centre,
         Self::Protected,
+        Self::Access,
         Self::Direction,
         Self::Load,
         Self::Aim,
         Self::Minimum,
         Self::Budget,
         Self::WorkLimit,
+        Self::Unresolved,
         Self::Sliver,
         Self::ShortStroke,
         Self::Family,
@@ -130,12 +148,14 @@ impl Refusal {
             Self::NoRemoval => "no removal",
             Self::Centre => "centre domain",
             Self::Protected => "protected",
+            Self::Access => "no certified posted border sweep",
             Self::Direction => "direction",
             Self::Load => "load",
             Self::Aim => "above first-chord aim",
             Self::Minimum => "stroke removal below R²/20",
             Self::Budget => "finishing length budget",
             Self::WorkLimit => "bite heading search limit",
+            Self::Unresolved => "continuous engagement proof unresolved",
             Self::Sliver => "new thin reachable stock",
             Self::ShortStroke => "stroke length below R/2",
             Self::Family => "stroke leaves the nested family",
@@ -148,6 +168,7 @@ pub(super) struct Offer {
     pub point: Point,
     pub heading: Point,
     pub peak: f64,
+    pub certified_peak: f64,
     pub allowance: bool,
     pub slide: bool,
 }
@@ -259,7 +280,13 @@ impl<'a> Search<'a> {
         result
     }
 
-    fn check(&self, stock: &Stock, a: Point, b: Point, allowance: bool) -> Result<f64, Refusal> {
+    pub(super) fn check(
+        &self,
+        stock: &Stock,
+        a: Point,
+        b: Point,
+        allowance: bool,
+    ) -> Result<f64, Refusal> {
         if !self.domain.centre_legal(a, b) {
             return Err(Refusal::Centre);
         }
@@ -267,7 +294,7 @@ impl<'a> Search<'a> {
             return Err(Refusal::Protected);
         }
         stock.legal_world(a, b)?;
-        let [a, b] = [a, b].map(|p| stock.chart.world(p));
+        let [a, b] = [a, b].map(|p| stock.world(p));
         let section =
             stock
                 .section
@@ -284,6 +311,32 @@ impl<'a> Search<'a> {
                 .map_err(from_cut)
         })?;
         Ok(section.max(scheduled))
+    }
+
+    /// Stamp each proved chord into an isolated copy before checking the
+    /// next one. Search scores are only proposals until this succeeds.
+    pub(super) fn certify_stroke<'b>(
+        &self,
+        stock: &Stock,
+        cuts: impl IntoIterator<Item = (Point, &'b mut Offer)>,
+    ) -> Result<(), Refusal> {
+        let mut exact = stock.continuous.clone();
+        let aim = self.level.max_engagement_rad.to_degrees();
+        for (from, cut) in cuts {
+            let [a, b] = [from, cut.point].map(|p| stock.world(p));
+            let limit = aim * if cut.allowance { 1.25 } else { 1.10 };
+            cut.certified_peak =
+                exact
+                    .certify_chord(a, b, limit)
+                    .map_err(|failure| match failure {
+                        continuous_cut::Refusal::Direction { .. } => Refusal::Direction,
+                        continuous_cut::Refusal::Load { .. } => Refusal::Load,
+                        continuous_cut::Refusal::Unresolved { .. } => Refusal::Unresolved,
+                    })?;
+            let [a, b] = [a, b].map(|p| at(p, stock.depth, MoveKind::Cut));
+            exact.stamp(a, b);
+        }
+        Ok(())
     }
 
     fn slides(
@@ -351,21 +404,20 @@ impl<'a> Search<'a> {
         result
     }
 
-    /// Choose one removing chord under the same section, geometry and
-    /// scheduled-stock checks used by the preview. The caller owns stock
-    /// stamping and may supply a field tangent as its heading prior.
-    pub(super) fn certified_step(
+    /// Propose one removing chord using the sampled aim score. The whole
+    /// stroke must be proved with `certify_stroke` before it can be emitted.
+    pub(super) fn propose_step(
         &mut self,
         stock: &Stock,
         request: Request<'_>,
     ) -> Result<Offer, Refusal> {
-        self.shortlist(stock, request, 1)?
+        self.proposals(stock, request, 1)?
             .into_iter()
             .next()
             .ok_or(Refusal::NoRemoval)
     }
 
-    pub(super) fn shortlist(
+    pub(super) fn proposals(
         &mut self,
         stock: &Stock,
         request: Request<'_>,
@@ -437,7 +489,7 @@ impl<'a> Search<'a> {
                     let attempt = if cells == 0
                         && !stock
                             .section
-                            .removes_at_sampled_radius(stock.chart.world(a), stock.chart.world(b))
+                            .removes_at_sampled_radius(stock.world(a), stock.world(b))
                     {
                         Err(Refusal::NoRemoval)
                     } else {
@@ -462,6 +514,7 @@ impl<'a> Search<'a> {
                                 point: b,
                                 heading,
                                 peak,
+                                certified_peak: 0.0,
                                 allowance,
                                 slide,
                             };
