@@ -1163,6 +1163,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::WRAPPED_FLOOR,
         cutting: cutting::WRAPPED_POCKET,
         naming: naming::NamingSpec::Fixed("Wrapped pocket"),
+        client_kinds: client_aliases!(targets::WRAPPED_POCKET => ClientDisplay::named("Wrapped pocket")),
         app_supported: capabilities::WRAPPED_APP,
         template: Some(TemplateSpec::new(&[
             "region",
@@ -1184,6 +1185,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::ROTARY_SURFACE,
         cutting: cutting::ROTARY_FINISH,
         naming: naming::NamingSpec::Fixed("Rotary finish"),
+        client_kinds: client_aliases!(targets::ROTARY_FINISH => ClientDisplay::named("Rotary finish")),
         app_supported: capabilities::WRAPPED_APP,
         ..StrategySpec::new(
             ui_kinds!("Rotary finish", Other, targets::ROTARY_FINISH),

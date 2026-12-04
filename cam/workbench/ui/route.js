@@ -213,6 +213,11 @@ export function zeroBody(setup) {
 // write each part of the origin: "Top of stock, left edge and front edge of
 // the stock, on G54".
 export function describeZero(manifest, suggested, wcs) {
+  const custom = suggested?.origin?.custom;
+  if (Array.isArray(custom)) {
+    const [x, y, z] = custom.map((v) => +Number(v).toFixed(3));
+    return `The zero this job already uses, at model X${x} Y${y} Z${z}, on ${wcs ?? suggested?.wcs ?? 'its work offset'}`;
+  }
   const fields = manifest.entity('setup').fields;
   const label = (axis) => {
     const value = suggested?.origin?.[axis];

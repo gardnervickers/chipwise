@@ -1911,9 +1911,13 @@ fn finish_surface(
         {
             // At an internal shoulder the flat pass meets the form at a
             // vertical riser. Include that seam in a sculpted finish's scope.
-            // The outer bounding walls are handled by the profile.
+            // The outer bounding walls are handled by the profile. A ring,
+            // such as the wall of a groove around a bar, has its centroid in
+            // its hole: it encircles the part and is no seam under this axis.
             let xy = frame.point(centroid);
-            if (0..2).all(|axis| (part.0[axis] + 0.01..part.1[axis] - 0.01).contains(&xy[axis])) {
+            if (0..2).all(|axis| (part.0[axis] + 0.01..part.1[axis] - 0.01).contains(&xy[axis]))
+                && triangles.iter().any(|triangle| covers(triangle, centroid))
+            {
                 shoulders.extend(face["id"].as_u64());
             }
         }
@@ -1922,6 +1926,17 @@ fn finish_surface(
     floor
         .is_finite()
         .then_some((floor, steep && shallow, targets))
+}
+
+/// Whether a point in a triangle's plane lies inside it, edges included.
+fn covers(&[a, b, c]: &Tri, p: V3) -> bool {
+    let normal = cross(add(b, scale(a, -1.)), add(c, scale(a, -1.)));
+    let area = dot(normal, normal).sqrt();
+    area > 1e-12
+        && [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| {
+            let edge = cross(add(to, scale(from, -1.)), add(p, scale(from, -1.)));
+            dot(edge, normal) >= -1e-9 * area
+        })
 }
 
 /// Floors and upward-facing form surfaces are reachable from this tool axis.

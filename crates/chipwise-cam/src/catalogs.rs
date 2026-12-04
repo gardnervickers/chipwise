@@ -72,9 +72,12 @@ pub(crate) fn machine_model(id: &str) -> Result<MachineModel, String> {
 /// pivot arithmetic the controller does not.
 pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String> {
     let definition = machine_profile(&job.machine)?;
-    let turns = job.operations.iter().any(|operation| {
-        operation.orientation.is_some() || crate::engine::spec::turns_during_cut(&operation.kind)
-    });
+    // Bar stock on a rotary is planned by turning the bar.
+    let turns = matches!(job.stock, crate::Stock::Bar { .. })
+        || job.operations.iter().any(|operation| {
+            operation.orientation.is_some()
+                || crate::engine::spec::turns_during_cut(&operation.kind)
+        });
     if definition.tcp.is_none() && !definition.rotary_axes().is_empty() && turns {
         rotary_machine_model(&job.machine)
     } else {

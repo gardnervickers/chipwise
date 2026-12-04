@@ -12,7 +12,10 @@ use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
-use chipwise_cam::spec::targets::{ROTARY_FINISH, WRAPPED_POCKET};
+use chipwise_cam::{
+    rotary_plan::AxisSetting,
+    spec::targets::{ROTARY_FINISH, WRAPPED_POCKET},
+};
 
 const SPACING_MM: f64 = 0.3;
 
@@ -20,7 +23,7 @@ const SPACING_MM: f64 = 0.3;
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
-    shaft_wrapped(None, WRAPPED_POCKET, 10.0, "em3", "wrapped/shaft").await;
+    shaft_wrapped(None, WRAPPED_POCKET, 10.0, None, "wrapped/shaft").await;
 }
 
 /// The groove around the shaft: rows and walls turn full circles.
@@ -32,7 +35,7 @@ async fn shaft_groove_runs_all_the_way_around() {
         Some(SHAFT_GROOVE),
         WRAPPED_POCKET,
         10.5,
-        "em3",
+        None,
         "wrapped/shaft-groove",
     )
     .await;
@@ -50,7 +53,7 @@ async fn shaft_rotary_finish_rings_the_bar() {
         Some(SHAFT_GROOVE),
         ROTARY_FINISH,
         12.0,
-        "bm3",
+        Some("bm3"),
         "rotary/shaft-finish",
     )
     .await;
@@ -60,13 +63,13 @@ async fn shaft_rotary_finish_rings_the_bar() {
 const SHAFT_GROOVE: &[u8] = include_bytes!("../../../../../cam/samples/shaft-groove.step");
 
 /// Plan one operation of `kind` on the cylinder face of `floor_radius`
-/// with `tool`, then verify, post with pivot math and replay the post. The
+/// with `tool` or the one the job picks, then verify, post with pivot math and replay the post. The
 /// part is the shaft sample, or `step` opened with the sample's settings.
 async fn shaft_wrapped(
     step: Option<&[u8]>,
     kind: &str,
     floor_radius: f64,
-    tool: &str,
+    tool: Option<&str>,
     case_id: &str,
 ) {
     let server = App::open_with_registry(None, None).unwrap();
@@ -122,6 +125,14 @@ async fn shaft_wrapped(
         .unwrap();
     let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
     // The sample opens on round bar stock, on the bar's axis, on the PM728.
+    // The suggested zero keeps that point on the rotary's centreline.
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    assert_eq!(
+        snapshot["setups"][0]["zero"]["suggested"]["origin"]["custom"],
+        json!([0., 0., 0.]),
+        "{}",
+        snapshot["setups"][0]["zero"]
+    );
     assert_eq!(draft["settings"]["stock"]["mode"], "cylinder");
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
     let setup = draft["engine"]["setups"][0]["id"].clone();
@@ -140,17 +151,22 @@ async fn shaft_wrapped(
     )
     .await;
     let pocket = added["op"]["id"].as_str().unwrap().to_owned();
-    let edit = call(
-        &app,
-        "PATCH",
-        &format!("{job}/ops/{pocket}"),
-        json!({"toolId":tool}),
-        StatusCode::OK,
-    )
-    .await;
+    // Without a tool the job picks one that fits the picked floor.
+    let edit = match tool {
+        Some(tool) => call(
+            &app,
+            "PATCH",
+            &format!("{job}/ops/{pocket}"),
+            json!({"toolId":tool}),
+            StatusCode::OK,
+        )
+        .await["job"]
+            .clone(),
+        None => wait_for_plan(&app, &job).await,
+    };
     let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
     let planned = session.lock().unwrap().require_plan().unwrap();
-    let op = edit["job"]["setups"][0]["ops"]
+    let op = edit["setups"][0]["ops"]
         .as_array()
         .unwrap()
         .iter()
@@ -307,5 +323,171 @@ async fn shaft_wrapped(
             &chipwise_camcheck::lab::metrics_root(),
         )
         .unwrap();
+    }
+}
+
+/// A setup on a machine whose table rotary carries the part says which
+/// line turns on it: suggested from the bar, set from a pick or a line, and
+/// the work zero's Y and Z sit on it.
+#[tokio::test]
+async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan(&app, &job).await;
+    let axis = &snapshot["setups"][0]["rotaryAxis"];
+    assert_eq!(axis["source"], "suggested", "{axis}");
+    assert_eq!(axis["suggestedFrom"], "bar", "{axis}");
+    assert_eq!(axis["direction"], json!([1., 0., 0.]), "{axis}");
+    assert_eq!(axis["zeroOnAxis"], true, "{axis}");
+    let set = |axis: Value| json!({"commands":[{"action":"setupSettings","target":"top","body":{"rotaryAxis":axis}}]});
+    // A picked face gives its own axis, and the echo names the pick.
+    let edited = call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(serde_json::to_value(AxisSetting {
+            face: Some(json!("face-0")),
+            ..AxisSetting::default()
+        })
+        .unwrap()),
+        StatusCode::OK,
+    )
+    .await;
+    let axis = &edited["job"]["setups"][0]["rotaryAxis"];
+    assert_eq!(axis["source"], "set", "{axis}");
+    assert!(
+        axis.as_object()
+            .unwrap()
+            .values()
+            .any(|value| value == "face-0"),
+        "{axis}"
+    );
+    // A line beside the bar moves the zero's Y and Z onto it.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(json!({"point":[0., 5., 3.],"direction":[1., 0., 0.]})),
+        StatusCode::OK,
+    )
+    .await;
+    let snapshot = wait_for_plan(&app, &job).await;
+    let origin = &snapshot["setups"][0]["frame"]["originModel"];
+    assert!(
+        (origin[1].as_f64().unwrap() - 5.).abs() < 1e-9
+            && (origin[2].as_f64().unwrap() - 3.).abs() < 1e-9,
+        "{origin}"
+    );
+    // A line across the rotary is refused, with the reason.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(json!({"point":[0., 0., 0.],"direction":[0., 1., 0.]})),
+        StatusCode::OK,
+    )
+    .await;
+    // That plan fails, so wait for planning to stop rather than for a plan.
+    let snapshot = timeout(Duration::from_secs(60), async {
+        loop {
+            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+            if snapshot["planning"] == false {
+                return snapshot;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        snapshot["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("does not run along the machine's A axis"))),
+        "{}",
+        snapshot["readiness"]
+    );
+    // Null returns to the suggestion.
+    let edited = call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(Value::Null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        edited["job"]["setups"][0]["rotaryAxis"]["source"],
+        "suggested"
+    );
+    // A shape that is neither a pick nor a line is refused.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(serde_json::to_value(AxisSetting {
+            face: Some(json!("face-0")),
+            edge: Some(json!("edge-0")),
+            ..AxisSetting::default()
+        })
+        .unwrap()),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+}
+
+/// Bar stock on a rotary opens with a plan that turns the bar: a wrapped
+/// pocket for each coaxial floor, the groove included, no three-axis
+/// surface pass over the bar, and nothing refused.
+#[tokio::test]
+#[ignore = "STEP sample default plan"]
+async fn rotary_bar_default_plan_wraps_its_floors() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = upload(&app, "shaft-groove.step", SHAFT_GROOVE, None).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
+            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setups = snapshot["setups"].as_array().unwrap();
+    let first = setups[0]["ops"].as_array().unwrap();
+    let wrapped: Vec<_> = first
+        .iter()
+        .filter(|op| op["kind"] == WRAPPED_POCKET)
+        .collect();
+    assert_eq!(wrapped.len(), 2, "{first:?}");
+    // The upload kept the setups and operations its first, three-axis plan
+    // found. The surface pass is switched off and nothing enabled refuses.
+    for op in setups
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+        .filter(|op| op["enabled"] == true)
+    {
+        assert!(
+            op["status"] == "generated",
+            "{} {} {}",
+            op["name"],
+            op["status"],
+            op["reason"]
+        );
     }
 }

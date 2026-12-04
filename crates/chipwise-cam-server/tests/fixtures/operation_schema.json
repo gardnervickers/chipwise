@@ -17362,23 +17362,14 @@
         }
       ],
       "targets": {
-        "featureKinds": [
-          "any"
-        ],
+        "featureKinds": [],
         "holeKinds": [],
         "faces": [
           "surface"
         ],
-        "edges": [
-          "openChain",
-          "closedLoop"
-        ],
+        "edges": [],
         "minCount": 1,
-        "filters": [
-          "allTopFaces",
-          "allOuterTopEdges",
-          "allHoleEdges"
-        ],
+        "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false
@@ -17822,23 +17813,14 @@
         }
       ],
       "targets": {
-        "featureKinds": [
-          "any"
-        ],
+        "featureKinds": [],
         "holeKinds": [],
         "faces": [
           "surface"
         ],
-        "edges": [
-          "openChain",
-          "closedLoop"
-        ],
+        "edges": [],
         "minCount": 1,
-        "filters": [
-          "allTopFaces",
-          "allOuterTopEdges",
-          "allHoleEdges"
-        ],
+        "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
         "ownsFlatFaces": false

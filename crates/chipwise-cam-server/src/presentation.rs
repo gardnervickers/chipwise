@@ -548,10 +548,25 @@ pub(crate) fn snapshot(
             let origin = &view["origin"];
             let suggested = if origin.is_object() && origin["custom"].is_null() {
                 json!({"x":origin["x"], "y":origin["y"], "z":origin["z"], "ref":origin["reference"]})
+            } else if let Some(custom) = origin["custom"].as_array().filter(|point| point.len() == 3) {
+                // A zero placed at a model point, such as on a bar's rotary
+                // centreline, stays where it is.
+                json!({"custom":custom, "ref":"stock"})
             } else {
                 json!({"x":"min","y":"min","z":"stockTop","ref":"stock"})
             };
             view["zero"] = json!({"set":zero_set, "suggested":{"origin":suggested, "wcs":setup.work_offset}});
+            // The line that turns on a table rotary, set or suggested.
+            if let Some(part) = part {
+                let effective = planned.map_or(job, |plan| &plan.job);
+                let setting = draft
+                    .setup_settings
+                    .get(&setup.id)
+                    .map_or(&Value::Null, |values| &values["rotaryAxis"]);
+                if let Some(axis) = chipwise_cam::rotary_plan::axis_view(effective, part, setting) {
+                    view["rotaryAxis"] = axis;
+                }
+            }
             let (settable, refused) = crate::draft::settable(setup);
             view["settable"] = json!(settable);
             if !refused.is_empty() {
