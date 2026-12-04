@@ -10,6 +10,8 @@ name = "chipwise-cam"
 path = "src/main.rs"
 
 [features]
+# The new adaptive planner is built in by default; posting it stays blocked.
+default = ["prepared-native"]
 prepared-native = ["dep:chipwise-s5-adapter", "chipwise-s5-adapter/prepared-native"]
 
 [dependencies]
