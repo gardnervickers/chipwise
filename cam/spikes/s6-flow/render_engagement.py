@@ -12,7 +12,7 @@ LABELS = ("< 0.25×", "0.25–0.75×", "0.75–1.05×", "1.05–1.25×", "> 1.25
 LIMITS = (0.25, 0.75, 1.05, 1.25)
 
 
-def draw(input_path, plan_path, title, output):
+def draw(input_path, plan_path, title, output, linked_path=None):
     level = json.loads(input_path.read_text())
     section = level["section"]
     plan = json.loads(plan_path.read_text())
@@ -59,6 +59,31 @@ def draw(input_path, plan_path, title, output):
         data = "".join(segments)
         body.append(f'<path d="{data}" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round"/>')
 
+    if linked_path is not None:
+        linked = json.loads(linked_path.read_text())
+        poses = linked["after_path"]
+        tags = linked["pass_tags"]
+        if len(tags) != len(passes):
+            raise ValueError("linked path does not tag every plotted pass")
+        draws = []
+        for index, run in enumerate(passes[:-1]):
+            if not run.get("air_departure_replaced"):
+                continue
+            start = tags[index]["last_chord"]
+            end = tags[index + 1]["first_chord"]
+            join = poses[start:end]
+            if len(join) > 1 and all(
+                pose["kind"] == "Link" and pose["z_chart_depth"] == level["depth"]
+                for pose in join[1:]
+            ):
+                draws.append("M" + "L".join(xy((pose["x"], pose["y"])) for pose in join))
+        if draws:
+            body.append(f'<path d="{" ".join(draws)}" fill="none" stroke="#14805e" '
+                        'stroke-width="2.4" stroke-dasharray="4 3"/>')
+            body.append('<path d="M591,75h22" stroke="#14805e" stroke-width="2.4" '
+                        'stroke-dasharray="4 3"/>')
+            body.append('<text x="621" y="80" font-size="14">Paired-exit link</text>')
+
     entries = plan.get("entries", [])
     for entry in entries:
         orbit = "L".join(map(xy, entry["orbit"]))
@@ -67,9 +92,9 @@ def draw(input_path, plan_path, title, output):
         x, y = xy(entry["centre"]).split(",")
         body.append(f'<circle cx="{x}" cy="{y}" r="2.5" fill="#6c4095"/>')
     if entries:
-        body.append('<path d="M733,75h22" stroke="#6c4095" stroke-width="2.6" '
+        body.append('<path d="M813,75h22" stroke="#6c4095" stroke-width="2.6" '
                     'stroke-dasharray="4 2"/>')
-        body.append('<text x="763" y="80" font-size="14">Helix (axial entry)</text>')
+        body.append('<text x="843" y="80" font-size="14">Helix (axial entry)</text>')
 
     body.append('<text x="54" y="832" font-size="14" font-weight="650">Engagement / aim</text>')
     for index, (color, label) in enumerate(zip(COLORS, LABELS)):
@@ -92,5 +117,6 @@ if __name__ == "__main__":
     parser.add_argument("plan", type=Path)
     parser.add_argument("title")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--linked", type=Path, help="show the chosen links at paired exits")
     args = parser.parse_args()
-    draw(args.section, args.plan, args.title, args.output)
+    draw(args.section, args.plan, args.title, args.output, args.linked)

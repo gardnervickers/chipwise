@@ -9,6 +9,7 @@ use std::f64::consts::TAU;
 
 mod closed;
 mod open_bay;
+mod open_exit;
 mod pocket;
 
 pub use pocket::{Gap, Helix};
@@ -50,6 +51,9 @@ pub struct Pass {
     pub sample_points: Vec<Point>,
     pub engagement_rad: Vec<f64>,
     pub radial_depth_mm: Vec<f64>,
+    pub air_departure_replaced: bool,
+    #[serde(skip)]
+    air_exit: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -559,6 +563,8 @@ fn sample_pass(
         sample_points,
         engagement_rad,
         radial_depth_mm,
+        air_departure_replaced: false,
+        air_exit: None,
     }
 }
 
@@ -663,6 +669,7 @@ impl Flow<'_> {
             );
         }
         let stretches = active_stretches(&path, &live, &self.directions, radius);
+        let blank = Region::new(&rings(&self.level.section.stock_polylines));
         for mut stretch in stretches {
             let live = Region::new(&self.live);
             let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
@@ -676,7 +683,25 @@ impl Flow<'_> {
             if !wall {
                 let aim = self.level.max_engagement_rad;
                 let step = self.level.stepover.min(radius * (1.0 - aim.cos()));
-                stretch = open_bay::trim_close_ends(stretch, self, &live, step);
+                let trimmed = open_bay::trim_close_ends(stretch.clone(), self, step);
+                // A converging start may be in stock. Retain the original
+                // approach if the trimmed start has no bounded climb lead.
+                if trimmed.len() < 2
+                    || trimmed.first() == stretch.first()
+                    || lead(
+                        &trimmed,
+                        &domain,
+                        &live,
+                        &blocked,
+                        &self.directions,
+                        radius,
+                        limit,
+                        true,
+                    )
+                    .is_some()
+                {
+                    stretch = trimmed;
+                }
             }
             if stretch.len() < 2 {
                 continue;
@@ -720,7 +745,7 @@ impl Flow<'_> {
             {
                 stretch.splice(..1, approach);
             }
-            if let Some(departure) = lead(
+            let departure = lead(
                 &stretch,
                 &domain,
                 &live,
@@ -729,10 +754,23 @@ impl Flow<'_> {
                 radius,
                 limit,
                 false,
-            ) {
-                stretch.extend(departure.into_iter().skip(1));
+            )
+            .unwrap_or_default();
+            stretch.extend(departure.iter().copied().skip(1));
+            let previous = self
+                .passes
+                .last()
+                .is_some_and(|pass| pass.air_exit.is_some());
+            let before = (previous || departure.len() >= 3).then(|| self.live.clone());
+            if self.commit_pass(stretch, wall, false)
+                && let Some(before) = before
+            {
+                let (current, prior) = self.passes.split_last_mut().unwrap();
+                if let Some(prior) = prior.last_mut() {
+                    open_exit::pair(prior, current.points[0], &before, &self.domain, &blank, radius);
+                }
+                current.air_exit = open_exit::air_exit(current, &departure, &blank, &before, radius);
             }
-            self.commit_pass(stretch, wall, false);
         }
     }
 
@@ -877,6 +915,9 @@ impl Flow<'_> {
                 }
             }
             let Some(curve) = best else { break };
+            if best_removal < (step / 8.0) * radius * GRID.powi(2) {
+                break;
+            }
             if !self.commit_pass(curve, false, true) {
                 break;
             }
@@ -1078,6 +1119,7 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         }
         bands += closed::plan(&mut flow, &reach, step, &mut entries, &mut gaps)?;
     }
+    gaps.extend(pocket::clearance_margin(section, &flow.live, &reach, radius));
     let reachable_remaining_mm2 =
         area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) / GRID.powi(2);
 

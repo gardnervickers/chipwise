@@ -26,6 +26,15 @@ struct PlanInput {
     plan_wall_ms: f64,
     #[serde(default)]
     entries: Vec<HelixInput>,
+    #[serde(default)]
+    gaps: Vec<GapInput>,
+}
+
+#[derive(Deserialize)]
+struct GapInput {
+    reason: String,
+    area_mm2: f64,
+    polylines: Vec<Vec<Point>>,
 }
 
 #[derive(Deserialize)]
@@ -235,6 +244,25 @@ fn link_level(
         LINK_MARGIN,
     );
     level.validate(&output).map_err(str::to_owned)?;
+    let gaps = flow
+        .gaps
+        .iter()
+        .map(|gap| {
+            let location = gap
+                .polylines
+                .iter()
+                .flatten()
+                .next()
+                .ok_or("Flow gap has no location")?;
+            Ok(json!({
+                "kind": "flow",
+                "reason": gap.reason,
+                "location": location,
+                "area_mm2": gap.area_mm2,
+                "polylines": gap.polylines,
+            }))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     Ok(json!({
         "after_path": output,
         "pass_tags": pass_tags,
@@ -249,6 +277,7 @@ fn link_level(
         "tool_radius": level.tool_radius,
         "stepover": level.stepover,
         "max_engagement_rad": level.max_engagement_rad,
+        "gaps": gaps,
     }))
 }
 

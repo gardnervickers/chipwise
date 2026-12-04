@@ -1,25 +1,17 @@
 use super::{
-    EndType, FillRule, Flow, GRID, Path64, Paths64, Point, Region, SAG, TAU, WALL_MARGIN,
-    area_paths, difference_64, direction, distance, dot, edge_contact, intersect_64, mix, mm,
-    near_segment, offset, sampled, sweep,
+    FillRule, Flow, GRID, Path64, Paths64, Point, Region, area_paths, difference_64, direction,
+    distance, dot, edge_contact, intersect_64, mix, mm, near_segment, sampled, sweep,
 };
 use std::ops::Range;
 
-/// Remove converging tails where an earlier pass already swept an adjacent rail.
-/// Keep a short collar to let the ordinary lead builder join the trimmed cut.
-pub(super) fn trim_close_ends(path: Path64, flow: &Flow<'_>, live: &Region, step: f64) -> Path64 {
+/// End an open cut where its rail converges onto an earlier climb pass.
+pub(super) fn trim_close_ends(path: Path64, flow: &Flow<'_>, step: f64) -> Path64 {
     if path.len() < 3 || path.first() == path.last() {
         return path;
     }
     let radius = flow.level.tool_radius;
-    let directions = &flow.directions;
     let spacing = step / 4.0;
-    let thin_angle = (1.0 - spacing / radius).acos();
-    let thin_contacts = (thin_angle / (TAU / 2.0) * directions.len() as f64).ceil() as usize;
     let close = |edge: &[super::Point64]| {
-        if edge_contact(live, directions, edge, radius).total() > thin_contacts {
-            return false;
-        }
         let [a, b] = [mm(edge[0]), mm(edge[1])];
         let p = mix(a, b, 0.5);
         let tangent = direction(a, b);
@@ -39,10 +31,29 @@ pub(super) fn trim_close_ends(path: Path64, flow: &Flow<'_>, live: &Region, step
                 })
             })
     };
-    let first = path.windows(2).position(|edge| !close(edge));
-    let last = path.windows(2).rposition(|edge| !close(edge));
+    // A short break between adjacent rail chords is not a new band.
+    let separated = |edges: &mut dyn Iterator<Item = (usize, &[super::Point64])>| {
+        let mut start = 0;
+        let mut span = 0.0;
+        for (index, edge) in edges {
+            if close(edge) {
+                span = 0.0;
+            } else {
+                if span == 0.0 {
+                    start = index;
+                }
+                span += distance(mm(edge[0]), mm(edge[1]));
+                if span >= spacing {
+                    return Some(start);
+                }
+            }
+        }
+        None
+    };
+    let first = separated(&mut path.windows(2).enumerate());
+    let last = separated(&mut path.windows(2).enumerate().rev());
     let (start, end) = match (first, last) {
-        (Some(first), Some(last)) => (first.saturating_sub(1), (last + 3).min(path.len())),
+        (Some(first), Some(last)) => (first, last + 2),
         _ => (0, 0),
     };
     let len = path.len();
@@ -50,12 +61,8 @@ pub(super) fn trim_close_ends(path: Path64, flow: &Flow<'_>, live: &Region, step
         return path;
     }
     let full = sweep(&path, radius);
-    let blocked = Region::new(&offset(&flow.live, radius + WALL_MARGIN, EndType::Polygon));
     let try_trim = |retained: Range<usize>| {
-        if retained.start > 0 && blocked.contains(mm(path[retained.start])) {
-            return None;
-        }
-        let trimmed = path[retained].to_vec();
+        let trimmed = path[retained.clone()].to_vec();
         let kept = if trimmed.is_empty() {
             Vec::new()
         } else {
@@ -63,7 +70,13 @@ pub(super) fn trim_close_ends(path: Path64, flow: &Flow<'_>, live: &Region, step
         };
         let skipped = difference_64(&full, &kept, FillRule::NonZero);
         let lost_area = area_paths(&intersect_64(&skipped, &flow.live, FillRule::NonZero));
-        (lost_area <= radius * SAG * GRID.powi(2) / 4.0).then_some(trimmed)
+        // Bound the average width of stock a shortened rail leaves behind.
+        let lost_length = path[..=retained.start]
+            .windows(2)
+            .chain(path[retained.end.saturating_sub(1)..].windows(2))
+            .map(|edge| distance(mm(edge[0]), mm(edge[1])))
+            .sum::<f64>();
+        (lost_area <= lost_length * spacing * GRID.powi(2)).then_some(trimmed)
     };
     if let Some(trimmed) = try_trim(start..end) {
         return trimmed;
