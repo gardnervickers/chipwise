@@ -156,7 +156,6 @@ async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
     eprintln!(
         "{name} server replay summaries {summaries:#?}\nFinal stock {coverage:#?}\nPrimary residuals {residual_names:?}"
     );
-    job.set_zeros(job.plan(1).await).await;
     let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(post["export"]["eligible"], true, "{post}");
     let files = post["files"].as_array().unwrap();
@@ -729,15 +728,8 @@ async fn setup_settings_round_trip_the_snapshot_origin() {
     assert_eq!(initial["setups"][1]["origin"]["reference"], "part");
 }
 
-/// Readiness apart from unset zeros, which setting an origin clears; a job
-/// with any setup still unzeroed stays blocked either way.
 fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
-    let blockers: Vec<_> = plan["readiness"]["blockers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|blocker| blocker["kind"] != "zero")
-        .collect();
+    let blockers = plan["readiness"]["blockers"].as_array().unwrap();
     let kinds = blockers
         .iter()
         .map(|blocker| blocker["kind"].clone())
@@ -1014,7 +1006,7 @@ async fn keep_out_over_a_datum_pad_plans_around_it() {
     let pad = json!({"items":[{"id":"pad","name":"Datum pad","kind":"box","center":[-50,-30],
         "size":[20,20],"zMin":26.1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]});
     let edit = job.edit("PUT", "/fixtures", pad, rev(&initial)).await;
-    let guarded = job.set_zeros(job.plan(rev(&edit)).await).await;
+    let guarded = job.plan(rev(&edit)).await;
     assert_eq!(
         guarded["readiness"]["blockers"],
         json!([]),
@@ -1037,22 +1029,23 @@ async fn keep_out_over_a_datum_pad_plans_around_it() {
     );
 }
 
-/// Each setup's zero starts unset, with the planner's own origin as the
-/// suggestion, and counts as set once the suggestion is sent back.
+/// Each setup starts on the default zero, the planner's own origin, and
+/// counts as chosen once a zero is sent back.
 #[tokio::test]
 async fn accepting_the_suggested_zero_sets_each_setup_zero() {
     let (job, initial) = two_setup_cube().await;
     let mut snapshot = initial;
     for index in 0..2 {
         let setup = &snapshot["setups"][index];
-        assert_eq!(setup["zero"]["set"], false, "{}", setup["zero"]);
+        assert_eq!(setup["zero"]["set"], true, "{}", setup["zero"]);
+        assert_eq!(setup["zero"]["chosen"], false, "{}", setup["zero"]);
         let suggested = &setup["zero"]["suggested"];
         assert_eq!(suggested["origin"]["z"], setup["origin"]["z"]);
         assert_eq!(suggested["wcs"], setup["wcs"]);
         let id = setup["id"].as_str().unwrap().to_owned();
         let body = json!({"origin":suggested["origin"], "wcs":suggested["wcs"]});
         snapshot = setup_settings(&job, &id, body, rev(&snapshot)).await;
-        assert_eq!(snapshot["setups"][index]["zero"]["set"], true);
+        assert_eq!(snapshot["setups"][index]["zero"]["chosen"], true);
     }
-    assert_eq!(snapshot["setups"][0]["zero"]["set"], true);
+    assert_eq!(snapshot["setups"][0]["zero"]["chosen"], true);
 }

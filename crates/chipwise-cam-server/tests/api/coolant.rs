@@ -86,7 +86,6 @@ async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
             .iter()
             .any(|note| { note["kind"] == "coolant_fallback" && note["text"] == reason })
     );
-    job.set_zeros(snapshot.clone()).await;
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["export"]["eligible"], true, "{posted}");
     let bytes = response_bytes(
@@ -122,7 +121,6 @@ async fn delrin_coolant_posts_m7_when_the_dialect_declares_air() {
     let snapshot = job.plan(rev(&restored)).await;
     assert_eq!(snapshot["settings"]["coolantStatus"]["value"], "air");
     assert!(snapshot["settings"]["coolantStatus"]["unsupported"]["air"].is_null());
-    job.set_zeros(snapshot.clone()).await;
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["export"]["eligible"], true, "{posted}");
     let url = posted["files"][0]["url"].as_str().unwrap();
