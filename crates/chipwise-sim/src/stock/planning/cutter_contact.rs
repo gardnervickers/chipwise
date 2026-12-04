@@ -1,0 +1,251 @@
+//! Intersection of translated flat cutters with the native dexel intervals.
+
+use super::{PlanningStock, Point, Range, UNCUT, axes, ray_point};
+
+/// A fixed Cartesian flat cutter swept between two part-frame tips.
+#[derive(Clone, Copy, Debug)]
+pub struct FlatCutterSweep {
+    pub from: Point,
+    pub to: Point,
+    pub axis: Point,
+    pub radius_mm: f64,
+    pub flute_mm: f64,
+    /// Allowed penetration, applied equally to the cylindrical side and caps.
+    pub tolerance_mm: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CutterColumnAudit {
+    pub columns_tested: usize,
+    pub verdict: CutterColumnVerdict,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CutterColumnVerdict {
+    Clear,
+    Contact {
+        /// A native dexel point within both live material and the cutter sweep.
+        point: Point,
+        /// Certified lower bound on penetration at this column, in mm.
+        depth_mm: f64,
+    },
+    Unresolved,
+}
+
+impl CutterColumnAudit {
+    pub fn unresolved() -> Self {
+        Self {
+            columns_tested: 0,
+            verdict: CutterColumnVerdict::Unresolved,
+        }
+    }
+}
+
+impl PlanningStock {
+    /// Check every native ray in the sweep's projected bounds, on all three
+    /// grids. Only uncut ray intervals decide contact; no boundary is meshed.
+    pub fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
+        let Some(spindle) = motion.axis.iter().position(|v| v.abs() == 1.0) else {
+            return CutterColumnAudit::unresolved();
+        };
+        let FlatCutterSweep {
+            from,
+            to,
+            axis,
+            radius_mm,
+            flute_mm,
+            tolerance_mm,
+        } = motion;
+        if (0..3).any(|i| i != spindle && axis[i] != 0.0)
+            || !from.into_iter().chain(to).all(f64::is_finite)
+            || !radius_mm.is_finite()
+            || radius_mm <= 0.0
+            || !flute_mm.is_finite()
+            || flute_mm <= 0.0
+            || !tolerance_mm.is_finite()
+            || tolerance_mm <= 0.0
+        {
+            return CutterColumnAudit::unresolved();
+        }
+        let grid = self.stock.grid;
+        let cap = flute_mm * axis[spindle];
+        let axial = Range::new(cap.min(0.0), cap.max(0.0));
+        let pad = super::clearance::cylinder_roundoff(grid, from, to, radius_mm + flute_mm);
+        let lo = std::array::from_fn(|i| {
+            from[i].min(to[i]) - pad + if i == spindle { axial.low } else { -radius_mm }
+        });
+        let hi = std::array::from_fn(|i| {
+            from[i].max(to[i]) + pad + if i == spindle { axial.high } else { radius_mm }
+        });
+        let delta = std::array::from_fn(|i| to[i] - from[i]);
+        if !lo.into_iter().chain(hi).chain(delta).all(f64::is_finite) || pad >= tolerance_mm {
+            return CutterColumnAudit::unresolved();
+        }
+        let mut result = CutterColumnAudit {
+            columns_tested: 0,
+            verdict: CutterColumnVerdict::Clear,
+        };
+        if (0..3).any(|i| lo[i] > grid.max[i] || hi[i] < grid.min[i]) {
+            return result;
+        }
+        let first = grid.coord_index(lo);
+        let last = grid.coord_index(hi);
+        for axis in 0..3 {
+            let (u, v) = axes(axis);
+            for row in first[v]..=last[v] {
+                for col in first[u]..=last[u] {
+                    result.columns_tested += 1;
+                    let ray = &self.stock.rays[axis][col + grid.dims[u] * row];
+                    let Some(material) = ray.material else {
+                        continue;
+                    };
+                    if material.high < lo[axis] || material.low > hi[axis] {
+                        continue;
+                    }
+                    let mut point = ray_point(grid, axis, col, row);
+                    let relative = std::array::from_fn(|i| point[i] - from[i]);
+                    let section = |inset| {
+                        let r = radius_mm - inset;
+                        let slab = Range::new(axial.low + inset, axial.high - inset);
+                        if r <= 0.0 || slab.low >= slab.high {
+                            return None;
+                        }
+                        let range = cylinder_section(spindle, axis, relative, delta, r, slab)?;
+                        Some(Range::new(range.low + from[axis], range.high + from[axis]))
+                    };
+                    let Some(outer) = section(tolerance_mm - pad) else {
+                        continue;
+                    };
+                    if !ray.has_material(outer) {
+                        continue;
+                    }
+                    if let Some(mut inner) =
+                        section(tolerance_mm + pad).filter(|range| ray.has_material(*range))
+                    {
+                        // Tighten the lower bound at this first witnessed
+                        // column. Keep the interval that certified that bound.
+                        let mut low = tolerance_mm;
+                        let mut high = radius_mm.min(flute_mm / 2.0);
+                        while high - low > tolerance_mm {
+                            let depth = low.midpoint(high);
+                            if depth <= low || depth >= high {
+                                break;
+                            }
+                            if let Some(range) =
+                                section(depth + pad).filter(|range| ray.has_material(*range))
+                            {
+                                low = depth;
+                                inner = range;
+                            } else {
+                                high = depth;
+                            }
+                        }
+                        let first = ray.intervals.partition_upper(|end| end <= inner.low);
+                        if let Some(overlap) = ray
+                            .intervals
+                            .from(first)
+                            .take_while(|interval| interval.range.low < inner.high)
+                            .find(|interval| interval.source == UNCUT)
+                        {
+                            point[axis] = inner
+                                .low
+                                .max(overlap.range.low)
+                                .midpoint(inner.high.min(overlap.range.high));
+                            result.verdict = CutterColumnVerdict::Contact {
+                                point,
+                                depth_mm: low,
+                            };
+                            return result;
+                        }
+                    }
+                    // A column between the two roundoff bounds cannot certify
+                    // clearance. Keep searching for a definite contact.
+                    result.verdict = CutterColumnVerdict::Unresolved;
+                }
+            }
+        }
+        result
+    }
+}
+
+/// Sweep time for which a translated interval contains a query coordinate.
+/// No small-motion cutoff: a nonzero translation can cross a thin interval.
+fn times(query: f64, speed: f64, band: Range) -> Option<Range> {
+    if speed == 0.0 {
+        return (query >= band.low && query <= band.high).then_some(Range::new(0.0, 1.0));
+    }
+    let a = (query - band.low) / speed;
+    let b = (query - band.high) / speed;
+    let lo = a.min(b).max(0.0);
+    let hi = a.max(b).min(1.0);
+    (lo <= hi).then_some(Range::new(lo, hi))
+}
+
+/// Intersect a dexel centreline with a Cartesian swept cylinder. Use local
+/// coordinates at the first tip. The axial dexel clips travel to the disk.
+/// A transverse dexel clips travel to its height, then slices the resulting
+/// planar capsule into its two end disks and straight sides.
+fn cylinder_section(
+    spindle: usize,
+    ray: usize,
+    p: Point,
+    d: Point,
+    radius: f64,
+    slab: Range,
+) -> Option<Range> {
+    if ray == spindle {
+        let (u, v) = axes(spindle);
+        let length = d[u].hypot(d[v]);
+        let (a, b) = if length == 0.0 {
+            (p[u].hypot(p[v]) <= radius).then_some((0.0, 1.0))?
+        } else {
+            let ux = d[u] / length;
+            let uy = d[v] / length;
+            let radial = p[u].mul_add(uy, -p[v] * ux).abs();
+            if radial > radius {
+                return None;
+            }
+            let along = p[u].mul_add(ux, p[v] * uy);
+            let half = ((radius - radial) * (radius + radial)).sqrt();
+            let first = ((along - half) / length).max(0.0);
+            let last = ((along + half) / length).min(1.0);
+            if first > last {
+                return None;
+            }
+            (first, last)
+        };
+        let z = d[spindle];
+        return Some(Range::new(
+            (a * z).min(b * z) + slab.low,
+            (a * z).max(b * z) + slab.high,
+        ));
+    }
+    let across = (0..3).find(|&i| i != spindle && i != ray)?;
+    let t = times(p[spindle], d[spindle], slab)?;
+    let y = p[across];
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for t_end in [t.low, t.high] {
+        let gap = (d[across] * t_end - y).abs();
+        if gap <= radius {
+            let x = d[ray] * t_end;
+            let half = ((radius - gap) * (radius + gap)).sqrt();
+            low = low.min(x - half);
+            high = high.max(x + half);
+        }
+    }
+    if d[across] != 0.0 {
+        let length = d[ray].hypot(d[across]);
+        let nx = -radius * (d[across] / length);
+        let ny = radius * (d[ray] / length);
+        for (ox, oy) in [(nx, ny), (-nx, -ny)] {
+            let f = (y - oy) / d[across];
+            if f >= t.low && f <= t.high {
+                let x = d[ray].mul_add(f, ox);
+                low = low.min(x);
+                high = high.max(x);
+            }
+        }
+    }
+    (low <= high).then_some(Range::new(low, high))
+}

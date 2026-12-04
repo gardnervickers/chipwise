@@ -686,6 +686,95 @@ impl Ray {
     }
 }
 
+// Snap tiny end remnants with the same rule in both replay representations.
+const RAY_SNAP_MM: f64 = 1e-9;
+
+fn clipped_removal(live: Range, range: Range) -> Option<Range> {
+    let mut removed = live.intersect(range)?;
+    if removed.low - live.low < RAY_SNAP_MM {
+        removed.low = live.low;
+    }
+    if live.high - removed.high < RAY_SNAP_MM {
+        removed.high = live.high;
+    }
+    Some(removed)
+}
+
+fn compare_intervals(a: &Interval, b: &Interval) -> std::cmp::Ordering {
+    // Signed zeros compare as equal coordinates. The upper endpoint orders
+    // any zero-length transferred slots before a longer slot.
+    let compare = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0));
+    compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
+}
+
+impl Ray {
+    /// A single sweep can splice one sorted interval archive in place order.
+    /// Keep all first-removal sources and the regular replay's bound cache.
+    fn after_single_removal(&self, range: Range, source: u32, compact: bool) -> Self {
+        // Disjoint live intervals can add at most two boundary fragments.
+        let mut intervals = Vec::with_capacity(self.intervals.len() + 2);
+        let mut first_live = None::<Range>;
+        let mut last_live = None::<Range>;
+        let mut live_count = 0;
+        let mut append = |range: Range, source| {
+            if source == UNCUT {
+                first_live.get_or_insert(range);
+                last_live = Some(range);
+                live_count += 1;
+            }
+            intervals.push(Interval { range, source });
+        };
+        let mut changed = false;
+        for interval in self.intervals.iter() {
+            let live = interval.range;
+            if live.low == live.high {
+                // Transferred placeholders can tie with slots emitted by
+                // both sides of the split. Preserve the general stable order.
+                let mut updated = RaySweep::from_ray(self);
+                updated.remove(range, source);
+                return updated.finish(compact);
+            }
+            if interval.source != UNCUT || live.high <= range.low || live.low >= range.high {
+                append(live, interval.source);
+                continue;
+            }
+            let Some(removed) = clipped_removal(live, range) else {
+                append(live, UNCUT);
+                continue;
+            };
+            changed = true;
+            if removed.low > live.low + RAY_SNAP_MM {
+                append(Range::new(live.low, removed.low), UNCUT);
+            }
+            append(removed, source);
+            if removed.high < live.high - RAY_SNAP_MM {
+                append(Range::new(removed.high, live.high), UNCUT);
+            }
+        }
+        let material = if changed
+            && self
+                .material
+                .is_some_and(|m| range.low <= m.low || range.high >= m.high)
+        {
+            first_live
+                .zip(last_live)
+                .map(|(first, last)| Range::new(first.low, last.high))
+        } else {
+            self.material
+        };
+        // Preserve the general archive order even at snapped endpoints.
+        if !intervals.is_sorted_by(|a, b| !compare_intervals(a, b).is_gt()) {
+            intervals.sort_by(compare_intervals);
+        }
+        let exact_envelope = live_count == 1
+            && first_live
+                .zip(material)
+                .is_some_and(|(live, bounds)| bounds.low == live.low && bounds.high == live.high);
+        let live_check = LiveCheck::new(&intervals, live_count, exact_envelope);
+        Ray::new(Archive::new(intervals, compact), material, live_check)
+    }
+}
+
 /// Temporary sweep state. Only live material participates in clipping.
 /// Archived intervals keep their first-removal source through finalization.
 struct RaySweep {
@@ -726,29 +815,23 @@ impl RaySweep {
             if live.low >= range.high {
                 break;
             }
-            let Some(mut removed) = live.intersect(range) else {
+            let Some(removed) = clipped_removal(live, range) else {
                 i += 1;
                 continue;
             };
-            if removed.low - live.low < 1e-9 {
-                removed.low = live.low;
-            }
-            if live.high - removed.high < 1e-9 {
-                removed.high = live.high;
-            }
             changed = true;
             self.removed.push(Interval {
                 range: removed,
                 source,
             });
-            if removed.low > live.low + 1e-9 {
+            if removed.low > live.low + RAY_SNAP_MM {
                 self.live[i].high = removed.low;
                 i += 1;
-                if removed.high < live.high - 1e-9 {
+                if removed.high < live.high - RAY_SNAP_MM {
                     self.live.insert(i, Range::new(removed.high, live.high));
                     break;
                 }
-            } else if removed.high < live.high - 1e-9 {
+            } else if removed.high < live.high - RAY_SNAP_MM {
                 self.live[i].low = removed.high;
                 break;
             } else {
@@ -782,12 +865,7 @@ impl RaySweep {
                 range,
                 source: UNCUT,
             }));
-        self.removed.sort_by(|a, b| {
-            // Signed zeros compare as equal coordinates. The upper endpoint
-            // orders any zero-length transferred slots before a longer slot.
-            let compare = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0));
-            compare(a.range.low, b.range.low).then_with(|| compare(a.range.high, b.range.high))
-        });
+        self.removed.sort_by(compare_intervals);
         let live_check = LiveCheck::new(&self.removed, live_count, exact_envelope);
         Ray::new(
             Archive::new(self.removed, compact),
@@ -812,8 +890,14 @@ struct RecordedSweep {
 struct Tile {
     begin: [usize; 2],
     end: [usize; 2],
-    rays: Vec<Ray>,
+    rays: TileRays,
     sweeps: Vec<u32>,
+}
+
+#[derive(Debug)]
+enum TileRays {
+    Dense(Vec<Ray>),
+    Changed(Vec<(usize, Ray)>),
 }
 
 fn axes(axis: usize) -> (usize, usize) {
@@ -1325,24 +1409,95 @@ fn sweep_grid(
     interval_budget: Option<&AtomicUsize>,
     canceled: &AtomicBool,
 ) -> Result<Vec<Ray>, String> {
+    let tiles = sweep_tiles(
+        grid,
+        axis,
+        limits,
+        initial,
+        sweeps,
+        source_offset,
+        interval_budget,
+        canceled,
+        false,
+    )?;
+    let (u, v) = axes(axis);
+    let ntu = grid.dims[u].div_ceil(TILE);
+    let mut tiles: Vec<_> = tiles
+        .into_iter()
+        .map(|tile| {
+            let TileRays::Dense(rays) = tile.rays else {
+                unreachable!("dense sweep")
+            };
+            (tile.begin[0]..tile.end[0], rays.into_iter())
+        })
+        .collect();
+    let mut rays = Vec::with_capacity(grid.dims[u] * grid.dims[v]);
+    for (band, tile_row) in tiles.chunks_mut(ntu).enumerate() {
+        let first = band * TILE;
+        for row in first..(first + TILE).min(grid.dims[v]) {
+            let offset = row * grid.dims[u];
+            for (columns, tile_rays) in tile_row.iter_mut() {
+                if let InitialStock::Continued(previous) = initial
+                    && tile_rays.len() == 0
+                {
+                    rays.extend(
+                        columns
+                            .clone()
+                            .map(|column| previous[offset + column].clone()),
+                    );
+                } else {
+                    rays.extend(tile_rays.by_ref().take(columns.len()));
+                }
+            }
+        }
+    }
+    Ok(rays)
+}
+
+// Both full snapshots and prepared replay deltas use these exact same bins
+// and per-ray solvers. A continued tile without a sweep keeps no local copy.
+#[allow(clippy::too_many_arguments)]
+fn sweep_tiles(
+    grid: Grid,
+    axis: usize,
+    limits: Range,
+    initial: InitialStock<'_>,
+    sweeps: &[RecordedSweep],
+    source_offset: u32,
+    interval_budget: Option<&AtomicUsize>,
+    canceled: &AtomicBool,
+    sparse_bins: bool,
+) -> Result<Vec<Tile>, String> {
+    let sparse_predecessor = match initial {
+        InitialStock::Continued(previous) if sparse_bins => Some(previous),
+        _ => None,
+    };
     let (u, v) = axes(axis);
     let ntu = grid.dims[u].div_ceil(TILE);
     let ntv = grid.dims[v].div_ceil(TILE);
-    let mut tiles: Vec<Tile> = (0..ntu * ntv)
-        .map(|id| {
-            let begin = [id % ntu * TILE, id / ntu * TILE];
-            let end = [
-                (begin[0] + TILE).min(grid.dims[u]),
-                (begin[1] + TILE).min(grid.dims[v]),
-            ];
-            Tile {
-                begin,
-                end,
-                rays: Vec::new(),
-                sweeps: Vec::new(),
-            }
-        })
-        .collect();
+    let tile_at = |id: usize| {
+        let begin = [id % ntu * TILE, id / ntu * TILE];
+        let end = [
+            (begin[0] + TILE).min(grid.dims[u]),
+            (begin[1] + TILE).min(grid.dims[v]),
+        ];
+        Tile {
+            begin,
+            end,
+            rays: if sparse_bins {
+                TileRays::Changed(Vec::new())
+            } else {
+                TileRays::Dense(Vec::new())
+            },
+            sweeps: Vec::new(),
+        }
+    };
+    let mut tiles: Vec<_> = if sparse_bins {
+        Vec::new()
+    } else {
+        (0..ntu * ntv).map(tile_at).collect()
+    };
+    let mut active_tiles = BTreeMap::new();
     let footprints: Vec<_> = sweeps
         .iter()
         .map(|record| {
@@ -1441,7 +1596,13 @@ fn sweep_grid(
         if !columns.is_empty() && !rows.is_empty() {
             for b in rows.start / TILE..rows.end.div_ceil(TILE) {
                 for a in columns.start / TILE..columns.end.div_ceil(TILE) {
-                    tiles[a + b * ntu].sweeps.push(index as u32);
+                    let bin = a + b * ntu;
+                    let tile = if sparse_bins {
+                        active_tiles.entry(bin).or_insert_with(|| tile_at(bin))
+                    } else {
+                        &mut tiles[bin]
+                    };
+                    tile.sweeps.push(index as u32);
                 }
             }
         }
@@ -1458,30 +1619,33 @@ fn sweep_grid(
         // Keep the shared box ray local to the tile so workers do not
         // contend on one reference count when seeding the blank.
         let blank_ray = matches!(initial, InitialStock::Box).then(|| Ray::uncut(Some(limits)));
-        let mut rays = Vec::with_capacity(width * (b1 - b0));
-        for b in b0..b1 {
-            for a in a0..a1 {
-                let ray = match initial {
-                    InitialStock::Box => blank_ray.as_ref().expect("box ray").clone(),
-                    InitialStock::Cylinder(cylinder) => cylinder
-                        .ray(ray_point(grid, axis, a, b), axis, limits)
-                        .map_or_else(|| empty.clone(), |range| Ray::uncut(Some(range))),
-                    InitialStock::Mesh(mesh) => {
-                        let point = ray_point(grid, axis, a, b);
-                        mesh_stock_ray(
-                            mesh,
-                            axis,
-                            [point[u], point[v]],
-                            [grid.pitch[u], grid.pitch[v]],
-                        )
-                        .unwrap_or_else(|| empty.clone())
-                    }
-                    InitialStock::Transferred(transfer) => {
-                        transfer.ray(axis, ray_point(grid, axis, a, b))
-                    }
-                    InitialStock::Continued(rays) => rays[a + b * grid.dims[u]].clone(),
-                };
-                rays.push(ray);
+        let mut rays = Vec::new();
+        if sparse_predecessor.is_none() {
+            rays.reserve_exact(width * (b1 - b0));
+            for b in b0..b1 {
+                for a in a0..a1 {
+                    let ray = match initial {
+                        InitialStock::Box => blank_ray.as_ref().expect("box ray").clone(),
+                        InitialStock::Cylinder(cylinder) => cylinder
+                            .ray(ray_point(grid, axis, a, b), axis, limits)
+                            .map_or_else(|| empty.clone(), |range| Ray::uncut(Some(range))),
+                        InitialStock::Mesh(mesh) => {
+                            let point = ray_point(grid, axis, a, b);
+                            mesh_stock_ray(
+                                mesh,
+                                axis,
+                                [point[u], point[v]],
+                                [grid.pitch[u], grid.pitch[v]],
+                            )
+                            .unwrap_or_else(|| empty.clone())
+                        }
+                        InitialStock::Transferred(transfer) => {
+                            transfer.ray(axis, ray_point(grid, axis, a, b))
+                        }
+                        InitialStock::Continued(rays) => rays[a + b * grid.dims[u]].clone(),
+                    };
+                    rays.push(ray);
+                }
             }
         }
         let seeded_bytes = if interval_budget.is_none() {
@@ -1493,12 +1657,27 @@ fn sweep_grid(
         };
         if sources.is_empty() {
             charge_archive(interval_budget, seeded_bytes)?;
-            return Ok(Some(rays));
+            return Ok(Some(TileRays::Dense(rays)));
         }
         // Most sweeps only reach a subset of the binned rays. Keep the
         // original archived intervals until a ray actually loses material.
-        let mut changed = Vec::with_capacity(rays.len());
-        changed.resize_with(rays.len(), || None::<RaySweep>);
+        let single = sparse_predecessor.is_some() && sources.len() == 1;
+        let mut changed_rays = Vec::new();
+        let mut shared = (!track_intervals)
+            .then(|| HashSet::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3)));
+        let mut intern = |mut ray: Ray| {
+            if let Some(shared) = &mut shared {
+                if let Some(existing) = shared.get(&ray) {
+                    ray = Ray::clone(existing);
+                } else {
+                    shared.insert(ray.clone());
+                }
+            }
+            ray
+        };
+        let count = if single { 0 } else { width * (b1 - b0) };
+        let mut changed = Vec::with_capacity(count);
+        changed.resize_with(count, || None::<RaySweep>);
         let mut axial_rows = BTreeMap::<[u64; 2], [u32; TILE]>::new();
         let mut tile_intervals = 0;
         for (i, &source) in sources.iter().enumerate() {
@@ -1555,9 +1734,15 @@ fn sweep_grid(
                     let a = a0 + bit as usize;
                     pending &= pending - 1;
                     let index = (a - a0) + (b - b0) * width;
-                    let original = &rays[index];
-                    let ray = &mut changed[index];
-                    let material = ray.as_ref().map_or(original.material, |ray| ray.material);
+                    let original = match sparse_predecessor {
+                        Some(previous) => &previous[a + b * grid.dims[u]],
+                        None => &rays[index],
+                    };
+                    let ray = changed.get_mut(index);
+                    let material = ray
+                        .as_deref()
+                        .and_then(Option::as_ref)
+                        .map_or(original.material, |ray| ray.material);
                     let Some(limits) = material.and_then(|range| range.intersect(caps)) else {
                         completed |= 1 << bit;
                         continue;
@@ -1574,12 +1759,20 @@ fn sweep_grid(
                         }
                     };
                     if let Some(removed) = removed
-                        && ray.as_ref().map_or_else(
+                        && ray.as_deref().and_then(Option::as_ref).map_or_else(
                             || original.has_material(removed),
                             |ray| ray.has_material(removed),
                         )
                     {
-                        let updated = ray.get_or_insert_with(|| {
+                        let source = source + source_offset;
+                        if single {
+                            let ray =
+                                intern(original.after_single_removal(removed, source, compact));
+                            changed_rays.push((a + b * grid.dims[u], ray));
+                            completed |= 1 << bit;
+                            continue;
+                        }
+                        let updated = ray.expect("general sweep ray").get_or_insert_with(|| {
                             // Keep the archived allocation charged while a
                             // changed ray is being rebuilt.
                             if track_intervals {
@@ -1589,13 +1782,13 @@ fn sweep_grid(
                         });
                         if track_intervals {
                             let before = updated.removed.len() + updated.live.len();
-                            updated.remove(removed, source + source_offset);
+                            updated.remove(removed, source);
                             tile_intervals += updated.removed.len() + updated.live.len() - before;
                             if tile_intervals > MAX_TILE_INTERVALS {
                                 return Ok(None);
                             }
                         } else {
-                            updated.remove(removed, source + source_offset);
+                            updated.remove(removed, source);
                         }
                     }
                     if removed.is_some() {
@@ -1609,36 +1802,37 @@ fn sweep_grid(
         }
         check_canceled(canceled)?;
         let mut bytes = 0;
-        let mut shared = (!track_intervals)
-            .then(|| HashSet::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3)));
-        for (original, updated) in rays.iter_mut().zip(changed) {
+        for (index, updated) in changed.into_iter().enumerate() {
             if let Some(updated) = updated {
-                let mut ray = updated.finish(compact);
+                let ray = intern(updated.finish(compact));
                 if track_intervals {
                     bytes += ray.intervals.bytes();
                 }
-                // Intern identical geometry and first-removal provenance
-                // inside this tile, without contended global lookups.
-                if let Some(shared) = &mut shared {
-                    if let Some(existing) = shared.get(&ray) {
-                        ray = Ray::clone(existing);
-                    } else {
-                        shared.insert(ray.clone());
-                    }
+                if sparse_predecessor.is_some() {
+                    let ray_index = (b0 + index / width) * grid.dims[u] + a0 + index % width;
+                    changed_rays.push((ray_index, ray));
+                } else {
+                    rays[index] = ray;
                 }
-                *original = ray;
             }
         }
         charge_archive(interval_budget, seeded_bytes + bytes)?;
-        Ok::<_, String>(Some(rays))
+        Ok::<_, String>(Some(if sparse_predecessor.is_some() {
+            TileRays::Changed(changed_rays)
+        } else {
+            TileRays::Dense(rays)
+        }))
     };
-    tiles.par_iter_mut().try_for_each(|tile| {
+    if sparse_bins {
+        tiles.extend(active_tiles.into_values());
+    }
+    let sweep_one_tile = |tile: &mut Tile| {
         if interval_budget.is_none()
             && matches!(initial, InitialStock::Continued(_))
             && tile.sweeps.is_empty()
         {
             check_canceled(canceled)?;
-            // Copy untouched planning rays directly into the output grid.
+            // The caller retains untouched planning rays.
             return Ok(());
         }
         let [[a0, b0], [a1, b1]] = [tile.begin, tile.end];
@@ -1665,38 +1859,23 @@ fn sweep_grid(
         split(b0, b1, &mut pending)?;
         while let Some((low, high)) = pending.pop() {
             if let Some(rays) = sweep_tile([a0, low], [a1, high], &tile.sweeps)? {
-                tile.rays.extend(rays);
+                let (TileRays::Dense(tile_rays), TileRays::Dense(rays)) = (&mut tile.rays, rays)
+                else {
+                    unreachable!("a sparse tile has no archive budget")
+                };
+                tile_rays.extend(rays);
             } else {
                 split(low, high, &mut pending)?;
             }
         }
         Ok::<(), String>(())
-    })?;
-    let mut tiles: Vec<_> = tiles
-        .into_iter()
-        .map(|tile| (tile.begin[0]..tile.end[0], tile.rays.into_iter()))
-        .collect();
-    let mut rays = Vec::with_capacity(grid.dims[u] * grid.dims[v]);
-    for (band, tile_row) in tiles.chunks_mut(ntu).enumerate() {
-        let first = band * TILE;
-        for row in first..(first + TILE).min(grid.dims[v]) {
-            let offset = row * grid.dims[u];
-            for (columns, tile_rays) in tile_row.iter_mut() {
-                if let InitialStock::Continued(previous) = initial
-                    && tile_rays.len() == 0
-                {
-                    rays.extend(
-                        columns
-                            .clone()
-                            .map(|column| previous[offset + column].clone()),
-                    );
-                } else {
-                    rays.extend(tile_rays.by_ref().take(columns.len()));
-                }
-            }
-        }
+    };
+    if sparse_bins {
+        tiles.iter_mut().try_for_each(sweep_one_tile)?;
+    } else {
+        tiles.par_iter_mut().try_for_each(sweep_one_tile)?;
     }
-    Ok(rays)
+    Ok(tiles)
 }
 
 fn mesh_stock_ray(mesh: &PartMesh, axis: usize, origin: [f64; 2], pitch: [f64; 2]) -> Option<Ray> {

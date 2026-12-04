@@ -12,6 +12,7 @@ mod orientation;
 mod phong;
 mod policy_normal;
 mod precedence;
+mod prepared;
 mod resolve;
 mod selection;
 mod smoothing;
@@ -125,6 +126,9 @@ pub fn plan_with_fixture_leftovers(
     linker: &dyn Linker,
     options: &PlanOptions,
 ) -> Result<(Toolpath, Vec<String>), PlanError> {
+    if let Some(posted_step) = job.pattern.prepared_posted_step() {
+        return prepared::finish(job, env, posted_step).map(|path| (path, Vec::new()));
+    }
     stats::log_timings(&job.op, "pipeline", |mut stats| {
         let resolved = resolve::resolve_inner(
             job,
@@ -164,6 +168,12 @@ pub fn plan_with_stats(
     options: &PlanOptions,
 ) -> Result<(Toolpath, PlanStats), PlanError> {
     let mut stats = PlanStats::default();
+    if let Some(posted_step) = job.pattern.prepared_posted_step() {
+        let start = Instant::now();
+        let path = prepared::finish(job, env, posted_step)?;
+        stats.timings.linking_ms = start.elapsed().as_secs_f64() * 1_000.0;
+        return Ok((path, stats));
+    }
     let resolved = resolve::resolve_inner(
         job,
         env,

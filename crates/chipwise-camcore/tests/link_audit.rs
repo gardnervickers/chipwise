@@ -1193,3 +1193,6 @@ fn link_mold_window_timing() {
         });
     }
 }
+
+#[path = "link/prepared.rs"]
+mod prepared;
