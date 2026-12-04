@@ -308,6 +308,9 @@ fn entity_kinds() -> Value {
                 with(field("keepOut","Keep clear of","items","fixtures.items",fixtures("items")), json!({"group":"Things to avoid",
                     "widget":"items","wide":true})),
                 with(field("operatorNote","Operator note","text","operatorNote",setup_setting("note")), json!({"group":"Notes","wide":true})),
+                // Only a setup on a machine with a table rotary carries an axis.
+                with(field("rotaryAxis","Rotary axis","axis","rotaryAxis",setup_setting("rotaryAxis")), json!({"group":"Rotary",
+                    "widget":"axis","wide":true,"needs":"rotaryAxis"})),
             ],
             // A new setup is named by the side of the part facing the spindle.
             "create": {"route":"setup","field":"side","label":"Add a setup","choices":choices(&[
@@ -459,6 +462,7 @@ fn setup_route() -> Value {
         {"id":"stock","label":"Stock","hint":"Size, allowances and material"},
         {"id":"fixture","label":"Fixture","hint":"What holds the part, and what to keep clear of"},
         {"id":"placement","label":"Placement","hint":"How deep it is gripped, and whether everything clears","shows":"checks"},
+        {"id":"rotary","label":"Rotary axis","hint":"The line the part turns about on the rotary table","needs":"rotaryAxis"},
         {"id":"zero","label":"Zero","hint":"Where the work offset sits on the part","gate":true},
     ])
 }
@@ -486,6 +490,7 @@ const FIELD_STEPS: &[(&str, &str, &str)] = &[
     ("setup", "originRef", "zero"),
     ("setup", "wcs", "zero"),
     ("setup", "touchOff", "zero"),
+    ("setup", "rotaryAxis", "rotary"),
 ];
 
 fn with_steps(mut kinds: Value) -> Value {

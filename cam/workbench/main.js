@@ -18,7 +18,7 @@ import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
-import { STAGES, firstUnzeroed, gateStep, routeHtml, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
+import { STAGES, firstUnzeroed, gateStep, routeHtml, routeOf, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
 import { stateOf, widgetOf } from './ui/fields.js';
@@ -778,14 +778,41 @@ function setStage(stage, {setup, step} = {}) {
   }
   renderTree();
   renderInspector();
+  syncAxis();
 }
 
 setItemsRenderer((entity, items, editable) => itemsHtml(entity.record, items ?? S.job.fixtures?.items, editable));
 
 function renderStep() {
+  syncAxis();
   if (!S.step) { inspector.close(); return; }
-  const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:S.routeSetup, step:S.step, items:S.items});
+  const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:S.routeSetup, step:S.step, items:S.items,
+    picking:S.axisPick === S.routeSetup});
   inspector.showStep(card, S.routeSetup, S.step);
+}
+
+// In the Setup stage, a setup on a rotary table shows the line its part
+// turns about, long enough to run through the whole part.
+function syncAxis() {
+  const record = S.stage === 'setup' && S.job?.setups.find((x) => x.id === S.routeSetup);
+  const axis = record?.rotaryAxis;
+  const bounds = S.job?.file?.modelBounds;
+  if (!axis?.point || !axis?.direction || !bounds || viewport.active !== record.id) { viewport.setAxis(null); return; }
+  const reach = Math.hypot(...bounds.max.map((v, i) => v - bounds.min[i])) * 0.65;
+  const end = (sign) => toWork(record.frame, axis.point.map((v, i) => v + sign * reach * axis.direction[i]));
+  viewport.setAxis([end(-1), end(1)]);
+}
+
+// Sets a setup's rotary axis from what was clicked: an edge near the cursor
+// gives its line, otherwise a round face its axis. The server says when a
+// pick has no axis.
+function pickAxis(setupId, aim) {
+  const edge = aim.feature && S.manifest.feature(aim.feature.kind).address === 'edges' ? aim.feature.id : null;
+  const body = edge ? {edge} : aim.hit?.face != null ? {face:String(aim.hit.face)} : null;
+  if (!body) return;
+  S.axisPick = null;
+  enqueue('Set the rotary axis', (id) => api.commands(id, [{action:'setupSettings', target:setupId, body:{rotaryAxis:body}}]));
+  renderInspector();
 }
 
 // An open toolpath in a setup whose zero is not set: say why, and offer the way.
@@ -823,7 +850,7 @@ function zeroGate(setupId) {
 }
 
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-stage],[data-step],[data-step-go],[data-route-setup],[data-zero-accept],[data-zero-suggest],[data-zero-goto]');
+  const b = e.target.closest('[data-stage],[data-step],[data-step-go],[data-route-setup],[data-zero-accept],[data-zero-suggest],[data-zero-goto],[data-axis-pick],[data-axis-reset]');
   if (!b || !S.job) return;
   const d = b.dataset;
   if (d.stage) setStage(d.stage);
@@ -833,6 +860,8 @@ document.addEventListener('click', (e) => {
   else if (d.zeroAccept) acceptZero(d.zeroAccept);
   else if (d.zeroSuggest) acceptZero(d.zeroSuggest, {go:false});
   else if (d.zeroGoto) setStage('setup', {setup:d.zeroGoto, step:gateStep(S.manifest)});
+  else if (d.axisPick) { S.axisPick = S.axisPick === d.axisPick ? null : d.axisPick; renderInspector(); }
+  else if (d.axisReset) enqueue('Use the suggested rotary axis', (id) => api.commands(id, [{action:'setupSettings', target:d.axisReset, body:{rotaryAxis:null}}]));
 });
 
 // ---------- height planes ----------
@@ -1355,6 +1384,7 @@ viewport.addEventListener('click', ({detail}) => {
 });
 
 function click(detail) {
+  if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
   const live = op && liveField(op);
@@ -1590,11 +1620,13 @@ window.addEventListener('keydown', (e) => {
   // Esc steps back one thing at a time: the add pane, a menu, the
   // selection, the open toolpath, then working in one setup.
   // In the Setup stage, keys 1 to 5 open a step and Esc closes it.
-  if (S.stage === 'setup' && /^[1-9]$/.test(e.key) && S.manifest?.setupRoute?.[e.key - 1]) {
-    S.step = S.manifest.setupRoute[e.key - 1].id; renderTree(); renderInspector(); return;
+  if (S.stage === 'setup' && /^[1-9]$/.test(e.key)) {
+    const step = routeOf(S.manifest, S.job?.setups.find((x) => x.id === S.routeSetup))[e.key - 1];
+    if (step) { S.step = step.id; renderTree(); renderInspector(); return; }
   }
   // On an open toolpath, keys 1 to 5 jump to its steps.
   if (S.stage !== 'setup' && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && inspector.openStepAt(e.key - 1)) return;
+  if (e.key === 'Escape' && S.axisPick) { S.axisPick = null; renderInspector(); return; }
   if (e.key === 'Escape' && S.stage === 'setup' && S.step && $('#menu').hidden) { S.step = null; renderTree(); renderInspector(); return; }
   if (e.key === 'Escape') {
     if (leaveAdding()) return;
