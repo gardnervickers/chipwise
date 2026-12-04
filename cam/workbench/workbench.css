@@ -249,6 +249,7 @@ details>.fields,details>.stack{margin-top:10px}
 #lens .left{color:var(--amber-ink)}
 #lens .what{color:var(--ink)}
 #lens .what.no{color:var(--ink-2)}
+#lens .rung{color:var(--ink-2)}
 #lens .what + div{margin-top:2px}
 /* the live field: clicks on the part add to it */
 .sec.cuts.live{box-shadow:inset 2px 0 var(--cyan);padding-left:10px}

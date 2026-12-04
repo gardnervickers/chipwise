@@ -148,6 +148,11 @@ export class Viewport extends EventTarget {
     this.marker.renderOrder = 12;
     this.marker.visible = false;
     this.work.add(this.marker);
+    // Edges a click would take, drawn over the part.
+    this.lines = new THREE.Group();
+    this.lines.renderOrder = 11;
+    this.lineMaterial = new THREE.LineBasicMaterial({color:0x8fd6ff,depthTest:false,transparent:true});
+    this.work.add(this.lines);
 
     this.setups = new Map();     // id → {group, part, fixtures, paths, volume, frame, center, ...}
     this.active = null;
@@ -359,6 +364,17 @@ export class Viewport extends EventTarget {
     for (const id of this.working) { const m = this.faceMesh(s,id); if (m) { m.material = this.workingMaterial; m.visible = true; } }
     for (const id of hover) { const m = this.faceMesh(s,id); if (m) { m.material = this.hoverMaterial; m.visible = true; } }
     for (const id of faces) { const m = this.faceMesh(s,id); if (m) { m.material = this.highlight; m.visible = true; } }
+    this.dirty();
+  }
+
+  // Polylines in the setup frame to light as edges; none clears them.
+  setLines(polylines = []) {
+    for (const child of [...this.lines.children]) { this.lines.remove(child); child.geometry.dispose(); }
+    for (const points of polylines) {
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map((p) => new V3(...p))),this.lineMaterial);
+      line.renderOrder = 11;
+      this.lines.add(line);
+    }
     this.dirty();
   }
 
@@ -704,7 +720,7 @@ export class Viewport extends EventTarget {
 
   // Screen position of a setup-frame point, in CSS pixels relative to the canvas.
   project(point) {
-    const p = point.clone().applyMatrix4(this.work.matrixWorld).project(this.camera);
+    const p = (Array.isArray(point) ? new V3(...point) : point.clone()).applyMatrix4(this.work.matrixWorld).project(this.camera);
     const r = this.canvas.getBoundingClientRect();
     return {x:(p.x+1)/2*r.width, y:(1-p.y)/2*r.height, behind:p.z > 1};
   }
@@ -762,7 +778,7 @@ export class Viewport extends EventTarget {
     });
     c.addEventListener('pointermove',(e) => {
       if (!pointers.has(e.pointerId)) {
-        this.dispatchEvent(new CustomEvent('hover',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey}}));
+        this.dispatchEvent(new CustomEvent('hover',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey,alt:e.altKey}}));
         return;
       }
       const old = pointers.get(e.pointerId), dx = e.clientX-old[0], dy = e.clientY-old[1];
@@ -779,7 +795,7 @@ export class Viewport extends EventTarget {
       if (!pointers.has(e.pointerId)) return;
       pointers.delete(e.pointerId);
       if (drag && drag.moved <= 4 && e.type === 'pointerup' && e.button === 0) {
-        this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey}}));
+        this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey,alt:e.altKey}}));
       }
       if (drag) drag.d0 = 0;
     };

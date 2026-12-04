@@ -9,7 +9,9 @@
 // its faces, or by the edge id.
 export function featureTargets(manifest, feature) {
   const address = manifest.feature(feature.kind)?.address ?? 'features';
-  return address === 'faces' ? {faces:feature.faces} : {[address]:[feature.id]};
+  if (address === 'faces') return {faces:feature.faces};
+  // A tangent chain is addressed by its member edges.
+  return {[address]:address === 'edges' && feature.edges ? feature.edges : [feature.id]};
 }
 
 export function machinedBy(job, feature) {
@@ -126,7 +128,10 @@ export function accepts(manifest, kind, feature) {
 }
 
 // Whether these targets already cut the feature.
+// A group of faces or a chain of edges is cut only when all of it is.
 export function cutsFeature(targetsOf, feature) {
+  if (feature.edges) return feature.edges.every((id) => targetsOf.edges?.includes(id));
+  if (feature.synthetic) return feature.faces.every((id) => targetsOf.faces?.includes(id));
   return machinedBy({setups:[{ops:[{targets:targetsOf}]}]}, feature).length > 0;
 }
 

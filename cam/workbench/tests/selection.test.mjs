@@ -1,0 +1,104 @@
+// The pick ladder: rungs at a spot, the rung a click starts on, edge
+// snapping, chains and grow lines, from feature lists alone.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { Manifest } from '../contracts/manifest.js';
+import { Ladder } from '../contracts/ladder.js';
+import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/proposals.js';
+
+const manifest = new Manifest({
+  toolpathKinds: [
+    {id:'clear', name:'Clear', schema:{targets:{featureKinds:['f1', 'f4'], faces:['planarUp'], edges:[]}}},
+    {id:'surf', name:'Surface', schema:{targets:{featureKinds:['any'], faces:['upwardSurface'], edges:['openChain']}}},
+    {id:'trace', name:'Trace', schema:{targets:{featureKinds:[], faces:[], edges:['openChain']}}},
+  ],
+  featureKinds: [
+    {id:'f1', label:'Bore', dimensions:'Ø{dia} · {depth} deep', address:'features', generic:false},
+    {id:'f4', label:'Recess', dimensions:'{depth} deep', address:'features', generic:false},
+    {id:'f2', label:'Flat', dimensions:'at Z{z}', address:'faces', generic:true},
+    {id:'f3', label:'Corner', dimensions:'', address:'edges', generic:true},
+  ],
+});
+
+const face = (n, adjacent = []) => ({id:`face-${n}`, kind:'f2', faces:[`face-${n}`], z:0, adjacent});
+const tangent = (n) => ({face:`face-${n}`, angleDeg:0});
+const crease = (n) => ({face:`face-${n}`, angleDeg:90});
+
+// A recess (faces 1-3) whose floor blends into its wall (1~2), holding a bore
+// (faces 3-4), plus three more bores the same size and one that differs.
+const features = [
+  face(1, [tangent(2), crease(3)]), face(2, [tangent(1)]), face(3, [crease(1)]), face(4), face(5),
+  {id:'recess:1', kind:'f4', faces:['face-1', 'face-2', 'face-3', 'face-4'], depth:8},
+  {id:'bore:1', kind:'f1', faces:['face-3', 'face-4'], dia:6, depth:10},
+  {id:'bore:2', kind:'f1', faces:['face-5'], dia:6, depth:10},
+  {id:'bore:3', kind:'f1', faces:['face-6'], dia:6, depth:10},
+  {id:'bore:4', kind:'f1', faces:['face-7'], dia:8, depth:10},
+  // Two straight edges in line, then one at a corner.
+  {id:'edge-1', kind:'f3', faces:['face-1'], size:10, points:[[0, 0, 0], [10, 0, 0]]},
+  {id:'edge-2', kind:'f3', faces:['face-1'], size:5, points:[[10, 0, 0], [15, 0, 0]]},
+  {id:'edge-3', kind:'f3', faces:['face-1'], size:5, points:[[15, 0, 0], [15, 5, 0]]},
+];
+
+test('a face climbs from its feature through the feature that holds it to the single face', () => {
+  const ladder = new Ladder(manifest, features);
+  const rungs = ladder.rungs('face-3');
+  assert.deepEqual(rungs.map((r) => [r.rung, r.feature.id]), [
+    ['feature', 'bore:1'], ['parent', 'recess:1'], ['oneFace', 'face-3'],
+  ]);
+  const blended = ladder.rungs('face-1');
+  assert.deepEqual(blended.map((r) => r.rung), ['feature', 'group', 'oneFace']);
+  assert.deepEqual(blended[1].feature.faces, ['face-1', 'face-2']);
+});
+
+test('the start rung follows the open toolpath', () => {
+  const ladder = new Ladder(manifest, features);
+  const rungs = ladder.rungs('face-1');
+  // Feature-aimed toolpaths start at the feature.
+  assert.equal(ladder.options(rungs, 'clear', {}).rungs[0].rung, 'feature');
+  // Surface toolpaths start at the tangent faces.
+  const surf = ladder.options(rungs, 'surf', {});
+  assert.equal(surf.rungs[surf.start].rung, 'group');
+  // A field already holding single faces starts at a single face.
+  const singles = ladder.options(rungs, 'surf', {faces:['face-5']});
+  assert.equal(singles.rungs[singles.start].rung, 'oneFace');
+  // A toolpath that takes only edges takes nothing here without an edge.
+  assert.equal(ladder.options(rungs, 'trace', {}).start, -1);
+});
+
+test('edges snap within the radius and only on the face under the cursor', () => {
+  const ladder = new Ladder(manifest, features);
+  const project = ([x, y]) => ({x:x*10, y:y*10, behind:false});
+  assert.equal(ladder.nearestEdge(project, 50, 4, 'face-1', 6)?.id, 'edge-1');
+  assert.equal(ladder.nearestEdge(project, 50, 9, 'face-1', 6), null);
+  assert.equal(ladder.nearestEdge(project, 50, 4, 'face-5', 6), null);
+  assert.equal(ladder.nearestEdge(project, 50, 4, undefined, 6)?.id, 'edge-1');
+});
+
+test('a tangent chain runs on through edges in line and stops at a corner', () => {
+  const ladder = new Ladder(manifest, features);
+  const edge = features.find((f) => f.id === 'edge-1');
+  const rungs = ladder.rungs(null, edge);
+  assert.deepEqual(rungs.map((r) => r.rung), ['chain', 'oneEdge']);
+  const chain = rungs[0].feature;
+  assert.deepEqual(chain.edges, ['edge-1', 'edge-2']);
+  assert.equal(chain.size, 15);
+  assert.deepEqual(featureTargets(manifest, chain), {edges:['edge-1', 'edge-2']});
+  const both = withTarget(manifest, {}, chain);
+  assert.equal(cutsFeature(both, chain), true);
+  assert.equal(cutsFeature({edges:['edge-1']}, chain), false);
+  assert.deepEqual(withoutTarget(manifest, both, chain), {});
+});
+
+test('a grow line offers more features the same size, or the rest of a tangent group', () => {
+  const ladder = new Ladder(manifest, features);
+  const bore = features.find((f) => f.id === 'bore:2');
+  const offer = ladder.grow('clear', {features:['bore:2']}, bore);
+  assert.deepEqual(offer.features.map((f) => f.id), ['bore:1', 'bore:3']);
+  assert.equal(offer.text, '+ 2 more Ø6 bores');
+  assert.equal(ladder.grow('clear', {features:['bore:1', 'bore:2', 'bore:3']}, bore), null);
+  const single = features.find((f) => f.id === 'face-1');
+  const faces = ladder.grow('surf', {faces:['face-1']}, single);
+  assert.equal(faces.text, '+ 1 tangent face');
+  assert.deepEqual(withTarget(manifest, {faces:['face-1']}, faces.features[0]), {faces:['face-1', 'face-2']});
+});
