@@ -11,6 +11,7 @@ mod closed;
 mod open_bay;
 mod open_exit;
 mod pocket;
+mod slot;
 
 pub use pocket::{Gap, Helix};
 
@@ -43,7 +44,7 @@ pub struct Section {
     wall_offset_polylines: Vec<Vec<Point>>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Pass {
     pub points: Vec<Point>,
     pub wall: bool,
@@ -52,8 +53,16 @@ pub struct Pass {
     pub engagement_rad: Vec<f64>,
     pub radial_depth_mm: Vec<f64>,
     pub air_departure_replaced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot_step: Option<SlotStep>,
     #[serde(skip)]
     air_exit: Option<usize>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct SlotStep {
+    pub top_mm: f64,
+    pub depth_mm: f64,
 }
 
 #[derive(Serialize)]
@@ -564,6 +573,7 @@ fn sample_pass(
         engagement_rad,
         radial_depth_mm,
         air_departure_replaced: false,
+        slot_step: None,
         air_exit: None,
     }
 }
@@ -1064,6 +1074,18 @@ fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
 }
 
 pub fn plan(level: &Level) -> Result<Plan, String> {
+    plan_level(level, None)
+}
+
+/// Enable shallow full-width cuts for enclosed slots within these chart depths.
+pub fn plan_with_slot_steps(level: &Level, top_mm: f64, depth_mm: f64) -> Result<Plan, String> {
+    if !(top_mm.is_finite() && depth_mm.is_finite() && top_mm > depth_mm) {
+        return Err("slot steps require a finite positive level stepdown".into());
+    }
+    plan_level(level, Some(SlotStep { top_mm, depth_mm }))
+}
+
+fn plan_level(level: &Level, slot_span: Option<SlotStep>) -> Result<Plan, String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
     let aim = level.max_engagement_rad;
@@ -1072,11 +1094,12 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         return Err("invalid radius, stepover or engagement".into());
     }
     let section = &level.section;
-    let domain = offset(
-        &rings(&section.centre_domain_polylines),
-        -WALL_MARGIN,
-        EndType::Polygon,
-    );
+    let nominal_domain = rings(&section.centre_domain_polylines);
+    let blank = rings(&section.stock_polylines);
+    let mut domain = offset(&nominal_domain, -WALL_MARGIN, EndType::Polygon);
+    if slot_span.is_some() {
+        domain = slot::inset_closed_slots(&nominal_domain, domain, &blank, radius, step);
+    }
     let protected = union_subjects_64(&rings(&section.protected_polylines), FillRule::NonZero);
     let mut flow = Flow {
         level,
@@ -1099,9 +1122,8 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         EndType::Polygon,
     );
     let rough_wall = offset(&wall, radius / 4.0, EndType::Polygon);
-    let blank = rings(&section.stock_polylines);
     let (open, pockets) = pocket::divide(&flow.domain, &blank, radius);
-    let mut gaps = pocket::unreachable(section, radius);
+    let mut gaps = pocket::unreachable(section, radius, &flow.domain);
     let mut entries = Vec::new();
     let reach = offset(&flow.domain, radius, EndType::Polygon);
     flow.domain = open;
@@ -1117,7 +1139,7 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
         if area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) < (SAG * GRID).powi(2) {
             continue;
         }
-        bands += closed::plan(&mut flow, &reach, step, &mut entries, &mut gaps)?;
+        bands += closed::plan(&mut flow, &reach, step, slot_span, &mut entries, &mut gaps)?;
     }
     gaps.extend(pocket::clearance_margin(section, &flow.live, &reach, radius));
     let reachable_remaining_mm2 =

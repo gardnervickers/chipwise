@@ -43,12 +43,39 @@ struct HelixInput {
     orbit: Vec<Point>,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+struct SlotStepInput {
+    top_mm: f64,
+    depth_mm: f64,
+}
+
+impl SlotStepInput {
+    fn validate(self, level: &Level) -> Result<(), String> {
+        let radial = level
+            .stepover
+            .min(level.tool_radius * (1.0 - level.max_engagement_rad.cos()));
+        let max_axial = level.stepdown() * radial / (2.0 * level.tool_radius);
+        if self.depth_mm.is_finite()
+            && self.top_mm.is_finite()
+            && self.depth_mm >= level.depth
+            && self.top_mm <= level.top
+            && self.top_mm > self.depth_mm
+            && self.top_mm - self.depth_mm <= max_axial + 1e-9
+        {
+            Ok(())
+        } else {
+            Err("flow slot step lies outside its level or exceeds its axial budget".into())
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct PassInput {
     points: Vec<Point>,
     wall: bool,
     #[serde(default)]
     cleanup: bool,
+    slot_step: Option<SlotStepInput>,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +140,7 @@ fn link_level(
     let mut checks = LinkChecks::default();
     let mut output = Vec::new();
     let mut pass_tags = Vec::new();
+    let mut slot_pass_tags = Vec::new();
     let mut lead_tags = Vec::new();
     let mut source_chord = 1;
     let mut entries = flow.entries.into_iter().peekable();
@@ -121,7 +149,11 @@ fn link_level(
             .peek()
             .is_some_and(|helix| helix.before_pass == index)
         {
-            append_helix(&mut output, stock, level, &entries.next().unwrap().orbit)?;
+            let helix = entries.next().unwrap();
+            let slot_bore = flow.passes.get(index).is_some_and(|pass| {
+                pass.slot_step.is_some() && pass.points.first() == helix.orbit.first()
+            });
+            append_helix(&mut output, stock, level, &helix.orbit, slot_bore)?;
         }
         let Some(pass) = flow.passes.get(index) else {
             break;
@@ -133,7 +165,10 @@ fn link_level(
         let [first, next, ..] = points.as_slice() else {
             continue;
         };
-        let depth = level.depth;
+        if let Some(step) = pass.slot_step {
+            step.validate(level)?;
+        }
+        let depth = pass.slot_step.map_or(level.depth, |step| step.depth_mm);
         let target = at(*first, depth, MoveKind::Link);
         let next = at(*next, depth, MoveKind::Cut);
         let cut_kind = if pass.wall {
@@ -210,7 +245,15 @@ fn link_level(
             output.push(to);
             source_chord += 1;
         }
-        let family = if pass.wall {
+        let family = if let Some(step) = pass.slot_step {
+            slot_pass_tags.push(json!({
+                "first_chord": first_chord,
+                "last_chord": output.len() - 1,
+                "depth_mm": step.depth_mm,
+                "top_mm": step.top_mm,
+            }));
+            PassFamily::OneWayOffset
+        } else if pass.wall {
             PassFamily::WallOffset
         } else if pass.cleanup {
             PassFamily::CornerPeel
@@ -266,6 +309,7 @@ fn link_level(
     Ok(json!({
         "after_path": output,
         "pass_tags": pass_tags,
+        "slot_pass_tags": slot_pass_tags,
         "lead_tags": lead_tags,
         "link_tags": link_tags,
         "link_checks": checks,
@@ -286,7 +330,9 @@ fn append_helix(
     stock: &mut ClearedColumns,
     level: &Level,
     orbit: &[Point],
+    slot_bore: bool,
 ) -> Result<(), String> {
+    let depth = level.depth;
     if orbit.len() < 4
         || orbit.first() != orbit.last()
         || orbit.iter().flatten().any(|x| !x.is_finite())
@@ -295,17 +341,28 @@ fn append_helix(
     }
     let blank_top = stock.model.blank_max[2];
     let transit = blank_top + LINK_MARGIN;
-    let top = orbit
+    let conservative_top = orbit
         .windows(2)
         .map(|pair| stock.clear_height(pair[0], pair[1], LINK_MARGIN))
         .fold(level.top, f64::max)
         .min(blank_top);
+    // A narrow bore may touch the margin of the preceding slice even when
+    // the posted disk is fully covered. Whole turns keep the tested landing
+    // station as the start of the approach as well.
+    let shallow_top = slot_bore
+        .then(|| {
+            [level.top, (level.top + 2.0 * LINK_MARGIN).min(blank_top)]
+                .into_iter()
+                .find(|&z| z < conservative_top && stock.clear_posted_axial(orbit[0], z))
+        })
+        .flatten();
+    let top = shallow_top.unwrap_or(conservative_top);
     let circumference = orbit
         .windows(2)
         .map(|edge| distance(edge[0], edge[1]))
         .sum::<f64>();
     let ramp_angle = 3.0_f64.to_radians();
-    let run = (top - level.depth) / ramp_angle.tan();
+    let run = (top - depth) / ramp_angle.tan();
     let segments = orbit.len() - 1;
     let budget = (segments * 1_000).min(200_000);
     if !(run.is_finite() && run > 0.0 && circumference.is_finite() && circumference > 0.0)
@@ -317,10 +374,10 @@ fn append_helix(
     // that can reach the floor within the ramp angle, including partial turns.
     let mut descent = vec![(orbit[0], 0.0)];
     let mut length = 0.0;
-    for edge in orbit.windows(2).rev().cycle().take(budget) {
+    for (index, edge) in orbit.windows(2).rev().cycle().take(budget).enumerate() {
         length += distance(edge[0], edge[1]);
         descent.push((edge[0], length));
-        if length >= run {
+        if length >= run && (shallow_top.is_none() || (index + 1) % segments == 0) {
             break;
         }
     }
@@ -342,7 +399,7 @@ fn append_helix(
     }
     append(output, [at(first, top, MoveKind::Rapid)]);
     for (point, remaining) in descent.into_iter().rev().skip(1) {
-        let z = level.depth + (top - level.depth) * remaining / length;
+        let z = depth + (top - depth) * remaining / length;
         let point = at(point, z, MoveKind::Ramp);
         stock.stamp(*output.last().unwrap(), point);
         output.push(point);
@@ -353,9 +410,9 @@ fn append_helix(
     for &point in &orbit[1..] {
         // The floor lap is an explicit linear path. S5's Ramp stamp reserves
         // Z uncertainty for flattened native curves.
-        let swept = at(point, level.depth, MoveKind::Cut);
+        let swept = at(point, depth, MoveKind::Cut);
         stock.stamp(*output.last().unwrap(), swept);
-        output.push(at(point, level.depth, MoveKind::Ramp));
+        output.push(at(point, depth, MoveKind::Ramp));
     }
     Ok(())
 }

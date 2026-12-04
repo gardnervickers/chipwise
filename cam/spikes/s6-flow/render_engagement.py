@@ -50,7 +50,11 @@ def draw(input_path, plan_path, title, output, linked_path=None):
         filled(residue, "#f7de97", "#ebc568", "0.8"),
     ]
     lines = [[] for _ in COLORS]
+    slots = set()
     for run in passes:
+        if run.get("slot_step"):
+            slots.add("M" + "L".join(map(xy, run["points"])))
+            continue
         points = run.get("sample_points", run["points"])
         for a, b, angle in zip(points, points[1:], run["engagement_rad"][1:]):
             band = sum(angle / aim > limit for limit in LIMITS)
@@ -58,6 +62,11 @@ def draw(input_path, plan_path, title, output, linked_path=None):
     for color, segments in zip(COLORS, lines):
         data = "".join(segments)
         body.append(f'<path d="{data}" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round"/>')
+    if slots:
+        body.append(f'<path d="{" ".join(sorted(slots))}" fill="none" stroke="#a13f77" '
+                    'stroke-width="2.6" stroke-linecap="round"/>')
+        body.append('<path d="M54,851h24" stroke="#a13f77" stroke-width="3"/>')
+        body.append('<text x="86" y="856" font-size="14">Shallow slot steps</text>')
 
     if linked_path is not None:
         linked = json.loads(linked_path.read_text())

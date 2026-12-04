@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attribute newly removed cells to above-cap kernel samples in a scratch S5 evaluator."""
+"""Measure kernel exclusions and shallow-cut timing in a scratch S5 evaluator."""
 
 import argparse
 from pathlib import Path
@@ -48,6 +48,13 @@ def instrument(source):
                     result.overcap_length_mm += weight * frame.mm_per_unit;
                 }
                 run.removed += material.stamp_counted(point, radius, beyond_cap.then_some(&mut overcap));"""),
+        ("        let cutting_time = if is_cut {", """        // The production slot tags admit these planar cuts above the dumped
+        // floor. Count their motion time without stamping that floor.
+        let shallow_cut = spike && motion.kind.is_cut_pass() && interval.is_none()
+            && motion.is_planar_at(path[motion.chord_index].z_chart_depth);
+        let cutting_time = if shallow_cut {
+            duration
+        } else if is_cut {"""),
         ("    result.reachable_residue_spans = material", """    overcap.subtract(&retained_buffer);
     overcap.intersect(&reachable);
     result.overcap_spans = overcap.horizontal_spans().into_iter()
