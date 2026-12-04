@@ -272,6 +272,17 @@ pub struct ClientKind {
     /// Inspector overrides for this picker choice when it differs from the strategy.
     pub overrides: &'static [(&'static str, SettingOverride)],
     pub display: ClientDisplay,
+    /// A picker entry that adds another client kind with some settings
+    /// already chosen, so a choice made inside a toolpath can be found in
+    /// the list of toolpaths too.
+    pub creates: Option<ClientCreate>,
+}
+
+/// What a preset picker entry adds: a client kind and its chosen settings.
+#[derive(Clone, Copy)]
+pub struct ClientCreate {
+    pub kind: &'static str,
+    pub params: &'static [(&'static Setting, &'static str)],
 }
 
 impl ClientKind {
@@ -283,6 +294,7 @@ impl ClientKind {
             inspector_fields: None,
             overrides: &[],
             display: ClientDisplay::DEFAULT,
+            creates: None,
         }
     }
 
@@ -299,11 +311,17 @@ impl ClientKind {
             inspector_fields: Some(inspector_fields),
             overrides,
             display: ClientDisplay::DEFAULT,
+            creates: None,
         }
     }
 
     const fn with_display(mut self, display: ClientDisplay) -> Self {
         self.display = display;
+        self
+    }
+
+    const fn creating(mut self, create: ClientCreate) -> Self {
+        self.creates = Some(create);
         self
     }
 }
@@ -615,7 +633,24 @@ static SPECS: &[StrategySpec] = &[
                 client::ROUGH3D_STRATEGY,
             )
             .with_display(ClientDisplay::named("3D roughing")),
-            ClientKind::choice("adaptive", "Adaptive pocket", client::POCKET_FIELDS, &[]),
+            ClientKind::choice(
+                "adaptive",
+                "Adaptive pocket",
+                client::ADAPTIVE_FIELDS,
+                client::ADAPTIVE_STRATEGY,
+            ),
+            // The new adaptive is a strategy of Adaptive pocket; it is listed
+            // on its own so it can be found where toolpaths are added.
+            ClientKind::choice(
+                adaptive::EXPERIMENTAL,
+                adaptive::EXPERIMENTAL_LABEL,
+                client::ADAPTIVE_FIELDS,
+                client::ADAPTIVE_STRATEGY,
+            )
+            .creating(ClientCreate {
+                kind: "adaptive",
+                params: &[(&settings::STRATEGY, adaptive::EXPERIMENTAL)],
+            }),
             ClientKind::choice("pocket", "Pocket", client::POCKET_FIELDS, &[]),
             ClientKind::alias("pocket_roughing"),
         ],

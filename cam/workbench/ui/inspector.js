@@ -360,6 +360,8 @@ const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="1
 function kindPicker(manifest, op) {
   const groups = new Map();
   for (const k of manifest.kinds.values()) {
+    // A preset is a setting of another kind, changed in that kind's steps.
+    if (k.create) continue;
     const family = k.family ?? k.schema?.family ?? '';
     if (!groups.has(family)) groups.set(family, []);
     groups.get(family).push(k);

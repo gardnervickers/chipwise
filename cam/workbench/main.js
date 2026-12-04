@@ -618,7 +618,10 @@ function renderAdder() {
 // it opens and clicks on the part add what it should cut.
 function addToSetup(setup, kind, feature) {
   S.adding = null;
-  const body = {kind, setup};
+  // A preset adds its kind with its settings already chosen.
+  const preset = S.manifest.kind(kind)?.create;
+  const body = {kind:preset?.kind ?? kind, setup};
+  if (preset?.params) body.params = {...preset.params};
   if (feature) body.targets = featureTargets(S.manifest, feature);
   enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
     const result = await api.commands(id, [{action:'add', body}]);

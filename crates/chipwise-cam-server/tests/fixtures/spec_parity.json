@@ -2394,6 +2394,12 @@
       "supported": false,
       "params": {}
     },
+    "adaptive_experimental": {
+      "native": "roughing",
+      "display": "rough3d",
+      "supported": false,
+      "params": {}
+    },
     "bore": {
       "native": "holes",
       "display": "holes",
@@ -5213,6 +5219,35 @@
         "clearance",
         "heights"
       ]
+    },
+    {
+      "id": "adaptive_experimental",
+      "name": "Adaptive (new, experimental)",
+      "nativeKind": "roughing",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "floorZ",
+        "leaveWalls",
+        "leaveFloors",
+        "radialEngagementPct",
+        "strategy",
+        "cutDirection",
+        "rampAngle",
+        "clearance",
+        "heights"
+      ],
+      "create": {
+        "kind": "adaptive",
+        "params": {
+          "strategy": "adaptive_experimental"
+        }
+      }
     },
     {
       "id": "pocket",

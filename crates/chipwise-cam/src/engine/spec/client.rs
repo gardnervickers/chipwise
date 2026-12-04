@@ -72,6 +72,18 @@ pub(super) const POCKET_FIELDS: &[&Setting] = &[
     &REST_FROM,
     &TOOL,
 ];
+pub(super) const ADAPTIVE_FIELDS: &[&Setting] = &[
+    &STRATEGY,
+    &ENGAGEMENT,
+    &STEPDOWN,
+    &CUT_DIRECTION,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &ENTRY,
+    &RAMP_ANGLE,
+    &REST_FROM,
+    &TOOL,
+];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
     &STEPDOWN,
     &STEPOVER,
@@ -267,6 +279,22 @@ pub(super) const ROUGH3D_STRATEGY: &[(&str, SettingOverride)] = &[(
                 super::adaptive::EXPERIMENTAL_LABEL,
             ),
             super::SettingChoice::new("pocket", "Pocket"),
+        ]),
+        ..ESSENTIAL
+    },
+)];
+
+// Adaptive pocket chooses between the adaptive it always had (the default)
+// and the new one, which is preview only.
+pub(super) const ADAPTIVE_STRATEGY: &[(&str, SettingOverride)] = &[(
+    "strategy",
+    SettingOverride {
+        choices: Some(&[
+            super::SettingChoice::new("adaptive", "Adaptive"),
+            super::SettingChoice::new(
+                super::adaptive::EXPERIMENTAL,
+                super::adaptive::EXPERIMENTAL_LABEL,
+            ),
         ]),
         ..ESSENTIAL
     },

@@ -146,10 +146,10 @@ pub(crate) fn operation_kinds() -> Vec<Value> {
             let mut choices: Vec<_> = clients
                 .iter()
                 .filter(|client| client.choice)
-                .map(|client| (client.id, client.label.unwrap_or(label)))
+                .map(|client| (client.id, client.label.unwrap_or(label), client.creates))
                 .collect();
             if choices.is_empty() {
-                choices.push((clients.first().map_or(kind, |client| client.id), label));
+                choices.push((clients.first().map_or(kind, |client| client.id), label, None));
             }
             let mut fields = Vec::new();
             for key in rows(&native["editable_params"]).filter_map(Value::as_str) {
@@ -161,9 +161,18 @@ pub(crate) fn operation_kinds() -> Vec<Value> {
                     fields.push(client_param(key));
                 }
             }
-            choices.into_iter().map(move |(id, name)| {
+            choices.into_iter().map(move |(id, name, creates)| {
                 let mut choice =
                     json!({"id":id,"name":name,"nativeKind":kind,"editableParams":fields});
+                // A preset adds another kind with its settings already chosen.
+                if let Some(create) = creates {
+                    let params: Map<String, Value> = create
+                        .params
+                        .iter()
+                        .map(|(setting, value)| (setting.client.to_owned(), json!(value)))
+                        .collect();
+                    choice["create"] = json!({"kind":create.kind, "params":params});
+                }
                 for (key, engine) in [
                     ("available", "available"),
                     ("reason", "reason"),
