@@ -156,6 +156,7 @@ async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
     eprintln!(
         "{name} server replay summaries {summaries:#?}\nFinal stock {coverage:#?}\nPrimary residuals {residual_names:?}"
     );
+    job.set_zeros(job.plan(1).await).await;
     let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(post["export"]["eligible"], true, "{post}");
     let files = post["files"].as_array().unwrap();
@@ -728,8 +729,15 @@ async fn setup_settings_round_trip_the_snapshot_origin() {
     assert_eq!(initial["setups"][1]["origin"]["reference"], "part");
 }
 
+/// Readiness apart from unset zeros, which setting an origin clears; a job
+/// with any setup still unzeroed stays blocked either way.
 fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
-    let blockers = plan["readiness"]["blockers"].as_array().unwrap();
+    let blockers: Vec<_> = plan["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|blocker| blocker["kind"] != "zero")
+        .collect();
     let kinds = blockers
         .iter()
         .map(|blocker| blocker["kind"].clone())
@@ -1006,7 +1014,7 @@ async fn keep_out_over_a_datum_pad_plans_around_it() {
     let pad = json!({"items":[{"id":"pad","name":"Datum pad","kind":"box","center":[-50,-30],
         "size":[20,20],"zMin":26.1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]});
     let edit = job.edit("PUT", "/fixtures", pad, rev(&initial)).await;
-    let guarded = job.plan(rev(&edit)).await;
+    let guarded = job.set_zeros(job.plan(rev(&edit)).await).await;
     assert_eq!(
         guarded["readiness"]["blockers"],
         json!([]),

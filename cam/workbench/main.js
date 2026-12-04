@@ -1006,6 +1006,8 @@ function showIssue(issue) {
   const t = {...(issue.target ?? {})};
   if (!t.op && issue.op?.id) t.op = issue.op.id;
   if (!t.setup && issue.setup?.id) t.setup = issue.setup.id;
+  // An issue a setup step fixes opens that step.
+  if (t.setup && t.step && S.manifest.setupRoute.some((s) => s.id === t.step)) { viewport.setMarker(null); setStage('setup', {setup:t.setup, step:t.step}); return; }
   if (t.op && S.doc.ops.has(t.op)) select(t.op);
   else if (t.entity) select(t.entity);
   else if (t.setup) select(`setup:${t.setup}`);

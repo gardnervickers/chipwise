@@ -552,6 +552,22 @@ pub(crate) fn snapshot(
                 json!({"x":"min","y":"min","z":"stockTop","ref":"stock"})
             };
             view["zero"] = json!({"set":zero_set, "suggested":{"origin":suggested, "wcs":setup.work_offset}});
+            // A setup with no zero cannot be posted: the program would cut
+            // from an origin nobody chose.
+            // Only a setup the plan gives toolpaths is posted, so an empty
+            // setup or a program still planning needs no zero yet.
+            let cuts = planned.is_some_and(|plan| {
+                plan.programs.iter().any(|program| program.setup == setup.id && !program.toolpaths.is_empty())
+            });
+            if !zero_set && !working && cuts {
+                let index = job.setups.iter().position(|other| other.id == setup.id).unwrap_or_default();
+                blockers.push(issue(
+                    "zero",
+                    &format!("Setup {} has no zero yet. Set it in the Setup stage.", index + 1),
+                    // The step that fixes it, in the manifest's setup route.
+                    json!({"setup":setup.id, "step":"zero"}),
+                ));
+            }
             let (settable, refused) = crate::draft::settable(setup);
             view["settable"] = json!(settable);
             if !refused.is_empty() {

@@ -227,6 +227,14 @@ async fn manifold_deep_pocket_chip_evacuation_posts_and_replays() {
     let mut draft = draft_without_cutting(&DEEP).await;
     draft["settings"]["coolant"] = json!("air");
     draft["engine"]["post_options"]["air_via_m7"] = json!(true);
+    // Posting needs the cutting setup's zero chosen on purpose.
+    let origin = &mut draft["settings"]["origin"];
+    let reference = match (&origin["reference"], &origin["z"]) {
+        (Value::String(named), _) => named.clone(),
+        (_, z) if z == "partTop" => "part".into(),
+        _ => "stock".into(),
+    };
+    origin["ref"] = json!(reference);
     let state = App::open_with_registry(None, None).unwrap();
     let app = router_for(state.clone());
     let (job, plan) = upload(&app, DEEP.filename, DEEP.step, Some(&draft)).await;
