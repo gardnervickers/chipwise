@@ -598,7 +598,8 @@ async fn automatic_indexing_splits_an_operation_into_visits() {
         &app,
         "POST",
         &format!("{job}/ops"),
-        json!({"kind":"parallel_finish","setup":"top","targets":{"faces":[format!("face-{top}")]}}),
+        json!({"kind":chipwise_cam::spec::targets::PARALLEL_FINISH,"setup":"top",
+            "targets":{"faces":[format!("face-{top}")]}}),
         StatusCode::OK,
     )
     .await;

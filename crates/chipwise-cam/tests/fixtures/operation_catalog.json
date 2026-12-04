@@ -468,5 +468,18 @@
       "height",
       "offset_passes"
     ]
+  },
+  {
+    "id": "wrapped_pocket",
+    "display_name": "Wrapped pocket",
+    "editable_params": [
+      "spindle_rpm",
+      "feed_mm_min",
+      "stickout_mm",
+      "tool",
+      "plunge_mm_min",
+      "stepdown_mm",
+      "stepover_mm"
+    ]
   }
 ]

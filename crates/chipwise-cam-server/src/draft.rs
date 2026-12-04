@@ -564,9 +564,17 @@ impl Draft {
                 for (visit, op) in visits.iter().zip(&ids) {
                     let mut faces: Vec<Value> =
                         visit["faces"].as_array().cloned().unwrap_or_default();
-                    for share in visit["sharedFaces"].as_array().into_iter().flatten() {
-                        faces.push(share["face"].clone());
+                    // A shared face is cut where this visit holds part of it.
+                    #[derive(serde::Deserialize)]
+                    struct Share {
+                        face: Value,
                     }
+                    let shares: Vec<Share> = match &visit["sharedFaces"] {
+                        Value::Null => Vec::new(),
+                        shares => serde_json::from_value(shares.clone())
+                            .map_err(|error| format!("sharedFaces: {error}"))?,
+                    };
+                    faces.extend(shares.into_iter().map(|share| share.face));
                     let faces: Vec<Value> = faces
                         .into_iter()
                         .map(|face| match face.as_u64() {

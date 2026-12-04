@@ -67,7 +67,7 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
         &app,
         "POST",
         &format!("{job}/ops"),
-        json!({"kind":"wrapped_pocket","setup":setup,"targets":{"faces":[format!("face-{floor_face}")]}}),
+        json!({"kind":chipwise_cam::spec::targets::WRAPPED_POCKET,"setup":setup,"targets":{"faces":[format!("face-{floor_face}")]}}),
         StatusCode::OK,
     )
     .await;

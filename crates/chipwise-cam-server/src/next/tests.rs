@@ -312,7 +312,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "trace",
             "wall_finish",
             "waterline_finish",
-            "wrapped_pocket"
+            chipwise_cam::spec::targets::WRAPPED_POCKET
         ])
     );
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
