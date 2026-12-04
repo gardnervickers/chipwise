@@ -42,10 +42,6 @@ impl SectionTravelStock {
         })
     }
 
-    pub(crate) fn at_plane(&self, z: f64) -> bool {
-        (z - self.depth) / self.frame.mm_per_unit <= DEPTH_TOL
-    }
-
     pub(crate) fn clear(&self, from: Point, to: Point) -> bool {
         self.clear_at(from, to, self.radius * (1.0 + LINK_MARGIN_FRACTION))
     }

@@ -99,6 +99,30 @@ impl NextPlanInput<'_> {
         self.chain_geometry.mesh(self.part)
     }
 
+    /// Setup clearance for a fixed-axis roughing strategy, in work Z.
+    /// Use the original blank so earlier cuts cannot lower the post's plane.
+    pub fn roughing_work_clearance_z(&self) -> Result<f64, String> {
+        let (env, _) =
+            self.chain_geometry
+                .environment(self.part, self.job, self.chain.inputs.library)?;
+        let stock = env
+            .stock
+            .clearance_bounds()
+            .map_err(|error| error.to_string())?
+            .ok_or("Missing stock clearance bounds")?;
+        let setup = setup_mount(self.resolved_setup)?;
+        let fixtures = environment::collect_fixture_meshes(self.resolved_setup, |_| true)?;
+        let obstacles = std::iter::once((env.part.bounds(), 0.0))
+            .chain(fixtures.iter().map(|fixture| (fixture.mesh.bounds(), 0.0)));
+        let automatic = chain::xyz_setup_top(&setup, stock, obstacles)
+            + chipwise_kinematics::LowerOptions::default().rewind_distance_mm;
+        let key = spec::settings::CLEARANCE.native;
+        let requested = self.operation.params[key]["value"]
+            .as_f64()
+            .or_else(|| self.operation.overrides.get(key)?.as_f64());
+        Ok(requested.map_or(automatic, |z| z.max(automatic)))
+    }
+
     /// The mounted assembly the planning chain checks for this tool.
     pub(crate) fn assembly(&self, tool: &str) -> Result<chipwise_cutter::Assembly, String> {
         let (env, library) =

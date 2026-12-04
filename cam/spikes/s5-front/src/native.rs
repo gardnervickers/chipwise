@@ -77,6 +77,9 @@ impl NextPlanner for NativeAdapter {
                 invalid("Experimental adaptive requires a positive spindle speed.".into())
             })?;
         let recipe = inputs::Recipe::resolve(&input).map_err(invalid)?;
+        // Leave one output step for work-frame transformation and NC rounding.
+        let rapid_floor = input.roughing_work_clearance_z().map_err(invalid)?
+            + crate::tolerance::POSTED_TOLERANCE_MM;
         let chart = recipe.frame.chart();
         let axis = recipe.frame.policy();
         let tool = input
@@ -93,6 +96,7 @@ impl NextPlanner for NativeAdapter {
             planner: self.planner.as_ref(),
             tool: ToolId(tool.into()),
             clearance_margin,
+            rapid_floor,
         };
         let operation = OpInput {
             op: OpId(op.id.clone()),
@@ -127,6 +131,7 @@ struct LivePattern<'a> {
     planner: &'a dyn LevelPlanner,
     tool: ToolId,
     clearance_margin: f64,
+    rapid_floor: f64,
 }
 
 impl Pattern for LivePattern<'_> {
@@ -184,8 +189,9 @@ impl LivePattern<'_> {
                 &self.recipe.frame,
                 stock,
                 self.clearance_margin,
+                self.rapid_floor,
             )?;
-            let certified = plan.certify(&level, stock)?;
+            let certified = plan.certify(&level, stock, self.rapid_floor)?;
             prepared.append(index, pass_count, &certified, &self.recipe.frame, model)?;
             pass_count += certified.pass_ends.len();
         }

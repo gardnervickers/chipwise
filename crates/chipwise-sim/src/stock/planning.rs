@@ -251,10 +251,11 @@ fn sweep_continuation(
             Ok((id, layers))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let profiling = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
-    let start = std::time::Instant::now();
+    // Prepared replay times compilation as part of the stock view's sweep total.
+    let profiling = !prepared && std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
+    let start = profiling.then(std::time::Instant::now);
     let sweeps = pose::compile(moves, &layers, grid, &NEVER_CANCELED)?;
-    if profiling {
+    if let Some(start) = start {
         eprintln!(
             "planning stock: {} moves compiled to {} slabs in {:.3} ms",
             moves.len(),

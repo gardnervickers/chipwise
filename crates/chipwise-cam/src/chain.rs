@@ -281,7 +281,24 @@ fn lower_program(
         ..LowerOptions::default()
     };
     if input.machine.rotaries().is_empty() && input.setup.start_joints.is_none() {
-        options.xyz_entry_clearance_z = Some(xyz_setup_top(&input)? + options.rewind_distance_mm);
+        let stock = input.stock.distance_source().map_err(|e| e.to_string())?;
+        let stock = stock.bounds().ok_or("Missing stock clearance bounds")?;
+        let obstacles = input
+            .scene
+            .obstacles()
+            .map(|obstacle| {
+                let bounds = obstacle
+                    .source
+                    .bounds()
+                    .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
+                Ok((
+                    bounds,
+                    obstacle.required_clearance + obstacle.allowance.max(0.0),
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        options.xyz_entry_clearance_z =
+            Some(xyz_setup_top(input.setup, stock, obstacles) + options.rewind_distance_mm);
     }
     let all = AssemblyClearance {
         tools: &clearances,
@@ -308,8 +325,12 @@ fn lower_program(
     })
 }
 
-fn xyz_setup_top(input: &LowerInput<'_>) -> Result<f64, String> {
-    let [x, y, z, offset] = input.setup.work_from_part[8..12].try_into().unwrap();
+pub(crate) fn xyz_setup_top(
+    setup: &Setup,
+    stock: Aabb3,
+    obstacles: impl IntoIterator<Item = (Aabb3, f64)>,
+) -> f64 {
+    let [x, y, z, offset] = setup.work_from_part[8..12].try_into().unwrap();
     let normal = Vec3::new(x, y, z);
     let support = |bounds: Aabb3| {
         normal.dot(Vec3::new(
@@ -318,16 +339,12 @@ fn xyz_setup_top(input: &LowerInput<'_>) -> Result<f64, String> {
             if z < 0.0 { bounds.min.z } else { bounds.max.z },
         ))
     };
-    let stock = input.stock.distance_source().map_err(|e| e.to_string())?;
-    let mut top = support(stock.bounds().ok_or("Missing stock clearance bounds")?);
-    for obstacle in input.scene.obstacles() {
-        let bounds = obstacle
-            .source
-            .bounds()
-            .ok_or_else(|| format!("Missing clearance bounds for {}", obstacle.name))?;
-        top = top.max(support(bounds) + obstacle.required_clearance + obstacle.allowance.max(0.0));
-    }
-    Ok(top + offset)
+    obstacles
+        .into_iter()
+        .fold(support(stock), |top, (bounds, margin)| {
+            top.max(support(bounds) + margin)
+        })
+        + offset
 }
 
 pub struct PostInput<'a> {

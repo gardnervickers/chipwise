@@ -20,8 +20,10 @@ use chipwise_toolpath::{
 };
 use serde::Serialize;
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 
 /// Toolpath IDs are strings and have no controller-number semantics.
@@ -116,16 +118,61 @@ impl Drop for History {
     }
 }
 
-fn timed<T>(stage: &str, work: impl FnOnce() -> T) -> T {
+/// Aggregated stock-view phase timings for a series of synchronous queries.
+#[derive(Default)]
+pub struct StockTimingSummary(BTreeMap<&'static str, (usize, Duration)>);
+
+thread_local! {
+    static TIMING_SUMMARY: RefCell<Option<StockTimingSummary>> = const { RefCell::new(None) };
+}
+
+impl StockTimingSummary {
+    /// Collect timing samples from this call on the current thread.
+    pub fn measure<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        struct Restore(Option<StockTimingSummary>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TIMING_SUMMARY.replace(self.0.take());
+            }
+        }
+
+        let _restore = Restore(TIMING_SUMMARY.replace(Some(std::mem::take(self))));
+        let result = work();
+        *self = TIMING_SUMMARY.take().unwrap_or_default();
+        result
+    }
+
+    /// Each observed phase, with its invocation count and elapsed total.
+    pub fn phases(&self) -> impl Iterator<Item = (&str, usize, Duration)> + '_ {
+        self.0
+            .iter()
+            .map(|(&phase, &(count, elapsed))| (phase, count, elapsed))
+    }
+}
+
+fn timed<T>(stage: &'static str, work: impl FnOnce() -> T) -> T {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let enabled = *ENABLED.get_or_init(|| std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some());
-    let start = enabled.then(std::time::Instant::now);
+    let start = enabled.then(Instant::now);
     let result = work();
     if let Some(start) = start {
-        eprintln!(
-            "chipwise-stockview timing: {stage} {:.3} ms",
-            start.elapsed().as_secs_f64() * 1000.0
-        );
+        let elapsed = start.elapsed();
+        let summarized = TIMING_SUMMARY.with_borrow_mut(|slot| {
+            if let Some(summary) = slot {
+                let (count, total) = summary.0.entry(stage).or_default();
+                *count += 1;
+                *total += elapsed;
+                true
+            } else {
+                false
+            }
+        });
+        if !summarized {
+            eprintln!(
+                "chipwise-stockview timing: {stage} {:.3} ms",
+                elapsed.as_secs_f64() * 1000.0
+            );
+        }
     }
     result
 }
