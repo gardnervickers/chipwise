@@ -192,6 +192,7 @@ pub(super) fn apply(
                 Rate::Rapid => Rate::Rapid,
                 Rate::Linear(_) => Rate::Linear(feed),
                 Rate::PerRev { rpm, .. } => Rate::PerRev { feed, rpm },
+                rate @ Rate::Inverse { .. } => rate,
                 Rate::Rotary { seconds, .. } => Rate::Rotary {
                     feed,
                     seconds: rotary_distances

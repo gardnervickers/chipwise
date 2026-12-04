@@ -567,6 +567,7 @@ dependencies = [
  "chipwise-kinematics",
  "chipwise-sim",
  "chipwise-toolpath",
+ "chipwise-tools",
  "serde",
  "serde_json",
 ]

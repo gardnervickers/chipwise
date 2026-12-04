@@ -15,6 +15,16 @@ use super::{
 const ENVELOPE: f64 = RADIUS + ECCENTRICITY;
 
 fn finish_lobe(style: FinishStyle, stepover: Stepover, reach: f64) -> Toolpath {
+    finish_lobe_for(style, stepover, reach, "iso-tcp").0
+}
+
+/// The canonical path and the posted program for a controller dialect.
+fn finish_lobe_for(
+    style: FinishStyle,
+    stepover: Stepover,
+    reach: f64,
+    dialect: &str,
+) -> (Toolpath, String) {
     let case = part();
     let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, ENVELOPE, Unit3::Y).unwrap();
     let pattern = RotaryFinish {
@@ -36,7 +46,7 @@ fn finish_lobe(style: FinishStyle, stepover: Stepover, reach: f64) -> Toolpath {
         case: &case,
         operation: &op,
         machine: "xyza-table",
-        dialect: "iso-tcp",
+        dialect,
         setup: Default::default(),
         assembly: None,
         target_faces: &["lobe".into()],
@@ -44,7 +54,7 @@ fn finish_lobe(style: FinishStyle, stepover: Stepover, reach: f64) -> Toolpath {
         link_options,
     })
     .unwrap();
-    report.canonical.unwrap()
+    (report.canonical.unwrap(), report.posted_text.unwrap())
 }
 
 fn cuts(path: &Toolpath) -> Vec<&PoseSample> {
@@ -79,7 +89,25 @@ fn radial_and_in_range(samples: &[&PoseSample]) {
 
 #[test]
 fn helix_finishes_the_lobe_in_one_continuous_rotation() {
-    let path = finish_lobe(FinishStyle::Helix, Stepover::Cusp(0.03), 0.6);
+    // Posted for a controller without TCP: the post does the pivot
+    // arithmetic, and the replay of that program is what the gate verifies.
+    let (path, program) = finish_lobe_for(
+        FinishStyle::Helix,
+        Stepover::Cusp(0.03),
+        0.6,
+        "linuxcnc-pivot",
+    );
+    // The A word keeps counting past one turn instead of wrapping.
+    let furthest = program
+        .lines()
+        .filter_map(|block| {
+            block
+                .split_ascii_whitespace()
+                .find_map(|word| word.strip_prefix('A')?.parse::<f64>().ok())
+        })
+        .fold(0.0_f64, |furthest, a| furthest.max(a.abs()));
+    assert!(furthest > 3.5 * 360.0, "A reached only {furthest}°");
+    assert!(program.contains("G93") && !program.contains("G43.4"));
     let samples = cuts(&path);
     radial_and_in_range(&samples);
     // A ring, two turns of helix for the 0.69 mm cusp pitch, and a ring.

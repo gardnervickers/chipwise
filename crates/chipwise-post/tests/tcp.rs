@@ -24,6 +24,8 @@ use chipwise_toolpath::{
 mod cycles;
 #[path = "tcp/events.rs"]
 mod events;
+#[path = "tcp/pivot.rs"]
+mod pivot;
 #[path = "tcp/simultaneous.rs"]
 mod simultaneous;
 #[path = "tcp/spline.rs"]
