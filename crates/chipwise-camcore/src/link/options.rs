@@ -308,6 +308,13 @@ pub struct LinkOptions {
     /// Try shallow inclined entries where a local stock sweep finds clearance.
     /// Default is false.
     pub allow_rapids_inside_stock_bound: bool,
+    /// Two-stage axial moves: rapid the part of an approach or withdrawal
+    /// that the stock sweep proves clear and feed only near the stock, and
+    /// start entries from that local height. Unlike
+    /// `allow_rapids_inside_stock_bound`, lateral moves keep the stock-bound
+    /// policy. Default is false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub two_stage_axial_moves: bool,
     /// Use rapid for certified air moves and consider an air transfer for
     /// long retraces between previously cut flat-tool stations.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -361,6 +368,7 @@ impl Default for LinkOptions {
             reposition_axis_change: 10.0_f64.to_radians(),
             stock_margin: 0.4,
             allow_rapids_inside_stock_bound: false,
+            two_stage_axial_moves: false,
             rapid_air_links: false,
             chip_clearance: false,
         }
@@ -368,6 +376,12 @@ impl Default for LinkOptions {
 }
 
 impl LinkOptions {
+    /// Axial approaches and withdrawals rapid down to, and from, a height the
+    /// stock sweep proves clear.
+    pub(super) fn rapid_axial_breakpoints(&self) -> bool {
+        self.allow_rapids_inside_stock_bound || self.two_stage_axial_moves
+    }
+
     pub(super) fn valid(&self) -> bool {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
