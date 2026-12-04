@@ -45,3 +45,37 @@ test('a zero reads as the snap that set it', () => {
   assert.equal(shiftWords([0, 2, -1.5]), 'Y+2 Z-1.5');
   assert.equal(shiftWords([0, 0, 0]), '');
 });
+
+test('part edges snap at their ends, middles and round centres', async () => {
+  const { circumcentre, edgeSnaps, partSnapsNear } = await import('../ui/snaps.js');
+  assert.deepEqual(circumcentre([1, 0, 5], [0, 1, 5], [-1, 0, 5]).map((v) => +v.toFixed(9)), [0, 0, 5]);
+  assert.equal(circumcentre([0, 0, 0], [1, 1, 1], [2, 2, 2]), null);
+  const half = (sign) => Array.from({length:9}, (_, i) => {
+    const a = Math.PI * i / 8;
+    return [10 + 5*Math.cos(a), 20 + sign*5*Math.sin(a), -1];
+  });
+  const edges = [
+    {id:'e1', kind:'edge', faces:['f1', 'f2'], points:[[0, 0, 0], [10, 0, 0]]},
+    {id:'e2', kind:'edge', faces:['f1', 'f3'], points:[[10, 0, 0], [10, 6, 0]]},
+    {id:'h1', kind:'edge', name:'Hole Ø10 top edge @Z-1', dia:10, faces:['f1', 'f9'], points:half(1)},
+    {id:'h2', kind:'edge', name:'Hole Ø10 top edge @Z-1', dia:10, faces:['f1', 'f9'], points:half(-1)},
+  ];
+  const snaps = edgeSnaps(edges);
+  const at = (p) => snaps.find((s) => s.point.every((v, i) => Math.abs(v - p[i]) < 1e-6));
+  assert.equal(at([10, 0, 0]).label, 'Edge end');
+  assert.deepEqual(at([10, 0, 0]).faces.sort(), ['f1', 'f2', 'f3']);
+  assert.equal(at([5, 0, 0]).label, 'Edge middle');
+  // The two halves of a hole edge give one centre.
+  const centres = snaps.filter((s) => s.label === 'Hole Ø10 top centre');
+  assert.equal(centres.length, 1);
+  assert.ok(Math.hypot(centres[0].point[0] - 10, centres[0].point[1] - 20) < 1e-6);
+  // A whole hole edge, closed on itself, has its centre too.
+  const ring = Array.from({length:13}, (_, i) => [3*Math.cos(Math.PI*i/6), 3*Math.sin(Math.PI*i/6), -4]);
+  const whole = edgeSnaps([{id:'h3', kind:'edge', name:'Hole Ø6 top edge @Z-4', dia:6, faces:['f5'], points:ring}]);
+  assert.ok(whole.some((s) => s.label === 'Hole Ø6 top centre' && Math.hypot(s.point[0], s.point[1]) < 1e-6));
+  // Near face f3 only its edges' points show, plus every hole centre.
+  const near = partSnapsNear(snaps, 'f3');
+  assert.ok(near.some((s) => s.label === 'Hole Ø10 top centre'));
+  assert.ok(near.every((s) => s.faces.includes('f3') || s.label.endsWith('centre')));
+  assert.ok(!near.some((s) => s.label === 'Edge middle' && s.point[0] === 5));
+});

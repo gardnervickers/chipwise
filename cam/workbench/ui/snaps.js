@@ -104,3 +104,91 @@ export function shiftWords(offset) {
   if (!Array.isArray(offset) || !offset.some((v) => Number(v))) return '';
   return offset.map((v, i) => Number(v) ? `${'XYZ'[i]}${Number(v) > 0 ? '+' : ''}${+Number(v).toFixed(3)}` : '').filter(Boolean).join(' ');
 }
+
+// ---------- snaps on the part ----------
+
+const sub = (a, b) => a.map((v, i) => v - b[i]);
+const dot = (a, b) => a.reduce((s, v, i) => s + v*b[i], 0);
+const cross = (a, b) => [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+const dist = (a, b) => Math.hypot(...sub(a, b));
+
+// The centre of the circle through three points, or null when they are
+// (nearly) in a line.
+export function circumcentre(a, b, c) {
+  const ab = sub(b, a), ac = sub(c, a);
+  const n = cross(ab, ac);
+  const nn = dot(n, n);
+  if (nn < 1e-9 * dot(ab, ab) * dot(ac, ac)) return null;
+  const t = cross(n, ab).map((v) => v * dot(ac, ac));
+  const u = cross(ac, n).map((v) => v * dot(ab, ab));
+  return a.map((v, i) => v + (t[i] + u[i]) / (2 * nn));
+}
+
+// The point halfway along a polyline.
+function halfway(points) {
+  const lengths = points.slice(1).map((p, i) => dist(p, points[i]));
+  let left = lengths.reduce((s, v) => s + v, 0) / 2;
+  for (let i = 0; i < lengths.length; i++) {
+    if (left <= lengths[i] || i === lengths.length - 1) {
+      const t = lengths[i] ? Math.min(1, left / lengths[i]) : 0;
+      return points[i].map((v, k) => v + (points[i + 1][k] - v) * t);
+    }
+    left -= lengths[i];
+  }
+  return points[0];
+}
+
+// An arc's centre when every point of a curved edge sits at one radius from
+// it; null for a straight or freeform edge.
+function arcCentre(points) {
+  if (points.length < 3) return null;
+  // A closed loop (a whole hole edge) starts and ends at one point; take
+  // three points spread round it instead.
+  const n = points.length;
+  const closed = dist(points[0], points[n - 1]) < 1e-6;
+  const [a, b, c] = closed ? [0, Math.floor(n / 3), Math.floor(2 * n / 3)] : [0, Math.floor(n / 2), n - 1];
+  if (closed && n < 4) return null;
+  const centre = circumcentre(points[a], points[b], points[c]);
+  if (!centre) return null;
+  const r = dist(points[0], centre);
+  return points.every((p) => Math.abs(dist(p, centre) - r) <= Math.max(0.01, r * 0.01)) ? centre : null;
+}
+
+// Snaps from the part's edges (edge features with a polyline in the setup
+// frame): each edge's ends and middle, and the centre of each round edge,
+// named for its hole when it is one. Points that coincide are one snap,
+// carrying every face its edges touch.
+export function edgeSnaps(edges) {
+  const out = new Map();
+  const add = (point, kind, label, faces) => {
+    const key = point.map((v) => Math.round(v * 1000)).join(',');
+    const had = out.get(key);
+    if (had) { for (const f of faces) had.faces.add(f); if (RANK_PART[kind] < RANK_PART[had.kind]) Object.assign(had, {kind, label}); return; }
+    out.set(key, {point, kind, label, faces:new Set(faces), ref:'model'});
+  };
+  for (const edge of edges ?? []) {
+    const points = edge.points;
+    if (!Array.isArray(points) || points.length < 2) continue;
+    const faces = edge.faces ?? [];
+    add(points[0], 'corner', 'Edge end', faces);
+    add(points[points.length - 1], 'corner', 'Edge end', faces);
+    const centre = arcCentre(points);
+    if (centre) {
+      add(centre, 'boxCentre', edge.dia ? `${holeName(edge)} centre` : 'Arc centre', faces);
+      if (!edge.dia) add(halfway(points), 'edgeMid', 'Arc middle', faces);
+    } else add(halfway(points), 'edgeMid', 'Edge middle', faces);
+  }
+  return [...out.values()].map((s) => ({...s, faces:[...s.faces]}));
+}
+const RANK_PART = {boxCentre:0, corner:1, edgeMid:2};
+
+// "Hole Ø20 top edge @Z-1" names the hole "Hole Ø20 top".
+function holeName(edge) {
+  return String(edge.name ?? 'Hole').replace(/\s*edge\b.*$/, '').replace(/@.*$/, '').trim() || `Hole Ø${edge.dia}`;
+}
+
+// The part snaps worth showing with the cursor on a face: hole and arc
+// centres always, and the ends and middles of the edges round that face.
+export function partSnapsNear(snaps, face) {
+  return snaps.filter((s) => s.kind === 'boxCentre' && s.label !== 'Arc centre' || face != null && s.faces.includes(face));
+}

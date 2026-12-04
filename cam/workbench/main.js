@@ -16,7 +16,7 @@ import { adderHtml } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
-import { nearestSnap, setupSnaps, snapOrigin } from './ui/snaps.js';
+import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from './ui/snaps.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
 import { STAGES, axisBody, firstUnzeroed, gateStep, routeHtml, routeOf, setupChips, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
@@ -856,9 +856,28 @@ function zeroPicking() {
 function zeroSnaps() {
   const setup = S.job?.setups.find((x) => x.id === S.zeroPick);
   if (!setup) return [];
-  const z = S.manifest.entity('setup').fields.find((f) => f.write?.path === 'origin.z');
   const box = S.snapBox ?? 'stock';
+  if (box === 'point') return S.partNear ?? [];
+  const z = S.manifest.entity('setup').fields.find((f) => f.write?.path === 'origin.z');
   return setupSnaps(setup, {middle:Boolean(z?.choices?.some((c) => c.value === 'center'))}).filter((x) => x.ref === box);
+}
+
+// The part's edge snaps for a setup (ends, middles, hole and arc centres),
+// worked out once per set of features.
+const partSnapCache = new WeakMap();
+function partSnaps(setupId) {
+  const features = S.features.get(setupId);
+  if (!features) return [];
+  if (!partSnapCache.has(features)) partSnapCache.set(features, edgeSnaps(features.filter((f) => Array.isArray(f.points))));
+  return partSnapCache.get(features);
+}
+
+// The part snaps to offer with the cursor here: hole centres always, and
+// those round the face under it. Kept, so the markers drawn are the ones
+// picked from.
+function nearPart(setupId, hit) {
+  S.partNear = partSnapsNear(partSnaps(setupId), hit?.face ?? null);
+  return S.partNear;
 }
 
 function syncSnaps() {
@@ -873,20 +892,22 @@ function syncSnaps() {
 // What is under the cursor while picking a zero: the nearest snap on screen,
 // or else the point on the part.
 function zeroAim(detail) {
+  const point = (S.snapBox ?? 'stock') === 'point';
+  const under = point ? viewport.pick(detail.x, detail.y) : null;
+  if (point) nearPart(S.zeroPick, under);
   const snaps = zeroSnaps();
   const r = viewport.canvas.getBoundingClientRect();
   const at = nearestSnap(snaps, viewport.projectAll(snaps.map((s) => s.point)), {x:detail.x - r.left, y:detail.y - r.top});
   if (at != null) return {index:at, snap:snaps[at]};
-  if ((S.snapBox ?? 'stock') !== 'point') return {};
-  const hit = viewport.pick(detail.x, detail.y);
-  return hit ? {hit} : {};
+  return under ? {hit:under} : {};
 }
 
 function zeroHover(detail) {
   const aim = zeroAim(detail);
   const hot = aim.index ?? null;
-  if (hot !== S.snapHot) { S.snapHot = hot; syncSnaps(); }
-  viewport.setMarker(aim.hit ? aim.hit.point : null);
+  const shown = (S.snapBox ?? 'stock') === 'point' ? S.partNear : null;
+  if (hot !== S.snapHot || shown !== S.partShown) { S.snapHot = hot; S.partShown = shown; syncSnaps(); }
+  viewport.setMarker(aim.hit && !aim.snap ? aim.hit.point : null);
   const lens = $('#lens');
   const text = aim.snap ? aim.snap.label : aim.hit ? 'Point on the part' : '';
   lens.hidden = !text;
@@ -906,8 +927,8 @@ function pickZero(detail) {
   const aim = zeroAim(detail);
   const setup = S.job.setups.find((x) => x.id === S.zeroPick);
   if (!setup || !aim.snap && !aim.hit) return;
-  const origin = aim.snap ? snapOrigin(aim.snap)
-    : {custom:toModel(setup.frame, aim.hit.point.toArray()).map((v) => Math.round(v*1e4)/1e4)};
+  const at = aim.snap?.origin ? null : aim.snap ? aim.snap.point : aim.hit.point.toArray();
+  const origin = at ? {custom:toModel(setup.frame, at).map((v) => Math.round(v*1e4)/1e4)} : snapOrigin(aim.snap);
   S.zeroPick = null;
   S.snapHot = null;
   viewport.setMarker(null);
@@ -1026,7 +1047,7 @@ function heightHover(op, hit, detail) {
   const chart = info?.readout?.chart;
   const aim = chart && detail ? heightSnapAt(op, info, detail) : null;
   const hot = aim?.index ?? null;
-  if (hot !== S.snapHot) { S.snapHot = hot; syncSnaps(); }
+  if (hot !== S.snapHot || S.partNear !== S.partShown) { S.snapHot = hot; S.partShown = S.partNear; syncSnaps(); }
   if (!chart || !hit && !aim) { S.heightGhost = null; syncPlanes(); return null; }
   const key = S.live.slot;
   const draft = inspector.drafts.get(`${op.id}:${info.field.key}`)?.parts?.[`${key}.offset`];
@@ -1047,13 +1068,15 @@ function heightPicking() {
 
 function heightSnaps(op) {
   const setup = S.job.setups.find((x) => x.id === S.doc.opSetup.get(op.id));
-  return setupSnaps(setup).filter((x) => x.kind === 'corner' || x.kind === 'boxCentre' || x.kind === 'faceCentre' && x.origin.z !== 'center');
+  return [...setupSnaps(setup).filter((x) => x.kind === 'corner' || x.kind === 'boxCentre' || x.kind === 'faceCentre' && x.origin.z !== 'center'),
+    ...S.partNear ?? []];
 }
 
 // The box snap under the cursor, with the level it gives and the named
 // reference at that level, when the height can come from one (stock top,
 // model bottom...), so the height follows the box.
 function heightSnapAt(op, info, detail) {
+  nearPart(S.doc.opSetup.get(op.id), viewport.pick(detail.x, detail.y));
   const snaps = heightSnaps(op);
   const r = viewport.canvas.getBoundingClientRect();
   const index = nearestSnap(snaps, viewport.projectAll(snaps.map((x) => x.point)), {x:detail.x - r.left, y:detail.y - r.top});

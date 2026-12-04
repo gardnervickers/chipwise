@@ -81,8 +81,9 @@ function toolModel(tool) {
   return model;
 }
 
-// Snap marker colours: the stock box orange, the model box blue.
-const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff};
+// Snap marker colours: the stock box orange, the model box blue, points
+// on the part's own edges green.
+const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081};
 const snapTextures = new Map();
 // One marker picture per kind, box and state: a square corner, a diamond
 // edge middle, a ring for a face or box centre; the hot one ringed in white.
