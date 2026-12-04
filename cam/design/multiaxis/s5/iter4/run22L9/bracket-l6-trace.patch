@@ -1,0 +1,422 @@
+diff --git a/cam/spikes/s5-front/src/plan/mod.rs b/cam/spikes/s5-front/src/plan/mod.rs
+--- a/cam/spikes/s5-front/src/plan/mod.rs
++++ b/cam/spikes/s5-front/src/plan/mod.rs
+@@ -22,7 +22,7 @@
+ #[cfg(test)]
+ mod tests;
+ mod wall_distance;
+-mod wavefront;
++pub(crate) mod wavefront;
+
+ use std::{borrow::Cow, collections::HashMap, rc::Rc, time::Instant};
+
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/mod.rs b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+--- a/cam/spikes/s5-front/src/plan/wavefront/mod.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/mod.rs
+@@ -2,6 +2,7 @@
+ //! the existing cutter certificate decides which motion can be committed.
+
+ pub(super) mod arrival;
++pub(crate) mod air_trace;
+ mod chart;
+ mod closed;
+ mod closed_corner;
+@@ -1024,9 +1025,14 @@
+         search: Option<&mut stepper::Search>,
+         counts: &mut stepper::BridgeCounts,
+     ) -> Result<ScheduledWall, Block> {
++        let mut trace = air_trace::Scope::start(self, search.as_deref());
++        let result = (|| {
+         let exact_skin = search.is_some() && minimum_wall_body == 0.0;
+         let (mut run, _) =
+             self.wavefront_wall(walls, frame, remaining, minimum_wall_body, exact_skin)?;
++        if let Some(trace) = &mut trace {
++            trace.trial(self, &run.cut.trial);
++        }
+         let mut bridges = None;
+         if arrival::wall_retry(self) && !run.scheduled {
+             if let Some(search) = search.filter(|_| level_track::bridges_enabled())
+@@ -1063,6 +1069,11 @@
+             remaining: after,
+             bridges,
+         })
++        })();
++        if let Some(trace) = trace {
++            trace.report(&result);
++        }
++        result
+     }
+
+     fn commit_wall(&mut self, scheduled: ScheduledWall, stats: &mut Stats) {
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/inventory.rs b/cam/spikes/s5-front/src/plan/wavefront/inventory.rs
+--- a/cam/spikes/s5-front/src/plan/wavefront/inventory.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/inventory.rs
+@@ -25,6 +25,7 @@
+ }
+
+ pub(super) fn mark(site: &'static str) {
++    super::air_trace::mark(site);
+     COUNTS.with_borrow_mut(|counts| {
+         if let Some(counts) = counts {
+             *counts.entry(site).or_default() += 1;
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/stepper.rs b/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
+--- a/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
++++ b/cam/spikes/s5-front/src/plan/wavefront/stepper.rs
+@@ -860,6 +860,106 @@
+         })
+     }
+
++    pub(super) fn trace_chart(&self) -> Chart {
++        self.chart
++    }
++
++    pub(super) fn trace_wall_span(
++        &self,
++        prefix: &Planner<'_>,
++        stock: &ClearedColumns,
++        trial_sweeps: &[[PathPoint; 2]],
++        from_world: Point,
++        end_world: Point,
++        depth: f64,
++        span: &[Point],
++    ) -> serde_json::Value {
++        use serde_json::json;
++        let world = |p| self.chart.world(p);
++        let mm = |length| length / self.chart.local_length(1.0);
++        let mut planner = prefix.clone();
++        let mut replay = self.clone();
++        replay.committed = Some(stock.clone());
++        for &[a, b] in trial_sweeps {
++            let [a, b] = [a.xy(), b.xy()].map(|p| self.chart.local(p));
++            for material in [&mut planner.material, &mut replay.section] {
++                material.stamp(a);
++                for at in samples(a, b, material.pitch) {
++                    material.stamp(at);
++                }
++            }
++        }
++        let from = self.chart.local(from_world);
++        let end = self.chart.local(end_world);
++        let stock_penetration = |material: &Material, a: Point, b: Point| {
++            let r = material.radius;
++            let nearest = material.residue_in_box(
++                std::array::from_fn(|i| a[i].min(b[i]) - r),
++                std::array::from_fn(|i| a[i].max(b[i]) + r),
++            ).map(|point| segment_distance(point, a, b)).fold(r, f64::min);
++            mm(r - nearest)
++        };
++        let domain = |a: Point, b: Point| {
++            let outside = samples(a, b, planner.material.pitch * 0.5).chain([a, b])
++                .filter(|&p| !planner.field.legal(p, p)).filter_map(|p|
++                    segments(&planner.level.section.centre_domain_polylines)
++                        .map(|(a, b)| segment_distance(p, a, b)).reduce(f64::min))
++                .fold(0.0, f64::max);
++            json!({"legal":Self::legal(&planner, a, b), "centre_outside_mm":mm(outside)})
++        };
++        let price = |a, points: &[Point], b| match replay.price_bridge(&planner, a, points, b) {
++            Ok(proof) => json!({"proof":proof}),
++            Err(reason) => json!({"reason":reason}),
++        };
++        let [a, b] = [span[0], *span.last().unwrap_or(&span[0])];
++        let length = distance(a, b);
++        let contour_length: f64 = span.windows(2).map(|w| distance(w[0], w[1])).sum();
++        let chord = unit(sub(b, a));
++        let normal = left(chord);
++        let mut route_legal = 0;
++        let mut route_refusals = BTreeMap::new();
++        let mut best: Option<(BridgeReceipt, Vec<Point>, f64)> = None;
++        if length > EPS {
++            for offset in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0] {
++                let offset = offset * planner.radius / 64.0;
++                for sign in [-1.0, 1.0] {
++                    let shift = scale(normal, sign * offset);
++                    let bend = |t| add(lerp(a, b, t), shift);
++                    for points in [vec![bend(0.5), b], vec![bend(0.25), bend(0.75), b],
++                        vec![bend(0.0), bend(1.0), b]] {
++                        match replay.price_bridge(&planner, a, &points, b) {
++                            Ok(proof) => {
++                                route_legal += 1;
++                                if best.as_ref().is_none_or(|(old, _, _)| proof.fed_seconds < old.fed_seconds) {
++                                    best = Some((proof, points, offset));
++                                }
++                            }
++                            Err(reason) => {
++                                route_legal += usize::from(reason == "lift faster");
++                                *route_refusals.entry(reason).or_insert(0) += 1;
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        json!({
++            "new_sweeps":trial_sweeps.len(),
++            "blocked_chord_mm":mm(distance(from, end)), "blocked_domain":domain(from, end),
++            "plan_penetration_mm":stock_penetration(&planner.material, from, end),
++            "section_penetration_mm":stock_penetration(&replay.section, from, end),
++            "scheduled":stock.trace_clearance(from_world, end_world, depth),
++            "span_from": world(a), "span_to":world(b), "span_contour_mm":mm(contour_length),
++            "span_direct_mm":mm(length), "span_direct":price(a, &[b], b),
++            "span_contour":price(a, &span[1..], b),
++            "detour_routes_legal":route_legal, "detour_refusals":route_refusals,
++            "best_detour":best.map(|(proof, points, deviation)| json!({
++                "proof":proof, "lane_offset_mm":mm(deviation),
++                "route":points.into_iter().map(world).collect::<Vec<_>>(),
++            })),
++        })
++    }
++
+     pub(super) fn access(
+         &self,
+         planner: &Planner<'_>,
+diff --git a/cam/spikes/s5-front/src/plan/wavefront/air_trace.rs b/cam/spikes/s5-front/src/plan/wavefront/air_trace.rs
+new file mode 100644
+--- /dev/null
++++ b/cam/spikes/s5-front/src/plan/wavefront/air_trace.rs
+@@ -0,0 +1,165 @@
++//! Scratch-only observation of rejected exact-wall transfers.
++use std::cell::RefCell;
++
++use serde_json::{Value, json};
++
++use crate::{clearance::ClearedColumns, plan::Trial, section::{PathPoint, Point}};
++
++use super::{
++    Block, Planner, ScheduledWall, chart::Chart, stepper::Search,
++};
++
++thread_local! {
++    static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
++}
++
++#[derive(Default)]
++struct Trace {
++    link: Option<Link>,
++    pending: Option<Rejected>,
++    events: Vec<Rejected>,
++    trial_sweeps: Vec<(usize, [PathPoint; 2])>,
++    phase: &'static str,
++    next_phase: Option<&'static str>,
++}
++
++#[derive(Clone, Copy)]
++struct Link {
++    identity: usize,
++    a: Point,
++    b: Point,
++    depth: f64,
++}
++
++struct Rejected {
++    link: Link,
++    stock: ClearedColumns,
++    phase: &'static str,
++    trial_sweeps: Vec<[PathPoint; 2]>,
++}
++
++pub(crate) fn note_stamp(stock: &ClearedColumns, a: PathPoint, b: PathPoint) {
++    TRACE.with_borrow_mut(|trace| {
++        if let Some(trace) = trace {
++            trace.trial_sweeps.push((std::ptr::from_ref(stock) as usize, [a, b]));
++        }
++    });
++}
++
++pub(crate) fn note_link(stock: &ClearedColumns, a: Point, b: Point, depth: f64, clear: bool) {
++    TRACE.with_borrow_mut(|trace| {
++        if let Some(trace) = trace {
++            trace.link = (!clear).then(|| Link {
++                identity: std::ptr::from_ref(stock) as usize,
++                a,
++                b,
++                depth,
++            });
++            trace.pending = None;
++        }
++    });
++}
++
++pub(crate) fn note_arrival(stock: &ClearedColumns, p: Point, depth: f64, clear: bool) {
++    TRACE.with_borrow_mut(|trace| {
++        if let Some(trace) = trace
++            && let Some(link) = trace.link.take()
++            && !clear
++            && link.identity == std::ptr::from_ref(stock) as usize
++            && link.b == p
++            && link.depth == depth
++        {
++            trace.pending = Some(Rejected {
++                link,
++                stock: stock.clone(),
++                phase: trace.phase,
++                trial_sweeps: trace.trial_sweeps.iter()
++                    .filter_map(|&(id, pair)| (id == link.identity).then_some(pair)).collect(),
++            });
++        }
++    });
++}
++
++pub(super) fn mark(site: &'static str) {
++    TRACE.with_borrow_mut(|trace| {
++        let Some(trace) = trace else { return };
++        match site {
++            "wedge.scheduled_wall_check" => trace.next_phase = Some("wall candidate"),
++            "wedge.scheduled_piece" => trace.next_phase = Some("wall recovery piece"),
++            "arrival.wall_run" => {
++                trace.phase = trace.next_phase.take().unwrap_or("initial wall check");
++                trace.link = None;
++                trace.pending = None;
++                trace.trial_sweeps.clear();
++            }
++            "arrival.wall_run_no_transfer" => {
++                if let Some(event) = trace.pending.take() {
++                    trace.events.push(event);
++                }
++            }
++            _ => {}
++        }
++    });
++}
++
++pub(super) struct Scope<'a> {
++    prefix: Planner<'a>,
++    search: Search,
++    chart: Chart,
++    spans: Vec<Vec<Point>>,
++}
++
++impl<'a> Scope<'a> {
++    pub(super) fn start(planner: &Planner<'a>, search: Option<&Search>) -> Option<Self> {
++        let level = std::env::var("S5_TRACE_AIR_LEVEL").ok()?.parse::<usize>().ok()?;
++        if planner.level.level != level {
++            return None;
++        }
++        let prefix = planner.clone();
++        let mut search = search?.clone();
++        let chart = search.trace_chart();
++        search.sync(&prefix);
++        TRACE.with_borrow_mut(|trace| *trace = Some(Trace::default()));
++        Some(Self { prefix, search, chart, spans: Vec::new() })
++    }
++
++    pub(super) fn trial(&mut self, planner: &Planner<'_>, trial: &Trial) {
++        self.spans = planner.contour_air(trial).into_iter()
++            .map(|(first, last, _)| trial.chain[first..=last].to_vec())
++            .collect();
++    }
++
++    pub(super) fn report(self, result: &Result<ScheduledWall, Block>) {
++        let Some(trace) = TRACE.with_borrow_mut(Option::take) else { return };
++        let terminal = result.as_ref().err().filter(|block| block.reason == super::wall::AIR_TRANSFER_REFUSAL);
++        let owner = terminal.and_then(|block| {
++            let destination = self.chart.world(block.at);
++            ["wall candidate", "initial wall check", "wall recovery piece"].into_iter().find_map(|phase| {
++                trace.events.iter().position(|event| event.phase == phase && event.link.b == destination)
++            })
++        });
++        let mut events = Vec::<Value>::new();
++        for (i, event) in trace.events.into_iter().enumerate() {
++            let link = event.link;
++            let a = self.chart.local(link.a);
++            let b = self.chart.local(link.b);
++            let span = self.spans.iter().find(|span| span.windows(2).any(|pair| {
++                self.chart.world(pair[0]) == link.a && self.chart.world(pair[1]) == link.b
++            }));
++            // For an unretained fallback, keep endpoint coordinates from the
++            // refusal itself. No connector beyond that chord was observed.
++            let chord = [a, b];
++            let points = span.map_or(chord.as_slice(), Vec::as_slice);
++            let measured = self.search.trace_wall_span(&self.prefix, &event.stock, &event.trial_sweeps,
++                link.a, link.b, link.depth, points);
++            events.push(json!({"from":link.a,"to":link.b,"depth":link.depth,
++                "phase":event.phase,"terminal_event":owner == Some(i),
++                "whole_span_observed":span.is_some(),"measured":measured}));
++        }
++        if !events.is_empty() || terminal.is_some() {
++            eprintln!("S5_AIR_SPANS {}", json!({"level":self.prefix.level.level,
++                "prefix_points":self.prefix.path.len(),"terminal":terminal.map(|b| self.chart.world(b.at)),
++                "events":events}));
++        }
++    }
++}
+diff --git a/cam/spikes/s5-front/src/plan/entry/clearance.rs b/cam/spikes/s5-front/src/plan/entry/clearance.rs
+--- a/cam/spikes/s5-front/src/plan/entry/clearance.rs
++++ b/cam/spikes/s5-front/src/plan/entry/clearance.rs
+@@ -192,11 +192,13 @@
+
+     pub(crate) fn clear_link(&self, a: Point, b: Point, depth: f64) -> bool {
+         let radius = self.radius + MARGIN + self.pad + POST_PAD;
+-        self.slices(a, b, radius).all(|(row, lo, hi)| {
++        let clear = self.slices(a, b, radius).all(|(row, lo, hi)| {
+             self.surface[row + lo..row + hi]
+                 .iter()
+                 .all(|&surface| surface <= depth + 1e-8)
+-        })
++        });
++        crate::plan::wavefront::air_trace::note_link(self, a, b, depth, clear);
++        clear
+     }
+
+     /// The shared linker allows an exact fed retrace of a straight cut. On
+@@ -386,6 +388,7 @@
+         let axial_pad = pad - POST_PAD;
+         let lower = a.z_chart_depth.max(b.z_chart_depth) + axial_pad;
+         if a.z_chart_depth.min(b.z_chart_depth) < self.model.blank_max[2] {
++            crate::plan::wavefront::air_trace::note_stamp(self, a, b);
+             self.index_sweep(a, b);
+             for point in [a, b] {
+                 if b.kind != MoveKind::Ramp
+@@ -439,7 +442,9 @@
+     }
+
+     pub(crate) fn clear_arrival(&self, p: Point, depth: f64) -> bool {
+-        self.axial_access(p, depth) == AxialAccess::Clear
++        let clear = self.axial_access(p, depth) == AxialAccess::Clear;
++        crate::plan::wavefront::air_trace::note_arrival(self, p, depth, clear);
++        clear
+     }
+
+     /// Check the complete cutter disk in the chronological swept volume.
+@@ -804,6 +809,42 @@
+         bin.capsules.iter().any(|capsule| capsule.contains(point))
+     }
+
++    pub(crate) fn trace_clearance(&self, a: Point, b: Point, depth: f64) -> serde_json::Value {
++        let excess = |from, to| (self.clear_height(from, to, MARGIN) - depth).max(0.0);
++        let pitch = self.radius / 64.0;
++        let [lo, hi] = [
++            std::array::from_fn::<_, 2, _>(|i| ((a[i].min(b[i]) - self.radius) / pitch).floor() as i64),
++            std::array::from_fn::<_, 2, _>(|i| ((a[i].max(b[i]) + self.radius) / pitch).ceil() as i64),
++        ];
++        let mut chord_cells = 0;
++        let mut landing_cells = 0;
++        let mut penetration: f64 = 0.0;
++        let mut landing_penetration: f64 = 0.0;
++        for y in lo[1]..=hi[1] {
++            for x in lo[0]..=hi[0] {
++                let p = [x, y].map(|i| (i as f64 + 0.5) * pitch);
++                let distance_sq = segment_distance_sq(p, a, b);
++                if distance_sq < self.radius.powi(2) && !self.point_clear(p, depth + POST_PAD) {
++                    chord_cells += 1;
++                    penetration = penetration.max(self.radius - distance_sq.sqrt());
++                    let landing_distance_sq = segment_distance_sq(p, b, b);
++                    if landing_distance_sq < self.radius.powi(2) {
++                        landing_cells += 1;
++                        landing_penetration = landing_penetration.max(self.radius - landing_distance_sq.sqrt());
++                    }
++                }
++            }
++        }
++        serde_json::json!({"sample_pitch_mm":pitch, "chord_witness_mm2":chord_cells as f64 * pitch.powi(2),
++            "landing_witness_mm2":landing_cells as f64 * pitch.powi(2),
++            "chord_penetration_mm":penetration,"landing_penetration_mm":landing_penetration,
++            "inflated_raster_chord_depth_excess_mm":excess(a, b),
++            "inflated_raster_landing_depth_excess_mm":excess(b, b),
++            "exact_retrace":self.retraces_cut(a, b, depth),
++            "swept_strip_clear":self.clear_fed_strip(a, b, depth),
++        })
++    }
++
+     fn slices(
+         &self,
+         a: Point,

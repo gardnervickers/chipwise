@@ -1533,10 +1533,15 @@ impl Tracker {
         let mut clear_visits = HashMap::new();
         let mut following_boundary = false;
         let mut bridge_tried = false;
+        let mut prior_levels = [local; 2];
+        let mut holding_level = false;
         for _ in 0..limit {
             let mut accepted = None;
             let mut drop_cause = None;
             let mut nominal_load = None;
+            let mut held_this_chord = false;
+            let [two_back, previous] = prior_levels;
+            let rebounded = (two_back - local).abs() <= EPS && previous < local - EPS;
             for division in 0..=CHORD_DIVISIONS {
                 let length = chord / f64::from(1_u32 << division);
                 let predicted = add(at, scale(tangent, length));
@@ -1618,6 +1623,13 @@ impl Tracker {
                 // proof below also covers interpolation error at that face.
                 let floor = nominal.min(0.0);
                 let near = (local - slope * length).clamp(floor, nominal);
+                let refusal = reason;
+                // A repeated high-low-high sequence means the bounded recovery
+                // is walking back into the same load refusal. Hold this level
+                // until recovery advances or the hold itself ceases to certify.
+                let hold = ((rebounded || holding_level)
+                    && matches!(refusal, Refusal::Load | Refusal::ScheduledLoad))
+                    .then(|| local.clamp(floor, nominal));
                 let levels = [
                     near,
                     lerp_level(near, floor, 0.25),
@@ -1625,8 +1637,7 @@ impl Tracker {
                     lerp_level(near, floor, 0.75),
                     floor,
                 ];
-                let refusal = reason;
-                for level in levels {
+                for level in hold.into_iter().chain(levels) {
                     if level >= nominal - EPS {
                         continue;
                     }
@@ -1637,6 +1648,7 @@ impl Tracker {
                         planner, search, &field, at, next, tangent, length, level, true, counts,
                     ) {
                         Ok(chord) => {
+                            held_this_chord = hold.is_some_and(|hold| (level - hold).abs() <= EPS);
                             accepted = Some(chord);
                             break;
                         }
@@ -1730,6 +1742,7 @@ impl Tracker {
                     counts.air_bridges.take(bridge.receipt);
                     nominal_load = Some(bridge.restart.peak);
                     accepted = Some(bridge.restart);
+                    held_this_chord = false;
                     tangent = field.tangent(at).unwrap_or(tangent);
                     drop_cause = None;
                 }
@@ -1806,6 +1819,8 @@ impl Tracker {
                 }
             }
             at = next;
+            holding_level = held_this_chord && (level - local).abs() <= EPS;
+            prior_levels = [previous, local];
             local = level;
             if tangent_only
                 && field.project(at, target).is_some_and(|lane| {

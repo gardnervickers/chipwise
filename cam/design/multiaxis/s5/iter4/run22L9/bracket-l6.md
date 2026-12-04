@@ -1,0 +1,16 @@
+# Bracket L6 air spans
+
+The 28 historical air-transfer refusals came from the 22L6 pure-Wall arm at four repeated destinations. Replaying `671e8cbc` reproduced the original pre-bridge archive's paths and pass, lead and link tags on all seven levels. The bridge stage again attempted 36 wall candidates, refused 31 on stock clearance and five on scheduled load, and committed zero bridges. The 22L9 width-Auto control reproduced every path and tag from the whole-sample run and had zero exact-wall air-transfer refusals or bridges. [22L6 refusal ledger](../run22L6/wall-refusals.csv) · [28 traced historical offers](bracket-l6-air-spans.csv)
+
+At each historical refusal the individual chord was legal in the centre domain, and nominal radial intrusion on the planner and intrinsic section rasters was 0 mm. The scheduled-stock probes at R/64 pitch also found zero nominal radial intrusion. The conservative inflated-column check still saw cells standing 19.8 or 2.0 mm above the floor at both the chord and the landing disk. These values are residual heights in the scheduled proof raster. It retains a cell's earlier height until the whole cell is certified swept and checks the inflated capsule, including the cell pad and travel margin. The axial arrival, exact retrace and swept-strip proofs also failed for the individual chord at that prefix. Over the whole contiguous air span, the shortcut failed the domain check and the original contour failed the stock check in every traced offer.
+
+A route that bypassed the failed intermediate station and kept the original span endpoints passed the existing domain, intrinsic section, scheduled stock, eight-radius length cap and exact-stop cost checks in all 28 terminal offers. Both lateral directions and three waypoint layouts were tested at six offsets from R/64 through R/2. Between nine and fifteen of the 36 sampled routes per offer certified and beat the lift. Lowest-cost offsets were 0.09375 mm on 13 offers, 0.1875 mm on one, 0.75 mm on 12 and 1.5 mm on two. Repeated destinations can have different best routes because the scheduled prefixes differ. The trace measures isolated links at the actual rejected prefix. Certification covers the proposed links at those prefixes. The later loaded wall chords would need to certify against the resulting sequence.
+
+| Refused chord destination, mm | Offers | Blocked chord, mm | Contour span, mm | Inflated raster height excess, mm | Best detour length, mm | Feed / lift, exact-stop s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| (8.724, 88.281) | 10 | 0.487 | 4.737 | 19.8 | 4.920–5.604 | 0.176–0.195 / 3.007 |
+| (-4.032, 7.110) | 6 | 0.080 | 2.556 | 19.8 | 2.739–2.960 | 0.139–0.142 / 2.970 |
+| (116.781, -4.057) | 7 | 0.342 | 2.924 | 2.0 | 3.105–3.281 | 0.146–0.152 / 2.977 |
+| (128.059, 76.775) | 5 | 0.334 | 2.692 | 2.0 | 2.873–3.076 | 0.142–0.146 / 2.973 |
+
+The scratch tracer observed the failed link and axial queries on the same scheduled-stock snapshot. Its inventory hook paired each terminal refusal with the matching wall-offer destination, and its bridge probe used the existing `price_bridge` routine. Both controls ran through the full chronological Bracket plan with the frozen posted-stock model and `RAYON_NUM_THREADS=4`. [Scratch trace patch](bracket-l6-trace.patch)
