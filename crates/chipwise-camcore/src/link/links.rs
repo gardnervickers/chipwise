@@ -489,6 +489,46 @@ impl State {
                         .and_then(|s| s.first().copied()),
                 )
                 .is_none_or(|(a, b)| (a - b).abs() <= CURVE_EPS));
+        // A prepared pass split where its contact changed phase, or where
+        // contact could not be certified, continues with the tool down. Its
+        // own earlier cuts cleared the way; the join itself is checked
+        // against the part, fixtures and holder.
+        let contact_split = |split: Option<SplitReason>| {
+            matches!(
+                split,
+                Some(SplitReason::ContactTransition { .. } | SplitReason::ContactUnresolved)
+            )
+        };
+        if checks.options.join_contact_transitions
+            && pass.info.prepared_entry
+            && previous.pass == pass.info.id
+            && !previous.reversed
+            && previous.cut_here
+            && contact_split(previous.split)
+            && contact_split(pass.split_before)
+            && previous.lead.motion.is_none()
+            && lead.motion.is_none()
+            && d <= checks.options.max_stay_down_distance
+        {
+            stats::link_candidate();
+            if d <= CURVE_EPS && from.axis == to.axis {
+                return Ok(Some(Connection::new(LinkKind::Direct)));
+            }
+            if checks.join_clear(from, to)? {
+                let mut connection = Connection::new(LinkKind::Direct);
+                let mut join = link_samples(checks, from, to, tag);
+                if let Span::Simultaneous { samples, .. } = &mut join {
+                    for sample in samples.iter_mut().skip(1) {
+                        sample.kind = MoveKind::Cut;
+                        sample.feed = checks.job.feeds.for_kind(MoveKind::Cut);
+                    }
+                    samples[0].kind = MoveKind::Cut;
+                    samples[0].feed = checks.job.feeds.for_kind(MoveKind::Cut);
+                }
+                connection.spans.push(join);
+                return Ok(Some(connection));
+            }
+        }
         if corner && d <= CURVE_EPS && from.axis.angle_to(&to.axis) > ANGULAR_EPS {
             stats::link_candidate();
             if checks.pivot(from, to)? {

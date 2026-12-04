@@ -2168,6 +2168,18 @@ fn normalize_operations(
         // Round bar on a rotary: floors that are coaxial cylinders are cut
         // as wrapped pockets, after the stock is roughed.
         let mut templates = templates;
+        if setup_index > 0 && rotary_plan::carries_bar(job, part)? {
+            // Holes the first setup drills at an index are not drilled again
+            // from a side setup kept from an earlier plan.
+            let drilled = rotary_plan::indexed_hole_features(job, part)?;
+            templates.retain(|op| {
+                !op["features"].as_array().is_some_and(|features| {
+                    features
+                        .iter()
+                        .any(|feature| feature.as_str().is_some_and(|id| drilled.contains(id)))
+                })
+            });
+        }
         if setup_index == 0 && rotary_plan::carries_bar(job, part)? {
             // Turning the bar reaches its surfaces; a three-axis surface
             // pass from above would run into its grooves and pockets.
@@ -2179,6 +2191,7 @@ fn normalize_operations(
             let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
                 .map_err(|error| format!("setup rotation: {error}"))?;
             turned.extend(rotary_plan::indexed_flats(job, part, rows[2])?);
+            turned.extend(rotary_plan::indexed_holes(job, part, rows[2])?);
             let at = templates
                 .iter()
                 .position(|op| op["kind"] == strategy_targets::ROUGHING)
@@ -2286,6 +2299,24 @@ fn normalize_operations(
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
+            // A default hole at an index is drilled from its geometry placed
+            // in that index's chart.
+            if geometry.get("hole").is_some() {
+                if operation.orientation.is_none() {
+                    operation.orientation =
+                        serde_json::from_value(geometry["orientation"].clone()).ok();
+                }
+                geometry = match index_templates(&operation) {
+                    Some(Ok(turned)) => rotary_plan::hole_in_chart(&geometry, &turned.setup)
+                        .unwrap_or_else(|refusal| json!({"refusal": refusal})),
+                    Some(Err(refusal)) => json!({"refusal": refusal}),
+                    None => json!({"refusal": "This hole needs the machine's rotary"}),
+                };
+                operation_metadata::name_operation(&mut operation, &geometry);
+                bind_operation(&mut geometry, &operation);
+                entries.push((operation, geometry));
+                continue;
+            }
             // A default cut at an index names its orientation and the faces
             // it picks, resolved as the tool sees them there.
             let picked = geometry

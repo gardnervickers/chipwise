@@ -495,3 +495,98 @@ pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
         })
         .collect())
 }
+
+/// A drilling template for each hole of a bar whose axis crosses the rotary
+/// and is not along the spindle, drilled at the index that turns its mouth
+/// to the spindle. Its geometry is placed in that index's chart when the
+/// index is known (see [hole_in_chart]).
+pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
+    let Some(bar) = bar_line(job, part)? else {
+        return Ok(Vec::new());
+    };
+    if !carries_bar(job, part)? {
+        return Ok(Vec::new());
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    Ok(part.analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
+        .filter_map(|feature| {
+            let record = &feature["record"];
+            let axis: [f64; 3] = serde_json::from_value(record["axis"].clone()).ok()?;
+            let id = feature["id"].as_str()?;
+            // The record's axis runs from the mouth into the part.
+            (dot(axis, bar.direction).abs() <= AXIS_TOLERANCE
+                && dot(axis, up).abs() < 1.0 - AXIS_TOLERANCE)
+                .then(|| {
+                    json!({
+                        "kind": crate::spec::targets::HOLES,
+                        "orientation": {"kind":"tool_axis", "axis": axis.map(|v| -v)},
+                        "hole": record,
+                        "features": [id],
+                        "target_key": format!("indexed-hole-{id}"),
+                    })
+                })
+        })
+        .collect())
+}
+
+/// A hole template's drilling geometry in an index chart given by a setup
+/// document's rotation and origin: its mouth's chart position, depth and
+/// diameter, marked as authored in that chart.
+pub(crate) fn hole_in_chart(template: &Value, setup: &Value) -> Result<Value, String> {
+    let record = &template["hole"];
+    let read = |key: &str| {
+        serde_json::from_value::<[f64; 3]>(record[key].clone())
+            .map_err(|_| format!("hole {key} is missing"))
+    };
+    let location = read("location")?;
+    let rows: [[f64; 3]; 3] = serde_json::from_value(setup["rotation"].clone())
+        .map_err(|error| format!("index rotation: {error}"))?;
+    let origin: [f64; 3] = serde_json::from_value(setup["origin_model"].clone())
+        .map_err(|error| format!("index origin: {error}"))?;
+    let chart: [f64; 3] =
+        std::array::from_fn(|i| (0..3).map(|j| rows[i][j] * (location[j] - origin[j])).sum());
+    let number = |key: &str| {
+        record[key]
+            .as_f64()
+            .ok_or_else(|| format!("hole {key} is missing"))
+    };
+    let top = chart[2];
+    let mut geometry = json!({
+        "kind": crate::spec::targets::HOLES,
+        "diameter": number("diameter")?,
+        "top_z": top,
+        "bore_top_z": top,
+        "bottom_z": top - number("depth")?,
+        "bottom": record["bottom"],
+        "centers": [[chart[0], chart[1]]],
+        "features": template["features"],
+        "target_key": template["target_key"],
+        "index_chart": true,
+    });
+    if record["bottom"] == "through" {
+        geometry["exit_clear_mm"] = Value::Null;
+    }
+    Ok(geometry)
+}
+
+/// The hole features the first setup drills at an index.
+pub(crate) fn indexed_hole_features(
+    job: &Job,
+    part: &Part,
+) -> Result<std::collections::HashSet<String>, String> {
+    let Some(first) = job.setups.first() else {
+        return Ok(std::collections::HashSet::new());
+    };
+    let mut first = first.clone();
+    crate::settings::configure_setup(job, true, &mut first);
+    let up = crate::plan::setup_coordinates(part.bbox, &job.stock, &first)?.rotation[2];
+    Ok(indexed_holes(job, part, up)?
+        .iter()
+        .flat_map(|template| template["features"].as_array().cloned().unwrap_or_default())
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect())
+}

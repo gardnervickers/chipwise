@@ -552,3 +552,36 @@ async fn shaft_flat_finish_after_roughing_on_bar_stock() {
     );
     assert!(!reason.contains("Could not verify"), "{finish}");
 }
+
+#[tokio::test]
+#[ignore = "STEP sample default plan"]
+async fn shaft_default_plan_turns_the_bar() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan(&app, &job).await;
+    assert_eq!(snapshot["setups"].as_array().unwrap().len(), 1);
+    let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
+    for op in ops {
+        assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
+    }
+    let index = |op: &Value| op["readouts"]["rotaryIndex"]["A"].as_f64();
+    assert!(ops.iter().any(|op| op["kind"] == WRAPPED_POCKET));
+    assert!(
+        ops.iter()
+            .any(|op| index(op).is_some_and(|a| (a.abs() - 180.).abs() < 1e-6))
+    );
+    // The cross hole, along Y, is drilled with the bar turned a quarter turn.
+    assert!(
+        ops.iter()
+            .any(|op| index(op).is_some_and(|a| (a.abs() - 90.).abs() < 1e-6))
+    );
+}
