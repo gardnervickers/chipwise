@@ -12,8 +12,8 @@ mod tests;
 mod tool_library;
 
 use chipwise_cam::{
-    Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin, OriginXY,
-    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
+    BarAxis, Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin,
+    OriginXY, OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
     spec::{self, Unit, ValueKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
@@ -540,6 +540,59 @@ impl Draft {
                 self.insert(op, edit, Some(id))?;
                 json!({"opId":new_id})
             }
+            "split_indexes" => {
+                // One fixed-axis operation per visit of an index plan: this
+                // operation takes the first visit and copies take the rest,
+                // in visiting order, each with its own faces.
+                let id = op_id.ok_or("missing operation ID")?;
+                let visits = body["visits"]
+                    .as_array()
+                    .filter(|visits| !visits.is_empty())
+                    .ok_or("visits must be a nonempty array")?;
+                let mut ids = vec![id.to_owned()];
+                for _ in 1..visits.len() {
+                    let previous = ids.last().expect("at least one operation").clone();
+                    let created =
+                        self.edit("duplicate", Some(&previous), &json!({}), prior, part)?;
+                    ids.push(
+                        created["opId"]
+                            .as_str()
+                            .ok_or("duplicate returned no operation")?
+                            .to_owned(),
+                    );
+                }
+                for (visit, op) in visits.iter().zip(&ids) {
+                    let mut faces: Vec<Value> =
+                        visit["faces"].as_array().cloned().unwrap_or_default();
+                    // A shared face is cut where this visit holds part of it.
+                    #[derive(serde::Deserialize)]
+                    struct Share {
+                        face: Value,
+                    }
+                    let shares: Vec<Share> = match &visit["sharedFaces"] {
+                        Value::Null => Vec::new(),
+                        shares => serde_json::from_value(shares.clone())
+                            .map_err(|error| format!("sharedFaces: {error}"))?,
+                    };
+                    faces.extend(shares.into_iter().map(|share| share.face));
+                    let faces: Vec<Value> = faces
+                        .into_iter()
+                        .map(|face| match face.as_u64() {
+                            Some(face) => json!(format!("face-{face}")),
+                            None => face,
+                        })
+                        .collect();
+                    if faces.is_empty() {
+                        return Err("every visit needs at least one face".into());
+                    }
+                    self.edit_op(
+                        Some(part),
+                        op,
+                        &json!({"orientation":visit["orientation"],"targets":{"faces":faces}}),
+                    )?;
+                }
+                json!({"opIds":ids})
+            }
             "reorder" => {
                 let setup = string(&body["setup"], "setup")?;
                 self.setup(setup)?;
@@ -908,11 +961,6 @@ impl Draft {
                 mixed_origin(&settings["origin"]) && !compat::independent_origin(),
                 "origin.x",
                 "Mixed center and edge origin axes",
-            ),
-            (
-                settings["stock"]["mode"] == "cylinder",
-                "stock.mode",
-                "Cylindrical stock geometry",
             ),
             (
                 settings["stock"]["mode"] == "body",
@@ -1383,12 +1431,26 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
             max: array_numbers(&value["max"], "stock.max")?,
         },
         "cylinder" => {
-            // Provide a preview with an enclosing box. Readiness carries the
-            // shape limitation so the rectangular preview cannot be exported.
+            // Round bar along a part axis. The length is the part's extent
+            // along that axis plus an equal allowance at each end.
             let diameter = number(&value["diameter"], "stock.diameter")?;
-            let height = number(&value["height"], "stock.height")?;
-            Stock::Size {
-                size: [diameter, diameter, height],
+            let axis = match optional_text(value, "axis")?.unwrap_or("z") {
+                "x" => BarAxis::X,
+                "y" => BarAxis::Y,
+                "z" => BarAxis::Z,
+                _ => return Err("stock.axis must be x, y or z".into()),
+            };
+            let along = axis.index();
+            let extent = part.max[along] - part.min[along];
+            let ends = match optional_number(value, "ends")? {
+                Some(ends) => ends,
+                None => optional_number(value, "height")?
+                    .map_or(0., |length| ((length - extent) / 2.).max(0.)),
+            };
+            Stock::Bar {
+                axis,
+                diameter,
+                ends,
             }
         }
         "body" => Stock::Explicit {

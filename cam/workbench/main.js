@@ -22,7 +22,7 @@ import { Shop } from './ui/shop.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
 
-const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold']];
+const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)']];
 const STORE = 'chipwise.workbench.job';
 
 const S = {
@@ -978,7 +978,20 @@ function action(target, name, data) {
     if (result?.op) S.selected = result.op.id ?? result.op;
     return result;
   });
-  else if (name === 'delete') {
+  else if (name === 'auto-index') {
+    const setup = S.doc.opSetup.get(op.id);
+    const faces = facesOf(setup, targetsOf(op)).map((f) => Number(String(f).replace(/^face-/, '')));
+    enqueue('Choose rotary positions', async (id) => {
+      const plan = await api.suggestIndexes(id, {tool:op.toolId, setup, faces, visits:true, tangentContact:true});
+      if (!plan.visits?.length) { toast('No rotary position reaches what it cuts with this tool.', true); return plan; }
+      const result = await api.splitIndexes(id, op.id, {visits:plan.visits});
+      const n = plan.visits.length;
+      const missed = plan.coveredFraction < 0.995 ? ` About ${Math.round(100 * (1 - plan.coveredFraction))}% of it can't be reached at any position.` : '';
+      toast(`${n > 1 ? `Split into ${n} toolpaths, ${Math.round(plan.rotaryTravelDeg ?? 0)}° of turning in all.`
+        : 'One rotary position reaches it.'}${missed} Undo takes it back.`, Boolean(missed), 8000);
+      return result;
+    });
+  } else if (name === 'delete') {
     S.selected = null;
     enqueue('Delete', (id) => api.deleteOp(id, op.id));
   } else if (name === 'untarget') {

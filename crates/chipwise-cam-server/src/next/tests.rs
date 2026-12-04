@@ -43,6 +43,8 @@ mod picked_facing;
 mod picked_roughing;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
+#[path = "tests/wrapped.rs"]
+mod wrapped;
 
 const BRACKET: &[u8] = include_bytes!("../../../../cam/samples/bracket.step");
 const CUBE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
@@ -311,7 +313,8 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "thread_mill",
             "trace",
             "wall_finish",
-            "waterline_finish"
+            "waterline_finish",
+            chipwise_cam::spec::targets::WRAPPED_POCKET
         ])
     );
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();

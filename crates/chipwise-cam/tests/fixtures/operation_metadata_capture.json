@@ -1,5 +1,5 @@
 {
-  "caseCount": 337,
+  "caseCount": 339,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
@@ -53,6 +53,7 @@
     {"case":"name/wall_finish/missing-geometry","input":{"kind":"wall_finish","geometry":null},"result":"Finish pocket wall"},
     {"case":"name/waterline/missing-geometry","input":{"kind":"waterline","geometry":null},"result":"Waterline"},
     {"case":"name/waterline_finish/missing-geometry","input":{"kind":"waterline_finish","geometry":null},"result":"Waterline surface finish"},
+    {"case":"name/wrapped_pocket/missing-geometry","input":{"kind":"wrapped_pocket","geometry":null},"result":"Wrapped pocket"},
     {"case":"name/ßpecial_case/missing-geometry","input":{"kind":"ßpecial_case","geometry":null},"result":"SSpecial case"},
     {"case":"name/spot/empty","input":{"kind":"spot","geometry":{"centers":[],"diameter":5}},"result":"Spot drill holes"},
     {"case":"name/spot/one","input":{"kind":"spot","geometry":{"centers":[[0,0]]}},"result":"Spot drill 1 hole"},
@@ -241,6 +242,7 @@
     {"case":"name_operation/wall_finish/override-dispatch","input":{"kind":"wall_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"wall_finish","name":"Finish pocket wall"}},
     {"case":"name_operation/waterline/override-dispatch","input":{"kind":"waterline","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"waterline","name":"Waterline"}},
     {"case":"name_operation/waterline_finish/override-dispatch","input":{"kind":"waterline_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"waterline_finish","name":"Waterline surface finish"}},
+    {"case":"name_operation/wrapped_pocket/override-dispatch","input":{"kind":"wrapped_pocket","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"wrapped_pocket","name":"Wrapped pocket"}},
     {"case":"name_operation/ßpecial_case/override-dispatch","input":{"kind":"ßpecial_case","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"ßpecial_case","name":"SSpecial case"}},
     {"case":"name_operation/parallel_finish/default","input":{"kind":"parallel_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"parallel_finish","name":"Parallel finish — shallow surfaces"}},
     {"case":"name_operation/parallel_finish/parallel","input":{"kind":"parallel_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"finish_strategy":"parallel"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"parallel_finish","name":"Parallel surface finish"}},

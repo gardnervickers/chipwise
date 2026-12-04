@@ -90,6 +90,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/ops/reorder", post(reorder))
         .route("/api/jobs/{id}/ops/{op}", patch(edit_op).delete(delete_op))
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
+        .route("/api/jobs/{id}/ops/{op}/split-indexes", post(split_indexes))
         .route("/api/jobs/{id}/suggest", post(suggest))
         .route(
             "/api/jobs/{id}/setups/suggest-indexes",
@@ -378,13 +379,29 @@ async fn create(
                     "bracket" => include_bytes!("../../../cam/samples/bracket.step"),
                     "manifold" => include_bytes!("../../../cam/samples/manifold.step"),
                     "mold" => include_bytes!("../../../cam/samples/mold.step"),
+                    "shaft" => include_bytes!("../../../cam/samples/shaft.step"),
                     _ => {
                         return Err(ApiError::invalid(
-                            "Select the bracket, manifold or mold sample",
+                            "Select the bracket, manifold, mold or shaft sample",
                         ));
                     }
                 };
-                (app.create(&format!("{sample}.step"), step.to_vec())?, true)
+                let filename = format!("{sample}.step");
+                let session = if sample == "shaft" {
+                    // A bar for rotary work: round stock along X, work zero
+                    // on the bar's axis at its left end face, which is where
+                    // a rotary's centreline is touched off, and the owner's
+                    // 4th-axis mill.
+                    app.create_with(&filename, step.to_vec(), |settings| {
+                        settings["stock"] =
+                            json!({"mode":"cylinder","axis":"x","diameter":24.,"ends":1.});
+                        settings["origin"] = json!({"custom":[0.,0.,0.]});
+                        settings["machine"]["profileId"] = json!("pm728vt");
+                    })?
+                } else {
+                    app.create(&filename, step.to_vec())?
+                };
+                (session, true)
             }
             Import::Saved(draft) => (app.reopen(*draft, None)?, false),
         }
@@ -1041,6 +1058,7 @@ macro_rules! targeted_edit {
     };
 }
 targeted_edit!(duplicate, "duplicate", "Duplicate operation");
+targeted_edit!(split_indexes, "split_indexes", "Split into fixed indexes");
 targeted_edit!(delete_op, "delete", "Delete operation");
 targeted_edit!(accept, "accept", "Accept verification note");
 

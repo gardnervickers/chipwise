@@ -1,0 +1,243 @@
+//! The shaft sample's wrapped pocket through the workbench API on a 4th-axis
+//! machine whose controller has no TCP.
+
+use std::collections::BTreeMap;
+
+use chipwise_cam::engine::environment::{assembly_for_machine, part_mesh, setup_mount};
+use chipwise_camcheck::{
+    Case, Operation as OracleOperation, ToolDefinition, gate::standard_gates, posted::PostedCase,
+};
+use chipwise_sim::stock::StockShape;
+use chipwise_toolpath::{MoveKind, Span};
+
+use super::*;
+use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
+
+const SPACING_MM: f64 = 0.3;
+
+#[tokio::test]
+#[ignore = "STEP sample and whole-stock posted replay"]
+async fn shaft_wrapped_pocket_posts_with_pivot_math() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    wait_for_plan(&app, &job).await;
+    let file = format!("{job}/file");
+    let part = server
+        .find(job.rsplit('/').next().unwrap())
+        .unwrap()
+        .lock()
+        .unwrap()
+        .part
+        .clone()
+        .unwrap();
+    // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
+    let floor_face = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["kind"] == "cylinder"
+                && face["radius"]
+                    .as_f64()
+                    .is_some_and(|r| (r - 10.).abs() < 1e-6)
+        })
+        .and_then(|face| face["id"].as_u64())
+        .unwrap();
+    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    // The sample opens on round bar stock, on the bar's axis, on the PM728.
+    assert_eq!(draft["settings"]["stock"]["mode"], "cylinder");
+    assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
+    let setup = draft["engine"]["setups"][0]["id"].clone();
+    for op in draft["engine"]["operations"].as_array_mut().unwrap() {
+        op["enabled"] = json!(false);
+    }
+    call(&app, "PUT", &file, draft, StatusCode::OK).await;
+    // Added the way the workbench adds it: the kind, then a click on the
+    // pocket's floor face. The bar stock supplies the reference radius.
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":chipwise_cam::spec::targets::WRAPPED_POCKET,"setup":setup,"targets":{"faces":[format!("face-{floor_face}")]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let pocket = added["op"]["id"].as_str().unwrap().to_owned();
+    let edit = call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{pocket}"),
+        json!({"toolId":"em3"}),
+        StatusCode::OK,
+    )
+    .await;
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let op = edit["job"]["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == pocket.as_str())
+        .unwrap();
+    assert_eq!(op["status"], "generated", "{op}");
+    let path = &planned.programs[0].toolpaths[0];
+    assert!(path.spans.iter().any(|span| matches!(
+        span,
+        Span::Simultaneous { samples, .. } if samples.iter().any(|s| s.kind == MoveKind::Cut)
+    )));
+
+    // Verify replays the plan into the round stock before posting is allowed.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/verify"),
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let verification = timeout(Duration::from_secs(120), async {
+        loop {
+            let value = call(
+                &app,
+                "GET",
+                &format!("{job}/verify"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            if value["current"] == true {
+                break value;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    eprintln!("{verification}");
+    assert!(
+        verification["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["severity"] != "error"),
+        "{verification}"
+    );
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({"programNumber":4040,"split":"single"}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let text = request(
+        &app,
+        "GET",
+        posted["files"][0]["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    let text = String::from_utf8(text.to_vec()).unwrap();
+    // The PM728 runs plain XYZA: pivot math, inverse time and no TCP switch.
+    assert!(text.contains("G93") && text.lines().any(|line| line.contains(" A")));
+    assert!(!text.contains("M428") && !text.contains("G43.4"));
+
+    // Replay the posted text through independent kinematics into round stock.
+    let part = session.lock().unwrap().part.clone().unwrap();
+    let program = &planned.programs[0];
+    let lowered = LoweredSetup::build(&part, &planned, program, None).unwrap();
+    let checked = output::post_setup(
+        &part,
+        &planned,
+        program,
+        output::lookup("linuxcnc").unwrap().as_ref(),
+        &Default::default(),
+        4040,
+        &DiagnosticLabels::new(None, Some(&planned)),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(checked.text, text);
+    let bar = planned.job.stock.bar(part.bbox).unwrap().unwrap();
+    let mut case = Case::from_mesh(
+        "wrapped/shaft",
+        "Shaft wrapped pocket",
+        part_mesh(&part).unwrap(),
+        StockShape::Cylinder {
+            start: bar.start,
+            end: bar.end,
+            radius: bar.radius,
+        },
+    );
+    case.tolerance_mm = planned.job.finish_tolerance_mm;
+    case.operations.push(OracleOperation {
+        path: path.clone(),
+        allowance_mm: 0.,
+        target_faces: Vec::new(),
+    });
+    let mut levers = BTreeMap::new();
+    for (id, definition) in &lowered.definitions {
+        levers.insert(
+            id.clone(),
+            assembly_for_machine(&lowered.library, definition, &lowered.lowering.machine)
+                .unwrap()
+                .reach(),
+        );
+        case.tools.push(ToolDefinition {
+            definition: definition.clone(),
+            holder: lowered.library.holder_for(definition).cloned(),
+            tool_number: lowered.assignments[id].number,
+        });
+    }
+    let setup = setup_mount(&planned.plan["setups"][0]).unwrap();
+    let evidence = PostedCase::from_program(
+        lowered.lowering.machine,
+        setup,
+        lowered.lowering.lowered,
+        checked,
+        levers,
+    )
+    .unwrap();
+    let replay = evidence.replay(&case, SPACING_MM).unwrap();
+    let metrics = replay.measure(&case, SPACING_MM).unwrap();
+    let gates = standard_gates(&case, &metrics);
+    eprintln!(
+        "{}",
+        json!({"case":"wrapped/shaft","removed_mm3":metrics.removed_volume_mm3,"gates":gates})
+    );
+    assert!(
+        replay
+            .fidelity_gates
+            .iter()
+            .chain(&gates)
+            .all(|gate| gate.pass),
+        "{:?} {gates:?}",
+        replay.fidelity_gates
+    );
+    assert!(metrics.gouge_max_mm <= case.tolerance_mm);
+    assert!(metrics.removed_volume_mm3 > 0.);
+    // CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data writes the case for the Lab.
+    if let Some(out) = std::env::var_os("CHIPWISE_LAB_OUT") {
+        case.id = "wrapped/shaft/em3".into();
+        case.tags = vec!["rotary".into(), "wrapped".into()];
+        chipwise_camcheck::lab::export(
+            std::path::Path::new(&out),
+            &[case],
+            chipwise_camcheck::Tier::Fast,
+            &chipwise_camcheck::lab::metrics_root(),
+        )
+        .unwrap();
+    }
+}

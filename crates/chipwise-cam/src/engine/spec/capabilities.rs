@@ -83,6 +83,12 @@ pub(super) const REST_ROUGH: Capabilities = library("RestRough", PLANE_ONLY);
 pub(super) const PENCIL: Capabilities = library("Pencil", PLANAR_FIXED);
 pub(super) const TRACE: Capabilities = library("Trace", PLANAR_FIXED);
 
+// Wrapped operations plan on the cylinder about a part-carrying rotary.
+pub(super) const WRAPPED_APP: &[Cell] = &[
+    (Cylinder, Fixed, XyzaTable),
+    (Cylinder, Fixed, XyzacTableTable),
+];
+
 pub(super) const UNMAPPED: Capabilities = Capabilities {
     library: None,
     supported: &[],

@@ -1698,9 +1698,18 @@ impl<'a> Writer<'a> {
                 if !(nominal > 0.0 && seconds.is_finite() && seconds > 0.0) {
                     return Err(self.bad("A turning feed move has no positive duration"));
                 }
+                // Round F down, never up: a block at a joint's rate limit
+                // must not be told to finish sooner than it can.
+                let scale = 10_f64.powi(self.feed.decimals as i32);
+                let per_minute = (60.0 / seconds * scale).floor() / scale;
+                if per_minute <= 0.0 {
+                    return Err(
+                        self.bad("A turning block is too slow for the inverse-time feed word")
+                    );
+                }
                 Rate::Inverse {
-                    per_minute: 60.0 / seconds,
-                    seconds,
+                    per_minute,
+                    seconds: 60.0 / per_minute,
                 }
             };
             self.angles = rotary;

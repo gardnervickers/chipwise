@@ -29,9 +29,9 @@ mod workholding;
 pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
-    Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeneratedSetup, GeometryFrame, Job, Operation,
-    OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, Setup, SetupFixture,
-    SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
+    BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeneratedSetup, GeometryFrame,
+    Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, Setup,
+    SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -976,7 +976,9 @@ fn plan_with_assemblies(
                     return None;
                 }
                 let mut indexed_target;
-                let (target, operation_setup) = if let Some(mount) = &mount {
+                let (target, operation_setup) = if let Some(mount) = &mount
+                    && !engine::spec::turns_during_cut(&operation.kind)
+                {
                     // The requested axis determines the cutting chart. Nearby
                     // joints only select the winding used by the final path.
                     let index =
@@ -1095,6 +1097,10 @@ fn plan_with_assemblies(
                 || !registry.supports(&operation.kind)
                 || !selection_issues.is_empty()
             {
+                Ok(None)
+            } else if engine::spec::turns_during_cut(&operation.kind) {
+                // The rotary turns while it cuts, so lowering chooses its
+                // angles along the path instead of holding one index.
                 Ok(None)
             } else if let Some(mount) = &mount {
                 engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
@@ -1923,6 +1929,15 @@ fn normalize_operations(
         used_offsets.insert(offset.code().into());
     }
     let standalone_bottom = setups.len() == 1 && setups[0]["side"] == "bottom";
+    // Turned operations resolve their targets in their own index frame.
+    let rotary_model = job
+        .operations
+        .iter()
+        .chain(authored.values())
+        .any(|operation| operation.orientation.is_some())
+        .then(|| catalogs::rotary_machine_model(&job.machine))
+        .and_then(Result::ok)
+        .filter(|model| !model.rotaries().is_empty());
     let mut normalized_setups = Vec::new();
     for (setup_index, document) in setups.iter_mut().enumerate() {
         let id = document["id"]
@@ -2043,6 +2058,13 @@ fn normalize_operations(
             })
             .ok_or("setup has no operations")?;
         let surface = operation_targets::SurfaceTargets::new(part, document);
+        let index_templates = |operation: &Operation| -> Option<Result<Vec<Value>, String>> {
+            let model = rotary_model.as_ref()?;
+            operation.orientation?;
+            Some(index_frame_templates(
+                model, document, operation, &templates,
+            ))
+        };
         let roughing = templates
             .iter()
             .find(|op| op["kind"] == strategy_targets::ROUGHING);
@@ -2135,7 +2157,20 @@ fn normalize_operations(
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
-            apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
+            match index_templates(&operation) {
+                Some(Ok(turned)) => {
+                    let mut turned_geometry = turned[index].clone();
+                    apply_workbench_targets(&mut turned_geometry, &operation, &turned, &surface);
+                    if operation
+                        .overrides
+                        .contains_key(operation_targets::WORKBENCH_TARGETS)
+                    {
+                        geometry = turned_geometry;
+                    }
+                }
+                Some(Err(refusal)) => geometry = json!({"refusal": refusal}),
+                None => apply_workbench_targets(&mut geometry, &operation, &templates, &surface),
+            }
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -2156,8 +2191,15 @@ fn normalize_operations(
                     .geometry
                     .as_ref()
                     .is_some_and(|geometry| geometry.get("template").is_some());
-            let mut geometry = match if selected {
-                operation_targets::geometry(&operation, &templates, &surface)
+            let turned = index_templates(&operation);
+            let resolve_in = match &turned {
+                Some(Ok(turned)) => turned.as_slice(),
+                _ => templates.as_slice(),
+            };
+            let mut geometry = match if let Some(Err(refusal)) = &turned {
+                Err(refusal.clone())
+            } else if selected {
+                operation_targets::geometry(&operation, resolve_in, &surface)
             } else if operation.kind == strategy_targets::SWARF_FINISH {
                 operation
                     .geometry
@@ -2190,7 +2232,7 @@ fn normalize_operations(
                 }
                 Err(error) => json!({"refusal": error}),
             };
-            apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
+            apply_workbench_targets(&mut geometry, &operation, resolve_in, &surface);
             // A user-added operation can reuse the geometry of a required
             // flip cut, but cannot inherit that cut's workholding role.
             if let Some(fields) = geometry.as_object_mut() {
@@ -2659,6 +2701,57 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
         geometry["bore_top_z"] = geometry["top_z"].clone();
     }
     Ok(geometry)
+}
+
+/// The setup's recognition templates with their surface triangles expressed
+/// in an oriented operation's index frame, so face targets are judged as
+/// the tool sees them there. Levels and contours recognized for the
+/// physical setup are dropped: they belong to that frame.
+fn index_frame_templates(
+    model: &chipwise_kinematics::MachineModel,
+    document: &Value,
+    operation: &Operation,
+    templates: &[Value],
+) -> Result<Vec<Value>, String> {
+    let mount = engine::environment::setup_mount(document)?;
+    let index = engine::indexed::resolve(model, &mount, operation, [0.; 6])
+        .map_err(|error| error.to_string())?;
+    let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
+        .map_err(|error| format!("setup rotation: {error}"))?;
+    let origin: [f64; 3] = serde_json::from_value(document["origin_model"].clone())
+        .map_err(|error| format!("setup origin: {error}"))?;
+    let to_chart = index.frame.inverse();
+    let chart = |work: [f64; 3]| -> [f64; 3] {
+        let part = std::array::from_fn(|axis| {
+            origin[axis] + (0..3).map(|i| rows[i][axis] * work[i]).sum::<f64>()
+        });
+        to_chart
+            .apply_point(chipwise_geom::PointIn::new(
+                chipwise_geom::Point3::from_array(part),
+            ))
+            .into_inner()
+            .to_array()
+    };
+    Ok(templates
+        .iter()
+        .map(|template| {
+            let mut turned = template.clone();
+            if let Some(positions) = template["positions"].as_array() {
+                let values: Vec<f64> = positions.iter().filter_map(Value::as_f64).collect();
+                let moved: Vec<f64> = values
+                    .chunks_exact(3)
+                    .flat_map(|p| chart([p[0], p[1], p[2]]))
+                    .collect();
+                turned["positions"] = json!(moved);
+            }
+            for key in ["flat_levels", "regions"] {
+                if let Some(fields) = turned.as_object_mut() {
+                    fields.shift_remove(key);
+                }
+            }
+            turned
+        })
+        .collect())
 }
 
 fn apply_workbench_targets(

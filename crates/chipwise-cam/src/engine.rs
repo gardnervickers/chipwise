@@ -46,6 +46,7 @@ pub mod spec;
 mod spindle;
 pub(crate) mod stock;
 mod trace;
+mod wrapped_pocket;
 
 use spec::Chain;
 

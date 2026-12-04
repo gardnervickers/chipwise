@@ -37,14 +37,18 @@ impl ProgramGeometry {
             .scaled_to(job.finish_tolerance_mm)
             .map_err(|e| e.to_string())?;
         let Bounds { min, max } = job.stock.bounds(part.bbox)?;
-        let stock = AnalyticStock::new(
-            StockBlank::Box(Aabb3 {
+        let blank = match job.stock.bar(part.bbox)? {
+            Some(bar) => StockBlank::Cylinder {
+                start: Point3::from_array(bar.start),
+                end: Point3::from_array(bar.end),
+                radius: bar.radius,
+            },
+            None => StockBlank::Box(Aabb3 {
                 min: Point3::from_array(min),
                 max: Point3::from_array(max),
             }),
-            tolerance.total(),
-        )
-        .map_err(|e| e.to_string())?;
+        };
+        let stock = AnalyticStock::new(blank, tolerance.total()).map_err(|e| e.to_string())?;
         let catalog = crate::catalogs::machine_profile(&job.machine)?;
         let mut machine = crate::catalogs::job_machine_model(job)?;
         let canned_cycles = catalog

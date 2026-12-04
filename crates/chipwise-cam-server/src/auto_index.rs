@@ -7,7 +7,10 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use chipwise_cam::auto_index::{AutoIndexOptions, AutoIndexReport, suggest_for_job};
+use chipwise_cam::auto_index::{
+    AutoIndexOptions, AutoIndexReport, IndexVisit, PartitionOptions, partition_for_job,
+    suggest_for_job,
+};
 use chipwise_geom::FaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,15 +27,26 @@ pub(super) struct Request {
     max_indexes: Option<usize>,
     min_gain_fraction: Option<f64>,
     allowed_normal_angle_rad: Option<f64>,
+    /// Test each orientation with the cutter tangent to the surface, which
+    /// covers sloped and curved faces.
+    tangent_contact: Option<bool>,
+    /// Also divide the faces among the orientations and order the visits.
+    visits: Option<bool>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Response {
     rev: u64,
     setup: String,
     tool: String,
     #[serde(flatten)]
     report: AutoIndexReport,
+    /// One fixed-axis operation per visit, in visiting order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visits: Option<Vec<IndexVisit>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotary_travel_deg: Option<f64>,
 }
 
 pub(super) async fn suggest(
@@ -71,10 +85,31 @@ pub(super) async fn suggest(
         allowed_normal_angle_rad: request
             .allowed_normal_angle_rad
             .unwrap_or(defaults.allowed_normal_angle_rad),
+        tangent_contact: request.tangent_contact.unwrap_or(defaults.tangent_contact),
         ..defaults
     };
     let result = app
         .run_simulation_work(&run, move || {
+            if request.visits == Some(true) {
+                let plan = partition_for_job(
+                    &part,
+                    &planned,
+                    &setup,
+                    &request.tool,
+                    request.faces,
+                    &options,
+                    &PartitionOptions::default(),
+                )
+                .map_err(ApiError::invalid)?;
+                return Ok::<_, ApiError>(Response {
+                    rev,
+                    setup,
+                    tool: request.tool,
+                    report: plan.report,
+                    visits: Some(plan.visits),
+                    rotary_travel_deg: Some(plan.rotary_travel_deg),
+                });
+            }
             let report = suggest_for_job(
                 &part,
                 &planned,
@@ -89,6 +124,8 @@ pub(super) async fn suggest(
                 setup,
                 tool: request.tool,
                 report,
+                visits: None,
+                rotary_travel_deg: None,
             })
         })
         .await;

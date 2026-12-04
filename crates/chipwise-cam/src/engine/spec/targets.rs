@@ -190,6 +190,9 @@ pub(super) const SWARF: TargetSpec = TargetSpec {
     ..REST
 };
 
+/// One picked face of any shape, resolved as itself in any frame.
+pub(super) const WRAPPED_FLOOR: TargetSpec = SWARF;
+
 pub(super) const FLAT: TargetSpec = TargetSpec {
     feature_kinds: &[FeatureKind::Pocket],
     faces: &[FaceTarget::PlanarUp, FaceTarget::Floor],
@@ -312,11 +315,12 @@ pub(crate) fn face_mills(kind: &str) -> bool {
 
 pub(crate) const COUNTERBORE_KIND: &str = "counterbore";
 pub(crate) const EDGE_CHAMFER: &str = "edge_chamfer";
-pub(crate) const PARALLEL_FINISH: &str = "parallel_finish";
+pub const PARALLEL_FINISH: &str = "parallel_finish";
 pub(crate) const SPOT: &str = "spot";
 pub(crate) const SWARF_FINISH: &str = "swarf_finish";
 pub(crate) const TAP_KIND: &str = "tap";
 pub(crate) const TRACE: &str = "trace";
+pub const WRAPPED_POCKET: &str = "wrapped_pocket";
 pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
 
 /// Feature family in the STEP analysis document.

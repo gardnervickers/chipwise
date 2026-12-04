@@ -141,6 +141,12 @@ export class Inspector {
       ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
         : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away.`
         : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
+    // On a machine that turns the part, what it cuts can be divided among
+    // the fewest fixed rotary positions that reach it.
+    if (cuts && job.rotaryAxes?.length && indexes(kind)) {
+      out += `<div class="sec"><span class="label">Rotary</span><p class="note">Turn the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>
+        <div class="acts"><button class="btn quiet" data-action="auto-index">Choose rotary positions</button></div></div>`;
+    }
     const lead = tiers(['panel']).filter((f) => widgetOf(f) === 'tool');
     if (lead.length) out += `<div class="sec"><span class="label">Tool</span><div class="fields">${renderFields(lead, values, fctx)}</div>
       <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
@@ -238,6 +244,9 @@ function setupActions({manifest, job}, entity) {
   }
   return out;
 }
+
+// Whether the app plans this kind at a fixed rotary index away from the setup's axis.
+const indexes = (kind) => kind?.schema?.app_supported?.some((c) => c.chart === 'tilted' && c.axis === 'fixed');
 
 const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="11" width="18" height="13" rx="1.5" stroke-dasharray="3 3"/></svg>';
 

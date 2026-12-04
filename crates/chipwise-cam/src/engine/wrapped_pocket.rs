@@ -1,0 +1,270 @@
+//! A pocket wrapped around the rotary axis that carries the part.
+
+use chipwise_camcore::{
+    axis::ChartNormal,
+    pipeline::{CollisionResponse, MoveFeeds, OpInput},
+};
+use chipwise_geom::{
+    Point2, Point3, Unit3, Vec3,
+    plane2d::{Contour2, Region2, Seg2},
+};
+use chipwise_ops_rotary::wrapped::{WrapFrame, WrappedPocket, pocket};
+use chipwise_toolpath::{OpId, ToolId};
+use serde_json::Value;
+
+use super::spec::params::{FEED, LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER};
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
+
+/// Ramp into each level no steeper than this.
+const RAMP_ANGLE_DEG: f64 = 5.0;
+/// Angular tolerance for holding the tool radial, in radians.
+const REACH_TOLERANCE_RAD: f64 = 1e-6;
+/// A picked floor face's outline must lie this close to a coaxial cylinder, in millimetres.
+const FLOOR_FACE_TOLERANCE_MM: f64 = 0.01;
+
+pub(super) struct Planner;
+
+/// Authored chart loops: each loop is a closed list of `[axial, arc]`
+/// points in millimetres, arc measured on the reference cylinder.
+fn region(geometry: &Value) -> Result<Region2, String> {
+    let loops: Vec<Vec<[f64; 2]>> = serde_json::from_value(geometry["region"].clone())
+        .map_err(|error| format!("Wrapped pocket region: {error}"))?;
+    let contours = loops
+        .into_iter()
+        .map(|points| {
+            let points: Vec<_> = points.into_iter().map(Point2::from_array).collect();
+            let segments = (0..points.len())
+                .map(|i| Seg2::Line {
+                    from: points[i],
+                    to: points[(i + 1) % points.len()],
+                })
+                .filter(|segment| segment.from() != segment.to())
+                .collect();
+            Contour2::new(segments, true, 1e-9).map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Region2::from_contours(contours, 1e-9).map_err(|error| error.to_string())
+}
+
+/// The analytic cylinder of a STEP face, from the part analysis.
+fn cylinder_face(part: &crate::Part, face: u64) -> Result<(Point3, Unit3, f64), String> {
+    let record = part.analysis["faces"]
+        .as_array()
+        .and_then(|faces| {
+            faces
+                .iter()
+                .find(|record| record["id"].as_u64() == Some(face))
+        })
+        .ok_or_else(|| format!("Face {face} is not in the part"))?;
+    if record["kind"] != "cylinder" {
+        return Err(format!("Face {face} is not a cylinder to wrap on"));
+    }
+    let vector = |key: &str| -> Result<Vec3, String> {
+        let [x, y, z]: [f64; 3] = serde_json::from_value(record[key].clone())
+            .map_err(|error| format!("Face {face} {key}: {error}"))?;
+        Ok(Vec3::new(x, y, z))
+    };
+    let axis = Unit3::new(vector("direction")?)
+        .ok_or_else(|| format!("Face {face} has no cylinder axis"))?;
+    let radius = record["radius"]
+        .as_f64()
+        .filter(|radius| radius.is_finite() && *radius > 0.0)
+        .ok_or_else(|| format!("Face {face} has no cylinder radius"))?;
+    Ok((vector("origin")?, axis, radius))
+}
+
+impl NextPlanner for Planner {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        let operation = input.operation;
+        let invalid = |message: String| super::input_error(operation, message);
+        let tool = input
+            .tool
+            .and_then(|tool| tool["id"].as_str())
+            .ok_or_else(|| invalid("Select a cutter for this wrapped pocket".into()))?;
+        let calculated = operation.calculated.as_ref().unwrap_or(&Value::Null);
+        let number = |param: &Param<f64>| {
+            param.first_number([
+                operation.overrides.get(param.key()),
+                param.get_resolved(&operation.params),
+                param.get(calculated),
+            ])
+        };
+        let required = |param: &Param<f64>| {
+            number(param)
+                .ok_or_else(|| invalid(format!("Wrapped pocket requires a finite {}", param.key())))
+        };
+        let feed = required(&FEED)?;
+        let plunge = required(&PLUNGE)?;
+        let rpm = required(&SPINDLE_RPM)?;
+        if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {
+            return Err(invalid(
+                "Wrapped pocket feeds and spindle speed must be positive".into(),
+            ));
+        }
+        let geometry = input.geometry;
+
+        // The wrap turns about the rotary that carries the part, so the
+        // machine model includes it even on a controller without TCP.
+        let machine = crate::catalogs::job_machine_model(input.job).map_err(invalid)?;
+        let mount = environment::setup_mount(input.resolved_setup).map_err(invalid)?;
+        // Arc zero faces the spindle at the setup's home orientation.
+        let [x, y, z] = [8, 9, 10].map(|i| mount.work_from_part[i]);
+        let seam = Unit3::new(Vec3::new(x, y, z))
+            .ok_or_else(|| invalid("The setup has no spindle direction".into()))?;
+        let frame = match (
+            geometry["wrap_face"].as_u64(),
+            geometry["wrap_radius_mm"].as_f64(),
+        ) {
+            (Some(face), _) => {
+                let (origin, axis, radius) = cylinder_face(input.part, face).map_err(invalid)?;
+                WrapFrame::on_cylinder(origin, axis, radius, seam)
+            }
+            (None, Some(radius)) => WrapFrame::about_part_rotary(&machine, &mount, radius, seam),
+            // Bar stock gives the reference cylinder its radius.
+            (None, None) => match input.stock.bar(input.part.bbox).map_err(invalid)? {
+                Some(bar) => WrapFrame::about_part_rotary(&machine, &mount, bar.radius, seam),
+                None => {
+                    return Err(invalid(
+                        "Give a cylindrical wrap_face, a wrap_radius_mm or bar stock".into(),
+                    ));
+                }
+            },
+        }
+        .map_err(|error| invalid(error.to_string()))?;
+        // The region and floor come from a picked cylindrical floor face, or
+        // are given in chart coordinates.
+        // A workbench pick arrives as the operation's one target face.
+        let picked = match geometry["faces"].as_array().map(Vec::as_slice) {
+            None | Some([]) => None,
+            Some([face]) => face.as_u64(),
+            Some(_) => {
+                return Err(invalid(
+                    "Pick the one cylindrical floor face of the wrapped pocket".into(),
+                ));
+            }
+        };
+        let (region, floor) = match geometry["floor_face"].as_u64().or(picked) {
+            Some(face) => {
+                let face = u32::try_from(face)
+                    .map_err(|_| invalid(format!("Face {face} is not in the part")))?;
+                frame
+                    .floor_face(
+                        input.part_mesh().map_err(invalid)?,
+                        chipwise_geom::FaceId(face),
+                        FLOOR_FACE_TOLERANCE_MM,
+                    )
+                    .map_err(|error| invalid(error.to_string()))?
+            }
+            None => (
+                region(geometry).map_err(invalid)?,
+                geometry["floor_level_mm"]
+                    .as_f64()
+                    .ok_or_else(|| invalid("Give the pocket floor as floor_level_mm".into()))?,
+            ),
+        };
+        let bounds = region.bounds();
+        frame
+            .check_reachable(
+                &machine,
+                &mount,
+                bounds.min.y..=bounds.max.y,
+                REACH_TOLERANCE_RAD,
+            )
+            .map_err(|error| invalid(error.to_string()))?;
+        // A face-defined wrap must also run about the part's rotary.
+        if !machine.rotaries().is_empty() {
+            let about = WrapFrame::about_part_rotary(&machine, &mount, frame.radius(), seam);
+            if let Ok(about) = about
+                && about.axis().angle_to(&frame.axis()) > REACH_TOLERANCE_RAD
+                && about.axis().angle_to(&-frame.axis()) > REACH_TOLERANCE_RAD
+            {
+                return Err(invalid(
+                    "The wrap cylinder is not coaxial with the rotary that carries the part".into(),
+                ));
+            }
+        }
+        let pattern = WrappedPocket {
+            region,
+            start_level: geometry["top_level_mm"].as_f64().unwrap_or(0.0),
+            final_level: floor,
+            stepdown: required(&STEPDOWN)?,
+            stepover: required(&STEPOVER)?,
+            wall_allowance: number(&LEAVE_WALLS).unwrap_or(0.0),
+            ramp_angle: RAMP_ANGLE_DEG.to_radians(),
+            wall_pass: true,
+            cut_feed_mm_min: feed,
+        };
+        let mut planned = chain(
+            &OpInput {
+                op: OpId(operation.id.clone()),
+                tool: ToolId(tool.into()),
+                chart: frame.chart(),
+                region: None,
+                pattern: &pattern,
+                policy: &ChartNormal,
+                projection: Default::default(),
+                fit_located_arcs: false,
+                collision_response: CollisionResponse::Fail,
+                allowance: 0.0,
+                depth: floor,
+                feeds: MoveFeeds {
+                    cut: feed,
+                    lead: feed,
+                    plunge,
+                    ramp: plunge,
+                    link: feed,
+                    retract: feed,
+                    rapid: None,
+                },
+                clearance_margin: 2.0,
+                parameters: Default::default(),
+            },
+            pocket::link_options(),
+        )?;
+        planned.spindle_rpm = Some(rpm);
+        Ok(planned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::trace::params_tests::assert_param_errors;
+
+    #[test]
+    fn wrapped_pocket_input_errors() {
+        let geometry = json!({
+            "region": [[[2., -3.], [10., -3.], [10., 3.], [2., 3.]]],
+            "wrap_radius_mm": 10.,
+            "floor_level_mm": -1.,
+        });
+        assert_param_errors(
+            &super::Planner,
+            &geometry,
+            &json!({"calculated": {
+                "feed_mm_min": 100., "plunge_mm_min": 50., "spindle_rpm": 1000.,
+                "stepdown_mm": 0.5, "stepover_mm": 1.
+            }}),
+            &[
+                (
+                    json!({"calculated": {"feed_mm_min": "bad"}}),
+                    "test-op: Wrapped pocket requires a finite feed_mm_min",
+                ),
+                (
+                    json!({"calculated": {"spindle_rpm": 0.}}),
+                    "test-op: Wrapped pocket feeds and spindle speed must be positive",
+                ),
+                // The default three-axis machine has no rotary to wrap about.
+                (
+                    json!({}),
+                    "test-op: The machine has no rotary table carrying the part",
+                ),
+            ],
+        );
+    }
+}
