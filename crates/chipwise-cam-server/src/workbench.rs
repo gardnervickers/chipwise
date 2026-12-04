@@ -154,6 +154,7 @@ workbench_assets!(
     "contracts/proposals.js",
     "contracts/ladder.js",
     "contracts/replan.js",
+    "ui/route.js",
     "view/viewport.js",
     "view/volume.js",
     "view/paths.js",
@@ -448,6 +449,55 @@ fn providers() -> Value {
     ])
 }
 
+/// The steps of the Setup stage, in the order a machinist takes them. The
+/// workbench lists them for each setup and opens one at a time; the last,
+/// Zero, is the gate: a setup's toolpaths stay locked until its zero is set.
+fn setup_route() -> Value {
+    json!([
+        {"id":"part","label":"Part","hint":"Which bodies are the part","shows":"file"},
+        {"id":"stock","label":"Stock","hint":"Size, allowances and material"},
+        {"id":"fixture","label":"Fixture","hint":"What holds the part, and what to keep clear of"},
+        {"id":"placement","label":"Placement","hint":"How deep it is gripped, and whether everything clears","shows":"checks"},
+        {"id":"zero","label":"Zero","hint":"Where the work offset sits on the part","gate":true},
+    ])
+}
+
+/// Which setup step shows each entity field. `machine` lives in the top bar
+/// for the whole job; fields with no step stay where they are.
+const FIELD_STEPS: &[(&str, &str, &str)] = &[
+    ("stock", "material", "stock"),
+    ("stock", "sides", "stock"),
+    ("stock", "top", "stock"),
+    ("stock", "bottom", "stock"),
+    ("machine", "machineProfile", "machine"),
+    ("fixture", "kind", "fixture"),
+    ("fixture", "jawWidth", "fixture"),
+    ("fixture", "jawThickness", "fixture"),
+    ("fixture", "gripDepth", "placement"),
+    ("fixture", "clearance", "placement"),
+    ("fixture", "underStockClearance", "placement"),
+    ("setup", "fixture", "fixture"),
+    ("setup", "keepOut", "fixture"),
+    ("setup", "operatorNote", "placement"),
+    ("setup", "originX", "zero"),
+    ("setup", "originY", "zero"),
+    ("setup", "originZ", "zero"),
+    ("setup", "originRef", "zero"),
+    ("setup", "wcs", "zero"),
+    ("setup", "touchOff", "zero"),
+];
+
+fn with_steps(mut kinds: Value) -> Value {
+    for (entity, key, step) in FIELD_STEPS {
+        let field = kinds[*entity]["fields"]
+            .as_array_mut()
+            .and_then(|fields| fields.iter_mut().find(|field| field["key"] == *key))
+            .unwrap_or_else(|| panic!("{entity}.{key} names no entity field"));
+        field["step"] = json!(step);
+    }
+    kinds
+}
+
 pub(crate) fn manifest() -> &'static Value {
     static MANIFEST: OnceLock<Value> = OnceLock::new();
     MANIFEST.get_or_init(|| {
@@ -455,7 +505,8 @@ pub(crate) fn manifest() -> &'static Value {
         json!({
             "version": 1,
             "toolpathKinds": libraries["operationKinds"],
-            "entityKinds": entity_kinds(),
+            "entityKinds": with_steps(entity_kinds()),
+            "setupRoute": setup_route(),
             "featureKinds": feature_kinds(),
             "layerTypes": layer_types(),
             "shop": shop_sections(),

@@ -1,0 +1,83 @@
+// The Setup stage: steps from the manifest, fields routed to the entity that
+// owns them, and zero as the one gate on a setup's toolpaths.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { Manifest } from '../contracts/manifest.js';
+import { buildDocument } from '../contracts/document.js';
+import { describeZero, firstUnzeroed, gateStep, routeHtml, stepCard, stepSummary, zeroBody, zeroOf } from '../ui/route.js';
+
+const manifest = new Manifest({
+  toolpathKinds:[], featureKinds:[],
+  setupRoute:[
+    {id:'part', label:'Part', shows:'file'},
+    {id:'stock', label:'Stock'},
+    {id:'zero', label:'Zero', gate:true},
+  ],
+  entityKinds:{
+    stock:{label:'Stock', fields:[{key:'sides', label:'Sides', type:'number', unit:'mm', read:'stock.sides', write:{route:'settings', path:'stock.sides'}, editable:true, step:'stock'}]},
+    machine:{label:'Machine', fields:[]},
+    fixture:{label:'Workholding', fields:[]},
+    setup:{label:'Setup', fields:[
+      {key:'originZ', label:'Z zero', type:'choice', read:'origin.z', write:{route:'command', action:'setupSettings', path:'origin.z'}, editable:true, step:'zero',
+        choices:[{value:'stockTop', label:'Top of stock'}, {value:'bottom', label:'Bottom'}]},
+      {key:'wcs', label:'Work offset', type:'choice', read:'wcs', write:{route:'command', action:'setupSettings', path:'wcs'}, editable:true, step:'zero',
+        choices:[{value:'G54', label:'G54'}, {value:'G55', label:'G55'}]},
+    ]},
+  },
+});
+
+const suggested = (wcs) => ({origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}, wcs});
+const job = {file:{name:'mold.step', featureCount:31}, settings:{stock:{sides:2}}, setups:[
+  {id:'top', name:'Top', wcs:'G54', origin:{z:'stockTop'}, ops:[], zero:{set:true, suggested:suggested('G54')}},
+  {id:'bottom', name:'Bottom', wcs:'G55', origin:{z:'stockTop'}, ops:[], zero:{set:false, suggested:suggested('G55')}},
+]};
+const doc = buildDocument(manifest, job);
+
+test('zero is the gate, and the first setup without one is where the job starts', () => {
+  assert.equal(gateStep(manifest), 'zero');
+  assert.equal(zeroOf(job.setups[0]).set, true);
+  assert.equal(firstUnzeroed(job).id, 'bottom');
+  assert.equal(firstUnzeroed({setups:[job.setups[0]]}), null);
+});
+
+test('accepting the suggestion sets the zero in one command body', () => {
+  assert.deepEqual(zeroBody(job.setups[1]), {origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}, wcs:'G55'});
+});
+
+test('the suggestion is said in the words of the zero fields, on the setup\'s own offset', () => {
+  assert.equal(describeZero(manifest, suggested('G55'), 'G55'), 'Top of stock, min and min of the stock, on G55');
+  assert.deepEqual(zeroBody({...job.setups[1], wcs:'G56'}).wcs, 'G56');
+});
+
+test('each step reads as one line', () => {
+  const [part, stock, zero] = manifest.setupRoute;
+  assert.equal(stepSummary(manifest, doc, job, 'top', part), 'mold.step');
+  assert.equal(stepSummary(manifest, doc, job, 'top', stock), '2 mm');
+  assert.equal(stepSummary(manifest, doc, job, 'top', zero), 'Top of stock · G54');
+  assert.equal(stepSummary(manifest, doc, job, 'bottom', zero), 'Not set yet');
+});
+
+test('the route lists the steps, marks what needs doing and says what unlocks', () => {
+  const html = routeHtml({manifest, doc, job, setupId:'bottom', open:'stock'});
+  assert.match(html, /Setup 2 · Bottom/);
+  assert.match(html, /class="step open" data-step="stock"/);
+  assert.match(html, /class="step needs" data-step="zero"/);
+  assert.match(html, /Toolpaths · unlock at zero/);
+  assert.match(html, /data-route-setup="top"/);
+  assert.doesNotMatch(routeHtml({manifest, doc, job, setupId:'top', open:null}), /unlock at zero/);
+});
+
+test('a step card routes each field to the entity that owns it', () => {
+  const card = stepCard({manifest, doc, job, setupId:'bottom', step:'zero'});
+  assert.equal(card.title, 'Zero');
+  assert.equal(card.count, 'step 3 of 3');
+  assert.deepEqual(card.fields.map(({key, entity}) => [key, entity.type]), [['setup:bottom|originZ', 'setup'], ['setup:bottom|wcs', 'setup']]);
+  assert.equal(card.fields[0].field.write.path, 'origin.z');
+  assert.match(card.html, /Use the suggested zero/);
+  assert.match(card.html, /Set this zero · Toolpaths →/);
+  const stock = stepCard({manifest, doc, job, setupId:'bottom', step:'stock'});
+  assert.deepEqual(stock.fields.map(({entity}) => entity.type), ['stock']);
+  assert.match(stock.html, /data-step-go="zero"/);
+  assert.match(stepCard({manifest, doc, job, setupId:'top', step:'part'}).html, /mold\.step · 31 features found/);
+});

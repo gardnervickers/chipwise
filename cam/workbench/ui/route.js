@@ -1,0 +1,156 @@
+// The job's route: Setup, Toolpaths, Check, Post. In the Setup stage the
+// left pane lists the current setup's steps (from the manifest's setupRoute)
+// and the right card holds the one step that is open. Zero is the gate: a
+// setup's toolpaths stay locked until its zero is set on purpose.
+import { get, h } from '../format.js';
+import { display } from '../contracts/document.js';
+import { renderFields, stateOf, widgetOf } from './fields.js';
+
+export const STAGES = [['setup', 'Setup'], ['toolpaths', 'Toolpaths'], ['check', 'Check'], ['post', 'Post']];
+
+// The step that gates a setup's toolpaths: its zero.
+export const gateStep = (manifest) => manifest.setupRoute?.find((s) => s.gate)?.id ?? null;
+
+// Whether a setup's zero is set, and the zero suggested for it.
+export function zeroOf(setup) {
+  return {set:Boolean(setup?.zero?.set), suggested:setup?.zero?.suggested ?? null};
+}
+
+// The first setup whose zero is not set yet.
+export function firstUnzeroed(job) {
+  return job?.setups.find((s) => !zeroOf(s).set) ?? null;
+}
+
+// The entity sections a setup step shows, in order: every entity field the
+// manifest tags with this step, grouped by the entity that owns it.
+export function stepSections(manifest, doc, setupId, step) {
+  const setup = doc.setups.find((s) => s.id === setupId);
+  if (!setup) return [];
+  const sources = [doc.stock, setup.fixture, setup.entity];
+  return sources.map((entity) => ({
+    entity,
+    fields:manifest.entity(entity.type).fields.filter((f) => f.step === step),
+  })).filter((s) => s.fields.length);
+}
+
+// One line that says where a step stands, read from the fields it holds.
+export function stepSummary(manifest, doc, job, setupId, step) {
+  const setup = doc.setups.find((s) => s.id === setupId);
+  if (!setup) return '';
+  if (step.shows === 'file') return job.file?.name ?? '';
+  if (step.gate && !zeroOf(setup.record).set) return 'Not set yet';
+  const parts = [];
+  for (const {entity, fields} of stepSections(manifest, doc, setupId, step.id)) {
+    const shown = display(manifest, entity.type, entity.record);
+    for (const f of fields) {
+      if (widgetOf(f) || f.type === 'text') continue;
+      const value = shown[f.key];
+      if (value == null || value === '' || typeof value === 'object') continue;
+      parts.push({f, text:f.unit ? `${value} ${f.unit}` : String(value)});
+    }
+  }
+  // Numbers say what they are once there is more than one; a value two
+  // entities share (the fixture type on the job and on the setup) shows once.
+  const numbers = parts.filter(({f}) => f.unit).length;
+  const said = [...new Set(parts.map(({f, text}) => f.unit && numbers > 1 ? `${f.label} ${text}` : text))];
+  return said.slice(0, 3).join(' · ');
+}
+
+// The left pane in the Setup stage: the steps for one setup, then what
+// opens next.
+export function routeHtml({manifest, doc, job, setupId, open}) {
+  const setup = doc.setups.find((s) => s.id === setupId);
+  if (!setup) return '';
+  const zero = zeroOf(setup.record);
+  const others = doc.setups.filter((s) => s.id !== setupId);
+  const steps = (manifest.setupRoute ?? []).map((step, i) => {
+    const needs = step.gate && !zero.set;
+    const state = open === step.id ? 'open' : needs ? 'needs' : 'done';
+    return `<button class="step ${state}" data-step="${h(step.id)}" aria-expanded="${open === step.id}" title="${h(step.hint ?? '')}">
+      <i></i><span><b>${h(step.label)}</b><small>${h(stepSummary(manifest, doc, job, setupId, step))}</small></span><kbd>${i + 1}</kbd></button>`;
+  }).join('');
+  const switcher = others.length ? `<span class="others">${others.map((s) =>
+    `<button class="link" data-route-setup="${h(s.id)}">Setup ${s.index + 1}${zeroOf(s.record).set ? '' : ' ·  zero not set'}</button>`).join('')}</span>` : '';
+  return `<div class="routehead"><b>Setup ${setup.index + 1} · ${h(setup.name)}</b>${switcher}</div>
+    <div class="steps">${steps}</div>
+    <div class="then"><span class="label">Then</span>
+      <button class="link" data-stage="toolpaths">Toolpaths${zero.set ? '' : ' · unlock at zero'}</button></div>`;
+}
+
+// The right card for one step: the fields it holds, each section routed to
+// the entity that owns it, plus what the step itself adds.
+export function stepCard({manifest, doc, job, setupId, step, items}) {
+  const setup = doc.setups.find((s) => s.id === setupId);
+  const route = manifest.setupRoute ?? [];
+  const at = route.findIndex((s) => s.id === step);
+  const meta = route[at];
+  const fields = [];
+  let body = '';
+  for (const {entity, fields:list} of stepSections(manifest, doc, setupId, step)) {
+    const values = {};
+    const keyed = list.map((f) => ({...f, key:`${entity.id}|${f.key}`, base:f.key}));
+    for (const f of keyed) {
+      const raw = get(entity.record, f.read);
+      const state = stateOf(raw);
+      const source = f.source ? get(entity.record, f.source) : state.source;
+      values[f.key] = {...state, source:source === 'auto' ? 'calc' : source};
+      fields.push({key:f.key, field:f, entity});
+    }
+    const shown = keyed.filter((f) => f.editable || values[f.key].value != null || widgetOf(f));
+    const fctx = {scope:entity.id, manifest, setupScoped:entity.type !== 'stock',
+      widgets:{items:(f, state, {editable}) => itemsHtmlFor(entity, items, editable)}};
+    if (shown.length) body += `<div class="sec"><div class="fields">${renderFields(shown, values, fctx)}</div></div>`;
+  }
+  if (meta?.shows === 'file') body += partCard(job, setup);
+  if (meta?.shows === 'checks') body += placementCard(setup);
+  if (meta?.gate) body += zeroCard(manifest, setup);
+  const prev = route[at - 1], next = route[at + 1];
+  const nav = `<div class="sec stepnav">${prev ? `<button class="btn" data-step-go="${h(prev.id)}">← ${h(prev.label)}</button>` : '<span></span>'}
+    ${next ? `<button class="btn primary" data-step-go="${h(next.id)}">${h(next.label)} →</button>`
+      : `<button class="btn primary" data-zero-accept="${h(setupId)}">${zeroOf(setup?.record).set ? 'Toolpaths →' : 'Set this zero · Toolpaths →'}</button>`}</div>`;
+  return {title:meta?.label ?? '', count:`step ${at + 1} of ${route.length}`, html:body + nav, fields};
+}
+
+let itemsHtmlFor = () => '';
+export function setItemsRenderer(fn) { itemsHtmlFor = fn; }
+
+function partCard(job, setup) {
+  const n = job.file?.featureCount;
+  return `<div class="sec"><p class="note">${h(job.file?.name ?? 'The part')}${n ? ` · ${h(n)} features found` : ''}. The whole model is the part.</p></div>`;
+}
+
+function placementCard(setup) {
+  const a = setup?.record.workholdingAdequacy;
+  if (!a?.summary) return '';
+  return `<div class="sec"><span class="label">Checks</span><p class="note${a.ok === false ? ' warn' : ''}">${h(a.summary)}</p></div>`;
+}
+
+function zeroCard(manifest, setup) {
+  const zero = zeroOf(setup?.record);
+  if (zero.set) return '<div class="sec"><p class="note">Zero is set. Toolpaths in this setup are open.</p></div>';
+  return `<div class="sec gate"><span class="label">Suggestion</span>
+    <p class="note">${h(describeZero(manifest, zero.suggested, setup.record.wcs))}. Change it above, or set it as it is.</p>
+    <div class="acts"><button class="btn primary" data-zero-suggest="${h(setup.id)}">Use the suggested zero</button></div></div>`;
+}
+
+// The setupSettings body that sets the suggested zero, on the work offset the
+// setup already has.
+export function zeroBody(setup) {
+  const zero = zeroOf(setup);
+  return {origin:zero.suggested?.origin, wcs:setup.wcs ?? zero.suggested?.wcs};
+}
+
+// The suggested zero in words, from the labels of the setup fields that
+// write each part of the origin: "Top of stock, left edge and front edge of
+// the stock, on G54".
+export function describeZero(manifest, suggested, wcs) {
+  const fields = manifest.entity('setup').fields;
+  const label = (axis) => {
+    const value = suggested?.origin?.[axis];
+    const f = fields.find((x) => x.write?.path === `origin.${axis}`);
+    return f?.choices?.find((c) => c.value === value)?.label ?? value ?? '';
+  };
+  const [z, x, y, ref] = ['z', 'x', 'y', 'ref'].map(label);
+  const at = [x, y].filter(Boolean).map((s) => s.toLowerCase()).join(' and ');
+  return `${z}${at ? `, ${at}` : ''}${ref ? ` of the ${ref.toLowerCase()}` : ''}, on ${wcs ?? suggested?.wcs ?? 'its work offset'}`;
+}
