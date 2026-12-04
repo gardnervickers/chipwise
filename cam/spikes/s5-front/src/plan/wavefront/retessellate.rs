@@ -120,6 +120,13 @@ pub(super) fn front(
             closed::certify_travel(planner, trial, enclosed);
         }
     };
+    let check_arrival = |planner: &mut Planner<'_>, trial: &mut Trial| {
+        if enclosed {
+            arrival::check(planner, trial)
+        } else {
+            arrival::check_continuous_trial(planner, trial)
+        }
+    };
     travel(planner, original);
     if !wall_lead
         && let Some(Replacement { mut trial, curves }) = replacement(planner, original, family)
@@ -129,7 +136,7 @@ pub(super) fn front(
             "pass constraints"
         } else if !stock.preserves_stock(planner, original, &trial) {
             "section stock"
-        } else if enclosed && let Err(block) = arrival::check(planner, &mut trial) {
+        } else if let Err(block) = check_arrival(planner, &mut trial) {
             block.reason
         } else {
             trace(planner, family, original, trial.chain.len() - 1, "accepted");
@@ -139,10 +146,7 @@ pub(super) fn front(
         };
         trace(planner, family, original, trial.chain.len() - 1, outcome);
     }
-    if enclosed {
-        arrival::check(planner, original)?;
-    }
-    Ok(())
+    check_arrival(planner, original)
 }
 
 pub(super) fn wall(

@@ -4,8 +4,8 @@ use std::{cell::RefCell, ops::Range};
 
 use crate::section::Point;
 
-use super::super::geometry::{add, dot, left, scale, sub, unit};
 use super::bite_mask::Mask;
+use super::geometry::{add, dot, left, scale, sub, unit};
 
 pub(super) struct Shape {
     radius: f64,

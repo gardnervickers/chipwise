@@ -592,6 +592,12 @@ impl ClearedColumns {
         clear
     }
 
+    /// Both the nominal axial path and the column at the rounded NC position
+    /// must be clear before a caller may feed vertically through it.
+    pub(crate) fn clear_posted_axial(&self, p: Point, depth: f64) -> bool {
+        self.clear_arrival(p, depth) && self.posted_fed_cap(p, depth)
+    }
+
     fn retained_cut_ends(&self, i: usize) -> [bool; 2] {
         let edge = self.sweeps[i];
         let before = i.checked_sub(1).and_then(|j| self.sweeps.get(j));

@@ -2,7 +2,7 @@
 
 use crate::section::Point;
 
-use super::super::geometry::distance;
+use super::geometry::distance;
 
 struct Node {
     point: Point,

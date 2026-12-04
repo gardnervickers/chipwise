@@ -1,10 +1,18 @@
 //! Planner-owned stock for angular probes. The contour raster is coarser.
 //! The independent evaluator constructs and replays its own stock.
-use std::{collections::VecDeque, rc::Rc};
+use std::collections::VecDeque;
 
 use crate::section::{Level, Point, bounds, segments};
 
 use super::geometry::{distance, dot, sub};
+
+#[path = "material_count.rs"]
+mod count;
+#[path = "material_rows.rs"]
+mod rows;
+
+use count::{ResidueCells, ResidueCount};
+use rows::StockRows;
 
 #[derive(Clone)]
 pub(super) struct Material {
@@ -14,7 +22,8 @@ pub(super) struct Material {
     width: usize,
     height: usize,
     words: usize,
-    bits: Rc<Vec<u64>>,
+    bits: StockRows,
+    residue_count: ResidueCount,
     recent: VecDeque<(f64, Point)>,
     travel: f64,
 }
@@ -71,7 +80,8 @@ impl Material {
             width,
             height,
             words,
-            bits: Rc::new(Vec::new()),
+            bits: StockRows::new(words, Vec::new()),
+            residue_count: ResidueCount::default(),
             recent: VecDeque::new(),
             travel: 0.0,
         };
@@ -81,7 +91,7 @@ impl Material {
         for ((bits, stock), protected) in material.iter_mut().zip(stock).zip(protected) {
             *bits &= stock & !protected;
         }
-        result.bits = Rc::new(material);
+        result.bits = StockRows::new(words, material);
         Ok(result)
     }
 
@@ -90,7 +100,8 @@ impl Material {
     }
 
     pub(super) fn residue_cells(&self) -> impl Iterator<Item = usize> + '_ {
-        self.bits
+        let cells = self
+            .bits
             .iter()
             .enumerate()
             .flat_map(move |(index, &word)| {
@@ -106,7 +117,8 @@ impl Material {
                     Some(y * self.width + x)
                 })
             })
-            .filter(|&i| !self.recently_swept(self.cell_point(i)))
+            .filter(|&i| !self.recently_swept(self.cell_point(i)));
+        ResidueCells::new(self, cells)
     }
 
     pub(super) fn residue_near(
@@ -125,8 +137,9 @@ impl Material {
         let (bottom, top) = self.range(1, lo[1], hi[1], true);
         (bottom..top)
             .flat_map(move |y| {
+                let row = self.bits.row(y);
                 row_masks(first, end).flat_map(move |(word, mask)| {
-                    let mut set = self.bits[y * self.words + word] & mask;
+                    let mut set = row[word] & mask;
                     std::iter::from_fn(move || {
                         if set == 0 {
                             return None;
@@ -157,21 +170,18 @@ impl Material {
             0.0
         };
         let has_stock = |y| {
-            let row = y * self.words;
+            let row = self.bits.row(y);
             // The exact span uses dx * t with t in [0, 1] and an
             // end-cap extent bounded by sqrt(radius²). An empty box strip
             // therefore needs neither the span nor analytic stamp checks.
-            if !box_masks
-                .clone()
-                .any(|(word, mask)| self.bits[row + word] & mask != 0)
-            {
+            if !box_masks.clone().any(|(word, mask)| row[word] & mask != 0) {
                 return false;
             }
             let y_mm = self.coord(1, y);
             let (left, right) = crate::eval::capsule_x_span(dx, dy, normal_y, y_mm - a[1], radius);
             let (lo, hi) = self.range(0, a[0] + left, a[0] + right, true);
             row_masks(lo, hi).any(|(word, mask)| {
-                let mut remaining = self.bits[row + word] & mask;
+                let mut remaining = row[word] & mask;
                 while remaining != 0 {
                     let x = word * 64 + remaining.trailing_zeros() as usize;
                     if !self.recently_swept([self.coord(0, x), y_mm]) {
@@ -247,27 +257,6 @@ impl Material {
         bits
     }
 
-    fn stamp_disc(&mut self, p: Point, changes: &mut Option<&mut Vec<(usize, u64)>>) {
-        let r = self.radius;
-        let (lo, hi) = self.range(1, p[1] - r, p[1] + r, true);
-        for y in lo..hi {
-            let dy = self.coord(1, y) - p[1];
-            let dx = (r * r - dy * dy).max(0.0).sqrt();
-            let (start, end) = self.range(0, p[0] - dx, p[0] + dx, true);
-            for (word, mask) in row_masks(start, end) {
-                let index = y * self.words + word;
-                let old = self.bits[index];
-                let cleared = old & !mask;
-                if cleared != old {
-                    if let Some(journal) = changes.as_mut() {
-                        journal.push((index, old));
-                    }
-                    Rc::make_mut(&mut self.bits)[index] = cleared;
-                }
-            }
-        }
-    }
-
     pub(super) fn stamp(&mut self, p: Point) {
         self.stamp_with(p, &mut None);
     }
@@ -280,6 +269,7 @@ impl Material {
             }
             self.travel += length;
         }
+        self.residue_count.invalidate();
         self.recent.push_back((self.travel, p));
         while self
             .recent
@@ -301,15 +291,18 @@ impl Material {
     ) -> Result<(), E> {
         let recent = self.recent.clone();
         let travel = self.travel;
+        let residue_count = self.residue_count.clone();
         let mut changes = Vec::new();
         self.stamp_with(start, &mut Some(&mut changes));
         for point in points {
             if let Err(error) = check(self, point) {
                 for (index, old) in changes.into_iter().rev() {
-                    Rc::make_mut(&mut self.bits)[index] = old;
+                    let (y, x) = (index / self.words, index % self.words);
+                    self.bits.replace(y, x, self.bits.row(y)[x], old);
                 }
                 self.recent = recent;
                 self.travel = travel;
+                self.residue_count = residue_count;
                 return Err(error);
             }
             self.stamp_with(point, &mut Some(&mut changes));
@@ -338,7 +331,8 @@ impl Material {
         }
         let [(lo, hi), (bottom, top)] = limits;
         (bottom..top).any(|y| {
-            row_masks(lo, hi).any(|(word, mask)| self.bits[y * self.words + word] & mask != 0)
+            let row = self.bits.row(y);
+            row_masks(lo, hi).any(|(word, mask)| row[word] & mask != 0)
         })
     }
 
@@ -349,7 +343,7 @@ impl Material {
             return false;
         }
         let (x, y) = (x as usize, y as usize);
-        self.bits[y * self.words + x / 64] & (1 << (x % 64)) != 0 && !self.recently_swept(p)
+        self.bits.row(y)[x / 64] & (1 << (x % 64)) != 0 && !self.recently_swept(p)
     }
 
     fn recently_swept(&self, p: Point) -> bool {

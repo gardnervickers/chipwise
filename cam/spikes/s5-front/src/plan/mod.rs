@@ -1,5 +1,17 @@
 //! Deterministic front following for independently dumped planar sections.
+pub(crate) mod bite_api;
+#[path = "bite/mask.rs"]
+mod bite_mask;
+#[path = "bite/reach.rs"]
+mod bite_reach;
+#[path = "bite/routes.rs"]
+mod bite_routes;
+#[path = "bite/shape.rs"]
+mod bite_shape;
+#[path = "bite/step.rs"]
+mod bite_step;
 mod chart;
+mod continuous_cut;
 mod contour;
 mod entry;
 mod exact_fit;

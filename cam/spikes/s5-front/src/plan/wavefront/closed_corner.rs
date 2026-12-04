@@ -260,13 +260,19 @@ fn terminal_front(
         {
             run = &run[..=crossing];
         }
+        let run = wedge::PreparedRun::new(planner, run);
         for finishing in [false, true] {
             mark(if finishing {
                 "corner.terminal_allowance"
             } else {
                 "corner.terminal_normal"
             });
-            let outcome = wedge::certify(planner, run, finishing);
+            let report = if finishing && best.is_none() && allowance.is_none() {
+                wedge::GapReport::Allowance
+            } else {
+                wedge::GapReport::Ignore
+            };
+            let outcome = run.certify(planner, finishing, report);
             if let Some(gap) = outcome
                 .leftover
                 .filter(|gap| gap.reason == wedge::ENGAGEMENT_AT_ALLOWANCE)
@@ -290,7 +296,8 @@ fn terminal_front(
     if best.is_none() && dot(corner.incoming, corner.outgoing) < -0.5 {
         for run in wedge::shaving_runs(planner, corner.at, inward) {
             mark("corner.shaving");
-            let outcome = wedge::certify(planner, &run, false);
+            let run = wedge::PreparedRun::new(planner, &run);
+            let outcome = run.certify(planner, false, wedge::GapReport::Ignore);
             if let Some(mut trial) = outcome.trial
                 && trial
                     .chain

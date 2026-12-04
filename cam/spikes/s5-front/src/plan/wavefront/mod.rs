@@ -2,10 +2,6 @@
 //! the existing cutter certificate decides which motion can be committed.
 
 pub(super) mod arrival;
-mod bite_mask;
-mod bite_routes;
-mod bite_shape;
-mod bite_step;
 pub(super) mod bites;
 mod chart;
 mod closed;
@@ -1107,6 +1103,11 @@ impl Planner<'_> {
                 }
                 passes::certify_travel(self, trial);
                 arrival::certify_wall_travel(self, trial);
+            }
+            if let Ok(candidate) = &result
+                && let Err(block) = arrival::check_continuous_trial(self, &candidate.cut.trial)
+            {
+                result = Err(block);
             }
             match result {
                 Ok(candidate) => {
