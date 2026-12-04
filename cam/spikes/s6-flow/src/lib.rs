@@ -309,7 +309,7 @@ fn turn_contacts(
 ) -> impl Iterator<Item = Contact> {
     let (a, b) = (mm(edge[0]), mm(edge[1]));
     let heading = direction(a, b);
-    [0.20, 0.50, 0.80].into_iter().flat_map(move |t| {
+    [0.0, 0.25, 0.50, 0.75, 1.0].into_iter().flat_map(move |t| {
         [radius, radius + 2.0 * SAG].map(|r| contact(live, directions, mix(a, b, t), heading, r))
     })
 }
@@ -378,7 +378,7 @@ fn ease_rough_front(
 ) -> Path64 {
     let aim = aim * directions.len() as f64 / (TAU / 2.0);
     let closed = path.first() == path.last();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let mut lengths = vec![0.0];
         for edge in path.windows(2) {
             lengths.push(lengths.last().unwrap() + distance(mm(edge[0]), mm(edge[1])));
@@ -388,16 +388,21 @@ fn ease_rough_front(
         for (index, edge) in path.windows(2).enumerate() {
             let (a, b) = (mm(edge[0]), mm(edge[1]));
             let heading = direction(a, b);
-            let midpoint = mix(a, b, 0.5);
             let load = |amount| {
-                contact(
-                    live,
-                    directions,
-                    shifted(midpoint, heading, amount),
-                    heading,
-                    radius,
-                )
-                .total() as f64
+                [0.0, 0.5, 1.0]
+                    .into_iter()
+                    .map(|t| {
+                        contact(
+                            live,
+                            directions,
+                            shifted(mix(a, b, t), heading, amount),
+                            heading,
+                            radius,
+                        )
+                        .total()
+                    })
+                    .max()
+                    .unwrap_or(0) as f64
             };
             if load(0.0) <= 1.17 * aim {
                 continue;
@@ -606,7 +611,8 @@ fn peak_load(paths: &Paths64, live: &Region, directions: &[Point], radius: f64) 
             remove_short_chords(&mut probe);
             probe
                 .windows(2)
-                .map(|edge| edge_contact(live, directions, edge, radius).total())
+                .flat_map(|edge| turn_contacts(live, directions, edge, radius))
+                .map(|contact| contact.total())
                 .max()
         })
         .max()
