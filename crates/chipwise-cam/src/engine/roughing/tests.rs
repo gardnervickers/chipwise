@@ -1096,3 +1096,85 @@ fn adaptive_clears_only_a_picked_pocket() {
         stray.first()
     );
 }
+
+#[test]
+fn prepared_roughing_seeds_local_stock_only_when_opted_in() {
+    use chipwise_camcore::{
+        link::{OrderingMode, StockLinking},
+        pattern::{Pass, Pattern},
+        pipeline::{OpInput, PlanErrorKind, Stage},
+    };
+
+    struct StockProbe(bool);
+    impl Pattern for StockProbe {
+        fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+            use chipwise_stockview::{CommitOptions, StockError, ToolTable};
+            use chipwise_toolpath::ToolId;
+
+            // The analytic blank rejects any attempt to replay. A dexel
+            // snapshot reaches tool validation on this intentionally empty probe.
+            let replay = ctx.stock.unwrap().commit(
+                &Toolpath {
+                    op: ctx.op.clone(),
+                    tool: ToolId("stock-probe".into()),
+                    spans: Vec::new(),
+                    tolerance: Default::default(),
+                },
+                &ToolTable::default(),
+                CommitOptions::default(),
+            );
+            assert!(matches!(
+                (self.0, replay),
+                (false, Err(StockError::AnalyticCommit)) | (true, Err(StockError::UnknownTool(_)))
+            ));
+            Err(PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::InvalidInput,
+                "Initial stock probe complete",
+            ))
+        }
+    }
+    impl NextPlanner for StockProbe {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            super::Planner::default().plan(input, &|op, mut options| {
+                options.ordering = OrderingMode::AsPrepared;
+                options.stock_linking = StockLinking::Rolling;
+                options.prepared_roughing = self.0;
+                chain(
+                    &OpInput {
+                        pattern: self,
+                        ..op.clone()
+                    },
+                    options,
+                )
+            })
+        }
+    }
+
+    let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
+    let (job, id) = sample_job("stock-probe", &part);
+    for enabled in [false, true] {
+        let mut registry = NextRegistry::default();
+        registry.register(crate::engine::spec::targets::ROUGHING, StockProbe(enabled));
+        let planned = Planner::default()
+            .plan_preview_with_registry(&part, job.clone(), &registry)
+            .unwrap();
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == id)
+            .unwrap();
+        assert!(
+            outcome["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Initial stock probe complete")
+        );
+    }
+}

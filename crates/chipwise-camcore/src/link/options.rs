@@ -225,6 +225,10 @@ pub struct LinkOptions {
     /// snapshot. Inconclusive bounds decline the candidate.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub local_stock_clearance: bool,
+    /// Enable chronological local-stock proofs for experimental prepared
+    /// roughing. The caller must supply replayable stock and preserve pass order.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub prepared_roughing: bool,
     /// Check entries in an initial prefix without returning motion. Use with
     /// incoming stock and a fixed-axis pattern sorted by descending depth
     /// and increasing pass ID throughout the full operation.
@@ -325,6 +329,7 @@ impl Default for LinkOptions {
             finish_stock: None,
             finish_wall_stock: false,
             local_stock_clearance: false,
+            prepared_roughing: false,
             entry_probe: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
@@ -384,6 +389,9 @@ impl LinkOptions {
             && self
                 .minimum_transfer_plane_point
                 .is_none_or(|point| point.is_finite() && self.clearance == ClearanceChoice::Auto)
+            && (!self.prepared_roughing
+                || (self.stock_linking == StockLinking::Rolling
+                    && self.ordering == OrderingMode::AsPrepared))
             && (!self.allow_partial_coverage || self.stock_linking == StockLinking::Incoming)
             && (!self.finish_wall_stock || self.finish_stock.is_some())
             && (!self.require_lateral_leads

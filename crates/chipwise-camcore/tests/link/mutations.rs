@@ -494,8 +494,7 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
     assert!(failure.contains("batch availability"), "{failure}");
 }
 
-#[test]
-fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
+fn blocked_entry_coupon() -> (Coupon, LinkOptions) {
     let (mut coupon, options) = batch_window();
     coupon.rows.0.truncate(14);
     let mut last = row(
@@ -508,6 +507,12 @@ fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
         info.prepared_entry = true;
     }
     coupon.rows.0.push(last);
+    (coupon, options)
+}
+
+#[test]
+fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
+    let (coupon, options) = blocked_entry_coupon();
     let stock = coupon.stock();
     let blocked = coupon
         .try_plan(&stock, options.clone(), Some(TestFault::SkipStockCommits))
@@ -527,6 +532,97 @@ fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
         assert_eq!(report.stock_commits, 2);
         assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
     }
+}
+
+#[test]
+fn prepared_roughing_requires_committed_stock_for_the_next_landing() {
+    let (coupon, options) = blocked_entry_coupon();
+    let options = LinkOptions {
+        prepared_roughing: true,
+        ordering: super::OrderingMode::AsPrepared,
+        ..options
+    };
+    let stock = coupon.stock();
+    let (path, report) = coupon.plan(&stock, options.clone(), None);
+    assert_eq!(report.pieces.len(), 15);
+    assert_eq!(report.stock_commits, 2);
+    assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
+
+    let uncommitted = coupon
+        .try_plan(&stock, options.clone(), Some(TestFault::SkipStockCommits))
+        .unwrap_err();
+    assert_eq!(uncommitted.kind, PlanErrorKind::NoAdmissibleEntry);
+
+    let analytic = AnalyticStock::new(coupon.blank, 0.02).unwrap();
+    let error = coupon.try_plan(&analytic, options, None).unwrap_err();
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(error.message.contains("DexelStock"), "{error}");
+}
+
+#[test]
+fn prepared_fed_link_uses_prior_cuts_and_a_tangent_exterior_endpoint() {
+    let p = |x, y| Point3::new(x, y, 0.2);
+    let from = p(0.0, 0.0);
+    let tangent = p(0.0625, -0.25);
+    let make_pass = |cover_strip| {
+        let mut pass = row(0, p(-0.85, -0.125), from);
+        let Pass::Poses { info, samples } = &mut pass else {
+            unreachable!()
+        };
+        info.prepared_entry = true;
+        let template = samples[0].clone();
+        let lead = if cover_strip {
+            [p(0.85, -0.125), p(0.0, -0.125)]
+        } else {
+            [p(-0.85, -0.50), p(0.0, -0.50)]
+        };
+        samples.splice(
+            1..1,
+            lead.into_iter().map(|tip| PoseSample {
+                tip,
+                ..template.clone()
+            }),
+        );
+        samples.push(PoseSample {
+            tip: tangent,
+            kind: MoveKind::Link,
+            ..template.clone()
+        });
+        samples.push(PoseSample {
+            tip: p(0.5, -0.40),
+            ..template
+        });
+        pass
+    };
+    let mut coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.5, 0.0, 0.3),
+            max: Point3::new(0.5, 0.8, 0.9),
+        },
+        vec![make_pass(true)],
+    );
+    let stock = coupon.stock();
+    let options = LinkOptions {
+        ordering: super::OrderingMode::AsPrepared,
+        prepared_roughing: true,
+        entry: Vec::new(),
+        stock_margin: 0.0,
+        ..LinkOptions::default()
+    };
+    let (path, _) = coupon.plan(&stock, options.clone(), None);
+    assert!(path.spans.iter().any(|span| match span {
+        chipwise_toolpath::Span::ConstantAxis { moves, .. } => moves.iter().any(|motion| {
+            motion.kind == MoveKind::Link
+                && motion.curve.start() == from
+                && motion.curve.end() == tangent
+        }),
+        _ => false,
+    }));
+
+    coupon.rows.0[0] = make_pass(false);
+    let err = coupon.try_plan(&stock, options, None).unwrap_err();
+    assert_eq!(err.kind, PlanErrorKind::CollisionUnresolved);
+    assert!(err.message.contains("supplied non-cutting move"));
 }
 
 #[test]

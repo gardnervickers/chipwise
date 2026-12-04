@@ -668,7 +668,7 @@ impl OperationChain<'_> {
         let rolling_blank;
         let stock: &dyn StockView = match self.stock {
             Some(stock) => stock,
-            None if self.seeds_rolling_stock
+            None if (self.seeds_rolling_stock || link_options.prepared_roughing)
                 && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
             {
                 rolling_blank = self

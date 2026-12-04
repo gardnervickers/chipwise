@@ -80,21 +80,44 @@ impl ClearedPlane {
 
     /// True only if earlier cuts cover the entire planar sweep of this line.
     pub fn contains(&self, from: Point2, to: Point2) -> bool {
+        self.contains_line(from, to, false)
+    }
+
+    /// Permit an endpoint disk separated from the stock by a blank face.
+    /// The same continuous strip proof still applies between the endpoints.
+    pub(super) fn contains_with_exterior_endpoints(&self, from: Point2, to: Point2) -> bool {
+        self.contains_line(from, to, true)
+    }
+
+    fn contains_line(&self, from: Point2, to: Point2, exterior_endpoints: bool) -> bool {
         let length = from.distance(to);
         if !(length > 0.0 && length <= 16.0 * self.radius)
-            || ![from, to]
-                .into_iter()
-                .all(|point| self.stations.contains(&station_key(point)))
+            || ![from, to].into_iter().all(|point| {
+                self.stations.contains(&station_key(point))
+                    || (exterior_endpoints && self.exterior_disk(point))
+            })
         {
             return false;
         }
-        // The end disks coincide with prior stations. The rest of the sweep
-        // is the rectangular strip between them. Convexity lets any single
+        // With both endpoint disks proved, the rest of the sweep is the
+        // rectangular strip between them. Convexity lets any single
         // capsule that contains a rectangle's corners certify its interior.
         let width = ((to - from) / length).perp() * self.radius;
         let corner = from - width;
         let mut remaining = 96;
         self.cover_rectangle(corner, to - from, 2.0 * width, &mut remaining)
+    }
+
+    fn exterior_disk(&self, point: Point2) -> bool {
+        // The tangency certificate is for nominal geometry. A caller that
+        // needs additional execution clearance retains the ordinary proof.
+        self.execution_margin == 0.0
+            && self.stock.is_some_and(|stock| {
+                (0..2).any(|axis| {
+                    separated(stock.min[axis], point[axis], self.radius)
+                        || separated(point[axis], stock.max[axis], self.radius)
+                })
+            })
     }
 
     fn bin(&self, point: Point2) -> Option<[i64; 2]> {
@@ -158,6 +181,19 @@ impl ClearedPlane {
     }
 }
 
+// Compare the exact gap between two binary64 coordinates to the radius.
+fn separated(high: f64, low: f64, radius: f64) -> bool {
+    let gap = high - low;
+    if gap != radius {
+        return gap > radius;
+    }
+    // TwoDiff: if the rounded difference is tangent, only accept equality
+    // when the rounding residual shows the exact gap did not round up.
+    let low_part = high - gap;
+    let high_part = gap + low_part;
+    (high - high_part) + (low_part - low) >= 0.0
+}
+
 fn station_key(point: Point2) -> [u64; 2] {
     point
         .to_array()
@@ -198,6 +234,42 @@ mod tests {
             cleared.cut(to, Point2::new(7.0, y));
             assert_eq!(cleared.contains(from, to), y == -3.0);
         }
+    }
+
+    #[test]
+    fn prepared_link_can_end_at_an_uncut_tangent_exterior_station() {
+        let bounds = Aabb2 {
+            min: Point2::new(-2.0, 0.0),
+            max: Point2::new(2.0, 2.0),
+        };
+        let start = Point2::ZERO;
+        let tangent = Point2::new(0.25, -1.0);
+        let mut cleared = ClearedPlane::new(1.0).with_stock_bound(Some(bounds));
+        cleared.cut(Point2::new(0.0, -0.5), start);
+        assert!(!cleared.contains_with_exterior_endpoints(start, tangent));
+
+        cleared.cut(Point2::new(-1.5, -0.5), Point2::new(1.5, -0.5));
+        assert!(cleared.contains_with_exterior_endpoints(start, tangent));
+        assert!(!cleared.contains(start, tangent));
+        assert!(
+            !cleared.contains_with_exterior_endpoints(
+                start,
+                Point2::new(tangent.x, tangent.y.next_up()),
+            )
+        );
+        assert!(
+            !cleared
+                .with_execution_margin(0.01)
+                .contains_with_exterior_endpoints(start, tangent)
+        );
+    }
+
+    #[test]
+    fn exterior_endpoint_does_not_round_an_overlapping_disk_to_tangency() {
+        let face = -f64::EPSILON / 4.0;
+        assert_eq!(face - (-1.0), 1.0);
+        assert!(!separated(face, -1.0, 1.0));
+        assert!(separated(0.0, -1.0, 1.0));
     }
 
     #[test]

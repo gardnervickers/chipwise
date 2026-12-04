@@ -198,7 +198,8 @@ pub struct StandardLinker<'a> {
 
 impl<'a> StandardLinker<'a> {
     /// Select the linking policy and the initial fixed stock snapshot.
-    pub fn new(options: LinkOptions, stock: Option<&'a dyn StockView>) -> Self {
+    pub fn new(mut options: LinkOptions, stock: Option<&'a dyn StockView>) -> Self {
+        options.local_stock_clearance |= options.prepared_roughing;
         Self {
             options,
             stock,
@@ -338,6 +339,11 @@ impl<'a> StandardLinker<'a> {
             .stock
             .zip(local_scope)
             .and_then(|(stock, scope)| LocalStockClearance::new(stock, scope));
+        if self.options.prepared_roughing && local_incoming.is_none() {
+            return Err(error(StockError::InvalidInput(
+                "Prepared roughing requires a replayable local stock snapshot",
+            )));
+        }
         let incoming_finish_check = self
             .options
             .finish_stock
@@ -713,7 +719,9 @@ impl<'a> StandardLinker<'a> {
                             }
                             stock_certificates = StockCertificates::default();
                         }
-                        Err(StockError::AnalyticCommit) if rolling_limits.is_none() => {
+                        Err(StockError::AnalyticCommit)
+                            if rolling_limits.is_none() && !self.options.prepared_roughing =>
+                        {
                             simulate = false;
                         }
                         Err(err) => return Err(error(err)),

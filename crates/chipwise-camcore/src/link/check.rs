@@ -1699,20 +1699,33 @@ impl<'a> Checks<'a, '_, '_> {
                 let retrace = motion.kind == MoveKind::Link
                     && pair[1].feed != Feed::Rapid
                     && chord.is_some_and(|key| cut_chords.contains(&key));
-                let covered = motion.kind == MoveKind::Link
-                    && pair[1].feed != Feed::Rapid
+                let fed_link = motion.kind == MoveKind::Link && pair[1].feed != Feed::Rapid;
+                let footprint = plane.and_then(|(key, _)| planes.get(&key));
+                let covered = fed_link
                     && (retrace
-                        || plane.is_some_and(|(key, _)| {
-                            planes.get(&key).is_some_and(|footprint| {
-                                footprint.contains(from.tip.truncate(), to.tip.truncate())
-                            })
+                        || footprint.is_some_and(|footprint| {
+                            footprint.contains(from.tip.truncate(), to.tip.truncate())
                         }));
+                let exterior_covered = !covered
+                    && fed_link
+                    && self.options.prepared_roughing
+                    && pass.info.prepared_entry
+                    && footprint.is_some_and(|footprint| {
+                        footprint.contains_with_exterior_endpoints(
+                            from.tip.truncate(),
+                            to.tip.truncate(),
+                        )
+                    });
                 // A resolver-checked retrace already cleared the fixed scene
                 // as a cut or a link. Match the exact swept line and require
                 // the prior cutting move here to certify stock in this piece.
                 let fixed_certified = covered && self.scene_checked && self.avoid.is_none();
                 if curve.length() == 0.0
-                    || (!covered && !self.stock_clear(motion, false, self.options.stock_margin)?)
+                    // An exterior proof covers the cutting disk. The stock
+                    // sweep still checks the non-cutting assembly, and the
+                    // fixed scene is checked separately.
+                    || (!covered
+                        && !self.stock_clear(motion, exterior_covered, self.options.stock_margin)?)
                     || (!fixed_certified && !self.line_clear(motion)?)
                 {
                     return Ok(false);
