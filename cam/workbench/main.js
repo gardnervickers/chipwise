@@ -7,7 +7,7 @@ import { buildDocument, findEntity } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { accepts, aimAt, changeKind, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
@@ -837,10 +837,19 @@ function action(target, name, data) {
     const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, data.kind, S.features.get(setup));
     const to = S.manifest.kindLabel(data.kind);
     enqueue(`Change to ${to}`, async (id) => {
-      const result = await api.commands(id, commands);
+      let result, carried = kept, lost = '';
+      try { result = await api.commands(id, commands); } catch (error) {
+        // The new kind cannot reach what the old one cut: it keeps the kind
+        // and cuts what it would by default, rather than the change failing.
+        const bare = error.status === 422 && withoutCarriedTargets(commands);
+        if (!bare) throw error;
+        result = await api.commands(id, bare);
+        carried = kept.filter((k) => !/^what it/.test(k));
+        lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
+      }
       const added = result?.op?.id;
       if (added) { S.selected = added; S.fresh = added; }
-      toast(`Now ${to}.${kept.length ? ` Kept ${list(kept)}.` : ''}${dropped.length ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 8000);
+      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 9000);
       return result;
     });
     return;
