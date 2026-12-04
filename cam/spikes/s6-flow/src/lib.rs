@@ -447,7 +447,7 @@ fn ease_rough_front(
     path
 }
 
-fn tangent_arc(p: Point, tangent: Point, size: f64, lead_in: bool) -> Path64 {
+fn tangent_arc(p: Point, tangent: Point, size: f64, aspect: f64, lead_in: bool) -> Path64 {
     let left = [-tangent[1], tangent[0]];
     let max_angle = TAU / 4.0;
     let chord_angle = 2.0 * (1.0 - SAG / size).acos();
@@ -455,7 +455,7 @@ fn tangent_arc(p: Point, tangent: Point, size: f64, lead_in: bool) -> Path64 {
     let mut result: Path64 = (0..=steps)
         .map(|i| {
             let angle = max_angle * i as f64 / steps as f64;
-            let along = if lead_in { -1.0 } else { 1.0 } * size * angle.sin();
+            let along = if lead_in { -1.0 } else { 1.0 } * size * aspect * angle.sin();
             let away = size * (1.0 - angle.cos());
             scaled([
                 p[0] + tangent[0] * along + left[0] * away,
@@ -491,7 +491,10 @@ fn lead(
     }
     [0.45, 0.65, 0.90, 1.20]
         .into_iter()
-        .map(|scale| tangent_arc(at, tangent, radius * scale, lead_in))
+        .flat_map(|scale| {
+            [1.0, 0.55, 0.30]
+                .map(|aspect| tangent_arc(at, tangent, radius * scale, aspect, lead_in))
+        })
         .find(|arc| {
             let endpoint = if lead_in {
                 arc[0]
@@ -651,36 +654,59 @@ impl Flow<'_> {
         let samples: Vec<_> = rail
             .iter()
             .filter(|path| path.len() >= 2)
-            .map(sampled)
+            .map(|path| {
+                let mut path = sampled(path);
+                remove_short_chords(&mut path);
+                path
+            })
             .collect();
 
-        // Peel an overloaded turn on wider, clearance-side wall offsets.
-        // Restrict each peel to the turn's neighbourhood, then measure the
-        // remaining load on the original wall again.
+        // Open an overloaded wall turn with short, tangentially linked
+        // slices across the turn. Its bisector comes from the rail on both
+        // sides of peak load and sets the direction to advance into stock.
         for _ in 0..24 {
             let live = Region::new(&self.live);
-            let mut relief = Vec::new();
-            for path in &samples {
-                for edge in path.windows(2).filter(|edge| edge[0] != edge[1]) {
-                    if edge_contact(&live, &self.directions, edge, radius).total() as f64 > limit {
-                        relief.extend(sweep(&edge.to_vec(), radius));
-                    }
-                }
-            }
-            if relief.is_empty() {
+            let worst = samples
+                .iter()
+                .filter_map(|path| {
+                    let (index, load) = path
+                        .windows(2)
+                        .enumerate()
+                        .map(|(index, edge)| {
+                            (
+                                index,
+                                edge_contact(&live, &self.directions, edge, radius).total(),
+                            )
+                        })
+                        .max_by_key(|&(_, load)| load)?;
+                    Some((path, index, load))
+                })
+                .max_by_key(|&(_, _, load)| load);
+            let Some((path, index, load)) = worst else {
+                break;
+            };
+            if load as f64 <= limit {
                 break;
             }
-            let window = intersect_64(
-                &self.domain,
-                &union_subjects_64(&relief, FillRule::NonZero),
-                FillRule::NonZero,
-            );
+            let pivot = mix(mm(path[index]), mm(path[index + 1]), 0.5);
+            let mut start = index;
+            let mut end = index + 1;
+            while start > 0 && distance(mm(path[start]), pivot) < radius / 3.0 {
+                start -= 1;
+            }
+            while end + 1 < path.len() && distance(mm(path[end]), pivot) < radius / 3.0 {
+                end += 1;
+            }
+            let tangent = direction(mm(path[start]), mm(path[end]));
             let mut closest = 2.0 * MIN_CHORD;
-            let mut farthest = radius;
+            let mut farthest = 2.0 * radius;
             let mut peel = Vec::new();
             while farthest - closest > 2.0 * SAG {
                 let reserve = (closest + farthest) / 2.0;
-                let curves = cuttable_contours(offset(wall, reserve, EndType::Polygon), &window)?;
+                let p = shifted(pivot, tangent, reserve);
+                let point = |s| scaled([p[0] + s * tangent[0], p[1] + s * tangent[1]]);
+                let line = vec![point(-radius / 2.0), point(radius / 2.0)];
+                let curves = clip_open(&line, &self.domain)?;
                 let load = curves
                     .iter()
                     .filter(|path| path.len() >= 2)
@@ -697,7 +723,7 @@ impl Flow<'_> {
                     })
                     .max()
                     .unwrap_or(0);
-                if load as f64 > limit - 1.0 {
+                if load as f64 > limit - 2.0 {
                     closest = reserve;
                 } else {
                     farthest = reserve;
