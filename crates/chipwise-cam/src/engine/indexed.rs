@@ -153,12 +153,14 @@ pub(crate) fn prepare(
             });
     setup["part_bounds"]["min"][2] = json!(bottom);
     setup["part_bounds"]["max"][2] = json!(top);
-    let direct = operation.geometry.is_some()
-        && operation.targets.is_none()
-        && operation
-            .geometry
-            .as_ref()
-            .is_some_and(|geometry| geometry.get("template").is_none());
+    // Geometry authored in the index chart, by a user or by the default plan.
+    let direct = target["index_chart"] == true
+        || operation.geometry.is_some()
+            && operation.targets.is_none()
+            && operation
+                .geometry
+                .as_ref()
+                .is_some_and(|geometry| geometry.get("template").is_none());
     if matches!(
         operation.kind.as_str(),
         "spot_drill"
