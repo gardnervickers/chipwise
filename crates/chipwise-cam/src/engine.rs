@@ -564,6 +564,10 @@ pub(crate) fn run(
                 .map_err(|message| input_error(operation, message))?;
         }
         let planned = operation_chain.with_input(op, link_options, |input| {
+            if op.pattern.prepared_posted_step().is_some() {
+                let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
+                return Ok(PlannedOperation::with_path(planned.path, op.allowance));
+            }
             #[cfg(test)]
             if tests::stock_timing::measure_rest(operation) {
                 return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
@@ -594,7 +598,7 @@ pub(crate) fn run(
             }
         });
         match (planned, &milling_heights) {
-            (Ok(mut planned), Some(heights)) => {
+            (Ok(mut planned), Some(heights)) if op.pattern.prepared_posted_step().is_none() => {
                 if let Some(path) = &mut planned.path {
                     heights.feed(path, op.feeds.plunge);
                 }
@@ -673,8 +677,9 @@ impl OperationChain<'_> {
         let rolling_blank;
         let stock: &dyn StockView = match self.stock {
             Some(stock) => stock,
-            None if self.seeds_rolling_stock
-                && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
+            None if op.pattern.prepared_posted_step().is_some()
+                || (self.seeds_rolling_stock
+                    && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling) =>
             {
                 rolling_blank = self
                     .job_stock

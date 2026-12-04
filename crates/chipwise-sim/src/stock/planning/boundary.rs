@@ -12,9 +12,6 @@ use super::{
 const MAX_TRIANGLES: usize = 2_000_000;
 
 pub(super) fn mesh(sim: &Simulation, box_blank: bool) -> Result<StockMesh, String> {
-    if sim.summary.remaining_mm3 == 0.0 {
-        return Ok(StockMesh::default());
-    }
     if let Some(rectangle) = retained_box(sim) {
         return Ok(contour_box(sim.grid, rectangle));
     }
