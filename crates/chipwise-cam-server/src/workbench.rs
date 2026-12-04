@@ -156,6 +156,7 @@ workbench_assets!(
     "contracts/replan.js",
     "ui/route.js",
     "ui/opsteps.js",
+    "ui/drawer.js",
     "view/viewport.js",
     "view/volume.js",
     "view/paths.js",
