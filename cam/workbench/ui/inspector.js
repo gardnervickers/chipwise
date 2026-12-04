@@ -180,7 +180,7 @@ export class Inspector {
       return [f.key, {...state, source:source === 'auto' ? 'calc' : source, unsupported}];
     }));
     const fctx = {scope:entity.id, manifest, setupScoped:entity.type === 'fixture' || entity.type === 'setup',
-      widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.job.fixtures?.items, editable)}};
+      widgets:{items:(f, state, {editable}) => itemsHtml(entity.record, ctx.items ?? ctx.job.fixtures?.items, editable)}};
     const shown = fields.filter((f) => f.editable || values[f.key].value != null || widgetOf(f));
     let out = entity.type === 'setup' ? setupLead(entity, ctx.focus === entity.record.id) : '';
     // Fields that name a group get a section each, in the order they appear.

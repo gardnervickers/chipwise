@@ -39,6 +39,7 @@ const S = {
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
   live:null,    // {op, key}: the open toolpath's field that clicks on the part feed, when not Cuts
+  items:null,   // keep-out items with edits not yet in a snapshot
 };
 
 const viewport = new Viewport($('#gl'), $('#cube'));
@@ -108,7 +109,7 @@ async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, published:null, anchor:null, focus:null, progress:null, sel:null});
+    gen:null, published:null, anchor:null, focus:null, progress:null, sel:null, items:null});
   S.prints.clear();
   S.pending.clear();
   S.features.clear(); S.sims.clear(); S.volumes.clear();
@@ -599,11 +600,14 @@ function changeItems(el, change) {
   const target = inspector.target;
   if (target?.type !== 'setup') return;
   const setup = target.entity.record;
-  const {items, error} = itemsAfter(S.job.fixtures?.items, setup, change);
+  // Quick edits build on the ones still on their way, not on the last
+  // snapshot, so a second edit never puts the first one back (#50).
+  const {items, error} = itemsAfter(S.items ?? S.job.fixtures?.items, setup, change);
   if (error) { toast(error, true); el?.focus(); return; }
   const body = {...structuredClone(S.job.fixtures ?? {}), items};
+  S.items = items;
   enqueue(change.op === 'add' ? 'Add a keep-out block' : change.op === 'remove' ? 'Remove a keep-out block' : 'Change a keep-out block',
-    (id) => api.fixtures(id, body));
+    (id) => api.fixtures(id, body)).then(() => { if (S.items === items) S.items = null; });
 }
 $('#rbody').addEventListener('change', (e) => {
   const part = e.target.dataset.itemPart;
@@ -685,7 +689,7 @@ function renderInspector() {
   if (S.sel && S.doc && !S.selected) return renderSelection();
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
-  const ctx = {manifest:S.manifest, job:S.job, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
+  const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
