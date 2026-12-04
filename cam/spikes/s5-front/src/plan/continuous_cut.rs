@@ -13,14 +13,14 @@ use crate::section::{Level, MoveKind, PathPoint, Point, segments};
 
 use super::geometry::{add, dot, left, lerp, scale, sub};
 
+mod boundary;
+
 const QUARTER_TURN: f64 = std::f64::consts::FRAC_PI_2;
 // Dyadic widths keep track of unproved load without a floating subtraction
 // accidentally dropping angular measure, especially on the climb side.
 const ANGLE_TICKS: u32 = 1 << 16;
 const MIN_TRAVEL_IN_RADII: f64 = 1.0 / 16_384.0;
-const MAX_PROOFS_PER_CHORD: usize = 250_000;
 const TRAVEL_BANDS_PER_RADIUS: usize = 64;
-const BITE_STEP_TRAVEL_BANDS: usize = 4;
 const POSITION_ROUNDOFF_ULPS: f64 = 256.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,11 +57,12 @@ struct Sweep {
 impl Sweep {
     fn new(a: Point, b: Point) -> Self {
         let heading = sub(b, a);
+        let length_squared = dot(heading, heading);
         Self {
             a,
             b,
             heading,
-            length_squared: dot(heading, heading),
+            length_squared,
         }
     }
 
@@ -74,6 +75,21 @@ impl Sweep {
         };
         let d = sub(relative, scale(self.heading, t));
         dot(d, d)
+    }
+
+    fn within(self, p: Point, limit_squared: f64) -> bool {
+        let relative = sub(p, self.a);
+        let along = dot(relative, self.heading);
+        // The two cap regions need no division. Use the original projection
+        // in the interior, including its rounding at the clearance limit.
+        let d = if along <= 0.0 {
+            relative
+        } else if along >= self.length_squared && self.length_squared.is_finite() {
+            sub(relative, self.heading)
+        } else {
+            sub(relative, scale(self.heading, along / self.length_squared))
+        };
+        dot(d, d) <= limit_squared
     }
 
     fn bounds(self, pad: f64) -> [Point; 2] {
@@ -251,28 +267,36 @@ impl Stock {
         let station_count = (TRAVEL_BANDS_PER_RADIUS as f64 * length / radius)
             .ceil()
             .max(1.0) as usize;
-        let bite_step = radius * (BITE_STEP_TRAVEL_BANDS as f64 / TRAVEL_BANDS_PER_RADIUS as f64);
-        // The historical budget covers a nominal R/16 step. Give a longer
-        // chord the same work per R/64 band without changing the proof.
-        let remaining = if length > bite_step + self.section.roundoff {
-            station_count
-                .checked_mul(MAX_PROOFS_PER_CHORD / BITE_STEP_TRAVEL_BANDS)
-                .ok_or(Refusal::Unresolved { at: from })?
-        } else {
-            MAX_PROOFS_PER_CHORD
-        };
         let mut proof = ChordProof {
             stock: self,
             heading,
             ceiling: ceiling_deg.to_radians(),
-            remaining,
         };
         let mut peak = 0.0_f64;
         for i in 0..station_count {
             let a = lerp(from, to, i as f64 / station_count as f64);
             let b = lerp(from, to, (i + 1) as f64 / station_count as f64);
             let passed = Sweep::new(from, a);
-            peak = peak.max(proof.certify_band(a, b, passed)?);
+            let bound = match proof.certify_band(a, b, passed) {
+                Err(Refusal::Unresolved { at }) => {
+                    // A conclusive violation anywhere on the chord can
+                    // decide an ambiguous band without spending more work
+                    // subdividing at the first boundary transition.
+                    if let Some(failure) = boundary::chord_refusal(
+                        self,
+                        heading,
+                        [from, to],
+                        at,
+                        station_count,
+                        proof.ceiling,
+                    ) {
+                        return Err(failure);
+                    }
+                    return Err(Refusal::Unresolved { at });
+                }
+                result => result?,
+            };
+            peak = peak.max(bound);
         }
         Ok(peak.to_degrees())
     }
@@ -318,6 +342,21 @@ impl Angle {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ProbeStencil {
+    rays: [(f64, f64); 3],
+    half_arc_sine: f64,
+}
+
+impl ProbeStencil {
+    fn new(angle: Angle) -> Self {
+        Self {
+            rays: [angle.lo, angle.hi, (angle.lo + angle.hi) * 0.5].map(f64::sin_cos),
+            half_arc_sine: (angle.width() * 0.25).sin(),
+        }
+    }
+}
+
 struct ProbeBand {
     centres: [Point; 2],
     corners: [Point; 4],
@@ -327,22 +366,27 @@ struct ProbeBand {
 }
 
 impl ProbeBand {
-    fn new(a: Point, b: Point, heading: Point, angle: Angle, radius: f64, roundoff: f64) -> Self {
-        let offset = |theta: f64| {
-            let (sine, cosine) = theta.sin_cos();
+    fn new(
+        [a, b]: [Point; 2],
+        heading: Point,
+        stencil: ProbeStencil,
+        radius: f64,
+        roundoff: f64,
+        half_travel: f64,
+    ) -> Self {
+        let lateral = left(heading);
+        let [lo, hi, mid] = stencil.rays.map(|(sine, cosine)| {
             add(
                 scale(heading, radius * cosine),
-                scale(left(heading), radius * sine),
+                scale(lateral, radius * sine),
             )
-        };
-        let [lo, hi, mid] = [angle.lo, angle.hi, (angle.lo + angle.hi) * 0.5].map(offset);
-        let half = angle.width() * 0.25;
+        });
         Self {
             centres: [a, b],
             corners: [add(a, lo), add(a, hi), add(b, lo), add(b, hi)],
             middle: add(lerp(a, b, 0.5), mid),
-            reach: vector_length(sub(b, a)) * 0.5 + 2.0 * radius * half.sin() + roundoff,
-            sag: 2.0 * radius * half.sin().powi(2) + roundoff,
+            reach: half_travel + 2.0 * radius * stencil.half_arc_sine + roundoff,
+            sag: 2.0 * radius * stencil.half_arc_sine.powi(2) + roundoff,
         }
     }
 
@@ -355,7 +399,7 @@ impl ProbeBand {
                 || centre == sweep.b
                 || self.corners[2 * i..2 * i + 2]
                     .iter()
-                    .all(|&p| sweep.distance_squared(p) <= inner_squared)
+                    .all(|&p| sweep.within(p, inner_squared))
         })
     }
 }
@@ -364,7 +408,6 @@ struct ChordProof<'a> {
     stock: &'a Stock,
     heading: Point,
     ceiling: f64,
-    remaining: usize,
 }
 
 impl ChordProof<'_> {
@@ -379,7 +422,7 @@ impl ChordProof<'_> {
                 ticks: ANGLE_TICKS,
             },
             self.ceiling,
-        )?;
+        );
         let left = self.bound(
             a,
             b,
@@ -390,7 +433,7 @@ impl ChordProof<'_> {
                 ticks: ANGLE_TICKS,
             },
             0.0,
-        )?;
+        );
         if right.lower_rad() > self.ceiling {
             return Err(Refusal::Load {
                 at: b,
@@ -404,6 +447,11 @@ impl ChordProof<'_> {
             return Ok(right.upper_rad());
         }
         if vector_length(sub(b, a)) <= self.stock.section.radius * MIN_TRAVEL_IN_RADII {
+            let [max_right, max_left] =
+                boundary::upper_bound(self.stock, self.heading, passed, a, b);
+            if max_right <= self.ceiling && max_left == 0.0 {
+                return Ok(max_right);
+            }
             return Err(Refusal::Unresolved { at: b });
         }
 
@@ -416,14 +464,7 @@ impl ChordProof<'_> {
         Ok(left_peak.max(right_peak))
     }
 
-    fn bound(
-        &mut self,
-        a: Point,
-        b: Point,
-        passed: Sweep,
-        angle: Angle,
-        ceiling: f64,
-    ) -> Result<Bounds, Refusal> {
+    fn bound(&mut self, a: Point, b: Point, passed: Sweep, angle: Angle, ceiling: f64) -> Bounds {
         let mut result = Bounds {
             lower: 0,
             upper: angle.ticks,
@@ -434,42 +475,45 @@ impl ChordProof<'_> {
             let Some(arc) = pending.pop_front() else {
                 break;
             };
-            match self.classify(a, b, passed, arc)? {
+            match self.classify(a, b, passed, arc) {
                 Occupancy::Clear => result.upper -= arc.ticks,
                 Occupancy::Live => result.lower += arc.ticks,
                 Occupancy::Unknown if arc.ticks > 1 => pending.extend(arc.split()),
                 Occupancy::Unknown => {}
             }
         }
-        Ok(result)
+        result
     }
 
-    fn classify(
-        &mut self,
-        a: Point,
-        b: Point,
-        passed: Sweep,
-        angle: Angle,
-    ) -> Result<Occupancy, Refusal> {
+    fn classify(&mut self, a: Point, b: Point, passed: Sweep, angle: Angle) -> Occupancy {
         let section = &self.stock.section;
         let r = section.radius;
         let mut all_clear = true;
+        let stencil = ProbeStencil::new(angle);
+        let half_travel = vector_length(sub(b, a)) * 0.5;
         for radius in [r, r * (1.0 - 1.0 / 64.0)] {
-            let band = ProbeBand::new(a, b, self.heading, angle, radius, section.roundoff);
-            match self.probe(&band, passed, b)? {
-                Occupancy::Live => return Ok(Occupancy::Live),
+            let band = ProbeBand::new(
+                [a, b],
+                self.heading,
+                stencil,
+                radius,
+                section.roundoff,
+                half_travel,
+            );
+            match self.probe(&band, passed) {
+                Occupancy::Live => return Occupancy::Live,
                 Occupancy::Clear => {}
                 Occupancy::Unknown => all_clear = false,
             }
         }
-        Ok(if all_clear {
+        if all_clear {
             Occupancy::Clear
         } else {
             Occupancy::Unknown
-        })
+        }
     }
 
-    fn probe(&mut self, band: &ProbeBand, passed: Sweep, at: Point) -> Result<Occupancy, Refusal> {
+    fn probe(&self, band: &ProbeBand, passed: Sweep) -> Occupancy {
         let section = &self.stock.section;
         let radius = section.radius;
         let inner = (radius - band.sag).max(0.0);
@@ -478,19 +522,14 @@ impl ChordProof<'_> {
         let outer_squared = outer * outer;
         let covers = |sweep: Sweep| inner > 0.0 && band.covered_by(sweep, inner_squared);
         if covers(passed) {
-            return Ok(Occupancy::Clear);
+            return Occupancy::Clear;
         }
-        let mut intersects = passed.distance_squared(band.middle) <= outer_squared;
-        self.remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or(Refusal::Unresolved { at })?;
+        let mut intersects = passed.within(band.middle, outer_squared);
         let [low, high] = [
             band.middle.map(|v| v - band.reach),
             band.middle.map(|v| v + band.reach),
         ]
         .map(|p| Index::cell(p, radius));
-
         let prefix = &*self.stock.prefix;
         for sweep in self
             .stock
@@ -510,32 +549,28 @@ impl ChordProof<'_> {
                 })
             }))
         {
-            self.remaining = self
-                .remaining
-                .checked_sub(1)
-                .ok_or(Refusal::Unresolved { at })?;
-            if sweep.distance_squared(band.middle) > outer_squared {
+            if !sweep.within(band.middle, outer_squared) {
                 continue;
             }
             intersects = true;
             if covers(sweep) {
-                return Ok(Occupancy::Clear);
+                return Occupancy::Clear;
             }
         }
         let stock = section.stock.membership(band.middle, band.reach);
         if stock == Some(false) {
-            return Ok(Occupancy::Clear);
+            return Occupancy::Clear;
         }
         let removable = section.removable.membership(band.middle, band.reach);
         if removable == Some(false) {
-            return Ok(Occupancy::Clear);
+            return Occupancy::Clear;
         }
         let protected = section.protected.membership(band.middle, band.reach);
-        Ok(match (stock, removable, protected, intersects) {
+        match (stock, removable, protected, intersects) {
             (_, _, Some(true), _) => Occupancy::Clear,
             (Some(true), Some(true), Some(false), false) => Occupancy::Live,
             _ => Occupancy::Unknown,
-        })
+        }
     }
 }
 
