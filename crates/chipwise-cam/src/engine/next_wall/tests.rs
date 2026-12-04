@@ -216,6 +216,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
     let registry = engine::NextRegistry::production();
     let cancellation = chipwise_camcore::pipeline::CancellationToken::default();
     let mut checked_blank = false;
+    let mut checked_floor_limit = false;
     for (sample, step, expected_walls, expected_generated) in SAMPLES {
         let part = analyse_step(step).unwrap();
         let default_job = crate::Planner::default()
@@ -305,10 +306,11 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                 );
                 let leftovers = readout["leftovers"].as_array().unwrap();
                 assert!(readout.get("floorLimit").is_none(), "{readout}");
-                if (sample, operation.name.as_str()) == ("manifold", "Finish stepped shoulder Z-7")
-                {
+                if sample == "manifold" && !checked_floor_limit {
+                    checked_floor_limit = true;
                     // A floor depth below the wall's floor stops at that
-                    // floor and says so (#47).
+                    // floor and says so (#47). Checked on the first
+                    // Manifold wall the default job plans.
                     let mut deeper = operation.clone();
                     deeper
                         .overrides
@@ -322,6 +324,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     let notes = execution.readouts[super::LIMIT_NOTES].as_array().unwrap();
                     assert_eq!(notes.len(), 1);
                     assert_eq!(execution.notes, [notes[0].as_str().unwrap()]);
+                    eprintln!("{}: {}", operation.name, execution.notes[0]);
                 }
                 if (sample, operation.name.as_str()) == ("bracket", "Finish stepped shoulder Z-11")
                 {
@@ -406,6 +409,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
         );
     }
     assert!(checked_blank, "No wall planned on pre-cleared stock");
+    assert!(checked_floor_limit, "No Manifold wall checked a floor below its wall floor");
 }
 
 #[test]
