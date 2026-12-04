@@ -9,10 +9,14 @@ publish = false
 name = "chipwise-cam"
 path = "src/main.rs"
 
+[features]
+prepared-native = ["dep:chipwise-s5-adapter", "chipwise-s5-adapter/prepared-native"]
+
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 chipwise-cam = { path = "../chipwise-cam" }
+chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", optional = true }
 chipwise-camcheck = { path = "../chipwise-camcheck" } # WP-07 Lab
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }

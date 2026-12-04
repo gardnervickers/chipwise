@@ -26,6 +26,7 @@ chipwise-gate = { rank = 120, tier = "harness" }
 chipwise-gate-extension = { rank = 130, tier = "harness" }
 
 chipwise-cam = { rank = 200, tier = "app" }
+chipwise-s5-adapter = { rank = 200, tier = "app" }
 chipwise-cam-server = { rank = 200, tier = "app" }
 chipwise-report = { rank = 200, tier = "app" }
 chipwise-part-insight = { rank = 200, tier = "app" }

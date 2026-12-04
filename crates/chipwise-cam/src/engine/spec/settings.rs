@@ -46,7 +46,7 @@ use UnitDisplay::{ClientAndNative, Hidden};
 use ValueKind::{Choice, NonNegative, Percent, Positive, Signed, Slope, Whole};
 
 macro_rules! options {
-    ($($value:literal => $label:literal),+ $(,)?) => {
+    ($($value:expr => $label:expr),+ $(,)?) => {
         &[$(SettingChoice::new($value, $label)),+]
     };
 }
@@ -109,7 +109,7 @@ settings! {
     LINKING = ("linking", "linking", "Linking", None, Choice(&["one-way", "oneWay", "zigzag"]), Some(Text("oneWay")), Standard, choices = options!("oneWay" => "One-way", "zigzag" => "Zig-zag"), family = SettingFamily::Links);
     CUT_DIRECTION = ("cutDirection", "cut_direction", "Cut direction", None, Choice(&["climb", "conventional"]), Some(Text("climb")), Essential, choices = options!("climb" => "Climb", "conventional" => "Conventional"));
     ENGAGEMENT = ("radialEngagementPct", "max_engagement_pct", "Radial engagement", Pct, Percent, None, Standard);
-    STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "pocket", "offset", "zigzag", "raster", "automatic", "rest"]), None, Hidden, choice_error = Some("Choose a supported strategy."), choices = options!("adaptive" => "Adaptive", "pocket" => "Pocket", "offset" => "Offset", "zigzag" => "Zig-zag", "raster" => "Raster", "automatic" => "Automatic", "rest" => "Rest"));
+    STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", super::adaptive::EXPERIMENTAL, "pocket", "offset", "zigzag", "raster", "automatic", "rest"]), None, Hidden, choice_error = Some("Choose a supported strategy."), choices = options!("adaptive" => "Adaptive", super::adaptive::EXPERIMENTAL => super::adaptive::EXPERIMENTAL_LABEL, "pocket" => "Pocket", "offset" => "Offset", "zigzag" => "Zig-zag", "raster" => "Raster", "automatic" => "Automatic", "rest" => "Rest"));
     CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
     BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden, visible_when = Some(BOUNDARY_CLEANUP_VISIBLE));
 

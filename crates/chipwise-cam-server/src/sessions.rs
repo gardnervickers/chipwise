@@ -134,7 +134,7 @@ impl App {
     pub(crate) fn registry(&self) -> &NextRegistry {
         match &self.registry {
             Some(registry) => registry,
-            None => NextRegistry::production(),
+            None => application_registry(),
         }
     }
     async fn simulation_permit(&self, run: &VerificationRun) -> Option<OwnedSemaphorePermit> {
@@ -1985,4 +1985,23 @@ mod tests {
         after["text"] = json!("Updated feature label");
         assert_eq!(key, problem_key(&after));
     }
+}
+
+#[cfg(not(feature = "prepared-native"))]
+pub(crate) fn application_registry() -> &'static NextRegistry {
+    NextRegistry::production()
+}
+
+#[cfg(feature = "prepared-native")]
+pub(crate) fn application_registry() -> &'static NextRegistry {
+    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
+    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = NextRegistry::with_builtin_strategies();
+        registry.register_experimental_adaptive(NativeAdapter::new(
+            PolygonFlow,
+            Settings::default(),
+        ));
+        registry
+    })
 }

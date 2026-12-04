@@ -356,6 +356,41 @@ fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
 }
 
 #[test]
+fn two_stage_axial_moves_feed_only_near_the_stock() {
+    let coupon = web(0.85, 0.20);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let fed_plunge = |options: LinkOptions| {
+        let (path, _) = coupon.plan(&stock, options, None);
+        audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+        let moves: Vec<_> = path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        moves
+            .iter()
+            .filter(|motion| motion.kind == MoveKind::Plunge)
+            .map(|motion| motion.curve.length())
+            .sum::<f64>()
+    };
+    let options = LinkOptions {
+        full_retract_between_pieces: true,
+        ..web_options()
+    };
+    let single = fed_plunge(options.clone());
+    let split = fed_plunge(LinkOptions {
+        two_stage_axial_moves: true,
+        ..options
+    });
+    assert!(split < single, "fed plunge {single} -> {split} mm");
+}
+
+#[test]
 fn real_linker_ignoring_swept_stock_margin_emits_a_near_miss_rejected_by_audit() {
     let coupon = web(0.0, 0.13);
     let stock = coupon.stock();

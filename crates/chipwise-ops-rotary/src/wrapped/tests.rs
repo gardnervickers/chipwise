@@ -182,15 +182,17 @@ mod pocket {
     fn rows_ramp_in_and_keep_the_radial_footprint_inside_the_walls() {
         let passes = passes(&pocket());
         assert_eq!(passes.len(), 2);
-        for (depth, samples, _) in &passes {
+        for (level, (depth, samples, _)) in passes.iter().enumerate() {
             let radius = RADIUS + depth;
-            // The ramp starts above the previous level and never goes below this one.
+            // The ramp starts above the previous level and never goes below
+            // this one. The first starts higher above the material surface.
+            let clearance = if level == 0 { 1.0 } else { 0.2 };
             let ramp = samples
                 .iter()
                 .position(|s| s.kind == MoveKind::Ramp)
                 .unwrap();
             let (first, _) = polar(&samples[ramp - 1]);
-            assert!((first - (radius + 1.0 + 0.2)).abs() < 0.01, "{first}");
+            assert!((first - (radius + 1.0 + clearance)).abs() < 0.01, "{first}");
             let limit = HALF / RADIUS - chipwise_trig::atan(CUTTER / radius);
             for sample in samples {
                 let (r, theta) = polar(sample);
@@ -297,7 +299,7 @@ mod pocket {
             attempt(near_axis)
                 .unwrap_err()
                 .to_string()
-                .contains("indexed")
+                .contains("at most")
         );
         let band = WrappedPocket {
             region: Region2::rectangle(Point2::new(6.0, 0.0), Point2::new(18.0, 62.0)).unwrap(),

@@ -20,6 +20,7 @@ pub use operation_settings::{
 };
 pub mod plan;
 mod problems;
+pub mod rotary_plan;
 mod settings;
 mod stickout;
 mod ties;
@@ -31,8 +32,8 @@ pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeneratedSetup, GeometryFrame,
-    Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, Setup,
-    SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
+    Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine,
+    Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -239,6 +240,10 @@ pub struct Planned {
 pub const PLAN_CANCELED: &str = "Planning was canceled.";
 pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
+fn experimental_preview(op: &Operation) -> bool {
+    op.enabled && engine::spec::adaptive::selected(op)
+}
+
 impl Planned {
     /// In-memory stock after the last accepted canonical toolpath, when
     /// requested with [Planner::plan_with_final_stock].
@@ -250,6 +255,11 @@ impl Planned {
         self.programs
             .iter()
             .any(|setup| !setup.toolpaths.is_empty())
+    }
+
+    /// A non-overridable refusal that applies to every application post path.
+    pub fn experimental_export_blocker(&self) -> Option<&'static str> {
+        engine::spec::adaptive::export_blocker(&self.job)
     }
 
     /// Resolve an edited target selection against the same setup geometry as this plan.
@@ -645,6 +655,7 @@ fn plan_with_assemblies(
     job.machine.clone_from(&machine.name);
     let machine_profile = job.machine_overrides.resolve(&job.machine)?;
     let rigid_tap = job.rigid_tapping();
+    rotary_plan::seat_on_rotary(&mut job, part)?;
     let stock = job.stock.bounds(part.bbox)?;
     let rough_from = job
         .setups
@@ -690,10 +701,13 @@ fn plan_with_assemblies(
         })
         .map(|operation| operation.kind == strategy_targets::TAP_KIND)
         .max();
+    // A bar on a rotary is turned to its other sides in the one setup.
+    let rotary_bar = rotary_plan::carries_bar(&job, part)?;
     let options = plan::Options {
         stock: Some(stock),
         rough_from: rough_from.clone(),
-        second_side: implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing),
+        second_side: !rotary_bar
+            && (implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing)),
         setups: settings::effective_setups(&job),
         origin: job.origin,
         finish_outer,
@@ -706,7 +720,7 @@ fn plan_with_assemblies(
         flip_origin: saved_flips.first().map(|setup| setup.origin),
         ..plan::Options::default()
     };
-    let automatic_flip = (implicit_primary && job.prefs.auto_flip).then(|| {
+    let automatic_flip = (implicit_primary && job.prefs.auto_flip && !rotary_bar).then(|| {
         if primary_fixture == Workholding::Vise
             && job.fixtures.supports_automatic_flip_vise(
                 job.setups
@@ -750,7 +764,7 @@ fn plan_with_assemblies(
         .filter_map(Value::as_str)
         .map(String::from)
         .collect::<Vec<_>>();
-    let production_registry = std::ptr::eq(registry, engine::NextRegistry::production());
+    let production_registry = registry.uses_builtin_strategies();
     let library = effective_tool_library(&job)?;
     let tools = job::Library::new(&library)?;
     let (mut outcomes, suggestions) = normalize_operations(
@@ -1196,7 +1210,7 @@ fn plan_with_assemblies(
             let mut planning = None;
             let mut no_material = false;
             let mut lengthened_operation = None;
-            let planned = match registry.planner(&operation.kind) {
+            let planned = match registry.planner_for(operation) {
                 _ if let (true, Some((kind, reason))) = (operation.enabled, &flip_blocker) => {
                     outcome["status"] = json!("skipped");
                     outcome["reason"] = json!(reason);
@@ -1206,6 +1220,13 @@ fn plan_with_assemblies(
                 _ if operation.enabled && !selection_issues.is_empty() => {
                     outcome["status"] = json!("refused");
                     outcome["reason"] = target["refusal"].clone();
+                    None
+                }
+                Err(error) if engine::spec::adaptive::selected(operation) => {
+                    if operation.enabled {
+                        outcome["status"] = json!("refused");
+                        outcome["reason"] = json!(error.to_string());
+                    }
                     None
                 }
                 Err(error) => {
@@ -1811,6 +1832,14 @@ fn plan_with_assemblies(
         blocking_reasons.push(blocker["text"].as_str().unwrap_or_default().to_owned());
         blockers.push(blocker);
     }
+    for op in job.operations.iter().filter(|op| experimental_preview(op)) {
+        let reason = engine::spec::adaptive::EXPERIMENTAL_EXPORT_BLOCKER;
+        blocking_reasons.push(format!("{}: {reason}", op.id));
+        blockers.push(json!({
+            "kind":"experimental_adaptive_preview", "severity":"error", "text":reason,
+            "target":{"op":op.id, "setup":op.setup},
+        }));
+    }
     let export = ExportEligibility {
         eligible: blocking_reasons.is_empty(),
         blocking_reasons,
@@ -2032,14 +2061,15 @@ fn normalize_operations(
     }
     let standalone_bottom = setups.len() == 1 && setups[0]["side"] == "bottom";
     // Turned operations resolve their targets in their own index frame.
-    let rotary_model = job
-        .operations
-        .iter()
-        .chain(authored.values())
-        .any(|operation| operation.orientation.is_some())
-        .then(|| catalogs::rotary_machine_model(&job.machine))
-        .and_then(Result::ok)
-        .filter(|model| !model.rotaries().is_empty());
+    let rotary_model = (rotary_plan::carries_bar(job, part)?
+        || job
+            .operations
+            .iter()
+            .chain(authored.values())
+            .any(|operation| operation.orientation.is_some()))
+    .then(|| catalogs::rotary_machine_model(&job.machine))
+    .and_then(Result::ok)
+    .filter(|model| !model.rotaries().is_empty());
     let mut normalized_setups = Vec::new();
     for (setup_index, document) in setups.iter_mut().enumerate() {
         let id = document["id"]
@@ -2159,6 +2189,40 @@ fn normalize_operations(
                 _ => None,
             })
             .ok_or("setup has no operations")?;
+        // Round bar on a rotary: floors that are coaxial cylinders are cut
+        // as wrapped pockets, after the stock is roughed.
+        let mut templates = templates;
+        if setup_index > 0 && rotary_plan::carries_bar(job, part)? {
+            // Holes the first setup drills at an index are not drilled again
+            // from a side setup kept from an earlier plan.
+            let drilled = rotary_plan::indexed_hole_features(job, part)?;
+            templates.retain(|op| {
+                !op["features"].as_array().is_some_and(|features| {
+                    features
+                        .iter()
+                        .any(|feature| feature.as_str().is_some_and(|id| drilled.contains(id)))
+                })
+            });
+        }
+        if setup_index == 0 && rotary_plan::carries_bar(job, part)? {
+            // Turning the bar reaches its surfaces; a three-axis surface
+            // pass from above would run into its grooves and pockets.
+            templates.retain(|op| {
+                op["kind"] != strategy_targets::PARALLEL_FINISH
+                    && op["kind"] != strategy_targets::WATERLINE_FINISH
+            });
+            let mut turned = rotary_plan::wrapped_floors(job, part)?;
+            let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
+                .map_err(|error| format!("setup rotation: {error}"))?;
+            turned.extend(rotary_plan::indexed_flats(job, part, rows[2])?);
+            turned.extend(rotary_plan::indexed_holes(job, part, rows[2])?);
+            let at = templates
+                .iter()
+                .position(|op| op["kind"] == strategy_targets::ROUGHING)
+                .map_or(0, |index| index + 1);
+            templates.splice(at..at, turned);
+        }
+        let templates = templates;
         let surface = operation_targets::SurfaceTargets::new(part, document);
         let index_templates = |operation: &Operation| -> Option<Result<IndexTemplates, String>> {
             let model = rotary_model.as_ref()?;
@@ -2259,6 +2323,53 @@ fn normalize_operations(
             operation.setup = id.clone();
             operation.kind = kind;
             operation.order.get_or_insert(index as u32);
+            // A default hole at an index is drilled from its geometry placed
+            // in that index's chart.
+            if geometry.get("hole").is_some() {
+                if operation.orientation.is_none() {
+                    operation.orientation =
+                        serde_json::from_value(geometry["orientation"].clone()).ok();
+                }
+                geometry = match index_templates(&operation) {
+                    Some(Ok(turned)) => rotary_plan::hole_in_chart(&geometry, &turned.setup)
+                        .unwrap_or_else(|refusal| json!({"refusal": refusal})),
+                    Some(Err(refusal)) => json!({"refusal": refusal}),
+                    None => json!({"refusal": "This hole needs the machine's rotary"}),
+                };
+                operation_metadata::name_operation(&mut operation, &geometry);
+                bind_operation(&mut geometry, &operation);
+                entries.push((operation, geometry));
+                continue;
+            }
+            // A default cut at an index names its orientation and the faces
+            // it picks, resolved as the tool sees them there.
+            let picked = geometry
+                .get("picked_faces")
+                .and_then(|faces| serde_json::from_value::<Vec<u64>>(faces.clone()).ok());
+            if let Some(faces) = picked {
+                if operation.orientation.is_none() {
+                    operation.orientation =
+                        serde_json::from_value(geometry["orientation"].clone()).ok();
+                }
+                let mut scoped = operation.clone();
+                scoped.targets = Some(OperationTargets {
+                    faces,
+                    ..OperationTargets::default()
+                });
+                geometry = match index_templates(&scoped) {
+                    Some(Ok(turned)) => {
+                        let surface = operation_targets::SurfaceTargets::new(part, &turned.setup);
+                        operation_targets::geometry(&scoped, &turned.templates, &surface)
+                            .unwrap_or_else(|refusal| json!({"refusal": refusal}))
+                    }
+                    Some(Err(refusal)) => json!({"refusal": refusal}),
+                    None => json!({"refusal": "This cut needs the machine's rotary"}),
+                };
+                operation_metadata::name_operation(&mut operation, &geometry);
+                bind_operation(&mut geometry, &operation);
+                entries.push((operation, geometry));
+                continue;
+            }
             match index_templates(&operation) {
                 Some(Ok(turned)) => {
                     let mut turned_geometry = turned.templates[index].clone();
@@ -2279,6 +2390,7 @@ fn normalize_operations(
                 Some(Err(refusal)) => geometry = json!({"refusal": refusal}),
                 None => apply_workbench_targets(&mut geometry, &operation, &templates, &surface),
             }
+            rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -2351,6 +2463,7 @@ fn normalize_operations(
                 fields.shift_remove("required_flip_cut");
                 fields.shift_remove("flip_preparation_z");
             }
+            rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -2383,6 +2496,7 @@ fn normalize_operations(
                     fields.shift_remove("required_flip_cut");
                     fields.shift_remove("flip_preparation_z");
                 }
+                rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
                 operation_metadata::name_operation(&mut operation, &geometry);
                 bind_operation(&mut geometry, &operation);
                 entries.push((operation, geometry));

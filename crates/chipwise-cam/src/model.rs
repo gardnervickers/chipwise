@@ -434,6 +434,41 @@ pub struct Setup {
     pub secondary_roughing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generated: Option<GeneratedSetup>,
+    /// The part's line that turns on the machine's table rotary. The work
+    /// zero is placed on it; only its position along the line is chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotary_axis: Option<RotaryLine>,
+}
+
+/// A line in STEP model coordinates.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RotaryLine {
+    pub point: [f64; 3],
+    /// Unit direction.
+    pub direction: [f64; 3],
+}
+
+impl RotaryLine {
+    /// A line through a point with a nonzero direction, normalized.
+    pub fn new(point: [f64; 3], direction: [f64; 3]) -> Result<Self, String> {
+        let length = direction.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !(point.iter().all(|v| v.is_finite()) && length.is_finite() && length > 1e-9) {
+            return Err("A rotary axis needs a finite point and a nonzero direction".into());
+        }
+        Ok(Self {
+            point,
+            direction: direction.map(|v| v / length),
+        })
+    }
+
+    /// The point on the line nearest to `p`.
+    pub fn nearest(&self, p: [f64; 3]) -> [f64; 3] {
+        let t: f64 = (0..3)
+            .map(|i| (p[i] - self.point[i]) * self.direction[i])
+            .sum();
+        std::array::from_fn(|i| self.point[i] + t * self.direction[i])
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -453,6 +488,7 @@ impl Default for Setup {
             origin: Origin::default(),
             secondary_roughing: false,
             generated: None,
+            rotary_axis: None,
         }
     }
 }

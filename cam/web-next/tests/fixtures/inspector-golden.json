@@ -325,6 +325,32 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "strategy",
+      "label": "Strategy",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "adaptive",
+          "label": "Adaptive"
+        },
+        {
+          "value": "adaptive_experimental",
+          "label": "Adaptive (new, experimental)"
+        },
+        {
+          "value": "pocket",
+          "label": "Pocket"
+        }
+      ],
+      "value": ""
+    },
+    {
+      "section": "Cutting parameters",
       "key": "radialEngagementPct",
       "label": "Radial engagement",
       "unit": "%",
@@ -340,15 +366,6 @@
       "type": "number",
       "value": "",
       "placeholder": "4"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "stepover",
-      "label": "Stepover",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -375,6 +392,15 @@
       "unit": "",
       "type": "text",
       "value": "rough3d"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepover",
+      "label": "Stepover",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -5504,6 +5530,95 @@
       "disabled": true
     }
   ],
+  "wrapped_trace": [
+    {
+      "section": "Operation geometry",
+      "key": "targets",
+      "label": "Geometry",
+      "type": "button",
+      "value": "Automatic"
+    },
+    {
+      "section": "Feeds & speeds",
+      "key": "rpm",
+      "label": "Spindle",
+      "unit": "rpm",
+      "type": "number",
+      "value": "",
+      "placeholder": "10000"
+    },
+    {
+      "section": "Feeds & speeds",
+      "key": "feed",
+      "label": "Feed",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "2130"
+    },
+    {
+      "section": "More parameters / Operation",
+      "key": "name",
+      "label": "Operation name",
+      "unit": "",
+      "type": "text",
+      "value": "wrapped_trace"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "",
+      "type": "number",
+      "value": "",
+      "placeholder": "4"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "cutDirection",
+      "label": "Cut Direction",
+      "unit": "",
+      "type": "text",
+      "value": "climb",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Cutting data",
+      "key": "plunge",
+      "label": "Plunge / ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "640"
+    },
+    {
+      "section": "More parameters / Cutting data",
+      "key": "stickout",
+      "label": "Stickout",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "22"
+    },
+    {
+      "section": "More parameters / Heights & linking",
+      "key": "clearance",
+      "label": "Clearance Z",
+      "unit": "mm",
+      "type": "number",
+      "value": "8",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Heights & linking",
+      "key": "retract",
+      "label": "Retract Z",
+      "unit": "mm",
+      "type": "number",
+      "value": "3",
+      "disabled": true
+    }
+  ],
   "rotary_finish": [
     {
       "section": "Operation geometry",
@@ -6796,6 +6911,32 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "strategy",
+      "label": "Strategy",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "adaptive",
+          "label": "Adaptive"
+        },
+        {
+          "value": "adaptive_experimental",
+          "label": "Adaptive (new, experimental)"
+        },
+        {
+          "value": "pocket",
+          "label": "Pocket"
+        }
+      ],
+      "value": ""
+    },
+    {
+      "section": "Cutting parameters",
       "key": "radialEngagementPct",
       "label": "Radial engagement",
       "unit": "%",
@@ -6811,15 +6952,6 @@
       "type": "number",
       "value": "",
       "placeholder": "4"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "stepover",
-      "label": "Stepover",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -6846,6 +6978,15 @@
       "unit": "",
       "type": "text",
       "value": "rough3d"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepover",
+      "label": "Stepover",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",

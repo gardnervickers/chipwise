@@ -7,12 +7,16 @@ use chipwise_cam::engine::environment::{assembly_for_machine, part_mesh, setup_m
 use chipwise_camcheck::{
     Case, Operation as OracleOperation, ToolDefinition, gate::standard_gates, posted::PostedCase,
 };
+use chipwise_geom::Vec3;
 use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
-use chipwise_cam::spec::targets::{ROTARY_FINISH, WRAPPED_POCKET};
+use chipwise_cam::{
+    rotary_plan::AxisSetting,
+    spec::targets::{ROTARY_FINISH, WRAPPED_POCKET, WRAPPED_TRACE},
+};
 
 const SPACING_MM: f64 = 0.3;
 
@@ -20,7 +24,7 @@ const SPACING_MM: f64 = 0.3;
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
-    shaft_wrapped(None, WRAPPED_POCKET, 10.0, "em3", "wrapped/shaft").await;
+    shaft_wrapped(None, WRAPPED_POCKET, 10.0, None, "wrapped/shaft").await;
 }
 
 /// The groove around the shaft: rows and walls turn full circles.
@@ -32,7 +36,7 @@ async fn shaft_groove_runs_all_the_way_around() {
         Some(SHAFT_GROOVE),
         WRAPPED_POCKET,
         10.5,
-        "em3",
+        None,
         "wrapped/shaft-groove",
     )
     .await;
@@ -50,7 +54,7 @@ async fn shaft_rotary_finish_rings_the_bar() {
         Some(SHAFT_GROOVE),
         ROTARY_FINISH,
         12.0,
-        "bm3",
+        Some("bm3"),
         "rotary/shaft-finish",
     )
     .await;
@@ -60,13 +64,13 @@ async fn shaft_rotary_finish_rings_the_bar() {
 const SHAFT_GROOVE: &[u8] = include_bytes!("../../../../../cam/samples/shaft-groove.step");
 
 /// Plan one operation of `kind` on the cylinder face of `floor_radius`
-/// with `tool`, then verify, post with pivot math and replay the post. The
+/// with `tool` or the one the job picks, then verify, post with pivot math and replay the post. The
 /// part is the shaft sample, or `step` opened with the sample's settings.
 async fn shaft_wrapped(
     step: Option<&[u8]>,
     kind: &str,
     floor_radius: f64,
-    tool: &str,
+    tool: Option<&str>,
     case_id: &str,
 ) {
     let server = App::open_with_registry(None, None).unwrap();
@@ -122,6 +126,14 @@ async fn shaft_wrapped(
         .unwrap();
     let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
     // The sample opens on round bar stock, on the bar's axis, on the PM728.
+    // The suggested zero keeps that point on the rotary's centreline.
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    assert_eq!(
+        snapshot["setups"][0]["zero"]["suggested"]["origin"]["custom"],
+        json!([0., 0., 0.]),
+        "{}",
+        snapshot["setups"][0]["zero"]
+    );
     assert_eq!(draft["settings"]["stock"]["mode"], "cylinder");
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
     let setup = draft["engine"]["setups"][0]["id"].clone();
@@ -140,17 +152,22 @@ async fn shaft_wrapped(
     )
     .await;
     let pocket = added["op"]["id"].as_str().unwrap().to_owned();
-    let edit = call(
-        &app,
-        "PATCH",
-        &format!("{job}/ops/{pocket}"),
-        json!({"toolId":tool}),
-        StatusCode::OK,
-    )
-    .await;
+    // Without a tool the job picks one that fits the picked floor.
+    let edit = match tool {
+        Some(tool) => call(
+            &app,
+            "PATCH",
+            &format!("{job}/ops/{pocket}"),
+            json!({"toolId":tool}),
+            StatusCode::OK,
+        )
+        .await["job"]
+            .clone(),
+        None => wait_for_plan(&app, &job).await,
+    };
     let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
     let planned = session.lock().unwrap().require_plan().unwrap();
-    let op = edit["job"]["setups"][0]["ops"]
+    let op = edit["setups"][0]["ops"]
         .as_array()
         .unwrap()
         .iter()
@@ -308,4 +325,409 @@ async fn shaft_wrapped(
         )
         .unwrap();
     }
+}
+
+/// A setup on a machine whose table rotary carries the part says which
+/// line turns on it: suggested from the bar, set from a pick or a line, and
+/// the work zero's Y and Z sit on it.
+#[tokio::test]
+async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan(&app, &job).await;
+    let axis = &snapshot["setups"][0]["rotaryAxis"];
+    assert_eq!(axis["source"], "suggested", "{axis}");
+    assert_eq!(axis["suggestedFrom"], "bar", "{axis}");
+    assert_eq!(axis["direction"], json!([1., 0., 0.]), "{axis}");
+    assert_eq!(axis["zeroOnAxis"], true, "{axis}");
+    let set = |axis: Value| json!({"commands":[{"action":"setupSettings","target":"top","body":{"rotaryAxis":axis}}]});
+    // A picked face gives its own axis, and the echo names the pick.
+    let edited = call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(serde_json::to_value(AxisSetting {
+            face: Some(json!("face-0")),
+            ..AxisSetting::default()
+        })
+        .unwrap()),
+        StatusCode::OK,
+    )
+    .await;
+    let axis = &edited["job"]["setups"][0]["rotaryAxis"];
+    assert_eq!(axis["source"], "set", "{axis}");
+    assert!(
+        axis.as_object()
+            .unwrap()
+            .values()
+            .any(|value| value == "face-0"),
+        "{axis}"
+    );
+    // A line beside the bar moves the zero's Y and Z onto it.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(json!({"point":[0., 5., 3.],"direction":[1., 0., 0.]})),
+        StatusCode::OK,
+    )
+    .await;
+    let snapshot = wait_for_plan(&app, &job).await;
+    let origin = &snapshot["setups"][0]["frame"]["originModel"];
+    assert!(
+        (origin[1].as_f64().unwrap() - 5.).abs() < 1e-9
+            && (origin[2].as_f64().unwrap() - 3.).abs() < 1e-9,
+        "{origin}"
+    );
+    // A line across the rotary is refused, with the reason.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(json!({"point":[0., 0., 0.],"direction":[0., 1., 0.]})),
+        StatusCode::OK,
+    )
+    .await;
+    // That plan fails, so wait for planning to stop rather than for a plan.
+    let snapshot = timeout(Duration::from_secs(60), async {
+        loop {
+            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+            if snapshot["planning"] == false {
+                return snapshot;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        snapshot["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("does not run along the machine's A axis"))),
+        "{}",
+        snapshot["readiness"]
+    );
+    // Null returns to the suggestion.
+    let edited = call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(Value::Null),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        edited["job"]["setups"][0]["rotaryAxis"]["source"],
+        "suggested"
+    );
+    // A shape that is neither a pick nor a line is refused.
+    call(
+        &app,
+        "POST",
+        &format!("{job}/commands"),
+        set(serde_json::to_value(AxisSetting {
+            face: Some(json!("face-0")),
+            edge: Some(json!("edge-0")),
+            ..AxisSetting::default()
+        })
+        .unwrap()),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+}
+
+/// Bar stock on a rotary opens with a plan that turns the bar: a wrapped
+/// pocket for each coaxial floor, the groove included, no three-axis
+/// surface pass over the bar, and nothing refused.
+#[tokio::test]
+#[ignore = "STEP sample default plan"]
+async fn rotary_bar_default_plan_wraps_its_floors() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = upload(&app, "shaft-groove.step", SHAFT_GROOVE, None).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
+            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setups = snapshot["setups"].as_array().unwrap();
+    let first = setups[0]["ops"].as_array().unwrap();
+    let wrapped: Vec<_> = first
+        .iter()
+        .filter(|op| op["kind"] == WRAPPED_POCKET)
+        .collect();
+    assert_eq!(wrapped.len(), 2, "{first:?}");
+    // The upload kept the setups and operations its first, three-axis plan
+    // found. The surface pass is switched off and nothing enabled refuses.
+    for op in setups
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+        .filter(|op| op["enabled"] == true)
+    {
+        assert!(
+            op["status"] == "generated",
+            "{} {} {}",
+            op["name"],
+            op["status"],
+            op["reason"]
+        );
+    }
+}
+
+/// A floor finish after roughing on round bar stock resolves the finishing
+/// stock check (#58).
+#[tokio::test]
+async fn shaft_flat_finish_after_roughing_on_bar_stock() {
+    use chipwise_cam::spec::targets::{FLAT_FINISH, ROUGHING};
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    let mut ids = Vec::new();
+    for kind in [ROUGHING, FLAT_FINISH] {
+        let added = call(
+            &app,
+            "POST",
+            &format!("{job}/ops"),
+            json!({"kind":kind,"setup":setup}),
+            StatusCode::OK,
+        )
+        .await;
+        let op = added["op"]["id"].as_str().unwrap().to_owned();
+        // The 1.5 mm flat on the -Z side, turned up to face the tool.
+        call(
+            &app,
+            "PATCH",
+            &format!("{job}/ops/{op}"),
+            json!({"orientation":{"kind":"tool_axis","axis":[0.,0.,-1.]},
+                "targets":{"faces":["face-2"]}}),
+            StatusCode::OK,
+        )
+        .await;
+        ids.push(op);
+    }
+    let planned = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(600)).await;
+    let ops: Vec<_> = planned["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+        .collect();
+    let roughing = ops.iter().find(|op| op["id"] == ids[0].as_str()).unwrap();
+    assert_eq!(roughing["status"], "generated", "{roughing}");
+    // The check resolves on the bar: it either passes or reports the real
+    // stock height, as it does on a box blank.
+    let finish = ops.iter().find(|op| op["id"] == ids[1].as_str()).unwrap();
+    let reason = finish["reason"].as_str().unwrap_or_default();
+    assert!(
+        finish["status"] == "generated" || reason.contains("Incoming stock stands"),
+        "{finish}"
+    );
+    assert!(!reason.contains("Could not verify"), "{finish}");
+}
+
+/// The shaft sample opens with a plan that turns the bar in its one setup:
+/// the pocket wrapped, the flat roughed at A180 and the cross hole drilled
+/// at A90, all generated.
+#[tokio::test]
+#[ignore = "STEP sample default plan"]
+async fn shaft_default_plan_turns_the_bar() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan(&app, &job).await;
+    assert_eq!(snapshot["setups"].as_array().unwrap().len(), 1);
+    let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
+    for op in ops {
+        assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
+    }
+    let index = |op: &Value| op["readouts"]["rotaryIndex"]["A"].as_f64();
+    assert!(ops.iter().any(|op| op["kind"] == WRAPPED_POCKET));
+    assert!(
+        ops.iter()
+            .any(|op| index(op).is_some_and(|a| (a.abs() - 180.).abs() < 1e-6))
+    );
+    // The cross hole, along Y, is drilled with the bar turned a quarter turn.
+    assert!(
+        ops.iter()
+            .any(|op| index(op).is_some_and(|a| (a.abs() - 90.).abs() < 1e-6))
+    );
+}
+
+/// A line drawn on the bar's cylinder is engraved wrapped around it: the
+/// tool stays radial and A turns a full circle. Like any trace it follows
+/// a cut in the model, here the groove, and never gouges the part.
+#[tokio::test]
+#[ignore = "STEP fixture engraving"]
+async fn groove_line_is_engraved_around_the_bar() {
+    const ENGRAVE: &str = "5e1f8a2c-6b3d-4c7e-9f01-2a3b4c5d6e7f";
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = upload(&app, "shaft-groove.step", SHAFT_GROOVE, None).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
+            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    wait_for_plan(&app, &job).await;
+    let file = format!("{job}/file");
+    let mut draft = call(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    // One turn at the 12 mm reference radius, in the middle of the groove,
+    // 1.4 mm down: inside the groove the wrapped pocket clears.
+    let turn = std::f64::consts::TAU * 12.;
+    draft["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":ENGRAVE,"name":"Engrave","setup":"top","kind":WRAPPED_TRACE,
+            "geometry":{"points":[[5.5, -0.5 * turn],[5.5, 0.5 * turn]],"depth_mm":1.4},
+            "overrides":{"tool":"em2"}
+        }));
+    call(&app, "PUT", &file, draft, StatusCode::OK).await;
+    let snapshot = timeout(Duration::from_secs(60), async {
+        loop {
+            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+            if snapshot["planning"] == false {
+                return snapshot;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for blocker in snapshot["readiness"]["blockers"].as_array().unwrap() {
+        assert_ne!(blocker["kind"], "plan", "{blocker}");
+    }
+    let engraving = snapshot["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == ENGRAVE)
+        .unwrap();
+    assert_eq!(engraving["status"], "generated", "{engraving}");
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let planned = session.lock().unwrap().require_plan().unwrap();
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == ENGRAVE)
+        .unwrap();
+    let cuts: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::Simultaneous { samples, .. } => Some(samples),
+            _ => None,
+        })
+        .flatten()
+        .filter(|sample| sample.kind == MoveKind::Cut)
+        .collect();
+    assert!(!cuts.is_empty());
+    // Octants around the axis, by the signs and sizes of Y and Z.
+    let mut seen = [false; 8];
+    for sample in &cuts {
+        let radial = Vec3::new(0., sample.tip.y, sample.tip.z);
+        assert!(sample.axis.get().x.abs() < 1e-9);
+        assert!((sample.tip.x - 5.5).abs() < 1e-6, "{}", sample.tip);
+        let (y, z) = (sample.tip.y, sample.tip.z);
+        let octant =
+            usize::from(y < 0.) * 4 + usize::from(z < 0.) * 2 + usize::from(z.abs() > y.abs());
+        seen[octant] = true;
+        // Every level down to 1.4 mm into the 12 mm bar.
+        assert!(radial.length() >= 12. - 1.4 - 1e-6, "{radial}");
+    }
+    assert!(seen.iter().all(|&hit| hit), "{seen:?}");
+}
+
+/// A picked edge on the bar's own surface has nothing modelled to follow:
+/// the engraving asks for a depth rather than cutting into the part.
+#[tokio::test]
+#[ignore = "STEP sample engraving"]
+async fn surface_edge_engraving_asks_for_a_depth() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    wait_for_plan(&app, &job).await;
+    // edge-0 is the bar's end circle, on its 12 mm surface.
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":WRAPPED_TRACE,"setup":"top","targets":{"edges":["edge-0"]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let op = added["op"]["id"].as_str().unwrap().to_owned();
+    let snapshot = timeout(Duration::from_secs(60), async {
+        loop {
+            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+            if snapshot["planning"] == false {
+                return snapshot;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let engraving = snapshot["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["id"] == op.as_str())
+        .unwrap();
+    assert!(
+        engraving["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("give a depth")),
+        "{engraving}"
+    );
 }

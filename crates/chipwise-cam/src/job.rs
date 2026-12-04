@@ -535,7 +535,12 @@ impl<'a> Library<'a> {
                                 .then(a["number"].as_u64().cmp(&b["number"].as_u64()))
                         })
                 }
-                CutModel::Fixed(_) => self.preferred(shapes, |_| true),
+                CutModel::Fixed(_) => {
+                    let limit = target["max_tool_diameter"].as_f64();
+                    self.preferred(shapes, |tool| {
+                        limit.is_none_or(|limit| diameter(tool) <= limit + 1e-8)
+                    })
+                }
                 CutModel::Slot => {
                     let depth = target["rim_z"]
                         .as_f64()

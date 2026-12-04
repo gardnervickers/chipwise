@@ -94,6 +94,8 @@ impl fmt::Display for StockError {
 impl std::error::Error for StockError {}
 type Result<T> = std::result::Result<T, StockError>;
 
+pub use chipwise_sim::stock::planning::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
+
 /// Part-frame planning queries. Returned views share immutable cached data.
 pub trait StockView: Send + Sync {
     fn occupied(&self, point: Point3) -> Result<Occupancy>;
@@ -321,9 +323,25 @@ pub trait StockView: Send + Sync {
         options: CommitOptions,
     ) -> Result<Arc<dyn StockView>>;
 
+    /// Replay a prepared audit move. Native dexel snapshots update only
+    /// pages with changed columns. Other stock models use ordinary replay.
+    fn commit_prepared(
+        &self,
+        toolpath: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<Arc<dyn StockView>> {
+        self.commit(toolpath, tools, options)
+    }
+
     /// The replay record for the commit that produced this snapshot, if available.
     fn last_commit(&self) -> Option<&CommitRecord> {
         None
+    }
+
+    /// Audit cutter contact against the native dexel intervals, when available.
+    fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
+        CutterColumnAudit::unresolved()
     }
 }
 
@@ -403,8 +421,21 @@ trait Model: Sync + Sized {
         Err(StockError::AnalyticCommit)
     }
 
+    fn commit_prepared(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<Arc<dyn StockView>> {
+        Model::commit(self, path, tools, options)
+    }
+
     fn last_commit(&self) -> Option<&CommitRecord> {
         None
+    }
+
+    fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
+        CutterColumnAudit::unresolved()
     }
 }
 
@@ -498,6 +529,19 @@ fn native_point_batches(
 }
 
 impl<M: Model + Send> StockView for M {
+    fn commit_prepared(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<Arc<dyn StockView>> {
+        Model::commit_prepared(self, path, tools, options)
+    }
+
+    fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
+        Model::audit_flat_cutter(self, motion)
+    }
+
     fn occupied(&self, point: Point3) -> Result<Occupancy> {
         checked_occupancy(point, || self.occupancy(point))
     }
@@ -683,14 +727,20 @@ impl<M: Model + Send> StockView for M {
         if self.is_empty() || !self.bounds().intersects(&bounds) {
             return true;
         }
+        // The blank's signed distance is a lower bound throughout the box.
+        let center = bounds.center();
+        let reach = (bounds.max - center).length();
+        let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
         if self.analytic().is_some() {
-            // The blank's signed distance is a lower bound throughout the box.
-            let center = bounds.center();
-            let reach = (bounds.max - center).length();
-            let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
             self.exterior_radius(center, reach) > reach + pad
         } else {
+            // Rays sample a curved blank only at cell centres, so votes near
+            // its surface can leave a box outside the blank unproved. Stock
+            // never extends beyond the initial blank.
             Model::excludes_box(self, bounds)
+                || self
+                    .dexel_blank()
+                    .is_some_and(|blank| blank.signed_distance(center) > reach + pad)
         }
     }
 

@@ -75,6 +75,15 @@ pub struct CommitRecord {
     pub profile_bound_mm: f64,
 }
 
+impl CommitRecord {
+    /// First simulator finding on the shank or holder.
+    pub fn non_cutting_collision(&self) -> Option<&Collision> {
+        self.collisions
+            .iter()
+            .find(|hit| hit.component != Component::Cutter)
+    }
+}
+
 #[derive(Clone)]
 pub struct DexelStock {
     state: Arc<State>,
@@ -413,13 +422,23 @@ impl DexelStock {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<(Self, Replay)> {
+        self.apply_with_replay(path, tools, options, false)
+    }
+
+    fn apply_with_replay(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        prepared: bool,
+    ) -> Result<(Self, Replay)> {
         let op = self.history.as_ref().map_or(0, |h| h.index + 1);
         let assembly = tools
             .get(&path.tool)
             .ok_or_else(|| StockError::UnknownTool(path.tool.clone()))?;
-        let profile = assembly.profile();
-        let (low, high) = profile.z_range();
-        let lever = low.abs().max(high.abs()).hypot(profile.max_radius());
+        // The same lever the planner certifies axis interpolation with:
+        // only the cutter below the holder removes stock.
+        let lever = assembly.reach();
         let replay = timed("lowering", || {
             lower(path, options, self.time, self.spindle, op, lever)
         })?;
@@ -448,14 +467,28 @@ impl DexelStock {
             let cutting_inset = (!path.uses_wear_compensation())
                 .then(|| replay.chord_bound + bound + options.budget.share(ToleranceStage::Post));
             let result = timed("sweep", || {
-                planning::sweep_with_cutting_inset(
-                    &replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>(),
-                    shape(self.state.blank),
-                    &BTreeMap::from([(1, slabs)]),
-                    self.state.settings,
-                    Some(&self.state.sim),
-                    cutting_inset,
-                )
+                let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
+                let shape = shape(self.state.blank);
+                let slabs = BTreeMap::from([(1, slabs)]);
+                if prepared {
+                    planning::sweep_prepared_with_cutting_inset(
+                        &poses,
+                        shape,
+                        &slabs,
+                        self.state.settings,
+                        &self.state.sim,
+                        cutting_inset,
+                    )
+                } else {
+                    planning::sweep_with_cutting_inset(
+                        &poses,
+                        shape,
+                        &slabs,
+                        self.state.settings,
+                        Some(&self.state.sim),
+                        cutting_inset,
+                    )
+                }
             })
             .map_err(StockError::Simulation)?;
             removed_mm3 = result.removed_mm3;
@@ -513,6 +546,10 @@ impl DexelStock {
 }
 
 impl Model for DexelStock {
+    fn audit_flat_cutter(&self, motion: crate::FlatCutterSweep) -> crate::CutterColumnAudit {
+        self.state.sim.audit_flat_cutter(motion)
+    }
+
     fn bounds(&self) -> Aabb3 {
         self.state.bounds
     }
@@ -574,7 +611,7 @@ impl Model for DexelStock {
     }
 
     fn is_empty(&self) -> bool {
-        self.remaining_mm3() == 0.0
+        self.state.sim.is_empty()
     }
 
     fn excludes_box(&self, bounds: Aabb3) -> bool {
@@ -658,6 +695,16 @@ impl Model for DexelStock {
     ) -> Result<Arc<dyn crate::StockView>> {
         DexelStock::commit(self, path, tools, options)
             .map(|next| Arc::new(next) as Arc<dyn crate::StockView>)
+    }
+
+    fn commit_prepared(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<Arc<dyn crate::StockView>> {
+        self.apply_with_replay(path, tools, options, true)
+            .map(|(next, _)| Arc::new(next) as Arc<dyn crate::StockView>)
     }
 
     fn last_commit(&self) -> Option<&CommitRecord> {

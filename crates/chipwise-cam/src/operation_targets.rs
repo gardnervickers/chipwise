@@ -282,9 +282,20 @@ pub(crate) fn geometry(
             }
         }
         if faces.len() < rules.min_count {
-            return Err("Select one or more swarf wall faces".into());
+            return Err(match kind {
+                spec::targets::WRAPPED_POCKET => {
+                    "Click the pocket's floor: the curved face at the bottom of the pocket or groove"
+                }
+                spec::targets::ROTARY_FINISH => "Click the faces around the rotary axis to finish",
+                _ => "Select one or more swarf wall faces",
+            }
+            .into());
         }
-        return Ok(json!({"faces":faces,"target_faces":faces}));
+        let mut geometry = json!({"faces":faces,"target_faces":faces});
+        if !targets.edges.is_empty() {
+            geometry["edges"] = json!(targets.edges);
+        }
+        return Ok(geometry);
     }
     // An explicit tap-drill diameter allows tapping nominal bores in addition
     // to recognized threads and requires reconstructing the thread geometry.

@@ -50,6 +50,12 @@ test('the suggestion is said in the words of the zero fields, on the setup\'s ow
   assert.deepEqual(zeroBody({...job.setups[1], wcs:'G56'}).wcs, 'G56');
 });
 
+test('a zero set at a model point, such as a rotary centreline, is suggested as it is', () => {
+  const kept = {origin:{custom:[0, 0, 0], ref:'stock'}, wcs:'G54'};
+  assert.equal(describeZero(manifest, kept, 'G54'), 'The zero this job already uses, at model X0 Y0 Z0, on G54');
+  assert.deepEqual(zeroBody({wcs:'G54', zero:{set:false, suggested:kept}}).origin, kept.origin);
+});
+
 test('each step reads as one line', () => {
   const [part, stock, zero] = manifest.setupRoute;
   assert.equal(stepSummary(manifest, doc, job, 'top', part), 'mold.step');

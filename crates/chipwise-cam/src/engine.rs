@@ -48,6 +48,7 @@ mod spindle;
 pub(crate) mod stock;
 mod trace;
 mod wrapped_pocket;
+mod wrapped_trace;
 
 use spec::Chain;
 
@@ -248,6 +249,12 @@ pub(crate) struct OperationExecution {
 }
 
 impl PlannedOperation {
+    /// Record the native spindle speed for a registered adapter's path.
+    pub fn with_spindle_rpm(mut self, rpm: f64) -> Self {
+        self.spindle_rpm = Some(rpm);
+        self
+    }
+
     pub(crate) fn with_path(path: Toolpath, allowance: f64) -> Self {
         Self {
             path: Some(path),
@@ -279,6 +286,7 @@ pub trait NextPlanner: Send + Sync {
 #[derive(Default)]
 pub struct NextRegistry {
     planners: BTreeMap<String, Box<dyn NextPlanner>>,
+    experimental_adaptive: Option<Box<dyn NextPlanner>>,
     production: bool,
     pub(crate) revision: u64,
 }
@@ -293,22 +301,55 @@ pub trait OperationPathStore: Send + Sync {
 impl NextRegistry {
     pub fn production() -> &'static Self {
         static REGISTRY: OnceLock<NextRegistry> = OnceLock::new();
-        REGISTRY.get_or_init(|| Self {
+        REGISTRY.get_or_init(Self::with_builtin_strategies)
+    }
+
+    /// Start with the same built-in strategies and aliases as production.
+    pub fn with_builtin_strategies() -> Self {
+        Self {
             planners: spec::specs()
                 .iter()
                 .map(|strategy| (strategy.native_kind.into(), (strategy.planner)()))
                 .collect(),
+            experimental_adaptive: None,
             production: true,
-            // The production registry is versioned by the server build.
+            // The built-in registry is versioned by the server build.
             revision: 0,
-        })
+        }
+    }
+
+    pub(crate) fn uses_builtin_strategies(&self) -> bool {
+        self.production
     }
 
     /// Register a planner for the native operation kind.
     pub fn register(&mut self, kind: impl Into<String>, planner: impl NextPlanner + 'static) {
-        static REVISION: AtomicU64 = AtomicU64::new(1);
         self.planners.insert(kind.into(), Box::new(planner));
+        self.bump_revision();
+    }
+
+    /// Fill the preview-only adaptive slot while retaining the roughing kind.
+    /// The application applies its export blocker independently of the planner.
+    pub fn register_experimental_adaptive(&mut self, planner: impl NextPlanner + 'static) {
+        self.experimental_adaptive = Some(Box::new(planner));
+        self.bump_revision();
+    }
+
+    fn bump_revision(&mut self) {
+        static REVISION: AtomicU64 = AtomicU64::new(1);
         self.revision = REVISION.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn planner_for(&self, op: &Operation) -> Result<&dyn NextPlanner, NextPlanError> {
+        if spec::adaptive::selected(op) {
+            return self.experimental_adaptive.as_deref().ok_or_else(|| {
+                input_error(
+                    op,
+                    "Experimental adaptive planner not available in this build.",
+                )
+            });
+        }
+        self.planner(&op.kind)
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
@@ -564,6 +605,10 @@ pub(crate) fn run(
                 .map_err(|message| input_error(operation, message))?;
         }
         let planned = operation_chain.with_input(op, link_options, |input| {
+            if op.pattern.prepared_posted_step().is_some() {
+                let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
+                return Ok(PlannedOperation::with_path(planned.path, op.allowance));
+            }
             #[cfg(test)]
             if tests::stock_timing::measure_rest(operation) {
                 return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
@@ -594,7 +639,7 @@ pub(crate) fn run(
             }
         });
         match (planned, &milling_heights) {
-            (Ok(mut planned), Some(heights)) => {
+            (Ok(mut planned), Some(heights)) if op.pattern.prepared_posted_step().is_none() => {
                 if let Some(path) = &mut planned.path {
                     heights.feed(path, op.feeds.plunge);
                 }
@@ -673,8 +718,10 @@ impl OperationChain<'_> {
         let rolling_blank;
         let stock: &dyn StockView = match self.stock {
             Some(stock) => stock,
-            None if self.seeds_rolling_stock
-                && link_options.stock_linking == chipwise_camcore::link::StockLinking::Rolling =>
+            None if op.pattern.prepared_posted_step().is_some()
+                || (self.seeds_rolling_stock
+                    && link_options.stock_linking
+                        == chipwise_camcore::link::StockLinking::Rolling) =>
             {
                 rolling_blank = self
                     .job_stock

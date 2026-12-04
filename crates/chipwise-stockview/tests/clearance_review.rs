@@ -535,3 +535,37 @@ fn tilted_shank_clearance_matches_dense_native_occupancy() {
         assert!(occupied_poses > 100 && clear_poses > 100);
     }
 }
+
+#[test]
+fn boxes_just_outside_a_curved_dexel_blank_are_excluded() {
+    // Rays sample the bar only at cell centres. A small box just outside its
+    // surface, between rays, is still outside the blank (#58).
+    let radius = 12.0;
+    let stock = DexelStock::new(
+        StockBlank::Cylinder {
+            start: Point3::ZERO,
+            end: p(60.0, 0.0, 0.0),
+            radius,
+        },
+        settings(0.25),
+    )
+    .unwrap();
+    let outside = 0.05;
+    let mut missed = 0;
+    for step in 0..64 {
+        let angle = TAU * f64::from(step) / 64.0;
+        let (sin, cos) = angle.sin_cos();
+        let at = p(30.0, cos * (radius + outside), sin * (radius + outside));
+        let half = p(0.001, 0.001, 0.001);
+        assert!(
+            stock.excludes_clearance_box(bounds(at - half, at + half)),
+            "box outside the bar at {at:?}"
+        );
+        let inside = p(30.0, cos * (radius - outside), sin * (radius - outside));
+        if !stock.excludes_clearance_box(bounds(inside - half, inside + half)) {
+            missed += 1;
+        }
+    }
+    // Uncut stock inside the blank is never excluded.
+    assert_eq!(missed, 64);
+}

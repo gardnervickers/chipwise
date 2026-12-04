@@ -206,6 +206,12 @@ pub(super) fn resolve_inner(
 ) -> Result<ResolvedOperation, PlanError> {
     let error =
         |stage, message| PlanError::new(&job.op, stage, None, PlanErrorKind::InvalidInput, message);
+    if job.pattern.prepared_posted_step().is_some() {
+        return Err(error(
+            Stage::Pattern,
+            "Prepared motion requires the assembled-path audit.",
+        ));
+    }
     env.progress(0.0, Stage::Pattern);
     env.cancellation.check(&job.op, Stage::Pattern)?;
     if !std::ptr::eq(env.part, env.part_bvh.mesh()) || env.part.triangles().is_empty() {

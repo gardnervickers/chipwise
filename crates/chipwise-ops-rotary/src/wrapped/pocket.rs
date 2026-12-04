@@ -41,6 +41,10 @@ const MAX_RADIUS_RATIO: f64 = 0.5;
 const SHARP_TURN_RAD: f64 = 0.35;
 /// Height above the previous level at which a ramp starts, in millimetres.
 const RAMP_CLEARANCE_MM: f64 = 0.2;
+/// Height above the material surface at which the first ramp starts, in
+/// millimetres. Incoming stock from earlier operations is modelled more
+/// coarsely than the blank, so the entry keeps clear of its resolution.
+const ENTRY_CLEARANCE_MM: f64 = 1.0;
 const MAX_RAMP_LEGS: f64 = 2_000.0;
 /// Distance of a wall pass's lead point from its path, in cutter radii.
 const WALL_LEAD_FRACTION: f64 = 0.75;
@@ -163,8 +167,9 @@ impl WrappedPocket {
                 None,
                 PlanErrorKind::ToleranceNotAchievable,
                 format!(
-                    "The pocket floor radius of {floor:.3} mm is too close to the axis for a {:.3} mm cutter. Use an indexed operation.",
-                    2.0 * cutter
+                    "The pocket floor radius of {floor:.3} mm is too close to the axis for a {:.3} mm cutter. Choose a cutter of at most {:.3} mm.",
+                    2.0 * cutter,
+                    2.0 * MAX_RADIUS_RATIO * floor
                 ),
             ));
         }
@@ -434,7 +439,12 @@ impl WrappedPocket {
                     }
                 } else {
                     // Ramp back and forth along the row from the level above.
-                    let start = above + RAMP_CLEARANCE_MM;
+                    let clearance = if above == self.start_level {
+                        ENTRY_CLEARANCE_MM
+                    } else {
+                        RAMP_CLEARANCE_MM
+                    };
+                    let start = above + clearance;
                     let drop = start - level.depth;
                     let length = (to.y - from.y).abs() / scale * (level.radius / reference);
                     let legs = (drop / (length * chipwise_trig::tan(self.ramp_angle)))

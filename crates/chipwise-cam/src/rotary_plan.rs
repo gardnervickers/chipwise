@@ -1,0 +1,592 @@
+//! Rotary operations on round bar held on a rotary that carries the part.
+
+use chipwise_tools::RotarySide;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{Job, Part, catalogs, spec::targets};
+
+/// Largest cutter for a wrapped floor, as a fraction of its narrowest span,
+/// leaving room for the rows and the wall passes on either side.
+const TOOL_FIT: f64 = 0.75;
+
+/// The largest cutter diameter that fits a coaxial cylindrical floor face:
+/// within its narrowest span, and no more than its radius, which keeps the
+/// cutter's end face on the floor across its width.
+pub(crate) fn floor_tool_limit(part: &Part, face: u64) -> Option<f64> {
+    let record = part.analysis["faces"]
+        .as_array()?
+        .iter()
+        .find(|record| record["id"].as_u64() == Some(face))?;
+    if record["kind"] != "cylinder" {
+        return None;
+    }
+    let radius = record["radius"].as_f64()?;
+    // A cylinder cut short around its axis is recognized with its sweep;
+    // otherwise it runs all the way around. Its length follows from its area.
+    let sweep = part.analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature["family"] == "cylindrical_profiles")
+        .filter(|feature| {
+            feature["faces"]
+                .as_array()
+                .is_some_and(|faces| faces.iter().any(|id| id.as_u64() == Some(face)))
+        })
+        .find_map(|feature| feature["record"]["sweep"].as_f64())
+        .unwrap_or(std::f64::consts::TAU);
+    let length = record["area"].as_f64()? / (sweep * radius);
+    Some((TOOL_FIT * length.min(sweep * radius)).min(radius))
+}
+
+/// Give a wrapped pocket's target the largest cutter that fits its floor,
+/// so the tool chosen for a picked floor can cut it.
+pub(crate) fn fit_wrapped_tool(kind: &str, geometry: &mut Value, part: &Part) {
+    if kind != targets::WRAPPED_POCKET || !geometry["max_tool_diameter"].is_null() {
+        return;
+    }
+    let face = geometry["floor_face"].as_u64().or_else(|| {
+        match geometry["faces"].as_array().map(Vec::as_slice) {
+            Some([face]) => face.as_u64(),
+            _ => None,
+        }
+    });
+    if let Some(limit) = face.and_then(|face| floor_tool_limit(part, face)) {
+        geometry["max_tool_diameter"] = json!(limit);
+    }
+}
+
+/// Place each setup's work zero on the setup's rotary line, keeping the
+/// zero's position along the line. The line must run along the machine's
+/// table rotary in the setup's work frame; the zero is placed so that the
+/// line passes through the rotary's pivot, where a 4th axis is touched off.
+/// A machine without a table rotary leaves the setups unchanged.
+pub(crate) fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
+    let Ok(machine) = catalogs::rotary_machine_model(&job.machine) else {
+        return Ok(());
+    };
+    let Some(rotary) = machine
+        .rotaries()
+        .first()
+        .filter(|rotary| rotary.side == RotarySide::Table)
+    else {
+        return Ok(());
+    };
+    let along = rotary.direction.get().to_array();
+    // Bar stock turns about its own axis unless a setup says otherwise.
+    let bar = bar_line(job, part)?;
+    for index in 0..job.setups.len() {
+        let Some(line) = job.setups[index].rotary_axis.or(bar) else {
+            continue;
+        };
+        let mut setup = job.setups[index].clone();
+        crate::settings::configure_setup(job, index == 0, &mut setup);
+        let coords = crate::plan::setup_coordinates(part.bbox, &job.stock, &setup)?;
+        let rows = coords.rotation;
+        let work = |v: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|i| (0..3).map(|j| rows[i][j] * v[j]).sum())
+        };
+        let model = |v: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|j| (0..3).map(|i| rows[i][j] * v[i]).sum())
+        };
+        let direction = work(line.direction);
+        let parallel: f64 = (0..3).map(|i| direction[i] * along[i]).sum();
+        if parallel.abs() < 1.0 - 1e-6 {
+            return Err(format!(
+                "Setup {}: the rotation axis does not run along the machine's {} axis in this setup. Choose a setup side that lays it along the rotary, or another axis.",
+                job.setups[index].id,
+                rotary.name.as_str().to_ascii_uppercase(),
+            ));
+        }
+        // The pivot's offset across the rotary, in work coordinates.
+        let pivot = rotary.pivot;
+        let lengthwise: f64 = (0..3).map(|i| pivot[i] * along[i]).sum();
+        let across = model(std::array::from_fn(|i| pivot[i] - lengthwise * along[i]));
+        let on = line.nearest(coords.origin_model);
+        let zero: [f64; 3] = std::array::from_fn(|i| on[i] - across[i]);
+        job.setups[index].origin.custom = Some(zero);
+        if index == 0
+            && let Some(origin) = job.origin.as_mut()
+        {
+            origin.custom = Some(zero);
+        }
+    }
+    Ok(())
+}
+
+/// A setup's rotaryAxis setting: a picked face, a picked edge, or a point
+/// and direction in model coordinates. Exactly one form is given.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxisSetting {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[f64; 3]>,
+}
+
+impl AxisSetting {
+    /// Read a setting, refusing any shape but one of the three forms.
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        let refuse = || "rotaryAxis is a picked face, a picked edge, or a point and direction";
+        let setting: Self = serde_json::from_value(value.clone()).map_err(|_| refuse())?;
+        let line = setting.point.is_some() && setting.direction.is_some();
+        let partial = setting.point.is_some() != setting.direction.is_some();
+        let forms = usize::from(setting.face.is_some())
+            + usize::from(setting.edge.is_some())
+            + usize::from(line);
+        if forms != 1 || partial {
+            return Err(refuse().into());
+        }
+        Ok(setting)
+    }
+}
+
+/// The number in a picked ID such as `face-3`, or a bare number.
+fn picked(id: &Value, prefix: &str) -> Result<usize, String> {
+    match id {
+        Value::String(text) => text.strip_prefix(prefix).unwrap_or(text).parse().ok(),
+        Value::Number(n) => n.as_u64().map(|n| n as usize),
+        _ => None,
+    }
+    .ok_or_else(|| format!("rotaryAxis picks must be {prefix}N IDs"))
+}
+
+/// A setup's rotary line from its setting: a picked cylindrical or conical
+/// face's axis, a picked straight edge's line or round edge's axis, or a
+/// point and direction in model coordinates.
+pub fn rotary_line(part: &Part, value: &Value) -> Result<crate::RotaryLine, String> {
+    let setting = AxisSetting::parse(value)?;
+    if let Some(face) = &setting.face {
+        return face_line(part, picked(face, "face-")?);
+    }
+    if let Some(edge) = &setting.edge {
+        let edge = picked(edge, "edge-")?;
+        let points: Vec<[f64; 3]> = part.mesh["edges"]
+            .get(edge)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("Edge {edge} is not in the part"))?
+            .chunks_exact(3)
+            .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
+            .collect();
+        return edge_line(&points).ok_or_else(|| {
+            format!("Edge {edge} is neither straight nor round. Pick another edge or a face.")
+        });
+    }
+    match (setting.point, setting.direction) {
+        (Some(point), Some(direction)) => crate::RotaryLine::new(point, direction),
+        _ => Err("rotaryAxis needs a point and a direction".into()),
+    }
+}
+
+/// A round face's axis.
+fn face_line(part: &Part, face: usize) -> Result<crate::RotaryLine, String> {
+    let record = part.analysis["faces"]
+        .as_array()
+        .and_then(|faces| faces.iter().find(|f| f["id"].as_u64() == Some(face as u64)))
+        .ok_or_else(|| format!("Face {face} is not in the part"))?;
+    if record["kind"] != "cylinder" && record["kind"] != "cone" {
+        return Err(format!(
+            "Face {face} is not round. Pick a cylindrical face or an edge to turn about."
+        ));
+    }
+    let read = |key: &str| {
+        serde_json::from_value::<[f64; 3]>(record[key].clone())
+            .map_err(|_| format!("Face {face} has no {key}"))
+    };
+    crate::RotaryLine::new(read("origin")?, read("direction")?)
+}
+
+/// A straight edge's line, or the axis of a round edge through its centre.
+fn edge_line(points: &[[f64; 3]]) -> Option<crate::RotaryLine> {
+    let sub = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+    let cross = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| -> f64 { (0..3).map(|i| a[i] * b[i]).sum() };
+    let (&first, &last) = (points.first()?, points.last()?);
+    if points.iter().any(|p| p.iter().any(|v| !v.is_finite())) || points.len() < 2 {
+        return None;
+    }
+    let chord = sub(last, first);
+    let length = dot(chord, chord).sqrt();
+    let straight = length > 1e-6
+        && points.iter().all(|&p| {
+            let offset = cross(sub(p, first), chord);
+            dot(offset, offset).sqrt() / length <= EDGE_TOLERANCE_MM
+        });
+    if straight {
+        return crate::RotaryLine::new(first, chord).ok();
+    }
+    // A round edge: the circle through three spread points, checked against all.
+    let n = points.len();
+    let (a, b, c) = (points[0], points[n / 3], points[2 * n / 3]);
+    let (u, v) = (sub(b, a), sub(c, a));
+    let normal = cross(u, v);
+    let area = dot(normal, normal);
+    if area <= 1e-12 {
+        return None;
+    }
+    // Circumcentre: a + (|u|² (v × n) + |v|² (n × u)) / (2 |n|²).
+    let numerator: [f64; 3] = {
+        let uu = dot(u, u);
+        let vv = dot(v, v);
+        let vn = cross(v, normal);
+        let nu = cross(normal, u);
+        std::array::from_fn(|i| uu * vn[i] + vv * nu[i])
+    };
+    let centre: [f64; 3] = std::array::from_fn(|i| a[i] + numerator[i] / (2.0 * area));
+    let radius = dot(sub(a, centre), sub(a, centre)).sqrt();
+    let round = points.iter().all(|&p| {
+        let off = sub(p, centre);
+        (dot(off, off).sqrt() - radius).abs() <= EDGE_TOLERANCE_MM
+            && dot(off, normal).abs() / area.sqrt() <= EDGE_TOLERANCE_MM
+    });
+    round
+        .then(|| crate::RotaryLine::new(centre, normal).ok())
+        .flatten()
+}
+
+/// How far a picked edge may stray from a line or circle, in millimetres.
+const EDGE_TOLERANCE_MM: f64 = 0.01;
+
+fn bar_line(job: &Job, part: &Part) -> Result<Option<crate::RotaryLine>, String> {
+    Ok(match job.stock.bar(part.bbox)? {
+        Some(bar) => Some(crate::RotaryLine::new(
+            bar.start,
+            std::array::from_fn(|i| bar.end[i] - bar.start[i]),
+        )?),
+        None => None,
+    })
+}
+
+/// Where a suggested rotary line comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SuggestedFrom {
+    /// The bar stock's axis.
+    Bar,
+    /// The axis of the part's largest cylindrical face.
+    Cylinder,
+    /// The longest side of the part's box, through its centre.
+    LongestAxis,
+}
+
+/// The rotary line suggested for a part, what it was taken from and, for a
+/// cylinder, which face.
+pub fn suggested_line(
+    job: &Job,
+    part: &Part,
+) -> Result<(crate::RotaryLine, SuggestedFrom, Option<String>), String> {
+    if let Some(line) = bar_line(job, part)? {
+        return Ok((line, SuggestedFrom::Bar, None));
+    }
+    let largest = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|face| face["kind"] == "cylinder")
+        .max_by(|a, b| {
+            let area = |f: &Value| f["area"].as_f64().unwrap_or(0.0);
+            area(a).total_cmp(&area(b))
+        })
+        .and_then(|face| face["id"].as_u64());
+    if let Some(face) = largest
+        && let Ok(line) = face_line(part, face as usize)
+    {
+        return Ok((line, SuggestedFrom::Cylinder, Some(format!("face-{face}"))));
+    }
+    let (min, max) = (part.bbox.min, part.bbox.max);
+    let longest = (0..3)
+        .max_by(|&a, &b| (max[a] - min[a]).total_cmp(&(max[b] - min[b])))
+        .unwrap_or(0);
+    let centre = std::array::from_fn(|i| (min[i] + max[i]) / 2.0);
+    let direction = std::array::from_fn(|i| f64::from(u8::from(i == longest)));
+    Ok((
+        crate::RotaryLine::new(centre, direction)?,
+        SuggestedFrom::LongestAxis,
+        None,
+    ))
+}
+
+/// Whether a rotary line was set on the setup or suggested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AxisSource {
+    Set,
+    Suggested,
+}
+
+/// The snapshot echo of a setup's rotary line.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxisView {
+    pub point: [f64; 3],
+    pub direction: [f64; 3],
+    pub source: AxisSource,
+    /// The picks a set line was made from, or a suggested cylinder's face.
+    #[serde(flatten)]
+    pub picked: AxisSetting,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_from: Option<SuggestedFrom>,
+    /// The planner seats the zero on a set line, and on a bar's own axis.
+    pub zero_on_axis: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zero_note: Option<&'static str>,
+}
+
+/// The echo of a setup's rotary line on a machine whose table rotary
+/// carries the part: the line, whether it was set or suggested and what it
+/// came from, and whether the work zero sits on it. None on other machines.
+pub fn axis_view(job: &Job, part: &Part, setting: &Value) -> Option<Value> {
+    let machine = catalogs::rotary_machine_model(&job.machine).ok()?;
+    machine
+        .rotaries()
+        .first()
+        .filter(|rotary| rotary.side == RotarySide::Table)?;
+    let (line, source, picked, suggested_from) = if setting.is_null() {
+        let (line, from, face) = suggested_line(job, part).ok()?;
+        let picked = AxisSetting {
+            face: face.map(Value::String),
+            ..AxisSetting::default()
+        };
+        (line, AxisSource::Suggested, picked, Some(from))
+    } else {
+        let line = rotary_line(part, setting).ok()?;
+        let parsed = AxisSetting::parse(setting).ok()?;
+        let picked = AxisSetting {
+            face: parsed.face,
+            edge: parsed.edge,
+            ..AxisSetting::default()
+        };
+        (line, AxisSource::Set, picked, None)
+    };
+    let zero_on_axis = !setting.is_null() || matches!(job.stock.bar(part.bbox), Ok(Some(_)));
+    serde_json::to_value(AxisView {
+        point: line.point,
+        direction: line.direction,
+        source,
+        picked,
+        suggested_from,
+        zero_on_axis,
+        zero_note: zero_on_axis.then_some(
+            "The work zero sits on this axis, where a rotary is touched off. Its position along the axis is yours to choose.",
+        ),
+    })
+    .ok()
+}
+
+/// Radius below the bar's at which a coaxial cylinder is a floor to cut, in mm.
+const FLOOR_DEPTH_MM: f64 = 0.01;
+/// Angle and offset within which a cylinder shares the bar's axis.
+const AXIS_TOLERANCE: f64 = 1e-6;
+const AXIS_OFFSET_MM: f64 = 1e-3;
+/// How closely a flat must face straight out from the bar's axis.
+const FLAT_TOLERANCE: f64 = 1e-3;
+
+/// One wrapped pocket template per coaxial cylindrical floor below the bar's
+/// surface, such as a groove, a turned step or a pocket with radial walls.
+/// None unless the job is bar stock on a machine whose table rotary carries it.
+pub(crate) fn wrapped_floors(job: &Job, part: &Part) -> Result<Vec<Value>, String> {
+    let Some(bar) = bar_line(job, part)? else {
+        return Ok(Vec::new());
+    };
+    let Some(radius) = job.stock.bar(part.bbox)?.map(|bar| bar.radius) else {
+        return Ok(Vec::new());
+    };
+    if !carries_bar(job, part)? {
+        return Ok(Vec::new());
+    }
+    let vector = |value: &Value| serde_json::from_value::<[f64; 3]>(value.clone()).ok();
+    Ok(part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|face| face["kind"] == "cylinder")
+        .filter_map(|face| {
+            let id = face["id"].as_u64()?;
+            let direction = crate::RotaryLine::new([0.0; 3], vector(&face["direction"])?)
+                .ok()?
+                .direction;
+            let origin = vector(&face["origin"])?;
+            let parallel: f64 = (0..3).map(|i| direction[i] * bar.direction[i]).sum();
+            let on = bar.nearest(origin);
+            let offset = (0..3)
+                .map(|i| (origin[i] - on[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let coaxial = parallel.abs() >= 1.0 - AXIS_TOLERANCE && offset <= AXIS_OFFSET_MM;
+            (coaxial && face["radius"].as_f64()? < radius - FLOOR_DEPTH_MM).then(|| {
+                let mut template = json!({
+                    "kind": targets::WRAPPED_POCKET,
+                    "floor_face": id,
+                    "target_faces": [id],
+                    "target_key": format!("wrapped-{id}"),
+                });
+                if let Some(limit) = floor_tool_limit(part, id) {
+                    template["max_tool_diameter"] = json!(limit);
+                }
+                template
+            })
+        })
+        .collect())
+}
+
+/// Whether the job is bar stock on a machine whose table rotary carries it.
+/// Such a job is machined by turning the bar: wrapped and indexed cuts in
+/// one setup, rather than three-axis passes and a second setup.
+pub(crate) fn carries_bar(job: &Job, part: &Part) -> Result<bool, String> {
+    Ok(job.stock.bar(part.bbox)?.is_some()
+        && catalogs::rotary_machine_model(&job.machine)
+            .ok()
+            .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
+            .is_some_and(|side| side == RotarySide::Table))
+}
+
+/// A roughing template for each flat face of a bar that faces across the
+/// rotary rather than up, cut at the index that turns it toward the
+/// spindle. Its floor finish waits on #58: on a bar blank the finishing
+/// depth check cannot yet certify the stock the roughing leaves.
+pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
+    let Some(bar) = bar_line(job, part)? else {
+        return Ok(Vec::new());
+    };
+    if !carries_bar(job, part)? {
+        return Ok(Vec::new());
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    Ok(part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|face| face["kind"] == "plane")
+        .filter_map(|face| {
+            let id = face["id"].as_u64()?;
+            let normal: [f64; 3] = serde_json::from_value(face["direction"].clone()).ok()?;
+            let centroid: [f64; 3] = serde_json::from_value(face["centroid"].clone()).ok()?;
+            // A flat faces away from the axis through its middle; a pocket's
+            // radial wall faces around it instead.
+            let on = bar.nearest(centroid);
+            let outward = crate::RotaryLine::new(on, std::array::from_fn(|i| centroid[i] - on[i]))
+                .ok()?
+                .direction;
+            // Across the rotary, facing out from it, and not already facing
+            // the spindle.
+            (dot(normal, bar.direction).abs() <= AXIS_TOLERANCE
+                && dot(normal, outward) >= 1.0 - FLAT_TOLERANCE
+                && dot(normal, up) < 1.0 - AXIS_TOLERANCE)
+                .then(|| {
+                    json!({
+                        "kind": targets::ROUGHING,
+                        "orientation": {"kind":"tool_axis", "axis": normal},
+                        "picked_faces": [id],
+                        "target_key": format!("indexed-flat-{id}"),
+                    })
+                })
+        })
+        .collect())
+}
+
+/// A drilling template for each hole of a bar whose axis crosses the rotary
+/// and is not along the spindle, drilled at the index that turns its mouth
+/// to the spindle. Its geometry is placed in that index's chart when the
+/// index is known (see [hole_in_chart]).
+pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
+    let Some(bar) = bar_line(job, part)? else {
+        return Ok(Vec::new());
+    };
+    if !carries_bar(job, part)? {
+        return Ok(Vec::new());
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    Ok(part.analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
+        .filter_map(|feature| {
+            let record = &feature["record"];
+            let axis: [f64; 3] = serde_json::from_value(record["axis"].clone()).ok()?;
+            let id = feature["id"].as_str()?;
+            // The record's axis runs from the mouth into the part.
+            (dot(axis, bar.direction).abs() <= AXIS_TOLERANCE
+                && dot(axis, up).abs() < 1.0 - AXIS_TOLERANCE)
+                .then(|| {
+                    json!({
+                        "kind": crate::spec::targets::HOLES,
+                        "orientation": {"kind":"tool_axis", "axis": axis.map(|v| -v)},
+                        "hole": record,
+                        "features": [id],
+                        "target_key": format!("indexed-hole-{id}"),
+                    })
+                })
+        })
+        .collect())
+}
+
+/// A hole template's drilling geometry in an index chart given by a setup
+/// document's rotation and origin: its mouth's chart position, depth and
+/// diameter, marked as authored in that chart.
+pub(crate) fn hole_in_chart(template: &Value, setup: &Value) -> Result<Value, String> {
+    let record = &template["hole"];
+    let read = |key: &str| {
+        serde_json::from_value::<[f64; 3]>(record[key].clone())
+            .map_err(|_| format!("hole {key} is missing"))
+    };
+    let location = read("location")?;
+    let rows: [[f64; 3]; 3] = serde_json::from_value(setup["rotation"].clone())
+        .map_err(|error| format!("index rotation: {error}"))?;
+    let origin: [f64; 3] = serde_json::from_value(setup["origin_model"].clone())
+        .map_err(|error| format!("index origin: {error}"))?;
+    let chart: [f64; 3] =
+        std::array::from_fn(|i| (0..3).map(|j| rows[i][j] * (location[j] - origin[j])).sum());
+    let number = |key: &str| {
+        record[key]
+            .as_f64()
+            .ok_or_else(|| format!("hole {key} is missing"))
+    };
+    let top = chart[2];
+    let mut geometry = json!({
+        "kind": crate::spec::targets::HOLES,
+        "diameter": number("diameter")?,
+        "top_z": top,
+        "bore_top_z": top,
+        "bottom_z": top - number("depth")?,
+        "bottom": record["bottom"],
+        "centers": [[chart[0], chart[1]]],
+        "features": template["features"],
+        "target_key": template["target_key"],
+        "index_chart": true,
+    });
+    if record["bottom"] == "through" {
+        geometry["exit_clear_mm"] = Value::Null;
+    }
+    Ok(geometry)
+}
+
+/// The hole features the first setup drills at an index.
+pub(crate) fn indexed_hole_features(
+    job: &Job,
+    part: &Part,
+) -> Result<std::collections::HashSet<String>, String> {
+    let Some(first) = job.setups.first() else {
+        return Ok(std::collections::HashSet::new());
+    };
+    let mut first = first.clone();
+    crate::settings::configure_setup(job, true, &mut first);
+    let up = crate::plan::setup_coordinates(part.bbox, &job.stock, &first)?.rotation[2];
+    Ok(indexed_holes(job, part, up)?
+        .iter()
+        .flat_map(|template| template["features"].as_array().cloned().unwrap_or_default())
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect())
+}
