@@ -2308,10 +2308,8 @@ mod tests {
         assert_eq!(view["params"]["radialEngagementPct"]["value"], 27.3);
         assert_eq!(view["readouts"]["chipLoad"], 0.0035);
         assert_eq!(op.calculated.unwrap()["stepdown_mm"], 4.12459);
-        assert_eq!(
-            view["targets"]["features"],
-            json!(["pockets:3.4", "fillets:7"])
-        );
+        // Whole-part roughing lists what it covers, not picks.
+        assert_eq!(view["targets"], json!({}));
     }
 
     #[test]
