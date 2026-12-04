@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fs, path::PathBuf, time::Instant};
 
+use chipwise_cam::spec::targets;
 use chipwise_cam::{
     OperationPlanningSource,
     engine::environment::{assembly_for_machine, part_mesh, setup_mount},
@@ -598,7 +599,7 @@ async fn automatic_indexing_splits_an_operation_into_visits() {
         &app,
         "POST",
         &format!("{job}/ops"),
-        json!({"kind":chipwise_cam::spec::targets::PARALLEL_FINISH,"setup":"top",
+        json!({"kind":targets::PARALLEL_FINISH,"setup":"top",
             "targets":{"faces":[format!("face-{top}")]}}),
         StatusCode::OK,
     )
@@ -691,6 +692,104 @@ async fn automatic_indexing_splits_an_operation_into_visits() {
         assert!(
             tips.iter().all(|&level| (level - extent).abs() < 1.0),
             "{id}: cuts at {tips:?}, face at {extent}"
+        );
+    }
+}
+
+/// Floors picked for an oriented roughing and floor finish are recognized
+/// in the index frame: the bracket's back face, turned up at A90, resolves
+/// for both and the floor finish cuts it there.
+#[tokio::test]
+async fn turned_floor_picks_resolve_at_their_index() {
+    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
+    let app = super::super::super::router_for(recognized.clone());
+    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+    let session = recognized.find(job.rsplit('/').next().unwrap()).unwrap();
+    let part = session.lock().unwrap().part.clone().unwrap();
+    let mut draft = indexed_bracket_draft(&app, &format!("{job}/file"), &part, "pm728vt").await;
+    draft["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|op| OPERATIONS.iter().all(|(id, ..)| op["id"] != *id));
+    // A skin within what a floor finish may take on its own.
+    draft["settings"]["stock"] =
+        json!({"mode":"offset","sides":0.,"top":0.,"bottom":0.,"perSide":{"maxY":0.2}});
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let (job, _) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
+    let back = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| {
+            f["kind"] == "plane"
+                && serde_json::from_value::<[f64; 3]>(f["direction"].clone())
+                    .is_ok_and(|axis| Vec3::from_array(axis).distance(Vec3::Y) < 1e-9)
+        })
+        .max_by(|a, b| {
+            let y = |f: &Value| f["centroid"][1].as_f64().unwrap_or(f64::NEG_INFINITY);
+            y(a).total_cmp(&y(b))
+        })
+        .and_then(|f| f["id"].as_u64())
+        .unwrap();
+    let mut ids = Vec::new();
+    for kind in [targets::ROUGHING, targets::FLAT_FINISH] {
+        let added = call(
+            &app,
+            "POST",
+            &format!("{job}/ops"),
+            json!({"kind":kind,"setup":"top"}),
+            StatusCode::OK,
+        )
+        .await;
+        let op = added["op"]["id"].as_str().unwrap().to_owned();
+        // Turned to face the tool, the back face is an upward floor.
+        call(
+            &app,
+            "PATCH",
+            &format!("{job}/ops/{op}"),
+            json!({"orientation":{"kind":"tool_axis","axis":[0.,1.,0.]},
+                "targets":{"faces":[format!("face-{back}")]}}),
+            StatusCode::OK,
+        )
+        .await;
+        ids.push(op);
+    }
+    let planned = wait_for_plan(&app, &job).await;
+    let ops = planned["setups"][0]["ops"].as_array().unwrap();
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let paths = session.lock().unwrap().require_plan().unwrap().programs[0]
+        .toolpaths
+        .clone();
+    // The pocket resolves its floor at the index; the skin is within its
+    // floor allowance, so the finish does the cutting.
+    let pocket = ops.iter().find(|op| op["id"] == ids[0].as_str()).unwrap();
+    assert_ne!(pocket["status"], "refused", "{pocket}");
+    for id in &ids[1..] {
+        let op = ops.iter().find(|op| op["id"] == id.as_str()).unwrap();
+        assert_eq!(op["status"], "generated", "{op}");
+        assert!(
+            (op["readouts"]["rotaryIndex"]["A"].as_f64().unwrap().abs() - 90.).abs() < 1e-6,
+            "{op}"
+        );
+        let path = paths.iter().find(|path| path.op.0 == id.as_str()).unwrap();
+        let lowest = path
+            .spans
+            .iter()
+            .flat_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => moves
+                    .iter()
+                    .filter(|m| m.kind == MoveKind::Cut)
+                    .map(|m| m.curve.end().to_array()[1])
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .fold(f64::INFINITY, f64::min);
+        // It cuts down to the back face and no further.
+        assert!(
+            lowest >= part.bbox.max[1] - 1e-3 && lowest <= part.bbox.max[1] + 0.8,
+            "{id}: lowest cut at Y{lowest}, face at Y{}",
+            part.bbox.max[1]
         );
     }
 }

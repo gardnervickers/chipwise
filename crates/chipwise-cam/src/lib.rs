@@ -2058,11 +2058,11 @@ fn normalize_operations(
             })
             .ok_or("setup has no operations")?;
         let surface = operation_targets::SurfaceTargets::new(part, document);
-        let index_templates = |operation: &Operation| -> Option<Result<Vec<Value>, String>> {
+        let index_templates = |operation: &Operation| -> Option<Result<IndexTemplates, String>> {
             let model = rotary_model.as_ref()?;
             operation.orientation?;
             Some(index_frame_templates(
-                model, document, operation, &templates,
+                model, part, document, operation, &templates,
             ))
         };
         let roughing = templates
@@ -2159,8 +2159,14 @@ fn normalize_operations(
             operation.order.get_or_insert(index as u32);
             match index_templates(&operation) {
                 Some(Ok(turned)) => {
-                    let mut turned_geometry = turned[index].clone();
-                    apply_workbench_targets(&mut turned_geometry, &operation, &turned, &surface);
+                    let mut turned_geometry = turned.templates[index].clone();
+                    let surface = operation_targets::SurfaceTargets::new(part, &turned.setup);
+                    apply_workbench_targets(
+                        &mut turned_geometry,
+                        &operation,
+                        &turned.templates,
+                        &surface,
+                    );
                     if operation
                         .overrides
                         .contains_key(operation_targets::WORKBENCH_TARGETS)
@@ -2192,10 +2198,14 @@ fn normalize_operations(
                     .as_ref()
                     .is_some_and(|geometry| geometry.get("template").is_some());
             let turned = index_templates(&operation);
-            let resolve_in = match &turned {
-                Some(Ok(turned)) => turned.as_slice(),
-                _ => templates.as_slice(),
+            let (resolve_in, index_surface) = match &turned {
+                Some(Ok(turned)) => (
+                    turned.templates.as_slice(),
+                    Some(operation_targets::SurfaceTargets::new(part, &turned.setup)),
+                ),
+                _ => (templates.as_slice(), None),
             };
+            let surface = index_surface.as_ref().unwrap_or(&surface);
             let mut geometry = match if let Some(Err(refusal)) = &turned {
                 Err(refusal.clone())
             } else if selected {
@@ -2706,13 +2716,16 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
 /// The setup's recognition templates with their surface triangles expressed
 /// in an oriented operation's index frame, so face targets are judged as
 /// the tool sees them there. Levels and contours recognized for the
-/// physical setup are dropped: they belong to that frame.
+/// physical setup are dropped: they belong to that frame. Flat floors are
+/// recognized again in the index frame and follow the setup's templates,
+/// whose positions keep their indices.
 fn index_frame_templates(
     model: &chipwise_kinematics::MachineModel,
+    part: &Part,
     document: &Value,
     operation: &Operation,
     templates: &[Value],
-) -> Result<Vec<Value>, String> {
+) -> Result<IndexTemplates, String> {
     let mount = engine::environment::setup_mount(document)?;
     let index = engine::indexed::resolve(model, &mount, operation, [0.; 6])
         .map_err(|error| error.to_string())?;
@@ -2732,7 +2745,43 @@ fn index_frame_templates(
             .into_inner()
             .to_array()
     };
-    Ok(templates
+    let stock: Bounds = serde_json::from_value(document["stock"].clone())
+        .map_err(|error| format!("setup stock: {error}"))?;
+    let corners: Vec<[f64; 3]> = (0..8)
+        .map(|corner| {
+            chart(std::array::from_fn(|axis| {
+                if corner >> axis & 1 == 0 {
+                    stock.min[axis]
+                } else {
+                    stock.max[axis]
+                }
+            }))
+        })
+        .collect();
+    let min: [f64; 3] = std::array::from_fn(|axis| {
+        corners
+            .iter()
+            .map(|p| p[axis])
+            .fold(f64::INFINITY, f64::min)
+    });
+    let max: [f64; 3] = std::array::from_fn(|axis| {
+        corners
+            .iter()
+            .map(|p| p[axis])
+            .fold(f64::NEG_INFINITY, f64::max)
+    });
+    // The index frame as a setup document: rows take part points into the
+    // chart, and the model point at its origin solves rows·o + t = 0.
+    let matrix = to_chart.to_matrix().to_cols_array_2d();
+    let index_rows: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| matrix[j][i]));
+    let origin_model: [f64; 3] =
+        std::array::from_fn(|j| -(0..3).map(|i| index_rows[i][j] * matrix[3][i]).sum::<f64>());
+    let mut setup = document.clone();
+    setup["rotation"] = json!(index_rows);
+    setup["origin_model"] = json!(origin_model);
+    setup["stock"] = json!({"min":min, "max":max});
+    let flats = plan::indexed_flats(part, &setup)?;
+    let templates = templates
         .iter()
         .map(|template| {
             let mut turned = template.clone();
@@ -2751,7 +2800,15 @@ fn index_frame_templates(
             }
             turned
         })
-        .collect())
+        .chain(flats)
+        .collect();
+    Ok(IndexTemplates { templates, setup })
+}
+
+/// Recognition templates and the setup document of an operation's index frame.
+struct IndexTemplates {
+    templates: Vec<Value>,
+    setup: Value,
 }
 
 fn apply_workbench_targets(

@@ -405,6 +405,81 @@ pub(crate) fn indexed_profile(
     )
 }
 
+/// Flat floors recognized as an oriented operation's index frame sees them,
+/// given a setup document in that frame. Hole and slot recognition belong
+/// to the physical setup, so no floor is reserved for them here.
+pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Value>, String> {
+    let rows: Rows =
+        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
+    let origin_model = v3(&setup["origin_model"])?;
+    let stock: Bounds =
+        serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
+    let frame = Frame {
+        rows,
+        zeroed_on: "custom",
+        shift: scale(rotate(&rows, origin_model), -1.0),
+        stock: (stock.min, stock.max),
+        origin_model,
+        triangles: OnceCell::new(),
+    };
+    let faces = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let mesh = &part.mesh;
+    let all = mesh_triangles(mesh)?;
+    let extent = bounds(
+        &frame
+            .triangles(&all)
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    let diagonal = (0..3)
+        .map(|i| (part.bbox.max[i] - part.bbox.min[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let error = surface_error(
+        mesh,
+        &faces,
+        mesh["deflection_mm"].as_f64().unwrap_or(diagonal * 0.001),
+    )?;
+    let floor = extent.0[2];
+    let positions: Vec<f64> = nums(&mesh["positions"])?
+        .chunks_exact(3)
+        .flat_map(|p| frame.point([p[0], p[1], p[2]]).map(r))
+        .collect();
+    let mut roughing = json!({
+        "kind": strategy_targets::ROUGHING,
+        "top_z": r(stock.max[2]),
+        "floor_z": r(floor),
+        "web_mm": 0.0,
+        "surface_error_mm": (error * 1e4).ceil() / 1e4,
+        "positions": positions,
+        "indices": mesh["indices"].clone(),
+        "face_ranges": mesh["faces"].clone(),
+    });
+    Ok(operation_geometry::solids(
+        mesh,
+        &all,
+        &frame,
+        &faces,
+        extent,
+        floor,
+        &mut roughing,
+        &[],
+        &[],
+        &[],
+        false,
+    )
+    .into_iter()
+    .filter(|op| op["kind"] == strategy_targets::FLAT_FINISH)
+    .collect())
+}
+
 fn nums(v: &Value) -> Result<Vec<f64>, String> {
     v.as_array()
         .ok_or("expected a list of numbers")?

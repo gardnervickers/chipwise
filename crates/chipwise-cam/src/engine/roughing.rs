@@ -133,7 +133,9 @@ impl NextPlanner for Planner {
                 "Roughing containment requires selected pocket features or floor faces.".into(),
             ));
         }
+        // An oriented operation's picks resolve in its own index frame.
         if region.is_some()
+            && op.orientation.is_none()
             && ["rotation", "origin_model"]
                 .iter()
                 .any(|key| input.operation_setup[*key] != input.resolved_setup[*key])
