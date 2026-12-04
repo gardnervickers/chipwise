@@ -57,6 +57,7 @@ pub struct StockContour<'a> {
     cutting: StockCutting,
     feeds: Option<(f64, f64)>,
     ramped_entries: bool,
+    lateral_leads: bool,
     report: OnceLock<StockReport>,
 }
 
@@ -79,16 +80,28 @@ impl StockContour<'_> {
             cutting: self.cutting,
             feeds: self.feeds,
             ramped_entries: true,
+            lateral_leads: self.lateral_leads,
             report: OnceLock::new(),
         }
+    }
+
+    /// Leave finishing entries to the linker's lateral leads, so a finish
+    /// pass enters and leaves off the wall instead of ramping on it. The
+    /// ramped retry keeps entries on the cutter track.
+    pub fn with_lateral_leads(mut self, lateral_leads: bool) -> Self {
+        self.lateral_leads = lateral_leads;
+        self
     }
 }
 
 impl Pattern for StockContour<'_> {
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
-        let (mut prepared, report) =
-            self.profile
-                .prepare_with_stock(ctx, self.cutting, self.ramped_entries)?;
+        let (mut prepared, report) = self.profile.prepare_with_stock(
+            ctx,
+            self.cutting,
+            self.ramped_entries,
+            self.lateral_leads && !self.ramped_entries,
+        )?;
         if let Some((finish, ramp)) = self.feeds.filter(|_| report.rough_rings > 0) {
             for pass in &mut prepared.passes {
                 if let Pass::Chart { path, .. } = pass {
@@ -121,6 +134,7 @@ impl Contour {
             cutting,
             feeds: None,
             ramped_entries: false,
+            lateral_leads: false,
             report: OnceLock::new(),
         }
     }
@@ -130,6 +144,7 @@ impl Contour {
         ctx: &PatternCtx<'_>,
         cutting: StockCutting,
         ramped_entries: bool,
+        lateral_leads: bool,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         let finishing_only = || {
             self.prepare(ctx).map(|prepared| {
@@ -460,8 +475,14 @@ impl Contour {
                         projection,
                     } = pass
                     {
-                        info.prepared_entry = true;
                         *projection = Some(Projection::CheckOnlyAnalytic);
+                        if lateral_leads && info.wear.is_none() && path.depths.is_none() {
+                            // The roughing rings have cleared the band outside
+                            // the finishing skin, so the linker can place the
+                            // requested leads and enter beyond the wall.
+                            continue;
+                        }
+                        info.prepared_entry = true;
                         let ring = Contour2::new(path.segments.clone(), true, tol)
                             .map_err(geometry_error)?;
                         if (ramped_entries || path.depths.is_some()) && info.wear.is_none() {

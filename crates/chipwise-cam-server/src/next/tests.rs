@@ -29,6 +29,8 @@ use super::*;
 
 #[path = "tests/bottom_roughing.rs"]
 mod bottom_roughing;
+#[path = "tests/contour_leads.rs"]
+mod contour_leads;
 #[path = "tests/default_finishing.rs"]
 mod default_finishing;
 #[path = "tests/flat_finish_limits.rs"]

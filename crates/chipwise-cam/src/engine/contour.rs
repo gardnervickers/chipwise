@@ -255,8 +255,10 @@ impl NextPlanner for Planner {
             compensation,
         };
         let wear = compensation == Compensation::Wear;
+        let lead_in = lead(&settings, profile_entry, LEAD_IN, wear).map_err(invalid)?;
+        let lateral_leads = !matches!(lead_in, Lead::None);
         let mut links = pattern.link_options(
-            lead(&settings, profile_entry, LEAD_IN, wear).map_err(invalid)?,
+            lead_in,
             lead(&settings, profile_entry, LEAD_OUT, wear).map_err(invalid)?,
         );
         // When the horizontal lead cannot start in air, feed from outside the
@@ -335,6 +337,7 @@ impl NextPlanner for Planner {
             pattern
                 .from_stock(cutting)
                 .with_feeds(finish_feed, plunge.min(cutting.slot_feed))
+                .with_lateral_leads(lateral_leads)
         });
         let strategy = from_stock
             .as_ref()
