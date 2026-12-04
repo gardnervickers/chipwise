@@ -67,7 +67,7 @@ fn specs_match_their_library_rows() {
             "rest_rough" => RestRough,
             "pencil" => Pencil,
             "trace" => Trace,
-            "slot" => {
+            "slot" | "wrapped_pocket" => {
                 assert_eq!(spec.capabilities.library, None);
                 assert!(spec.capabilities.supported.is_empty());
                 continue;

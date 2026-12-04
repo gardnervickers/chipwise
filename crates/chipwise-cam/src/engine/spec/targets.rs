@@ -317,6 +317,7 @@ pub(crate) const SPOT: &str = "spot";
 pub(crate) const SWARF_FINISH: &str = "swarf_finish";
 pub(crate) const TAP_KIND: &str = "tap";
 pub(crate) const TRACE: &str = "trace";
+pub(crate) const WRAPPED_POCKET: &str = "wrapped_pocket";
 pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
 
 /// Feature family in the STEP analysis document.
