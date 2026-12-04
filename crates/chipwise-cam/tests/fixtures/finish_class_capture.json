@@ -1,9 +1,10 @@
 {
-  "caseCount": 58,
+  "caseCount": 59,
   "cases": [
     {"kind":"","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"Parallel_finish","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"adaptive","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
+    {"kind":"adaptive_experimental","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"bore","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"chamfer","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},
     {"kind":"contour","supportsKind":false,"restKind":false,"canonicalRestKind":false,"supportedSettings":[],"userGeometry":{"Err":"this operation kind cannot be authored directly"},"userGeometryWithoutRoughing":{"Err":"this operation kind cannot be authored directly"}},

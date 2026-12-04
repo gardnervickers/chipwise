@@ -1,8 +1,9 @@
 {
-  "caseCount": 345,
+  "caseCount": 347,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
+    {"case":"name/adaptive_experimental/missing-geometry","input":{"kind":"adaptive_experimental","geometry":null},"result":"Adaptive experimental"},
     {"case":"name/bore/missing-geometry","input":{"kind":"bore","geometry":null},"result":"Bore"},
     {"case":"name/chamfer/missing-geometry","input":{"kind":"chamfer","geometry":null},"result":"Chamfer"},
     {"case":"name/contour/missing-geometry","input":{"kind":"contour","geometry":null},"result":"Contour"},
@@ -195,6 +196,7 @@
     {"case":"tap_designation/2.5/0.45","input":{"major":2.5,"pitch":0.45},"result":"M2.5x0.45"},
     {"case":"name_operation//override-dispatch","input":{"kind":"","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"","name":"Machining operation"}},
     {"case":"name_operation/adaptive/override-dispatch","input":{"kind":"adaptive","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"adaptive","name":"Adaptive"}},
+    {"case":"name_operation/adaptive_experimental/override-dispatch","input":{"kind":"adaptive_experimental","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"adaptive_experimental","name":"Adaptive experimental"}},
     {"case":"name_operation/bore/override-dispatch","input":{"kind":"bore","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"bore","name":"Bore"}},
     {"case":"name_operation/chamfer/override-dispatch","input":{"kind":"chamfer","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"chamfer","name":"Chamfer"}},
     {"case":"name_operation/contour/override-dispatch","input":{"kind":"contour","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"contour","name":"Contour"}},
