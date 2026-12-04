@@ -368,6 +368,8 @@ pub enum OriginZ {
     #[serde(rename = "partTop")]
     PartTop,
     Custom,
+    /// Halfway between the referenced box's top and bottom.
+    Center,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -401,6 +403,9 @@ pub struct Origin {
     /// Position of the work origin in the STEP model's coordinate system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom: Option<[f64; 3]>,
+    /// Shift of the zero from the point chosen above, along the setup's axes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f64; 3]>,
 }
 
 impl Origin {
@@ -415,6 +420,12 @@ impl Origin {
             return Err(
                 "custom origin needs finite model XYZ coordinates within ±1000000 mm".into(),
             );
+        }
+        if self
+            .offset
+            .is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 1e6))
+        {
+            return Err("origin shift needs finite X, Y and Z within ±1000000 mm".into());
         }
         Ok(())
     }

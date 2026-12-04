@@ -47,7 +47,7 @@ pub(super) fn configure_origin(origin: Origin, raw: &Value) -> Result<Origin, St
         return Ok(origin);
     }
     let mut native = serde_json::to_value(origin).map_err(|error| error.to_string())?;
-    for key in ["x", "y", "custom"] {
+    for key in ["x", "y", "custom", "offset"] {
         if let Some(value) = raw.get(key) {
             native[key] = value.clone();
         }
