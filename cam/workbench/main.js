@@ -742,11 +742,30 @@ function heightHover(op, hit) {
   const key = S.live.slot;
   const draft = inspector.drafts.get(`${op.id}:${info.field.key}`)?.parts?.[`${key}.offset`];
   const offset = Number(draft ?? info.value?.[key]?.offset ?? 0) || 0;
-  const at = levelAt(chart, toModel(info.frame, hit.point.toArray()));
+  const {at, what} = snapHeight(info, hit);
   S.heightGhost = {op:op.id, key, z:at + offset};
   syncPlanes();
   const row = heightLevels(info.block, info.value, info.readout).find((r) => r.key === key);
-  return `${row?.label ?? 'Height'} · Z ${levelText({z:at})}${offset ? ` ${offset > 0 ? '+' : '−'} ${levelText({z:Math.abs(offset)})} → ${levelText({z:at + offset})}` : ''} · Click to use`;
+  return `${row?.label ?? 'Height'} · ${what} · Z ${levelText({z:at})}${offset ? ` ${offset > 0 ? '+' : '−'} ${levelText({z:Math.abs(offset)})} → ${levelText({z:at + offset})}` : ''} · Click to use`;
+}
+
+// The level a click on the part sets. A flat face gives its own level. A
+// sloped or upright face (a chamfer, a hole wall) spans many levels, so the
+// pick snaps to its top or bottom edge, whichever the cursor is nearer,
+// rather than to wherever on the slope the cursor happens to be.
+function snapHeight(info, hit) {
+  const chart = info.readout.chart;
+  const level = (p) => levelAt(chart, toModel(info.frame, p));
+  const raw = hit.point.toArray();
+  const at = level(raw);
+  const vertices = hit.face == null ? [] : viewport.faceVertices(hit.face);
+  if (!vertices.length) return {point:raw, at, what:'Point'};
+  const levels = vertices.map(level);
+  const lo = Math.min(...levels), hi = Math.max(...levels);
+  if (hi - lo < 1e-4) return {point:raw, at:lo, what:'Flat face'};
+  const top = hi - at <= at - lo;
+  const z = top ? hi : lo;
+  return {point:vertices[levels.indexOf(z)], at:z, what:top ? 'Top edge of this face' : 'Bottom edge of this face'};
 }
 
 // ---------- status ----------
@@ -1102,7 +1121,11 @@ function click(detail) {
   const feature = featureAt(hit);
   const op = openOp();
   const live = op && liveField(op);
-  if (live?.control.pick && hit) { pickPoint(op, live, hit.point); return; }
+  if (live?.control.pick && hit) {
+    const info = S.live?.slot && heightsOf(op);
+    pickPoint(op, live, info?.readout?.chart ? snapHeight(info, hit).point : hit.point.toArray());
+    return;
+  }
   if (live && feature) { toggleLive(op, live, feature); return; }
   if (op) {
     if (!feature) return;
@@ -1150,10 +1173,10 @@ function liveField(op) {
   return {field, control, state:pending ? {value:pending.value} : stateOf(op.params?.[field.key])};
 }
 
-// A point picked for the heights set from the selection, in the model frame.
+// A point picked for the heights set from the selection (work frame array), saved in the model frame.
 function pickPoint(op, live, point) {
   const setup = S.job.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
-  const model = toModel(setup?.frame, point.toArray()).map((v) => Math.round(v*1e4)/1e4);
+  const model = toModel(setup?.frame, point).map((v) => Math.round(v*1e4)/1e4);
   const draft = `${op.id}:${live.field.key}`;
   const ctx = {kind:S.manifest.kind(op.kind), readouts:op.readouts};
   const parts = inspector.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);

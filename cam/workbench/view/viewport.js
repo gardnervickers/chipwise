@@ -330,6 +330,20 @@ export class Viewport extends EventTarget {
     s.faceIndex = index;
   }
 
+  // Vertices of one face of the active setup's part, in its work frame.
+  faceVertices(id) {
+    const s = this.setups.get(this.active);
+    const face = s?.faces.get(id);
+    if (!face) return [];
+    const src = face.geometry.attributes.position.array, idx = face.geometry.index?.array;
+    const out = [];
+    for (const t of face.triangles) for (let c = 0; c < 3; c++) {
+      const v = idx ? idx[t*3+c] : t*3+c;
+      out.push([src[v*3], src[v*3+1], src[v*3+2]]);
+    }
+    return out;
+  }
+
   faceMesh(s, id) {
     const face = s.faces.get(id);
     if (!face) return null;
