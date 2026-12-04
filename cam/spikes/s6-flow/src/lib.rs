@@ -1,7 +1,8 @@
 use clipper2_rust::{
     ClipType, Clipper64, EndType, FillRule, JoinType, Path64, Paths64, Point64,
     PointInPolygonResult, PolyTree64, area, area_paths, boolean_op_tree_64, difference_64,
-    inflate_paths_64, intersect_64, point_in_polygon, simplify_path, union_64, union_subjects_64,
+    inflate_paths_64, intersect_64, point_in_polygon, ramer_douglas_peucker, simplify_path,
+    union_64, union_subjects_64,
 };
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
@@ -39,6 +40,7 @@ pub struct Section {
 pub struct Pass {
     pub points: Vec<Point>,
     pub wall: bool,
+    pub sample_points: Vec<Point>,
     pub engagement_rad: Vec<f64>,
     pub radial_depth_mm: Vec<f64>,
 }
@@ -513,6 +515,8 @@ fn sample_pass(
     wall: bool,
 ) -> Pass {
     let points: Vec<_> = path.iter().copied().map(mm).collect();
+    let path = sampled(path);
+    let sample_points = path.iter().copied().map(mm).collect();
     let mut engagement_rad = vec![0.0];
     let mut radial_depth_mm = vec![0.0];
     for edge in path.windows(2) {
@@ -523,6 +527,7 @@ fn sample_pass(
     Pass {
         points,
         wall,
+        sample_points,
         engagement_rad,
         radial_depth_mm,
     }
@@ -623,6 +628,7 @@ impl Flow<'_> {
             ) {
                 stretch.extend(departure.into_iter().skip(1));
             }
+            stretch = ramer_douglas_peucker(&stretch, MIN_CHORD * GRID / 20.0);
             remove_short_chords(&mut stretch);
             if stretch.len() < 2 {
                 continue;
@@ -635,6 +641,81 @@ impl Flow<'_> {
                 .push(sample_pass(&stretch, &live, &self.directions, radius, wall));
             self.live = remaining;
         }
+    }
+
+    fn finish_wall(&mut self, wall: &Paths64) -> Result<(), String> {
+        let radius = self.level.tool_radius;
+        let aim = self.level.max_engagement_rad;
+        let limit = 1.25 * aim * self.directions.len() as f64 / (TAU / 2.0);
+        let rail = cuttable_contours(wall.clone(), &self.domain)?;
+        let samples: Vec<_> = rail
+            .iter()
+            .filter(|path| path.len() >= 2)
+            .map(sampled)
+            .collect();
+
+        // Peel an overloaded turn on wider, clearance-side wall offsets.
+        // Restrict each peel to the turn's neighbourhood, then measure the
+        // remaining load on the original wall again.
+        for _ in 0..24 {
+            let live = Region::new(&self.live);
+            let mut relief = Vec::new();
+            for path in &samples {
+                for edge in path.windows(2).filter(|edge| edge[0] != edge[1]) {
+                    if edge_contact(&live, &self.directions, edge, radius).total() as f64 > limit {
+                        relief.extend(sweep(&edge.to_vec(), radius));
+                    }
+                }
+            }
+            if relief.is_empty() {
+                break;
+            }
+            let window = intersect_64(
+                &self.domain,
+                &union_subjects_64(&relief, FillRule::NonZero),
+                FillRule::NonZero,
+            );
+            let mut closest = 2.0 * MIN_CHORD;
+            let mut farthest = radius;
+            let mut peel = Vec::new();
+            while farthest - closest > 2.0 * SAG {
+                let reserve = (closest + farthest) / 2.0;
+                let curves = cuttable_contours(offset(wall, reserve, EndType::Polygon), &window)?;
+                let load = curves
+                    .iter()
+                    .filter(|path| path.len() >= 2)
+                    .flat_map(|path| {
+                        let mut sampled = sampled(path);
+                        remove_short_chords(&mut sampled);
+                        sampled
+                            .windows(2)
+                            .map(|edge| {
+                                let c = edge_contact(&live, &self.directions, edge, radius);
+                                c.total()
+                            })
+                            .max()
+                    })
+                    .max()
+                    .unwrap_or(0);
+                if load as f64 > limit - 1.0 {
+                    closest = reserve;
+                } else {
+                    farthest = reserve;
+                    peel = curves;
+                }
+            }
+            let before = self.passes.len();
+            for cut in peel {
+                self.add(cut, false);
+            }
+            if self.passes.len() == before {
+                break;
+            }
+        }
+        for cut in rail {
+            self.add(cut, true);
+        }
+        Ok(())
     }
 }
 
@@ -772,35 +853,22 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
     loop {
         let solid = union_64(&flow.live, &protected, FillRule::NonZero);
         let band = next_band(&solid, &wall, radius, step);
-        let envelope = if band.wall {
-            wall.clone()
-        } else {
-            union_64(&band.front, &rough_wall, FillRule::NonZero)
-        };
-        // Closing the envelope rounds re-entrant joins on the cleared side.
-        // Keep the original envelope wherever the sampled arc falls inside it.
-        let blend = if band.wall { step / 2.0 } else { radius };
-        let round = offset(
-            &offset(&envelope, blend, EndType::Polygon),
-            -blend,
-            EndType::Polygon,
-        );
-        let frontier = if band.wall {
-            envelope
-        } else {
-            union_64(&envelope, &round, FillRule::NonZero)
-        };
-        let before = flow.passes.len();
-        for cut in cuttable_contours(frontier, &flow.domain)? {
-            flow.add(cut, band.wall);
-        }
         if band.wall {
             break;
         }
+        let envelope = union_64(&band.front, &rough_wall, FillRule::NonZero);
+        // Closing the envelope rounds re-entrant joins on the cleared side.
+        let round = offset(
+            &offset(&envelope, radius, EndType::Polygon),
+            -radius,
+            EndType::Polygon,
+        );
+        let frontier = union_64(&envelope, &round, FillRule::NonZero);
+        let before = flow.passes.len();
+        for cut in cuttable_contours(frontier, &flow.domain)? {
+            flow.add(cut, false);
+        }
         if flow.passes.len() == before {
-            for cut in cuttable_contours(wall.clone(), &flow.domain)? {
-                flow.add(cut, true);
-            }
             break;
         }
         bands += 1;
@@ -808,6 +876,7 @@ pub fn plan(level: &Level) -> Result<Plan, String> {
             return Err("flow reached the band limit without exhausting the open front".into());
         }
     }
+    flow.finish_wall(&wall)?;
     let reach = offset(&flow.domain, radius, EndType::Polygon);
     let reachable_remaining_mm2 = area_paths(&clipper2_rust::intersect_64(
         &flow.live,

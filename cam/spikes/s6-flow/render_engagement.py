@@ -51,7 +51,7 @@ def draw(input_path, plan_path, title, output):
     ]
     lines = [[] for _ in COLORS]
     for run in passes:
-        points = run["points"]
+        points = run.get("sample_points", run["points"])
         for a, b, angle in zip(points, points[1:], run["engagement_rad"][1:]):
             band = sum(angle / aim > limit for limit in LIMITS)
             lines[band].append(f"M{xy(a)}L{xy(b)}")
