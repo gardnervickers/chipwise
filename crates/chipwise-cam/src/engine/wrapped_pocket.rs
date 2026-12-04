@@ -137,7 +137,17 @@ impl NextPlanner for Planner {
         .map_err(|error| invalid(error.to_string()))?;
         // The region and floor come from a picked cylindrical floor face, or
         // are given in chart coordinates.
-        let (region, floor) = match geometry["floor_face"].as_u64() {
+        // A workbench pick arrives as the operation's one target face.
+        let picked = match geometry["faces"].as_array().map(Vec::as_slice) {
+            None | Some([]) => None,
+            Some([face]) => face.as_u64(),
+            Some(_) => {
+                return Err(invalid(
+                    "Pick the one cylindrical floor face of the wrapped pocket".into(),
+                ));
+            }
+        };
+        let (region, floor) = match geometry["floor_face"].as_u64().or(picked) {
             Some(face) => {
                 let face = u32::try_from(face)
                     .map_err(|_| invalid(format!("Face {face} is not in the part")))?;

@@ -13,7 +13,6 @@ use chipwise_toolpath::{MoveKind, Span};
 use super::*;
 use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
 
-const POCKET: &str = "0f6f7a52-4f7e-4a59-9d1e-2d4c0c1b7a10";
 const SPACING_MM: f64 = 0.3;
 
 #[tokio::test]
@@ -58,27 +57,36 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     assert_eq!(draft["settings"]["stock"]["mode"], "cylinder");
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
     let setup = draft["engine"]["setups"][0]["id"].clone();
-    let ops = draft["engine"]["operations"].as_array_mut().unwrap();
-    for op in ops.iter_mut() {
+    for op in draft["engine"]["operations"].as_array_mut().unwrap() {
         op["enabled"] = json!(false);
     }
-    let order = ops.len();
-    ops.push(json!({
-        "id":POCKET,"name":"Wrapped pocket","setup":setup,"kind":"wrapped_pocket","order":order,
-        // Picked like the workbench would: the pocket's floor face. The bar
-        // stock supplies the reference radius.
-        "geometry":{"floor_face":floor_face},
-        "overrides":{"tool":"em3","spindle_rpm":8000.,"feed_mm_min":300.,"plunge_mm_min":100.,
-            "stepdown_mm":0.5,"stepover_mm":1.2}
-    }));
-    let edit = call(&app, "PUT", &file, draft, StatusCode::OK).await;
+    call(&app, "PUT", &file, draft, StatusCode::OK).await;
+    // Added the way the workbench adds it: the kind, then a click on the
+    // pocket's floor face. The bar stock supplies the reference radius.
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":"wrapped_pocket","setup":setup,"targets":{"faces":[format!("face-{floor_face}")]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let pocket = added["op"]["id"].as_str().unwrap().to_owned();
+    let edit = call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{pocket}"),
+        json!({"toolId":"em3"}),
+        StatusCode::OK,
+    )
+    .await;
     let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
     let planned = session.lock().unwrap().require_plan().unwrap();
     let op = edit["job"]["setups"][0]["ops"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|op| op["id"] == POCKET)
+        .find(|op| op["id"] == pocket.as_str())
         .unwrap();
     assert_eq!(op["status"], "generated", "{op}");
     let path = &planned.programs[0].toolpaths[0];

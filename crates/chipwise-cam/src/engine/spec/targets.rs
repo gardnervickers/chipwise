@@ -190,6 +190,9 @@ pub(super) const SWARF: TargetSpec = TargetSpec {
     ..REST
 };
 
+/// One picked face of any shape, resolved as itself in any frame.
+pub(super) const WRAPPED_FLOOR: TargetSpec = SWARF;
+
 pub(super) const FLAT: TargetSpec = TargetSpec {
     feature_kinds: &[FeatureKind::Pocket],
     faces: &[FaceTarget::PlanarUp, FaceTarget::Floor],

@@ -1157,9 +1157,9 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        listed: false,
-        targets: targets::NONE,
+        targets: targets::WRAPPED_FLOOR,
         cutting: cutting::WRAPPED_POCKET,
+        naming: naming::NamingSpec::Fixed("Wrapped pocket"),
         app_supported: capabilities::WRAPPED_APP,
         template: Some(TemplateSpec::new(&[
             "region",
