@@ -20,7 +20,7 @@ const SPACING_MM: f64 = 0.3;
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
-    shaft_wrapped(WRAPPED_POCKET, 10.0, "em3", "wrapped/shaft").await;
+    shaft_wrapped(None, WRAPPED_POCKET, 10.0, "em3", "wrapped/shaft").await;
 }
 
 /// The groove around the shaft: rows and walls turn full circles.
@@ -28,7 +28,14 @@ async fn shaft_wrapped_pocket_posts_with_pivot_math() {
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_groove_runs_all_the_way_around() {
     // The groove floor is the 10.5 mm radius cylinder.
-    shaft_wrapped(WRAPPED_POCKET, 10.5, "em3", "wrapped/shaft-groove").await;
+    shaft_wrapped(
+        Some(SHAFT_GROOVE),
+        WRAPPED_POCKET,
+        10.5,
+        "em3",
+        "wrapped/shaft-groove",
+    )
+    .await;
 }
 
 /// Rotary finishing of the bar's outside: rings around the bar, the ball
@@ -36,23 +43,61 @@ async fn shaft_groove_runs_all_the_way_around() {
 #[tokio::test]
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_rotary_finish_rings_the_bar() {
-    shaft_wrapped(ROTARY_FINISH, 12.0, "bm3", "rotary/shaft-finish").await;
-}
-
-/// Plan one operation of `kind` on the cylinder face of `floor_radius`
-/// with `tool`, then verify, post with pivot math and replay the post.
-async fn shaft_wrapped(kind: &str, floor_radius: f64, tool: &str, case_id: &str) {
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
+    // The bar's outside between its left end and the groove: already at
+    // size, so the rings are planned, posted and replayed without stock
+    // ahead of them.
+    shaft_wrapped(
+        Some(SHAFT_GROOVE),
+        ROTARY_FINISH,
+        12.0,
+        "bm3",
+        "rotary/shaft-finish",
     )
     .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+}
+
+/// The shaft sample with a groove all the way around it.
+const SHAFT_GROOVE: &[u8] = include_bytes!("../../../../../cam/samples/shaft-groove.step");
+
+/// Plan one operation of `kind` on the cylinder face of `floor_radius`
+/// with `tool`, then verify, post with pivot math and replay the post. The
+/// part is the shaft sample, or `step` opened with the sample's settings.
+async fn shaft_wrapped(
+    step: Option<&[u8]>,
+    kind: &str,
+    floor_radius: f64,
+    tool: &str,
+    case_id: &str,
+) {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let job = match step {
+        None => {
+            let created = call(
+                &app,
+                "POST",
+                "/api/jobs",
+                json!({"sample":"shaft"}),
+                StatusCode::ACCEPTED,
+            )
+            .await;
+            format!("/api/jobs/{}", created["jobId"].as_str().unwrap())
+        }
+        Some(step) => {
+            let (job, _) = upload(&app, "shaft-groove.step", step, None).await;
+            call(
+                &app,
+                "PATCH",
+                &format!("{job}/settings"),
+                json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
+                    "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+                    "workholding":"none"}),
+                StatusCode::OK,
+            )
+            .await;
+            job
+        }
+    };
     wait_for_plan(&app, &job).await;
     let file = format!("{job}/file");
     let part = server
