@@ -693,13 +693,45 @@ function syncPlanes() {
   const rows = heightLevels(info.block, info.value, info.readout);
   const planes = rows.filter((row) => row.z != null).map((row, i) => ({
     corners:work(planeCorners(chart, row.z)), color:row.color, label:row.label, text:levelText(row),
-    strong:S.heightHover === row.key || live === row.key, at:.06 + .22*i,
+    strong:S.heightHover === row.key || live === row.key,
   }));
   const ghost = S.heightGhost?.op === op.id && rows.find((row) => row.key === S.heightGhost.key);
   if (ghost) planes.push({corners:work(planeCorners(chart, S.heightGhost.z)), color:ghost.color, ghost:true, strong:true,
-    label:ghost.label, text:levelText({z:S.heightGhost.z}), at:.5});
+    label:ghost.label, text:levelText({z:S.heightGhost.z})});
   viewport.setPlanes(planes);
+  S.planeTags = planes;
+  placeTags();
 }
+
+// Plane labels sit in a column beside the planes, between the side panes,
+// stacked so none covers another, each with a leader to its plane.
+function placeTags() {
+  const box = $('#planetags');
+  const tags = S.planeTags ?? [];
+  if (!tags.length) { box.hidden = true; box.innerHTML = ''; return; }
+  const r = viewport.canvas.getBoundingClientRect();
+  const left = $('#left'), right = $('#right');
+  const lo = (left && !left.hidden ? left.getBoundingClientRect().right - r.left : 0) + 12;
+  const hi = (right && !right.classList.contains('shut') ? right.getBoundingClientRect().left - r.left : r.width) - 12;
+  const WIDTH = 150, GAP = 28;
+  const anchors = tags.map((tag) => viewport.projectAll(tag.corners).filter((p) => !p.behind)
+    .reduce((best, p) => !best || p.x > best.x ? p : best, null));
+  const xs = anchors.filter(Boolean).map((p) => p.x);
+  if (!xs.length) { box.hidden = true; return; }
+  const x = Math.max(lo, Math.min(Math.max(...xs) + 28, hi - WIDTH));
+  const order = tags.map((tag, i) => ({tag, at:anchors[i]})).filter((t) => t.at).sort((a, b) => a.at.y - b.at.y);
+  let y = -Infinity;
+  for (const t of order) { t.y = Math.max(t.at.y, y + GAP); y = t.y; }
+  const over = y - (r.height - 70);
+  if (over > 0) for (const t of order) t.y -= over;
+  box.hidden = false;
+  box.innerHTML = `<svg width="${r.width}" height="${r.height}" aria-hidden="true">${order.map((t) =>
+    `<line x1="${Math.min(t.at.x, hi).toFixed(1)}" y1="${t.at.y.toFixed(1)}" x2="${x.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="${t.tag.color}" stroke-opacity=".7"/>`).join('')}</svg>` +
+    order.map((t) => `<div class="ptag${t.tag.strong ? ' on' : ''}${t.tag.ghost ? ' ghost' : ''}" style="left:${x.toFixed(1)}px;top:${(t.y - 11).toFixed(1)}px;--hc:${t.tag.color}">
+      <b>${h(t.tag.label)}</b><span>${h(t.tag.text)}</span></div>`).join('');
+}
+
+viewport.addEventListener('render', () => { if (S.planeTags?.length) placeTags(); });
 
 // While a height is being picked, the level under the cursor with the
 // height's offset, and what the lens says about it.

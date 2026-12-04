@@ -244,6 +244,13 @@ details>.fields,details>.stack{margin-top:10px}
 .opt em{font:600 10px var(--f-label);letter-spacing:.1em;font-style:normal;color:var(--cyan);margin-left:6px}
 .opt .n{width:26px;height:26px;border-radius:50%;border:1.5px solid var(--hair);display:grid;place-items:center;margin-left:4px;font:500 12px var(--f-num)}
 
+#planetags{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+#planetags svg{position:absolute;left:0;top:0}
+.ptag{position:absolute;display:flex;gap:8px;align-items:baseline;height:22px;box-sizing:border-box;padding:0 9px;border-radius:6px;white-space:nowrap;background:var(--glass);border:1px solid color-mix(in srgb,var(--hc) 60%,transparent)}
+.ptag b{font:600 12px var(--f-label);letter-spacing:.06em;text-transform:uppercase;color:var(--hc);line-height:20px}
+.ptag span{font:12px var(--f-num);color:var(--ink)}
+.ptag.on{border-color:var(--hc);background:color-mix(in srgb,var(--hc) 18%,var(--glass))}
+.ptag.ghost{border-style:dashed}
 #lens{position:absolute;left:0;top:0;pointer-events:none;padding:4px 9px;border-radius:8px;font-size:12.5px;white-space:nowrap;background:var(--glass);border:1px solid var(--hair);color:var(--cyan)}
 #lens b{font-family:var(--f-num);font-weight:500}
 #lens .left{color:var(--amber-ink)}

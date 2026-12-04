@@ -704,6 +704,9 @@ export class Viewport extends EventTarget {
     return {face, point, normal};
   }
 
+  // Screen positions of setup-frame points given as arrays.
+  projectAll(points) { return points.map((p) => this.project(new V3(...p))); }
+
   // Screen position of a setup-frame point, in CSS pixels relative to the canvas.
   project(point) {
     const p = point.clone().applyMatrix4(this.work.matrixWorld).project(this.camera);
@@ -726,11 +729,7 @@ export class Viewport extends EventTarget {
   // color, label, strong, ghost}]. A strong plane is the one being looked
   // at; a ghost is a level being picked, drawn dashed.
   setPlanes(planes = []) {
-    for (const child of [...this.planes.children]) {
-      this.planes.remove(child);
-      child.traverse((node) => node.material?.map?.dispose());
-      dispose(child);
-    }
+    for (const child of [...this.planes.children]) { this.planes.remove(child); dispose(child); }
     for (const plane of planes) {
       const corners = plane.corners.map((c) => new V3(...c));
       const color = new THREE.Color(plane.color);
@@ -743,27 +742,6 @@ export class Viewport extends EventTarget {
       edge.computeLineDistances();
       edge.renderOrder = 9;
       this.planes.add(sheet, edge);
-      if (!plane.label) continue;
-      const canvas = document.createElement('canvas');
-      canvas.width = 320; canvas.height = 56;
-      const g = canvas.getContext('2d');
-      g.fillStyle = 'rgba(9,22,43,.88)'; g.strokeStyle = plane.color; g.lineWidth = plane.strong ? 3 : 1.5;
-      g.beginPath(); g.roundRect(3,6,314,44,10); g.fill(); g.stroke();
-      g.textBaseline = 'middle';
-      g.fillStyle = plane.color; g.font = '600 22px Barlow Condensed, Barlow, sans-serif';
-      g.fillText(plane.label.toUpperCase(),16,29);
-      g.fillStyle = '#eaf2ff'; g.font = '500 22px JetBrains Mono, monospace'; g.textAlign = 'right';
-      g.fillText(plane.text ?? '',302,29);
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(canvas),depthTest:false,transparent:true}));
-      const s = this.setups.get(this.active);
-      const width = Math.max(14, Math.min(36, (s?.radius ?? 80)*.32));
-      sprite.scale.set(width,width*56/320,1);
-      // Labels hang off the plane's -X edge, away from the inspector, spread
-      // along it so close levels do not cover each other.
-      sprite.position.copy(corners[0]).lerp(corners[3],plane.at ?? .5);
-      sprite.center.set(1.06,.5);
-      sprite.renderOrder = 10;
-      this.planes.add(sprite);
     }
     this.dirty();
   }
