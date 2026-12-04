@@ -410,6 +410,10 @@ fn rank_wall(
     new_arrival: bool,
     trial: Trial,
 ) {
+    // A new arrival cannot beat a continuation, regardless of residue.
+    if new_arrival && best.as_ref().is_some_and(|((arrival, _), _)| !arrival) {
+        return;
+    }
     if let Some(after) = remaining_after_pass(remaining, &trial.material) {
         let rank = (new_arrival, after);
         if best.as_ref().is_none_or(|(current, _)| rank < *current)

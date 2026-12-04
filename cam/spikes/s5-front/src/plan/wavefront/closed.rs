@@ -68,9 +68,17 @@ pub(super) fn certify_travel(planner: &mut Planner<'_>, trial: &mut Trial, enclo
         trial.join = Join::Lift(Some(start));
         trial.return_link.clear();
     }
+    let Some(last_clear) = trial.clear_chords.iter().rposition(|&clear| clear) else {
+        return;
+    };
     let mut field = planner.field.clone();
-    for (chord, clear) in trial.chain.windows(2).zip(&mut trial.clear_chords) {
-        *clear &= field.clear_link(chord[0], chord[1], radius);
+    for (chord, clear) in trial
+        .chain
+        .windows(2)
+        .zip(&mut trial.clear_chords)
+        .take(last_clear + 1)
+    {
+        *clear = *clear && field.clear_link(chord[0], chord[1], radius);
         if !*clear {
             field.stamp(chord[0], chord[1], planner.radius);
         }
@@ -158,14 +166,13 @@ pub(super) fn next(
                 PassFamily::OneWayOffset
             };
             match prepare(planner, &contour, frame, component, remaining).and_then(
-                |mut candidate| {
+                |(mut candidate, after)| {
                     super::arrival::check(planner, &mut candidate.trial)?;
-                    Ok(candidate)
+                    Ok((candidate, after))
                 },
             ) {
-                Ok(candidate) => {
+                Ok((candidate, after)) => {
                     mark("closed.contour_accepted");
-                    let after = candidate.trial.material.residue_cells().count();
                     if best.as_ref().is_none_or(|(prior, _, _)| after < *prior) {
                         best = Some((after, candidate, family));
                     }
@@ -573,23 +580,25 @@ fn prepare(
     frame: Frame,
     component: &Component,
     remaining: usize,
-) -> Result<Candidate, Block> {
+) -> Result<(Candidate, usize), Block> {
     let failure = if contour.closed {
         mark("closed.lap");
         match passes::prepare(planner, contour, false, false, frame) {
-            Ok(candidate)
-                if remaining_after_pass(remaining, &candidate.trial.material).is_some() && {
-                    let prior = prior_bodies(planner, PassFamily::OffsetRing);
-                    candidate.trial.chain.windows(2).all(|w| {
-                        interior_legal(planner, w[0], w[1])
-                            && !prior.crosses(w[0], w[1], planner.step)
-                    })
-                } =>
-            {
-                mark("closed.lap_accepted");
-                return Ok(candidate);
+            Ok(candidate) => {
+                if let Some(after) = remaining_after_pass(remaining, &candidate.trial.material)
+                    && {
+                        let prior = prior_bodies(planner, PassFamily::OffsetRing);
+                        candidate.trial.chain.windows(2).all(|w| {
+                            interior_legal(planner, w[0], w[1])
+                                && !prior.crosses(w[0], w[1], planner.step)
+                        })
+                    }
+                {
+                    mark("closed.lap_accepted");
+                    return Ok((candidate, after));
+                }
+                "closed lap crosses a prior ring or removes too little stock"
             }
-            Ok(_) => "closed lap crosses a prior ring or removes too little stock",
             Err(block) => block.reason,
         }
     } else {
@@ -658,7 +667,7 @@ fn prepare_spans(
     finishing: bool,
     wall: bool,
     remaining: usize,
-) -> Result<Candidate, Block> {
+) -> Result<(Candidate, usize), Block> {
     mark("closed.spans");
     let family = if wall {
         PassFamily::WallOffset
@@ -724,15 +733,13 @@ fn prepare_spans(
             if let Some(block) = trial.blocked.take() {
                 failure = block;
             }
+            if trial.chain.len() <= lead_chords + 1 || (finishing && !planner.finish_budget(&trial))
+            {
+                continue;
+            }
             let Some(after) = remaining_after_pass(remaining, &trial.material) else {
                 continue;
             };
-            if trial.chain.len() <= lead_chords + 1 {
-                continue;
-            }
-            if finishing && !planner.finish_budget(&trial) {
-                continue;
-            }
             let full = trial.chain.last() == Some(&body.points[(i + count) % n]);
             let (trial, end) = if wall {
                 mark("closed.departure_lift");
@@ -755,7 +762,7 @@ fn prepare_spans(
             mark("closed.span_accepted");
             if full && end != Ending::Lift && (!body.closed && i == 0) {
                 mark("closed.span_full_selection");
-                return Ok(candidate);
+                return Ok(span_result(candidate, after));
             }
             if best.as_ref().is_none_or(|(prior, _)| after < *prior) {
                 best = Some((after, candidate));
@@ -765,7 +772,22 @@ fn prepare_spans(
     if best.is_some() {
         mark("closed.span_ranked_selection");
     }
-    best.map(|(_, candidate)| candidate).ok_or(failure)
+    best.map(|(after, candidate)| span_result(candidate, after))
+        .ok_or(failure)
+}
+
+fn span_result(candidate: Candidate, body_residue: usize) -> (Candidate, usize) {
+    // A lifted ending retains the certified body. A successful roll-off
+    // can add cutting chords, so count its stock only on the selected span.
+    let after = if candidate
+        .endings
+        .is_some_and(|ends| ends[1] == Ending::Lift)
+    {
+        body_residue
+    } else {
+        candidate.trial.material.residue_cells().count()
+    };
+    (candidate, after)
 }
 
 pub(super) fn interior_legal(planner: &Planner<'_>, a: Point, b: Point) -> bool {
@@ -1004,7 +1026,7 @@ fn finish_pocket_walls(planner: &mut Planner<'_>, frame: Frame, budget: &mut usi
                         })
                     });
                 match candidate {
-                    Ok(candidate) => {
+                    Ok((candidate, _)) => {
                         next = Some(candidate);
                         break;
                     }

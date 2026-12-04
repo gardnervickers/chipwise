@@ -3,6 +3,10 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::inventory::mark;
+#[path = "arrival_stock.rs"]
+mod trial_stock;
+use trial_stock::{TrialStock, WallArrivalMemo};
+
 use crate::{
     clearance::ClearedColumns,
     eval::{FinishStretch, SectionTravelStock, TravelDomain},
@@ -104,6 +108,7 @@ pub(in super::super) struct Replay {
     chart: Chart,
     depth: f64,
     wall_retry: bool,
+    wall_arrival_memo: RefCell<WallArrivalMemo>,
     stock: Option<ClearedColumns>,
     section: Option<CutReplay>,
     travel: SectionTravelStock,
@@ -126,6 +131,7 @@ impl Replay {
             chart,
             depth: level.depth,
             wall_retry,
+            wall_arrival_memo: RefCell::default(),
             stock: stock.cloned(),
             section: (stock.is_some() || super::bites::enabled())
                 .then(|| CutReplay::new(level, None))
@@ -267,6 +273,9 @@ impl Replay {
     }
 
     pub(super) fn sync(&mut self, path: &[PathPoint]) {
+        if self.consumed < path.len() {
+            self.wall_arrival_memo.get_mut().clear();
+        }
         for i in self.consumed..path.len() {
             let [a, b] = [path[i - 1], path[i]].map(|p| self.chart.world_pose(p));
             self.travel.stamp(a, b);
@@ -349,6 +358,7 @@ pub(super) fn split_load(planner: &mut Planner<'_>) -> Option<SplitLoad> {
 pub(super) fn rewind_trailing_travel(planner: &mut Planner<'_>) {
     if let Some(replay) = &mut planner.closed_arrivals {
         replay.consumed = replay.consumed.min(planner.path.len());
+        replay.wall_arrival_memo.get_mut().clear();
     }
 }
 
@@ -398,9 +408,11 @@ pub(super) fn unposted_travel(planner: &mut Planner<'_>) -> Option<SectionTravel
 /// The section raster follows the emitted prefix, including the cuts on
 /// this run. Keep a chord fed if that raster cannot clear it as travel.
 pub(super) fn certify_wall_travel(planner: &mut Planner<'_>, trial: &mut Trial) {
-    if !trial.clear_chords.contains(&true) {
+    // Later cuts cannot change an earlier travel verdict. Only replay
+    // the prefix ending at the last chord still marked as travel.
+    let Some(last_clear) = trial.clear_chords.iter().rposition(|&clear| clear) else {
         return;
-    }
+    };
     let Some(mut travel) = section_travel(planner, false) else {
         return;
     };
@@ -427,7 +439,7 @@ pub(super) fn certify_wall_travel(planner: &mut Planner<'_>, trial: &mut Trial) 
             });
         needs_check.then_some(())?;
         Some((
-            replay.stock.clone()?,
+            TrialStock::wall(replay.stock.as_ref()?, &replay.wall_arrival_memo),
             replay.section.clone()?,
             domain,
             replay.depth,
@@ -439,10 +451,11 @@ pub(super) fn certify_wall_travel(planner: &mut Planner<'_>, trial: &mut Trial) 
         .chain
         .windows(2)
         .zip(&mut trial.clear_chords)
+        .take(last_clear + 1)
         .enumerate()
     {
         let [a, b] = [pair[0], pair[1]];
-        *clear &= travel.clear(a, b);
+        *clear = *clear && travel.clear(a, b);
         if let Some((stock, section, domain, depth, chart, first)) = &mut wall_replay {
             let [from, to] = [a, b].map(|point| {
                 chart.world_pose(PathPoint {
@@ -459,9 +472,9 @@ pub(super) fn certify_wall_travel(planner: &mut Planner<'_>, trial: &mut Trial) 
                 && index >= *first
                 && !domain.legal(aw, bw)
                 && wall_contact(a, b)
-                && !stock.clear_arrival(bw, *depth)
+                && !stock.clear_wall_arrival(bw, *depth)
                 && section
-                    .committed_climb(stock, aw, bw, *depth, false)
+                    .committed_climb(stock.get(), aw, bw, *depth, false)
                     .is_ok()
                 && section.sweep(aw, bw, true, false).is_ok();
             if cut {
@@ -678,7 +691,7 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
     // sweep can leave material inside that footprint at the cutting floor.
     let check_air = (trial.spiral || (replay.bite_trial && trial.wall_contour_start.is_some()))
         && trial.clear_chords.contains(&true);
-    let mut wall_stock = check_air.then(|| stock.clone());
+    let mut wall_stock = check_air.then(|| TrialStock::new(stock));
     if let Some(stock) = &mut wall_stock {
         for pair in trial.lead.windows(2) {
             let [a, b] = [pair[0], pair[1]].map(world);
@@ -692,7 +705,8 @@ pub(super) fn check(planner: &mut Planner<'_>, trial: &mut Trial) -> Result<(), 
         if (trial.wall_contour_start.is_some() || check_air)
             && trial.clear_chords.get(index) == Some(&true)
         {
-            if wall_stock.as_ref().is_some_and(|stock| {
+            if wall_stock.as_mut().is_some_and(|stock| {
+                let stock = stock.get();
                 !stock.clear_link(a.xy(), b.xy(), replay.depth)
                     && !stock.clear_arrival(b.xy(), replay.depth)
             }) {
@@ -757,9 +771,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &mut Trial) -> Result
             reason: "wall recovery has no arrival on scheduled stock",
         });
     }
-    // The prefix certificate can use the synchronized stock cache.
-    // Clone only for replaying the tentative wall chords.
-    let mut stock = stock.clone();
+    let mut stock = TrialStock::new(stock);
     let mut section = section.clone();
     let chords = trial.lead.windows(2).map(|chord| (chord, false)).chain(
         trial.chain.windows(2).enumerate().map(|(i, chord)| {
@@ -773,6 +785,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &mut Trial) -> Result
     for (chord, clear) in chords {
         let [a, b] = [world(chord[0]), world(chord[1])];
         if clear {
+            let stock = stock.get();
             if !stock.clear_link(a, b, depth) && !stock.clear_arrival(b, depth) {
                 mark("arrival.wall_run_no_transfer");
                 return Err(Block {
@@ -788,7 +801,7 @@ pub(super) fn check_wall(planner: &mut Planner<'_>, trial: &mut Trial) -> Result
             .any(|span| span.from == chord[0] && span.to == chord[1]);
         if super::wedge::certify_floor_chord(&mut section, a, b, finishing).is_err() {
             if section
-                .committed_climb(&stock, a, b, depth, finishing)
+                .committed_climb(stock.get(), a, b, depth, finishing)
                 .is_err()
             {
                 mark("arrival.wall_run_load_refused");
