@@ -46,7 +46,7 @@ impl StockBlank {
         }
     }
 
-    fn signed_distance(self, point: Point3) -> f64 {
+    pub(crate) fn signed_distance(self, point: Point3) -> f64 {
         let (q, epsilon) = match self {
             StockBlank::Box(bounds) => {
                 let q = (bounds.min - point).max(point - bounds.max);

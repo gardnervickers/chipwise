@@ -416,7 +416,6 @@ details>.fields,details>.stack{margin-top:10px}
 #route button:hover{color:var(--ink)}
 #route button[aria-current=step]{color:var(--ink);background:rgba(143,214,255,.13);box-shadow:inset 0 0 0 1px rgba(143,214,255,.5)}
 #route button[aria-current=step] .no{border-color:var(--cyan);color:var(--cyan)}
-#route button.locked{opacity:.6}
 #route .dots{width:14px;border-top:1.5px dotted var(--hair)}
 @media (max-width:1280px){#route button{font-size:0;gap:0;padding:4px}#route button .no{font-size:11px}}
 
@@ -431,12 +430,33 @@ details>.fields,details>.stack{margin-top:10px}
 .step.needs i{background:none;border:1.5px solid var(--amber)}
 .step.open{background:rgba(143,214,255,.10);box-shadow:inset 0 0 0 1px rgba(143,214,255,.45)}
 .step.open i{background:none;border:1.5px solid var(--cyan)}
+.step span{min-width:0}
 .step b{display:block;font-weight:600}
 .step small{display:block;color:var(--ink-2);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .step kbd{font:11px var(--f-num);color:var(--ink-2);opacity:.6}
 .then{margin-top:10px;padding:10px 8px 0;border-top:1px solid var(--hair);display:flex;flex-direction:column;gap:4px;align-items:flex-start}
 .stepnav{flex-direction:row!important;justify-content:space-between}
 .sec.gate{background:rgba(245,165,36,.07);border-radius:10px;padding:10px;border:1px solid rgba(245,165,36,.3)}
-.kids.locked .op{opacity:.45;pointer-events:none}
-.gaterow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 8px 8px 33px;font-size:12.5px;color:var(--amber-ink)}
 .btn.small{padding:3px 9px;font-size:12px}
+/* A toolpath's settings as stacked steps: one open, the rest one line each. */
+.ostep{border-top:1px solid var(--hair)}
+.ostep:first-of-type{border-top:0}
+.ohead{display:grid;grid-template-columns:12px 1fr auto;gap:10px;align-items:center;width:100%;text-align:left;padding:9px 14px}
+.ohead:hover{background:var(--glass-2)}
+.ohead i{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--ink-2);opacity:.7}
+.ohead i.dot{background:var(--cyan);border-color:var(--cyan);opacity:1}
+.ohead.warn i{border-color:var(--amber);background:var(--amber);opacity:1}
+.ohead b{display:block;font-weight:600}
+.ohead small{display:block;color:var(--ink-2);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ohead kbd{font:11px var(--f-num);color:var(--ink-2);opacity:.6}
+.ostep.open{background:rgba(143,214,255,.05)}
+.ostep.open>.ohead b{color:var(--cyan)}
+.obody>.sec:first-child{padding-top:2px}
+summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--cyan);margin-left:6px;vertical-align:middle}
+/* A setup's steps as chips above its toolpaths; an unset zero is an error. */
+.schips{display:flex;flex-wrap:wrap;gap:4px;padding:4px 8px 6px 33px}
+.schip{font-size:11.5px;padding:2px 8px;border-radius:99px;border:1px solid var(--hair);color:var(--ink-2);white-space:nowrap}
+.schip:hover{color:var(--ink);border-color:rgba(143,214,255,.5)}
+.schip.warn{color:var(--amber-ink);border-color:rgba(245,165,36,.45)}
+.schip.err{color:var(--bad);border-color:currentColor;background:rgba(255,107,107,.08)}
+#route button.err .no{border-color:var(--bad);color:var(--bad)}

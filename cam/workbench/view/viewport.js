@@ -155,6 +155,9 @@ export class Viewport extends EventTarget {
     this.lines.renderOrder = 11;
     this.lineMaterial = new THREE.LineBasicMaterial({color:0x8fd6ff,depthTest:false,transparent:true});
     this.work.add(this.lines);
+    // The line a setup's part turns about on a rotary table, when shown.
+    this.axis = null;
+    this.axisMaterial = new THREE.LineDashedMaterial({color:0xf5a524,dashSize:3,gapSize:2,depthTest:false,transparent:true});
 
     this.setups = new Map();     // id → {group, part, fixtures, paths, volume, frame, center, ...}
     this.active = null;
@@ -390,6 +393,19 @@ export class Viewport extends EventTarget {
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map((p) => new V3(...p))),this.lineMaterial);
       line.renderOrder = 11;
       this.lines.add(line);
+    }
+    this.dirty();
+  }
+
+  // Draws the rotary axis as a dashed line between two setup-frame points;
+  // null hides it.
+  setAxis(ends = null) {
+    if (this.axis) { this.work.remove(this.axis); this.axis.geometry.dispose(); this.axis = null; }
+    if (ends) {
+      this.axis = new THREE.Line(new THREE.BufferGeometry().setFromPoints(ends.map((p) => new V3(...p))), this.axisMaterial);
+      this.axis.computeLineDistances();
+      this.axis.renderOrder = 11;
+      this.work.add(this.axis);
     }
     this.dirty();
   }

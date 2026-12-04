@@ -43,6 +43,8 @@ fn finish_lobe_for(
     op.depth = pattern.level;
     let mut link_options = stock_entry();
     link_options.ordering = finish::link_options().ordering;
+    // The levels ride up onto the lobe; keep the tool down across (#61).
+    link_options.join_contact_transitions = true;
     let report = GateRun::verify(&Slice {
         preparation: &[],
         case: &case,
@@ -171,7 +173,6 @@ fn export_lobe_helix_lab_case() {
 /// stepping in toward the axis, each riding up onto the lobe where it stands
 /// higher. The posted, replayed program removes stock and never gouges.
 #[test]
-#[ignore = "the linker cannot yet join a prepared pass across contact transitions (#61)"]
 fn rings_rough_the_lobe_in_levels_without_gouging() {
     let mut case = part();
     case.stock = StockShape::Cylinder {
@@ -201,6 +202,8 @@ fn rings_rough_the_lobe_in_levels_without_gouging() {
     op.allowance = 0.3;
     let mut link_options = stock_entry();
     link_options.ordering = finish::link_options().ordering;
+    // The levels ride up onto the lobe; keep the tool down across (#61).
+    link_options.join_contact_transitions = true;
     let report = GateRun::verify(&Slice {
         preparation: &[],
         case: &case,

@@ -221,8 +221,21 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         {
             depth = skin;
         }
-        let axial_stock =
+        let mut axial_stock =
             self.axial_stock(curve, axis, depth, sweep_radius, MAX_AXIAL_SWEEP_SPLITS)?;
+        // Stock tangent to the swept cylinder, such as a wall left by an
+        // earlier cutter of the same radius, cannot be separated from it by
+        // finite boxes. The band boundary is a convention, so move it inward
+        // by the tolerance before reporting the check as unresolved.
+        if axial_stock == StockAbove::Unresolved && sweep_radius > 2.0 * tolerance {
+            axial_stock = self.axial_stock(
+                curve,
+                axis,
+                depth,
+                sweep_radius - tolerance,
+                MAX_AXIAL_SWEEP_SPLITS,
+            )?;
+        }
         let top_bound = match axial_stock {
             StockAbove::Clear { top_bound_mm } => top_bound_mm,
             StockAbove::Occupied { tip, point } => {
