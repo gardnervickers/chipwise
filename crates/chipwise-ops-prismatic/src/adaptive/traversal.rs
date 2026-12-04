@@ -246,6 +246,7 @@ pub(super) fn clear_level(
                 descent,
                 wall_tolerance.max(1e-7),
                 clockwise,
+                strategy.ramp_angle,
                 // An extended picked pocket can have its widest spot
                 // outside the stock. Use a helix that opens the material
                 // in this level so the following levels have an entry.
@@ -270,6 +271,7 @@ pub(super) fn clear_level(
                 descent,
                 wall_tolerance,
                 clockwise,
+                strategy.ramp_angle,
                 |from, to| stock.legal(from, to),
             ) {
                 if timings {

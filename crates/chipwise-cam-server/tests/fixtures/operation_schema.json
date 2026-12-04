@@ -889,6 +889,19 @@
           "family": "allowances"
         },
         {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
+        },
+        {
           "key": "toolId",
           "native": "tool",
           "label": "Tool",
@@ -927,23 +940,6 @@
           "tier": "hidden",
           "editable": true,
           "family": "cut"
-        },
-        {
-          "key": "chipClearance",
-          "native": "chip_clearance",
-          "label": "Clear chips in deep closed cavities",
-          "unit": "",
-          "type": "bool",
-          "valueKind": "Bool",
-          "choices": null,
-          "default": true,
-          "tier": "standard",
-          "editable": true,
-          "family": "links",
-          "visibleWhen": {
-            "key": "chipClearance",
-            "truthy": true
-          }
         }
       ],
       "capabilities": {
@@ -1517,6 +1513,19 @@
           "family": "leads"
         },
         {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
+        },
+        {
           "key": "restFrom",
           "native": null,
           "label": "Rest from",
@@ -1581,23 +1590,6 @@
           "tier": "hidden",
           "editable": true,
           "family": "cut"
-        },
-        {
-          "key": "chipClearance",
-          "native": "chip_clearance",
-          "label": "Clear chips in deep closed cavities",
-          "unit": "",
-          "type": "bool",
-          "valueKind": "Bool",
-          "choices": null,
-          "default": true,
-          "tier": "standard",
-          "editable": true,
-          "family": "links",
-          "visibleWhen": {
-            "key": "chipClearance",
-            "truthy": true
-          }
         }
       ],
       "capabilities": {
@@ -2171,6 +2163,19 @@
           "family": "leads"
         },
         {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
+        },
+        {
           "key": "restFrom",
           "native": null,
           "label": "Rest from",
@@ -2235,23 +2240,6 @@
           "tier": "hidden",
           "editable": true,
           "family": "cut"
-        },
-        {
-          "key": "chipClearance",
-          "native": "chip_clearance",
-          "label": "Clear chips in deep closed cavities",
-          "unit": "",
-          "type": "bool",
-          "valueKind": "Bool",
-          "choices": null,
-          "default": true,
-          "tier": "standard",
-          "editable": true,
-          "family": "links",
-          "visibleWhen": {
-            "key": "chipClearance",
-            "truthy": true
-          }
         }
       ],
       "capabilities": {
@@ -6432,6 +6420,19 @@
           "editable": true,
           "family": "leads",
           "widget": "profileStart"
+        },
+        {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "toolId",
@@ -12841,6 +12842,19 @@
           "tier": "standard",
           "editable": true,
           "family": "heights"
+        },
+        {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "toolId",

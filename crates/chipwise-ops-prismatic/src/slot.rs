@@ -13,7 +13,8 @@ use chipwise_geom::{Point2, Point3, PointIn, Vec2, plane2d::Seg2};
 use chipwise_toolpath::MoveKind;
 use serde::Deserialize;
 
-const RAMP_ANGLE_DEG: f64 = 3.0;
+/// Default zigzag ramp incline in degrees.
+pub const DEFAULT_RAMP_ANGLE_DEG: f64 = 3.0;
 const MAX_LEVELS: usize = 4096;
 const MAX_TRACKS: usize = 512;
 const CHIP_STATION_SPACING_MM: f64 = 5.0;
@@ -66,6 +67,8 @@ pub struct SlotOptions {
     pub extra_clearance_mm: f64,
     /// Enable periodic withdrawals for chip evacuation.
     pub chip_clearance: bool,
+    /// Zigzag ramp incline from the level plane, in degrees.
+    pub ramp_angle_deg: f64,
 }
 
 /// The residual in an internal corner, in chart coordinates.
@@ -135,7 +138,7 @@ impl Slotting {
             safe_distance: self.options.extra_clearance_mm.max(2.0),
             chip_clearance: self.options.chip_clearance,
             entry: vec![EntryStyle::RampZigzag {
-                ramp_angle: RAMP_ANGLE_DEG.to_radians(),
+                ramp_angle: self.options.ramp_angle_deg.to_radians(),
             }],
             ..LinkOptions::default()
         }
@@ -267,7 +270,7 @@ impl Pattern for Slotting {
                 },
             );
             if !profile.open() {
-                if !path.ramp(start, end, depth) {
+                if !path.ramp(start, end, depth, options.ramp_angle_deg) {
                     return Err(invalid(
                         "The slot is too short to fit a centreline ramp at this stepdown.",
                     ));
@@ -531,9 +534,9 @@ impl Layer {
         );
     }
 
-    fn ramp(&mut self, start: Point2, end: Point2, depth: f64) -> bool {
+    fn ramp(&mut self, start: Point2, end: Point2, depth: f64, angle_deg: f64) -> bool {
         let mut z = self.depths[0];
-        let slope = RAMP_ANGLE_DEG.to_radians().tan();
+        let slope = angle_deg.to_radians().tan();
         for to in [end, start].into_iter().cycle().take(MAX_LEVELS) {
             let step = self.at.distance(to) * slope;
             if z - depth <= step {

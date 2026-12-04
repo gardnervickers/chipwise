@@ -77,7 +77,7 @@ fn roughing_parameter_baseline(strategy: &str) -> Value {
             "strategy": strategy, "floor_z_mm": -1., "feed_mm_min": 100.,
             "plunge_mm_min": 50., "spindle_rpm": 1000., "stepdown_mm": 1.,
             "stepover_mm": 1., "radial_allowance_mm": 0.2, "bottom_allowance_mm": 0.1,
-            "max_engagement_pct": 20., "cut_direction": "climb", "chip_clearance": true,
+            "max_engagement_pct": 20., "cut_direction": "climb",
         },
     })
 }
@@ -157,10 +157,6 @@ fn assert_roughing_parameter_errors(strategy: &str, geometry: &Value) {
                 "test-op: Select adaptive roughing or pocket clearing.",
             ),
             (
-                json!({"calculated": {"chip_clearance": "bad"}}),
-                "test-op: Roughing chip clearance must be true or false.",
-            ),
-            (
                 json!({"calculated": {"clearance_z_mm": "bad"}}),
                 "test-op: Roughing requires a finite clearance height.",
             ),
@@ -169,7 +165,7 @@ fn assert_roughing_parameter_errors(strategy: &str, geometry: &Value) {
                 "test-op: Roughing requires a finite clearance height.",
             ),
             (
-                json!({"overrides": {"clearance_z_mm": "bad", "chip_clearance": "bad"}}),
+                json!({"overrides": {"clearance_z_mm": "bad"}}),
                 "test-op: Roughing requires a finite clearance height.",
             ),
             (

@@ -7,7 +7,10 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{Point3, PointIn, Region2};
 use chipwise_ops_prismatic::{
-    adaptive::{Adaptive, LevelFamily, PlanarFloor, PlanarLevels, RoughingParams, link_options},
+    adaptive::{
+        Adaptive, DEFAULT_RAMP_ANGLE, LevelFamily, PlanarFloor, PlanarLevels, RoughingParams,
+        link_options,
+    },
     facing::CutDirection,
     pocket::Pocket,
 };
@@ -23,8 +26,8 @@ use crate::{
 };
 
 use super::spec::params::{
-    CHIP_CLEARANCE, CLEARANCE, CONTAINMENT, CUT_DIRECTION, ENGAGEMENT, FEED, FLOOR_Z, LEAVE_FLOORS,
-    LEAVE_WALLS, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER, STRATEGY,
+    CLEARANCE, CONTAINMENT, CUT_DIRECTION, ENGAGEMENT, FEED, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS,
+    PLUNGE, Param, RAMP_ANGLE, SPINDLE_RPM, STEPDOWN, STEPOVER, STRATEGY, ramp_angle_deg,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
@@ -93,6 +96,9 @@ impl NextPlanner for Planner {
                 ));
             }
         };
+        let ramp_angle = ramp_angle_deg(parameter(op, &RAMP_ANGLE))
+            .map_err(invalid)?
+            .map_or(DEFAULT_RAMP_ANGLE, f64::to_radians);
         let params = RoughingParams {
             floor,
             stepdown: number(&STEPDOWN)?,
@@ -217,12 +223,14 @@ impl NextPlanner for Planner {
             levels,
             feed_mm_min: feed,
             entry_feed_mm_min: plunge,
+            ramp_angle,
         };
         let pocket_pattern = Pocket {
             params,
             levels,
             feed_mm_min: feed,
             entry_feed_mm_min: plunge,
+            ramp_angle,
         };
         let pattern: &dyn Pattern = if pocket { &pocket_pattern } else { &adaptive };
         let mut options = link_options();
@@ -243,11 +251,6 @@ impl NextPlanner for Planner {
             // level kernel. Proving their links against that snapshot avoids
             // rebuilding stock after each batch of supplemental shelf cuts.
             options.stock_linking = StockLinking::Incoming;
-        }
-        if let Some(value) = parameter(op, &CHIP_CLEARANCE) {
-            options.chip_clearance = CHIP_CLEARANCE
-                .decode(Some(value))
-                .ok_or_else(|| invalid("Roughing chip clearance must be true or false.".into()))?;
         }
         let mut planned = chain(
             &OpInput {

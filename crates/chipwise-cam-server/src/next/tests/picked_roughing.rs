@@ -222,7 +222,7 @@ async fn manifold_deep_pocket_chip_evacuation_posts_and_replays() {
     let state = App::open_with_registry(None, None).unwrap();
     let app = router_for(state.clone());
     let (job, plan) = upload(&app, DEEP.filename, DEEP.step, Some(&draft)).await;
-    let enabled = call(
+    let created = call(
         &app,
         "POST",
         &format!("{job}/ops"),
@@ -233,8 +233,8 @@ async fn manifold_deep_pocket_chip_evacuation_posts_and_replays() {
         StatusCode::OK,
     )
     .await;
-    let id = enabled["op"]["id"].as_str().unwrap();
-    let check = |result: &Value, enabled: bool| {
+    let id = created["op"]["id"].as_str().unwrap();
+    let check = |result: &Value| {
         let op = &result["op"];
         assert_eq!(op["status"], "generated", "{op}");
         assert_eq!(op["params"]["floorZ"]["value"], -23.0, "{op}");
@@ -255,16 +255,12 @@ async fn manifold_deep_pocket_chip_evacuation_posts_and_replays() {
             .flatten()
             .filter(|motion| motion.tag.chip_clearance && motion.kind == MoveKind::Retract)
             .count();
-        assert_eq!(
-            retracts > 0,
-            enabled,
-            "chip evacuation retracts: {retracts}"
-        );
+        // Adaptive never withdraws periodically for chips.
+        assert_eq!(retracts, 0, "chip evacuation retracts: {retracts}");
         let (_, replay) = posted_replay(&part, &planned, program, 0.35);
         check_bore_replay(&replay.sweep, 0, "Manifold Z−23 adaptive");
-        (retracts, replay.sweep.motion.cycle_time_jerk_s.unwrap())
     };
-    let (retracts, after) = check(&enabled, true);
+    check(&created);
     let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
     let note = snapshot["readiness"]["notes"]
         .as_array()
@@ -276,13 +272,14 @@ async fn manifold_deep_pocket_chip_evacuation_posts_and_replays() {
         note["diagnostic"]["depthToDiameter"].as_f64().unwrap() > 2.5,
         "{note}"
     );
-    assert_eq!(note["diagnostic"]["retracts"], retracts, "{note}");
+    assert_eq!(note["diagnostic"]["retracts"], 0, "{note}");
+    assert_eq!(note["diagnostic"]["enabled"], false, "{note}");
     assert!(note["target"]["location"].is_array(), "{note}");
     assert!(note["text"].as_str().unwrap().contains("M7"), "{note}");
 
     let session = state.find(job.rsplit('/').next().unwrap()).unwrap();
     let verification = session.lock().unwrap().verification_run();
-    assert!(state.start_verification(&session, enabled["rev"].as_u64().unwrap()));
+    assert!(state.start_verification(&session, created["rev"].as_u64().unwrap()));
     timeout(Duration::from_secs(60), verification.wait_for_report())
         .await
         .expect("Manifold chip evacuation verification");
@@ -350,21 +347,6 @@ async fn manifold_deep_pocket_chip_evacuation_posts_and_replays() {
     assert!(
         sheet.contains("chip evacuation") && sheet.contains("m7"),
         "{sheet}"
-    );
-
-    let disabled = call(
-        &app,
-        "PATCH",
-        &format!("{job}/ops/{id}"),
-        json!({"rev":enabled["rev"], "params":{"chipClearance":false}}),
-        StatusCode::OK,
-    )
-    .await;
-    let (_, before) = check(&disabled, false);
-    assert!(after > before, "cycle time {before:.2} s → {after:.2} s");
-    eprintln!(
-        "Manifold Z−23 adaptive: {retracts} chip clears, {before:.2} s → {after:.2} s (+{:.2} s)",
-        after - before
     );
 }
 

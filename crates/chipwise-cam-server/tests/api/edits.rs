@@ -892,7 +892,7 @@ async fn slot_strategy_reports_corners_and_accepts_allowance_edits() {
         );
     }
 
-    let params = json!({"leaveFloors":0.10,"chipClearance":false});
+    let params = json!({"leaveFloors":0.10,"chipClearance":false,"rampAngle":5.0});
     let edit = job
         .edit(
             "PATCH",
@@ -906,4 +906,65 @@ async fn slot_strategy_reports_corners_and_accepts_allowance_edits() {
     assert_eq!(slot["status"], "generated", "{slot}");
     assert_params(slot, &params);
     assert_eq!(slot["readouts"]["slot"]["floorAllowanceMm"], 0.10);
+}
+
+#[tokio::test]
+async fn adaptive_ramp_angle_is_a_user_setting() {
+    let (job, initial) = bracket().await;
+    let top = &initial["setups"][0];
+    let operations = top["ops"].as_array().unwrap();
+    let index = operations
+        .iter()
+        .position(|op| op["name"] == "Machine 1 × Ø20 mm")
+        .unwrap();
+    // Clear the bore before its default operation, through a helical entry.
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "kind":"adaptive", "setup":top["id"], "after":operations[index - 1]["id"],
+                "targets":{"features":["holes:20"]},
+            }),
+            rev(&initial),
+        )
+        .await;
+    let id = added["op"]["id"].as_str().unwrap().to_owned();
+    let plan = job.plan(rev(&added)).await;
+    let op = op_by_id(&plan, &id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert!(op["editableParams"].as_array().map_or(true, |fields| {
+        fields.iter().any(|field| field == "rampAngle")
+    }));
+    let ramps = |op: &Value| op["timeBreakdown"]["ramps"].as_f64().unwrap();
+    let before = ramps(op);
+    assert!(before > 0.0, "{op}");
+
+    let params = json!({"rampAngle":6.0});
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":params}),
+            rev(&plan),
+        )
+        .await;
+    let plan = job.plan(rev(&edit)).await;
+    let op = op_by_id(&plan, &id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_params(op, &params);
+    let after = ramps(op);
+    assert!(after < before, "ramp time {before:.2} s -> {after:.2} s");
+
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"rampAngle":95.0}}),
+            rev(&plan),
+        )
+        .await;
+    let plan = job.plan(rev(&edit)).await;
+    let op = op_by_id(&plan, &id);
+    assert_ne!(op["status"], "generated", "{op}");
 }

@@ -1743,7 +1743,7 @@ fn plan_with_assemblies(
             "Chip evacuation for the closed roughing cavity at X{x:.2} Y{y:.2} Z{z:.2} mm. Depth is {ratio:.2}× tool diameter."
         );
         if data["enabled"] == false {
-            text.push_str(" Periodic chip-clearance retracts are disabled.");
+            text.push_str(" No periodic chip-clearance retracts; clear chips with air blast or coolant.");
         } else if retracts == 0 {
             text.push_str(" No periodic chip-clearance retract was scheduled.");
         } else {

@@ -326,6 +326,36 @@ fn real_linker_ignoring_stock_emits_a_link_rejected_by_replay() {
 }
 
 #[test]
+fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
+    let top = 0.85;
+    let coupon = web(top, 0.20);
+    let stock = coupon.stock();
+    let height = |options: LinkOptions| {
+        let (path, report) = coupon.plan(&stock, options, None);
+        assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+        path.spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| matches!(motion.kind, MoveKind::Link | MoveKind::Rapid))
+            .map(|motion| motion.curve.start().z.min(motion.curve.end().z))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let margin = web_options().stock_margin;
+    let flush = height(web_options());
+    assert!(flush >= top + margin - 1e-6, "{flush}");
+    let gap = 0.5;
+    let clear = height(LinkOptions {
+        min_lift_stock_gap: gap,
+        ..web_options()
+    });
+    assert!(clear >= top + margin + gap - 1e-6, "{clear}");
+}
+
+#[test]
 fn real_linker_ignoring_swept_stock_margin_emits_a_near_miss_rejected_by_audit() {
     let coupon = web(0.0, 0.13);
     let stock = coupon.stock();
