@@ -691,7 +691,7 @@ function syncPlanes() {
   const live = S.live?.op === op.id ? S.live.slot : null;
   const work = (corners) => corners.map((c) => toWork(info.frame, c));
   const rows = heightLevels(info.block, info.value, info.readout);
-  const planes = rows.filter((row) => row.z != null).map((row, i) => ({
+  const planes = rows.filter((row) => row.z != null).map((row) => ({
     corners:work(planeCorners(chart, row.z)), color:row.color, label:row.label, text:levelText(row),
     strong:S.heightHover === row.key || live === row.key,
   }));
