@@ -152,6 +152,7 @@ workbench_assets!(
     "contracts/timeline.js",
     "contracts/status.js",
     "contracts/proposals.js",
+    "contracts/ladder.js",
     "view/viewport.js",
     "view/volume.js",
     "view/paths.js",

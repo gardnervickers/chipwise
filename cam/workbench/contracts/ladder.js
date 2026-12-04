@@ -67,9 +67,11 @@ export class Ladder {
   // A kind that aims at surfaces rather than recognized features starts at
   // the tangent faces; one whose picks are already single faces starts there.
   options(rungs, kind, targets) {
-    const taken = kind ? rungs.filter((r) => accepts(this.manifest, kind, r.feature)) : rungs;
-    if (!taken.length) return {rungs:taken, start:-1};
     const spec = kind && this.manifest.kind(kind)?.schema?.targets;
+    // Tangent faces bend, so only a kind that takes curved surfaces takes them.
+    const bends = !spec || (spec.faces ?? []).some((f) => /surface/i.test(f));
+    const taken = kind ? rungs.filter((r) => accepts(this.manifest, kind, r.feature) && (r.rung !== 'group' || bends)) : rungs;
+    if (!taken.length) return {rungs:taken, start:-1};
     const surfaces = spec && !(spec.featureKinds ?? []).some((k) => k !== 'any') && spec.faces?.length;
     const singles = targets?.faces?.length && !targets.features?.length &&
       targets.faces.every((id) => !this.group(id) || !this.group(id).faces.every((f) => targets.faces.includes(f)));
@@ -178,7 +180,8 @@ export class Ladder {
     if (kindOf.address === 'faces') {
       const group = this.group(pick.faces?.[0]);
       const rest = group?.faces.filter((f) => !cut.has(f)) ?? [];
-      if (!rest.length || !takes(group)) return null;
+      const spec = kind && this.manifest.kind(kind)?.schema?.targets;
+      if (!rest.length || !takes(group) || spec && !(spec.faces ?? []).some((f) => /surface/i.test(f))) return null;
       return {features:[{...group, faces:rest}], text:`+ ${rest.length} tangent face${rest.length > 1 ? 's' : ''}`};
     }
     if (kindOf.address === 'edges') {

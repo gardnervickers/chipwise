@@ -54,8 +54,11 @@ test('a face climbs from its feature through the feature that holds it to the si
 test('the start rung follows the open toolpath', () => {
   const ladder = new Ladder(manifest, features);
   const rungs = ladder.rungs('face-1');
-  // Feature-aimed toolpaths start at the feature.
-  assert.equal(ladder.options(rungs, 'clear', {}).rungs[0].rung, 'feature');
+  // Feature-aimed toolpaths start at the feature, and flat-only ones skip
+  // the tangent faces, which bend.
+  const clear = ladder.options(rungs, 'clear', {});
+  assert.equal(clear.rungs[0].rung, 'feature');
+  assert.equal(clear.rungs.some((r) => r.rung === 'group'), false);
   // Surface toolpaths start at the tangent faces.
   const surf = ladder.options(rungs, 'surf', {});
   assert.equal(surf.rungs[surf.start].rung, 'group');
