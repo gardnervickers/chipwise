@@ -503,10 +503,19 @@ impl App {
         let queued_at = Instant::now();
         // A saved job resumed by a request (often a tab left open across a
         // restart) plans in the background: after, and never ahead of, a job
-        // someone is opening or editing.
-        let foreground = (cause != "resume").then(|| self.planners.foreground());
+        // someone is opening or editing, until a visible page shows it.
+        let mut foreground = (cause != "resume").then(|| self.planners.foreground());
         tokio::spawn(async move {
             let editing = upload.is_none();
+            let mut viewed = job.viewed.subscribe();
+            if foreground.is_none() {
+                // Its analysis waits too, so it does not hold up the job
+                // being opened.
+                tokio::select! {
+                    () = app.planners.idle() => {}
+                    _ = viewed.wait_for(|viewed| *viewed) => {}
+                }
+            }
             // Analysis does not wait for other jobs' toolpaths, so a new part
             // is shown while its first plan is queued.
             let mut result = Ok(Ok(()));
@@ -533,6 +542,9 @@ impl App {
                 let _ = done.send(None);
                 return;
             }
+            if foreground.is_none() && *viewed.borrow() {
+                foreground = Some(app.planners.foreground());
+            }
             let result = match result {
                 Ok(Ok(())) if foreground.is_some() => {
                     let permit = app.planners.permit().await;
@@ -549,7 +561,23 @@ impl App {
                     let Ok(token) = job.lock().map(|state| state.cancellation.clone()) else {
                         break Ok(Err("job state unavailable".into()));
                     };
-                    let turn = app.planners.background(token).await;
+                    let turn = tokio::select! {
+                        turn = app.planners.background(token) => Some(turn),
+                        _ = viewed.wait_for(|viewed| *viewed) => None,
+                    };
+                    let Some(turn) = turn else {
+                        // Someone opened it while it waited: plan it next.
+                        foreground = Some(app.planners.foreground());
+                        let permit = app.planners.permit().await;
+                        log_timing(rev, "planner queue", queued_at);
+                        let worker = job.clone();
+                        let work_app = app.clone();
+                        break tokio::task::spawn_blocking(move || {
+                            let _permit = permit;
+                            work_app.plan(&worker, rev, editing)
+                        })
+                        .await;
+                    };
                     log_timing(rev, "planner queue", queued_at);
                     let worker = job.clone();
                     let work_app = app.clone();
@@ -1004,6 +1032,9 @@ pub(crate) struct Session {
     inner: Mutex<JobState>,
     channel: broadcast::Sender<Value>,
     event_log: Option<Arc<EventLog>>,
+    /// Someone has the job on screen, so its plan goes ahead of jobs only
+    /// resumed in the background.
+    viewed: watch::Sender<bool>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -1275,6 +1306,12 @@ fn legacy_note_key(problem: &Value) -> String {
 }
 
 impl Session {
+    /// A visible page shows this job: a background plan for it moves ahead.
+    pub(crate) fn view(&self) {
+        self.viewed
+            .send_if_modified(|viewed| !std::mem::replace(viewed, true));
+    }
+
     fn new(id: String, rev: u64, draft: Draft, event_log: Option<Arc<EventLog>>) -> Self {
         let (channel, _) = broadcast::channel(RETAINED_EVENTS);
         let events = VecDeque::from([
@@ -1285,6 +1322,7 @@ impl Session {
             id,
             channel,
             event_log,
+            viewed: watch::Sender::new(false),
             inner: Mutex::new(JobState {
                 rev,
                 draft,
@@ -1831,12 +1869,18 @@ mod tests {
         let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
         let deadline = Instant::now() + Duration::from_secs(120);
         while !planned(&opened) {
-            assert!(!planned(&resumed), "the resumed job planned before the opened one");
+            assert!(
+                !planned(&resumed),
+                "the resumed job planned before the opened one"
+            );
             assert!(Instant::now() < deadline, "the opened job never planned");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         while !planned(&resumed) {
-            assert!(Instant::now() < deadline, "the resumed job never planned after it");
+            assert!(
+                Instant::now() < deadline,
+                "the resumed job never planned after it"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -1850,7 +1894,10 @@ mod tests {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let saved = {
             let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
-            app.create("bracket.step", bracket.to_vec()).unwrap().id.clone()
+            app.create("bracket.step", bracket.to_vec())
+                .unwrap()
+                .id
+                .clone()
         };
         let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
         let resumed = app.find(&saved).unwrap();
@@ -1868,10 +1915,61 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         while !planned(&resumed) {
-            assert!(Instant::now() < deadline, "the resumed job never planned again");
+            assert!(
+                Instant::now() < deadline,
+                "the resumed job never planned again"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(resumed.lock().unwrap().error.is_none());
+    }
+
+    /// After a restart every open tab resumes its saved job the same way. The
+    /// one a visible page shows plans first, stopping a background tab's
+    /// plan that already started; that one plans again afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_resumed_job_on_screen_plans_before_background_tabs_jobs() {
+        let workspace = tempfile::tempdir().unwrap();
+        let bracket = include_bytes!("../../../cam/samples/bracket.step");
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let (background, on_screen) = {
+            let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
+            (
+                app.create("bracket.step", bracket.to_vec())
+                    .unwrap()
+                    .id
+                    .clone(),
+                app.create("cube.step", cube.to_vec()).unwrap().id.clone(),
+            )
+        };
+        let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
+        let background = app.find(&background).unwrap();
+        let (past, mut live) = background.subscribe().unwrap();
+        let mut events = Vec::from(past);
+        while !events.iter().any(|event| event["op"].is_string()) {
+            events.push(live.recv().await.unwrap());
+        }
+        let on_screen = app.find(&on_screen).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        on_screen.view();
+        let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !planned(&on_screen) {
+            assert!(
+                !planned(&background),
+                "the background tab's job kept the planner"
+            );
+            assert!(Instant::now() < deadline, "the job on screen never planned");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while !planned(&background) {
+            assert!(
+                Instant::now() < deadline,
+                "the background job never planned"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(background.lock().unwrap().error.is_none());
     }
 
     #[tokio::test]
@@ -2076,10 +2174,8 @@ pub(crate) fn application_registry() -> &'static NextRegistry {
     static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
         let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register_experimental_adaptive(NativeAdapter::new(
-            PolygonFlow,
-            Settings::default(),
-        ));
+        registry
+            .register_experimental_adaptive(NativeAdapter::new(PolygonFlow, Settings::default()));
         registry
     })
 }
