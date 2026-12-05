@@ -12,6 +12,7 @@ use crate::{
 use super::{
     EPS, LINK_MARGIN,
     geometry::{add, distance, dot, left, scale, sub, unit},
+    helix::HelixEntry,
     link::{Connections, at},
 };
 
@@ -227,6 +228,54 @@ pub(super) fn recover_plunge(
     connections.domain.legal(end.xy(), end.xy())
         && stock.clear_posted_axial(end.xy(), end.z_chart_depth)
         && connections.enter_from_above(output, end, stock)
+}
+
+/// Try a short helix whose landing phase is the pass start. The orbit sits
+/// on the cleared side of the pass and stays inside this layer's entry band.
+pub(super) fn recover_helix(
+    output: &mut Vec<PathPoint>,
+    end: PathPoint,
+    next: PathPoint,
+    stock: &mut ClearedColumns,
+    level: &Level,
+    domain: &TravelDomain,
+    rapid_floor: f64,
+) -> bool {
+    let heading = unit(sub(next.xy(), end.xy()));
+    let landing = end.xy();
+    let radius = level.tool_radius * 0.5;
+    for angle in [0.0_f64, 30.0, -30.0, 60.0, -60.0] {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let inward = add(scale(left(heading), cos), scale(heading, sin));
+        let centre = add(landing, scale(inward, radius));
+        let phase = (-inward[1]).atan2(-inward[0]);
+        let chord_angle = 2.0 * (1.0 - 0.008 / radius).clamp(-1.0, 1.0).acos();
+        let count = (std::f64::consts::TAU / chord_angle).ceil().max(12.0) as usize;
+        let mut orbit = vec![landing];
+        orbit.extend((1..count).map(|i| {
+            let (sin, cos) = (phase + std::f64::consts::TAU * i as f64 / count as f64).sin_cos();
+            add(centre, [radius * cos, radius * sin])
+        }));
+        orbit.push(landing);
+        if orbit.windows(2).any(|edge| {
+            !domain.legal(edge[0], edge[1])
+                || stock.clear_height(edge[0], edge[1], LINK_MARGIN)
+                    > level.top + POSTED_TOLERANCE_MM
+        }) {
+            continue;
+        }
+        let entry = HelixEntry {
+            before_pass: 0,
+            orbit,
+        };
+        if matches!(
+            entry.append(output, level, stock, domain, rapid_floor),
+            Ok(true)
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn checks_climb(

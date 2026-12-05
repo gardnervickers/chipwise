@@ -83,6 +83,12 @@ impl PlanQueue {
         Foreground(self.clone())
     }
 
+    /// Once no foreground plan is waiting or running.
+    pub(crate) async fn idle(&self) {
+        let mut idle = self.foreground.subscribe();
+        let _ = idle.wait_for(|count| *count == 0).await;
+    }
+
     pub(crate) async fn permit(&self) -> OwnedSemaphorePermit {
         self.planners
             .clone()
@@ -95,8 +101,7 @@ impl PlanQueue {
     /// `token` cancels the plan if a foreground plan arrives while it runs.
     pub(crate) async fn background(self: &Arc<Self>, token: CancellationToken) -> Turn {
         loop {
-            let mut idle = self.foreground.subscribe();
-            let _ = idle.wait_for(|count| *count == 0).await;
+            self.idle().await;
             let permit = self.permit().await;
             let mut running = self.running.lock().expect("plan queue");
             if *self.foreground.borrow() > 0 {

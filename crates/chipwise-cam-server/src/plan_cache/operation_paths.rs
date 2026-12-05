@@ -5,7 +5,7 @@ use std::path::Path;
 use chipwise_cam::engine::{OperationPathStore, PlannedOperation};
 use sha2::{Digest, Sha256};
 
-use super::{BUILD, PlanCache, PlanKeys};
+use super::{BUILD, PlanCache, PlanKeys, update_build_key};
 
 pub(crate) struct OperationPaths(PlanCache);
 
@@ -19,7 +19,7 @@ impl OperationPaths {
 
     fn key(key: [u8; 32]) -> String {
         let mut hash = Sha256::new();
-        hash.update(BUILD);
+        update_build_key(&mut hash, BUILD);
         hash.update(key);
         format!("{:x}", hash.finalize())
     }

@@ -20,15 +20,26 @@ pub(crate) fn missed_arrival_gaps(
     if missed.is_empty() {
         return Vec::new();
     }
-    let cleared: Paths64 = stock
-        .floor_sweeps(level.depth)
-        .filter(|&[a, b]| {
-            (0..2).all(|i| {
-                a[i].max(b[i]) >= lo[i] - 2.0 * radius && a[i].min(b[i]) <= hi[i] + 2.0 * radius
-            })
+    // Keep contiguous chords in a single round sweep. Offsetting each chord
+    // separately repeats a cutter disc at every contour knot and makes the
+    // final boolean resolve thousands of nearly coincident arcs.
+    let mut cleared = Paths64::new();
+    let mut run = Path64::new();
+    for [a, b] in stock.floor_sweeps(level.depth).filter(|&[a, b]| {
+        (0..2).all(|i| {
+            a[i].max(b[i]) >= lo[i] - 2.0 * radius && a[i].min(b[i]) <= hi[i] + 2.0 * radius
         })
-        .flat_map(|edge| offset(&vec![edge.map(scaled).to_vec()], radius, EndType::Round))
-        .collect();
+    }) {
+        let [a, b] = [a, b].map(scaled);
+        if run.last() != Some(&a) {
+            flush_sweep(&mut cleared, &mut run, radius);
+            run.push(a);
+        }
+        if run.len() == 1 || a != b {
+            run.push(b);
+        }
+    }
+    flush_sweep(&mut cleared, &mut run, radius);
     let remaining = difference_64(&missed, &cleared, FillRule::NonZero);
     pocket::components(&remaining)
         .into_iter()
@@ -41,4 +52,17 @@ pub(crate) fn missed_arrival_gaps(
             depth: level.depth,
         })
         .collect()
+}
+
+fn flush_sweep(cleared: &mut Paths64, run: &mut Path64, radius: f64) {
+    if run.len() >= 2 {
+        if run[0] == run[1] {
+            cleared.extend(offset(&vec![vec![run[0], run[1]]], radius, EndType::Round));
+            run.remove(0);
+        }
+        if run.len() >= 2 {
+            cleared.extend(sweep(run, radius));
+        }
+    }
+    run.clear();
 }

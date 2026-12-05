@@ -77,7 +77,9 @@ export const api = {
     return request('/api/jobs', { method: 'POST', body: form });
   },
   events: (id) => new EventSource(url(job(id, '/events'))),
-  job: (id) => request(job(id)),
+  // A page that has the job on screen says so, so the server plans it
+  // ahead of saved jobs that other tabs only resumed.
+  job: (id) => request(query(job(id), { view: globalThis.document?.visibilityState === 'visible' ? 1 : null })),
   mesh: (id, what, setup, rev, signal) => request(query(job(id, '/mesh'), { what, setup, rev }), { format: 'arrayBuffer', signal }),
   features: (id, setup, rev, signal) => request(query(job(id, '/features'), { setup, rev }), { signal }),
   async toolpaths(id, setup, rev, signal) {
