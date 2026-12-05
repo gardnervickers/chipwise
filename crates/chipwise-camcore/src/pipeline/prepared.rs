@@ -81,7 +81,19 @@ pub(super) fn finish(
     let (path, stream, run) = std::thread::scope(|threads| {
         let (sender, receiver) = mpsc::channel::<(Unit3, Vec<PreparedLeg>)>();
         let (shared, stopped) = (&scope, &abort);
-        let auditor = threads.spawn(move || shared.run(receiver, stopped));
+        // The audit thread is outside the caller's Rayon pool. Give it a pool
+        // of the caller's size when that differs from the global one.
+        let workers = rayon::current_num_threads();
+        let auditor = threads.spawn(move || {
+            let audit = || shared.run(receiver, stopped);
+            if workers == rayon::current_num_threads() {
+                return audit();
+            }
+            match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
+                Ok(pool) => pool.install(audit),
+                Err(_) => audit(),
+            }
+        });
         let stop = |sender: mpsc::Sender<_>, auditor: std::thread::ScopedJoinHandle<'_, _>| {
             abort.store(true, Ordering::Relaxed);
             drop(sender);
