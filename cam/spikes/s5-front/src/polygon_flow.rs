@@ -6,6 +6,7 @@ use clipper2_rust::{
     inflate_paths_64, intersect_64, point_in_polygon, ramer_douglas_peucker, simplify_path,
     union_64, union_subjects_64,
 };
+use rayon::prelude::*;
 use std::f64::consts::TAU;
 
 use chipwise_cam::engine::AdaptiveGapReason;
@@ -1152,25 +1153,17 @@ fn next_band(solid: &Paths64, wall: &Paths64, radius: f64, step: f64) -> Band {
         let outside = difference_64(&front(advance), wall, FillRule::NonZero);
         area_paths(&outside) <= (SAG * GRID).powi(2)
     };
-    if fits(max_last) {
+    // Look ahead a band so an even split can move the preceding pass when
+    // splitting only the last nominal remainder would create a thin strip.
+    let (last, ahead) = rayon::join(|| fits(max_last), || fits(3.0 * max_last));
+    if last {
         return Band {
             front: Vec::new(),
             wall: true,
         };
     }
-    // Look ahead a band so an even split can move the preceding pass when
-    // splitting only the last nominal remainder would create a thin strip.
-    if fits(3.0 * max_last) {
-        let mut lo = max_last;
-        let mut hi = 3.0 * max_last;
-        while hi - lo > SAG {
-            let mid = (lo + hi) / 2.0;
-            if fits(mid) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
+    if ahead {
+        let hi = smallest_fit(max_last, 3.0 * max_last, &fits);
         let count = (hi / max_last).ceil();
         let width = hi / count;
         if width >= min_strip {
@@ -1184,6 +1177,37 @@ fn next_band(solid: &Paths64, wall: &Paths64, radius: f64, step: f64) -> Band {
         front: front(step),
         wall: false,
     }
+}
+
+/// Bisect to within SAG for the smallest advance that fits. Evaluates the
+/// next few bisection steps in parallel; the midpoints and the result match a
+/// serial bisection for any thread count.
+fn smallest_fit(mut lo: f64, mut hi: f64, fits: &(impl Fn(f64) -> bool + Sync)) -> f64 {
+    const STEPS: usize = 3;
+    while hi - lo > SAG {
+        // Bisection tree in heap order: node i continues to 2i + 1 when its
+        // midpoint fits and to 2i + 2 when it does not.
+        let mut nodes = vec![(lo, hi)];
+        for i in 0..(1 << STEPS) - 1 {
+            let (a, b) = nodes[i];
+            let mid = (a + b) / 2.0;
+            nodes.extend([(a, mid), (mid, b)]);
+        }
+        let fit: Vec<_> = nodes[..(1 << STEPS) - 1]
+            .par_iter()
+            .map(|&(a, b)| b - a > SAG && fits((a + b) / 2.0))
+            .collect();
+        let mut i = 0;
+        for _ in 0..STEPS {
+            let (a, b) = nodes[i];
+            if b - a <= SAG {
+                break;
+            }
+            i = if fit[i] { 2 * i + 1 } else { 2 * i + 2 };
+        }
+        (lo, hi) = nodes[i];
+    }
+    hi
 }
 
 // Open exterior targets can be inset from the physical blank. Extend those
