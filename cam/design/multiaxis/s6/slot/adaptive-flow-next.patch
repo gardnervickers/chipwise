@@ -1,0 +1,1564 @@
+From 0c19e29cb731a75aa230cf7592ac7101d027495d Mon Sep 17 00:00:00 2001
+From: Robo-Gardner <304755689+gardner-codex@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 19:14:40 -0500
+Subject: [PATCH] Cut open adaptive stock with inward rings and short links
+
+---
+ cam/spikes/s5-front/src/certification.rs      |  15 +-
+ cam/spikes/s5-front/src/native.rs             |   3 +-
+ cam/spikes/s5-front/src/native/inputs.rs      |   9 +
+ cam/spikes/s5-front/src/native/prepared.rs    |  42 +-
+ .../s5-front/src/plan/entry/clearance.rs      |   2 +
+ cam/spikes/s5-front/src/plan/helix.rs         |   6 +-
+ cam/spikes/s5-front/src/plan/link.rs          |  21 +-
+ cam/spikes/s5-front/src/plan/link/choice.rs   |  25 +-
+ cam/spikes/s5-front/src/plan/mod.rs           |   2 +-
+ cam/spikes/s5-front/src/plan/tests.rs         |  63 ++-
+ cam/spikes/s5-front/src/polygon_flow.rs       | 386 ++++-------------
+ .../s5-front/src/polygon_flow/open_bay.rs     |  48 +--
+ .../s5-front/src/polygon_flow/open_rings.rs   | 388 ++++++++++++++++++
+ .../s5-front/src/polygon_flow/pocket.rs       | 100 ++++-
+ 14 files changed, 678 insertions(+), 432 deletions(-)
+ create mode 100644 cam/spikes/s5-front/src/polygon_flow/open_rings.rs
+
+diff --git a/cam/spikes/s5-front/src/certification.rs b/cam/spikes/s5-front/src/certification.rs
+index 2e18aa7b..7d8862dc 100644
+--- a/cam/spikes/s5-front/src/certification.rs
++++ b/cam/spikes/s5-front/src/certification.rs
+@@ -97,14 +97,23 @@ pub(crate) fn posted_block_seconds(
+     b: PathPoint,
+     model: crate::clearance::PostedModel,
+ ) -> f64 {
+-    let feed = if b.kind == MoveKind::Rapid {
++    exact_stop_block_seconds(a, b, posted_feed_mm_min(a, b, model))
++}
++
++pub(crate) fn posted_feed_mm_min(
++    a: PathPoint,
++    b: PathPoint,
++    model: crate::clearance::PostedModel,
++) -> f64 {
++    if b.kind == MoveKind::Rapid {
+         f64::INFINITY
+     } else if uses_entry_feed(a, b) {
+         model.entry_feed_mm_min
++    } else if b.kind == MoveKind::Link && a.z_chart_depth == b.z_chart_depth && a.xy() != b.xy() {
++        model.link_feed_mm_min.unwrap_or(model.cut_feed_mm_min)
+     } else {
+         model.cut_feed_mm_min
+-    };
+-    exact_stop_block_seconds(a, b, feed)
++    }
+ }
+ 
+ pub(crate) fn uses_entry_feed(a: PathPoint, b: PathPoint) -> bool {
+diff --git a/cam/spikes/s5-front/src/native.rs b/cam/spikes/s5-front/src/native.rs
+index 676d74d0..4b81a257 100644
+--- a/cam/spikes/s5-front/src/native.rs
++++ b/cam/spikes/s5-front/src/native.rs
+@@ -121,7 +121,7 @@ impl NextPlanner for NativeAdapter {
+                 lead: recipe.cut_feed,
+                 plunge: recipe.entry_feed,
+                 ramp: recipe.entry_feed,
+-                link: recipe.cut_feed,
++                link: recipe.link_feed,
+                 retract: recipe.cut_feed,
+                 rapid: None,
+             },
+@@ -225,7 +225,6 @@ impl LivePattern<'_> {
+                 plan.anchor(),
+                 &self.recipe.frame,
+                 stock,
+-                self.clearance_margin,
+                 self.rapid_floor,
+             );
+             let mut certified = plan.certify(&level, stock, self.rapid_floor)?;
+diff --git a/cam/spikes/s5-front/src/native/inputs.rs b/cam/spikes/s5-front/src/native/inputs.rs
+index 5f8d027f..aa110197 100644
+--- a/cam/spikes/s5-front/src/native/inputs.rs
++++ b/cam/spikes/s5-front/src/native/inputs.rs
+@@ -27,6 +27,7 @@ pub(super) struct Recipe<'a> {
+     pub params: RoughingParams,
+     pub cut_feed: f64,
+     pub entry_feed: f64,
++    pub link_feed: f64,
+     part: &'a chipwise_geom::TriMesh,
+     floors: Vec<PlanarFloor>,
+     bores: Vec<PlanarBore>,
+@@ -76,6 +77,12 @@ impl<'a> Recipe<'a> {
+         if cut_feed <= 0.0 || entry_feed <= 0.0 {
+             return Err("Cut and entry feed must be positive".into());
+         }
++        let machine = input.machine_definition;
++        let link_feed = input.machine.max_feed_mm_min.min(machine.max_feed_mm_min);
++        let link_feed = link_feed.min(machine.max_rapid_mm_min.unwrap_or(link_feed));
++        if !link_feed.is_finite() || link_feed <= 0.0 {
++            return Err("Machine travel feed limit must be finite and positive".into());
++        }
+         let floors = input
+             .geometry
+             .get("flat_floor_levels")
+@@ -89,6 +96,7 @@ impl<'a> Recipe<'a> {
+             params,
+             cut_feed,
+             entry_feed,
++            link_feed,
+             part,
+             floors,
+             bores,
+@@ -185,6 +193,7 @@ impl<'a> Recipe<'a> {
+             blank_max,
+             cut_feed_mm_min: self.cut_feed,
+             entry_feed_mm_min: self.entry_feed,
++            link_feed_mm_min: Some(self.link_feed),
+             flute_length_mm: ctx.cutter.flute_length(),
+         })
+     }
+diff --git a/cam/spikes/s5-front/src/native/prepared.rs b/cam/spikes/s5-front/src/native/prepared.rs
+index 05fa5727..328e1bd5 100644
+--- a/cam/spikes/s5-front/src/native/prepared.rs
++++ b/cam/spikes/s5-front/src/native/prepared.rs
+@@ -6,9 +6,9 @@ use chipwise_geom::{Point3, PointIn, Unit3};
+ use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
+ 
+ use crate::{
+-    certification::uses_entry_feed,
++    certification::{posted_feed_mm_min, uses_entry_feed},
+     clearance::{ClearedColumns, PostedModel},
+-    plan::{Certified, LevelGap, lifted_path, path_seconds},
++    plan::{Certified, LevelGap, lifted_path, short_retract_height},
+     section::{MoveKind, PathPoint},
+ };
+ 
+@@ -39,7 +39,6 @@ impl Schedule {
+         anchor: Option<PathPoint>,
+         frame: &OperationFrame,
+         stock: &ClearedColumns,
+-        clearance: f64,
+         rapid_floor: f64,
+     ) -> Result<(), String> {
+         let (Some((from, _)), Some(to)) = (self.tail, anchor) else {
+@@ -52,16 +51,8 @@ impl Schedule {
+                 "Prepared interlevel connector has no clear axial column at level {level}"
+             ));
+         }
+-        let high = (stock.model.blank_max[2] + clearance)
+-            .max(from.z_chart_depth)
+-            .max(to.z_chart_depth);
+-        let mut transfer = lifted_path(from, to, stock, high, rapid_floor, [to.xy()]);
+-        if rapid_floor > high && from.xy() != to.xy() {
+-            let full = lifted_path(from, to, stock, rapid_floor, rapid_floor, [to.xy()]);
+-            if path_seconds(from, &full, stock) < path_seconds(from, &transfer, stock) {
+-                transfer = full;
+-            }
+-        }
++        let high = short_retract_height(stock, from, to);
++        let transfer = lifted_path(from, to, stock, high, rapid_floor, [to.xy()]);
+         let mut previous = from;
+         for (j, point) in transfer.into_iter().enumerate() {
+             self.push(
+@@ -192,19 +183,22 @@ impl Schedule {
+         if a == b {
+             return;
+         }
+-        let cut_feed = Feed::PerMinute(model.cut_feed_mm_min);
+-        let entry_feed = Feed::PerMinute(model.entry_feed_mm_min);
+-        let (kind, feed, intent) = match to.kind {
+-            MoveKind::Rapid => (Kind::Rapid, Feed::Rapid, PreparedIntent::Travel),
+-            MoveKind::Retract => (Kind::Retract, cut_feed, PreparedIntent::Travel),
++        let (kind, intent) = match to.kind {
++            MoveKind::Rapid => (Kind::Rapid, PreparedIntent::Travel),
++            MoveKind::Retract => (Kind::Retract, PreparedIntent::Travel),
+             MoveKind::Link if uses_entry_feed(from, to) => {
+-                (Kind::Plunge, entry_feed, PreparedIntent::Travel)
++                (Kind::Plunge, PreparedIntent::Travel)
+             }
+-            MoveKind::Link => (Kind::Link, cut_feed, PreparedIntent::Travel),
+-            MoveKind::Cut | MoveKind::WallContour => (Kind::Cut, cut_feed, PreparedIntent::Remove),
+-            MoveKind::Lead => (Kind::Lead, cut_feed, PreparedIntent::Remove),
+-            MoveKind::Plunge => (Kind::Plunge, entry_feed, PreparedIntent::Remove),
+-            MoveKind::Ramp => (Kind::Ramp, entry_feed, PreparedIntent::Remove),
++            MoveKind::Link => (Kind::Link, PreparedIntent::Travel),
++            MoveKind::Cut | MoveKind::WallContour => (Kind::Cut, PreparedIntent::Remove),
++            MoveKind::Lead => (Kind::Lead, PreparedIntent::Remove),
++            MoveKind::Plunge => (Kind::Plunge, PreparedIntent::Remove),
++            MoveKind::Ramp => (Kind::Ramp, PreparedIntent::Remove),
++        };
++        let feed = if kind == Kind::Rapid {
++            Feed::Rapid
++        } else {
++            Feed::PerMinute(posted_feed_mm_min(from, to, model))
+         };
+         self.stream.legs.push(PreparedLeg {
+             from: a,
+diff --git a/cam/spikes/s5-front/src/plan/entry/clearance.rs b/cam/spikes/s5-front/src/plan/entry/clearance.rs
+index 7ab2f3bc..24ae0dd4 100644
+--- a/cam/spikes/s5-front/src/plan/entry/clearance.rs
++++ b/cam/spikes/s5-front/src/plan/entry/clearance.rs
+@@ -40,6 +40,8 @@ fn sweep_pad(a: PathPoint, b: PathPoint, radius: f64) -> f64 {
+ pub struct PostedModel {
+     pub cut_feed_mm_min: f64,
+     pub entry_feed_mm_min: f64,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub link_feed_mm_min: Option<f64>,
+     pub flute_length_mm: f64,
+     pub blank_min: [f64; 3],
+     pub blank_max: [f64; 3],
+diff --git a/cam/spikes/s5-front/src/plan/helix.rs b/cam/spikes/s5-front/src/plan/helix.rs
+index 015fd59d..0da23000 100644
+--- a/cam/spikes/s5-front/src/plan/helix.rs
++++ b/cam/spikes/s5-front/src/plan/helix.rs
+@@ -12,7 +12,7 @@ use crate::{
+ use super::{
+     LINK_MARGIN,
+     geometry::distance,
+-    link::{at, lifted_path},
++    link::{at, lifted_path, short_retract_height},
+ };
+ 
+ pub(crate) struct HelixEntry {
+@@ -60,9 +60,7 @@ impl HelixEntry {
+             if !stock.clear_posted_axial(from.xy(), from.z_chart_depth) {
+                 return Ok(false);
+             }
+-            let transit = rapid_floor
+-                .max(stock.model.blank_max[2] + LINK_MARGIN)
+-                .max(from.z_chart_depth);
++            let transit = short_retract_height(stock, from, start);
+             let target = at(start.xy(), transit, MoveKind::Rapid);
+             path.extend(lifted_path(
+                 from,
+diff --git a/cam/spikes/s5-front/src/plan/link.rs b/cam/spikes/s5-front/src/plan/link.rs
+index 510ed8b6..ae730bb3 100644
+--- a/cam/spikes/s5-front/src/plan/link.rs
++++ b/cam/spikes/s5-front/src/plan/link.rs
+@@ -14,6 +14,8 @@ use crate::{
+ use super::{EPS, LINK_MARGIN};
+ use stock_route::Router;
+ 
++const SHORT_RETRACT_GAP_MM: f64 = 2.0;
++
+ pub(super) fn at([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
+     PathPoint {
+         x,
+@@ -27,6 +29,17 @@ fn same_pose(a: PathPoint, b: PathPoint) -> bool {
+     a.xy() == b.xy() && (a.z_chart_depth - b.z_chart_depth).abs() <= EPS
+ }
+ 
++pub(crate) fn short_retract_height(stock: &ClearedColumns, from: PathPoint, to: PathPoint) -> f64 {
++    let margin = if from.xy() == to.xy() {
++        LINK_MARGIN
++    } else {
++        SHORT_RETRACT_GAP_MM
++    };
++    (stock.clear_height(from.xy(), to.xy(), LINK_MARGIN) + margin)
++        .max(from.z_chart_depth)
++        .max(to.z_chart_depth)
++}
++
+ pub(crate) fn lifted_path(
+     from: PathPoint,
+     target: PathPoint,
+@@ -135,7 +148,7 @@ impl<'a> Connections<'a> {
+             .expect("level already supports clearance tracking");
+     }
+ 
+-    /// Full clearance transfer followed by a stock-checked, fed axial entry.
++    /// Stock-clear transfer followed by a checked, fed axial entry.
+     pub(super) fn enter_from_above(
+         &self,
+         output: &mut Vec<PathPoint>,
+@@ -148,11 +161,7 @@ impl<'a> Connections<'a> {
+         {
+             return false;
+         }
+-        let high = self
+-            .rapid_floor
+-            .max(stock.model.blank_max[2] + LINK_MARGIN)
+-            .max(from.z_chart_depth)
+-            .max(end.z_chart_depth);
++        let high = short_retract_height(stock, from, end);
+         let approach = at(end.xy(), high, MoveKind::Rapid);
+         output.extend(lifted_path(
+             from,
+diff --git a/cam/spikes/s5-front/src/plan/link/choice.rs b/cam/spikes/s5-front/src/plan/link/choice.rs
+index fcd25388..10762f9b 100644
+--- a/cam/spikes/s5-front/src/plan/link/choice.rs
++++ b/cam/spikes/s5-front/src/plan/link/choice.rs
+@@ -11,12 +11,13 @@ use super::{
+     super::{
+         EPS, LINK_MARGIN,
+         geometry::{add, distance, left, scale, sub, unit},
+-        link::{at, lifted_path, path_seconds},
++        link::{SHORT_RETRACT_GAP_MM, at, lifted_path, path_seconds, short_retract_height},
+     },
+     stock_route::{Router, Search},
+ };
+ 
+ const MAX_FED_AIR_DIAMETERS: f64 = 4.0;
++const SHORT_GAP_MM: f64 = 5.0;
+ const PORTAL_DIRECTIONS: u32 = 16;
+ const PORTAL_LIMIT: usize = 4;
+ 
+@@ -133,8 +134,8 @@ impl Request<'_> {
+     }
+ }
+ 
+-/// Pick the fastest certified transfer using the feed each block will emit.
+-/// At equal cost, keep the earlier candidate: floor, minimum lift, full retract.
++/// Stay down across a short certified gap. Compare actual block times for
++/// longer floor routes and stock-relative lifts.
+ pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<PathPoint>> {
+     let Request {
+         from,
+@@ -161,9 +162,13 @@ pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<Path
+     };
+     let at_floor = from.z_chart_depth == depth && to.z_chart_depth == depth && a != b;
+     if at_floor && domain.legal(a, a) && domain.legal(b, b) {
+-        let near = distance(a, b) <= max_fed_mm;
++        let gap = distance(a, b);
++        let near = gap <= max_fed_mm;
+         let exterior = stock.outside_blank(a, b);
+-        let direct = (near || exterior) && query.fed_air(a, b);
++        let direct = (gap <= SHORT_GAP_MM || near || exterior) && query.fed_air(a, b);
++        if direct && gap <= SHORT_GAP_MM {
++            return Some(vec![at(b, depth, MoveKind::Link)]);
++        }
+         if direct {
+             offer(query.floor_route(&[b]));
+         } else {
+@@ -201,24 +206,20 @@ pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<Path
+         } else {
+             end_height
+         };
+-        let minimum = (stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN).max(minimum_lift);
++        let minimum = short_retract_height(stock, from, to).max(minimum_lift);
+         let lift = |height, route| lifted_path(from, to, stock, height, rapid_floor, route);
+         offer(Some(query.price(lift(minimum, vec![b]), false)));
+         let shelf = (stock
+             .clear_height(a, a, LINK_MARGIN)
+             .max(stock.clear_height(b, b, LINK_MARGIN))
+-            + LINK_MARGIN)
++            + SHORT_RETRACT_GAP_MM)
+             .max(minimum_lift);
+         if shelf + 0.2 < minimum
+             && let Search::Found(route) =
+-                router.search(stock, domain, a, b, shelf - LINK_MARGIN, radius)
++                router.search(stock, domain, a, b, shelf - SHORT_RETRACT_GAP_MM, radius)
+         {
+             offer(Some(query.price(lift(shelf, route), false)));
+         }
+-        let full_height = rapid_floor.max(stock.model.blank_max[2] + LINK_MARGIN);
+-        if a != b && full_height > minimum + EPS {
+-            offer(Some(query.price(lift(full_height, vec![b]), false)));
+-        }
+     }
+     best.map(|choice| choice.points)
+ }
+diff --git a/cam/spikes/s5-front/src/plan/mod.rs b/cam/spikes/s5-front/src/plan/mod.rs
+index 51368a53..da71efa4 100644
+--- a/cam/spikes/s5-front/src/plan/mod.rs
++++ b/cam/spikes/s5-front/src/plan/mod.rs
+@@ -8,7 +8,7 @@ mod link;
+ mod tests;
+ 
+ pub(crate) use helix::HelixEntry;
+-pub(super) use link::{lifted_path, path_seconds};
++pub(super) use link::{lifted_path, short_retract_height};
+ 
+ use crate::{
+     certification::TravelDomain,
+diff --git a/cam/spikes/s5-front/src/plan/tests.rs b/cam/spikes/s5-front/src/plan/tests.rs
+index 97c6c016..ff704da5 100644
+--- a/cam/spikes/s5-front/src/plan/tests.rs
++++ b/cam/spikes/s5-front/src/plan/tests.rs
+@@ -1,7 +1,13 @@
+ use chipwise_cam::engine::AdaptiveGapReason;
+ 
+-use super::{Planned, link::at};
+-use crate::{ClearedColumns, Level, MoveKind, PassFamily, PassTag, PostedModel, Section};
++use super::{
++    Planned,
++    link::{Connections, at, lifted_path, short_retract_height},
++};
++use crate::{
++    ClearedColumns, Level, MoveKind, PassFamily, PassTag, PostedModel, Section,
++    certification::{TravelDomain, posted_block_seconds, posted_feed_mm_min},
++};
+ 
+ fn rectangle(x: [f64; 2], y: [f64; 2]) -> Vec<[f64; 2]> {
+     vec![[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]
+@@ -32,6 +38,7 @@ fn stock(level: &Level) -> ClearedColumns {
+         PostedModel {
+             cut_feed_mm_min: 1200.0,
+             entry_feed_mm_min: 300.0,
++            link_feed_mm_min: None,
+             flute_length_mm: 12.0,
+             blank_min: [-20.0, -20.0, -8.0],
+             blank_max: [20.0, 20.0, 0.0],
+@@ -102,3 +109,55 @@ fn shallow_ramp_reaches_a_blocked_station_from_a_checked_column() {
+     assert!(from.z_chart_depth > 0.0 && from.xy() != end.xy());
+     assert_eq!(cut.kind, MoveKind::Cut);
+ }
++
++#[test]
++fn certified_short_floor_gap_stays_down_at_feed() {
++    let level = level(0.0, -4.0, vec![rectangle([-8.0, 8.0], [-6.0, 6.0])]);
++    let mut stock = stock(&level);
++    let from = at([0.0, 0.0], level.depth, MoveKind::Cut);
++    let to = at([5.0, 0.0], level.depth, MoveKind::Cut);
++    stock.stamp(from, to);
++    let domain = TravelDomain::new(&level.section, level.tool_radius);
++    let mut connectors = Connections::new(&level, &domain, 10.0).unwrap();
++    let mut path = vec![to];
++
++    assert!(connectors.connect(&mut path, from, &stock));
++    assert_eq!(path.len(), 2);
++    assert_eq!(path[1].xy(), from.xy());
++    assert_eq!(path[1].z_chart_depth, level.depth);
++    assert_eq!(path[1].kind, MoveKind::Link);
++
++    let legacy_feed = posted_block_seconds(to, path[1], stock.model);
++    assert_eq!(posted_feed_mm_min(to, path[1], stock.model), 1200.0);
++    stock.model.link_feed_mm_min = Some(4000.0);
++    assert_eq!(posted_feed_mm_min(to, path[1], stock.model), 4000.0);
++    assert!(posted_block_seconds(to, path[1], stock.model) < legacy_feed);
++    assert_eq!(posted_feed_mm_min(from, to, stock.model), 1200.0);
++}
++
++#[test]
++fn short_retract_tracks_remaining_stock_and_respects_the_rapid_floor() {
++    let level = level(0.0, -4.0, vec![rectangle([-8.0, 8.0], [-6.0, 6.0])]);
++    let mut stock = stock(&level);
++    let from = at([0.0, 0.0], level.depth, MoveKind::Cut);
++    let to = at([5.0, 0.0], level.depth, MoveKind::Link);
++    assert_eq!(short_retract_height(&stock, from, to), 2.0);
++
++    for offset in [-1.0, 0.0, 1.0] {
++        stock.stamp(
++            at([-2.0, offset], level.depth, MoveKind::Cut),
++            at([7.0, offset], level.depth, MoveKind::Cut),
++        );
++    }
++    let height = short_retract_height(&stock, from, to);
++    assert_eq!(height, level.depth + 2.0);
++    let path = lifted_path(from, to, &stock, height, 10.0, [to.xy()]);
++    assert_eq!(path[0].kind, MoveKind::Retract);
++    assert_eq!(path[1].kind, MoveKind::Link);
++    assert_eq!(path[1].z_chart_depth, height);
++
++    stock.model.link_feed_mm_min = Some(4000.0);
++    assert_eq!(posted_feed_mm_min(from, path[0], stock.model), 1200.0);
++    assert_eq!(posted_feed_mm_min(path[0], path[1], stock.model), 4000.0);
++    assert_eq!(posted_feed_mm_min(path[1], path[2], stock.model), 300.0);
++}
+diff --git a/cam/spikes/s5-front/src/polygon_flow.rs b/cam/spikes/s5-front/src/polygon_flow.rs
+index 5378596b..99675dca 100644
+--- a/cam/spikes/s5-front/src/polygon_flow.rs
++++ b/cam/spikes/s5-front/src/polygon_flow.rs
+@@ -20,6 +20,7 @@ mod arrival_gap;
+ mod closed;
+ mod open_bay;
+ mod open_exit;
++mod open_rings;
+ mod pocket;
+ 
+ pub(crate) use arrival_gap::missed_arrival_gaps;
+@@ -39,7 +40,7 @@ pub struct PolygonFlow;
+ impl LevelPlanner for PolygonFlow {
+     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
+         level.validate(&[])?;
+-        let plan = plan(level)?;
++        let plan = plan(level, incoming)?;
+         let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
+             x,
+             y,
+@@ -317,6 +318,15 @@ fn sampled(path: &Path64) -> Path64 {
+     result
+ }
+ 
++fn contact_directions(count: usize) -> Vec<Point> {
++    (0..count)
++        .map(|i| {
++            let angle = ((i as f64 + 0.5) / count as f64 - 0.5) * TAU / 2.0;
++            [angle.cos(), angle.sin()]
++        })
++        .collect()
++}
++
+ fn remove_short_chords(path: &mut Path64) {
+     let mut write = 1;
+     for read in 1..path.len() {
+@@ -434,150 +444,6 @@ fn shifted(point: Point, heading: Point, retreat: f64) -> Point {
+     ]
+ }
+ 
+-// Neighbouring stations can move along different normals and exchange their
+-// order. Bypass a tiny fold only with a legal, bounded climb chord.
+-fn remove_easing_folds(
+-    path: &mut Path64,
+-    domain: &Paths64,
+-    live: &Region,
+-    directions: &[Point],
+-    radius: f64,
+-    limit: f64,
+-) {
+-    let mut ordered = Vec::with_capacity(path.len());
+-    for endpoint in path.drain(..) {
+-        if let &[.., a, b, c] = ordered.as_slice() {
+-            let [pa, pb, pc, pd] = [a, b, c, endpoint].map(mm);
+-            let reverse = sub(pc, pb);
+-            if a != endpoint
+-                && b != endpoint
+-                && distance(pb, pc) < SAMPLE / 4.0
+-                && dot(sub(pb, pa), reverse) < 0.0
+-                && dot(reverse, sub(pd, pc)) < 0.0
+-                && near_segment(pc, pa, pd) <= WALL_MARGIN
+-            {
+-                let chord = vec![b, endpoint];
+-                if clip_open(&chord, domain)
+-                    .is_ok_and(|pieces| pieces.len() == 1 && pieces[0] == chord)
+-                    && turn_contacts(live, directions, &chord, radius)
+-                        .all(|c| c.left <= c.right && c.total() as f64 <= limit)
+-                {
+-                    ordered.pop();
+-                }
+-            }
+-        }
+-        ordered.push(endpoint);
+-    }
+-    *path = ordered;
+-}
+-
+-fn ease_rough_front(
+-    mut path: Path64,
+-    live: &Region,
+-    domain_paths: &Paths64,
+-    directions: &[Point],
+-    radius: f64,
+-    aim: f64,
+-) -> Path64 {
+-    let domain = Region::new(domain_paths);
+-    let aim = aim * directions.len() as f64 / (TAU / 2.0);
+-    let closed = path.first() == path.last();
+-    for _ in 0..4 {
+-        let mut lengths = vec![0.0];
+-        for edge in path.windows(2) {
+-            lengths.push(lengths.last().unwrap() + distance(mm(edge[0]), mm(edge[1])));
+-        }
+-        let total = *lengths.last().unwrap();
+-        let mut retreat = vec![0.0_f64; path.len()];
+-        for (index, edge) in path.windows(2).enumerate() {
+-            let (a, b) = (mm(edge[0]), mm(edge[1]));
+-            let heading = direction(a, b);
+-            let load = |amount| {
+-                [0.0, 0.5, 1.0]
+-                    .into_iter()
+-                    .map(|t| {
+-                        contact(
+-                            live,
+-                            directions,
+-                            shifted(mix(a, b, t), heading, amount),
+-                            heading,
+-                            radius,
+-                        )
+-                        .total()
+-                    })
+-                    .max()
+-                    .unwrap_or(0) as f64
+-            };
+-            if load(0.0) <= 1.17 * aim {
+-                continue;
+-            }
+-            let mut lo = 0.0;
+-            let mut hi = radius / 2.0;
+-            while hi - lo > SAG {
+-                let mid = (lo + hi) / 2.0;
+-                if load(mid) <= aim {
+-                    hi = mid;
+-                } else {
+-                    lo = mid;
+-                }
+-            }
+-            let station = mix([lengths[index], 0.0], [lengths[index + 1], 0.0], 0.5)[0];
+-            let span = radius.max(hi * 8.0);
+-            for (i, &length) in lengths.iter().enumerate() {
+-                let mut delta = (length - station).abs();
+-                if closed {
+-                    delta = delta.min(total - delta);
+-                }
+-                if delta < span {
+-                    let weight = (1.0 + (delta / span * TAU / 2.0).cos()) / 2.0;
+-                    retreat[i] = retreat[i].max(hi * weight);
+-                }
+-            }
+-        }
+-        if retreat.iter().all(|&amount| amount < SAG) {
+-            break;
+-        }
+-        let mut eased = path.clone();
+-        for (index, &amount) in retreat.iter().enumerate() {
+-            if amount < SAG {
+-                continue;
+-            }
+-            let before = if closed && index == 0 {
+-                path.len() - 2
+-            } else {
+-                index.saturating_sub(1)
+-            };
+-            let after = if closed && index == path.len() - 1 {
+-                1
+-            } else {
+-                (index + 1).min(path.len() - 1)
+-            };
+-            if path[before] == path[after] {
+-                continue;
+-            }
+-            let p = mm(path[index]);
+-            let q = shifted(p, direction(mm(path[before]), mm(path[after])), amount);
+-            if domain.contains(q) {
+-                eased[index] = scaled(q);
+-            }
+-        }
+-        remove_easing_folds(
+-            &mut eased,
+-            domain_paths,
+-            live,
+-            directions,
+-            radius,
+-            1.25 * aim,
+-        );
+-        remove_short_chords(&mut eased);
+-        if eased.len() < 2 {
+-            break;
+-        }
+-        path = eased;
+-    }
+-    path
+-}
+-
+ fn tangent_arc(p: Point, tangent: Point, size: f64, lead_in: bool) -> Path64 {
+     let left = [-tangent[1], tangent[0]];
+     let max_angle = TAU / 4.0;
+@@ -714,7 +580,7 @@ struct Flow<'a> {
+ }
+ 
+ impl Flow<'_> {
+-    fn add(&mut self, path: Path64, wall: bool) {
++    fn add_wall(&mut self, path: Path64) {
+         if path.len() < 2 {
+             return;
+         }
+@@ -728,16 +594,6 @@ impl Flow<'_> {
+         if path.len() < 2 {
+             return;
+         }
+-        if !wall {
+-            path = ease_rough_front(
+-                path,
+-                &live,
+-                &self.domain,
+-                &self.directions,
+-                radius,
+-                self.level.max_engagement_rad,
+-            );
+-        }
+         let stretches = active_stretches(&path, &live, &self.directions, radius);
+         let blank = Region::new(&rings(&self.level.section.stock_polylines));
+         for mut stretch in stretches {
+@@ -750,29 +606,6 @@ impl Flow<'_> {
+             if side < 0.0 {
+                 stretch.reverse();
+             }
+-            if !wall {
+-                let aim = self.level.max_engagement_rad;
+-                let step = self.level.stepover.min(radius * (1.0 - aim.cos()));
+-                let trimmed = open_bay::trim_close_ends(stretch.clone(), self, step);
+-                // A converging start may be in stock. Retain the original
+-                // approach if the trimmed start has no bounded climb lead.
+-                if trimmed.len() < 2
+-                    || trimmed.first() == stretch.first()
+-                    || lead(
+-                        &trimmed,
+-                        &domain,
+-                        &live,
+-                        &blocked,
+-                        &self.directions,
+-                        radius,
+-                        limit,
+-                        true,
+-                    )
+-                    .is_some()
+-                {
+-                    stretch = trimmed;
+-                }
+-            }
+             if stretch.len() < 2 {
+                 continue;
+             }
+@@ -835,7 +668,7 @@ impl Flow<'_> {
+                 .last()
+                 .is_some_and(|pass| pass.air_exit.is_some());
+             let before = (previous || departure.len() >= 3).then(|| self.live.clone());
+-            if self.commit_with_leads(stretch, wall, false, approach_len, departure.len())
++            if self.commit_with_leads(stretch, true, false, approach_len, departure.len())
+                 && let Some(before) = before
+             {
+                 let (current, prior) = self.passes.split_last_mut().unwrap();
+@@ -867,8 +700,19 @@ impl Flow<'_> {
+         approach_len: usize,
+         departure_len: usize,
+     ) -> bool {
+-        let mut path = ramer_douglas_peucker(&source, MIN_CHORD * GRID / 20.0);
+-        remove_short_chords(&mut path);
++        let path = simplify_pass(&source);
++        self.commit_polyline(path, &source, wall, cleanup, approach_len, departure_len)
++    }
++
++    fn commit_polyline(
++        &mut self,
++        path: Path64,
++        source: &[Point64],
++        wall: bool,
++        cleanup: bool,
++        approach_len: usize,
++        departure_len: usize,
++    ) -> bool {
+         if path.len() < 2 {
+             return false;
+         }
+@@ -1054,13 +898,15 @@ impl Flow<'_> {
+                 }
+             }
+         }
+-        if best_peak as f64 > 1.25 * aim * self.directions.len() as f64 / (TAU / 2.0) + 1.0
+-            && let Some(position) = self
++        if best_peak as f64 > 1.25 * aim * self.directions.len() as f64 / (TAU / 2.0) {
++            let Some(position) = self
+                 .passes
+                 .last()
+                 .and_then(|pass| pass.points.last())
+                 .copied()
+-        {
++            else {
++                return Ok(0);
++            };
+             // A rounded rail could slot where two walls approach. Advance
+             // bounded offsets from the already-cleared shoulders.
+             let support = offset(&self.domain, radius + step, EndType::Polygon);
+@@ -1069,64 +915,16 @@ impl Flow<'_> {
+             return pocket::grow_open_wall(self, cleared, scaled(position), step);
+         }
+         for cut in finish {
+-            self.add(cut, true);
++            self.add_wall(cut);
+         }
+         Ok(0)
+     }
+ }
+ 
+-struct Band {
+-    front: Paths64,
+-    wall: bool,
+-}
+-
+-fn next_band(solid: &Paths64, wall: &Paths64, radius: f64, step: f64) -> Band {
+-    let front = |advance| offset(solid, radius - advance, EndType::Polygon);
+-    if wall.is_empty() {
+-        return Band {
+-            front: front(step),
+-            wall: false,
+-        };
+-    }
+-
+-    let max_last = 1.25 * step;
+-    let min_strip = radius / 4.0;
+-    let fits = |advance| {
+-        let outside = difference_64(&front(advance), wall, FillRule::NonZero);
+-        area_paths(&outside) <= (SAG * GRID).powi(2)
+-    };
+-    if fits(max_last) {
+-        return Band {
+-            front: Vec::new(),
+-            wall: true,
+-        };
+-    }
+-    // Look ahead a band so an even split can move the preceding pass when
+-    // splitting only the last nominal remainder would create a thin strip.
+-    if fits(3.0 * max_last) {
+-        let mut lo = max_last;
+-        let mut hi = 3.0 * max_last;
+-        while hi - lo > SAG {
+-            let mid = (lo + hi) / 2.0;
+-            if fits(mid) {
+-                hi = mid;
+-            } else {
+-                lo = mid;
+-            }
+-        }
+-        let count = (hi / max_last).ceil();
+-        let width = hi / count;
+-        if width >= min_strip {
+-            return Band {
+-                front: front(width),
+-                wall: false,
+-            };
+-        }
+-    }
+-    Band {
+-        front: front(step),
+-        wall: false,
+-    }
++fn simplify_pass(source: &Path64) -> Path64 {
++    let mut path = ramer_douglas_peucker(source, MIN_CHORD * GRID / 20.0);
++    remove_short_chords(&mut path);
++    path
+ }
+ 
+ // Open exterior targets can be inset from the physical blank. Extend those
+@@ -1169,7 +967,7 @@ fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
+     union_subjects_64(&live, FillRule::NonZero)
+ }
+ 
+-fn plan(level: &Level) -> Result<Plan, String> {
++fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
+     let radius = level.tool_radius;
+     let aim = level.max_engagement_rad;
+     let step = level.stepover.min(radius * (1.0 - aim.cos()));
+@@ -1187,12 +985,7 @@ fn plan(level: &Level) -> Result<Plan, String> {
+         level,
+         domain,
+         live: initial_stock(section, &protected),
+-        directions: (0..ANGLE_SAMPLES)
+-            .map(|i| {
+-                let angle = ((i as f64 + 0.5) / ANGLE_SAMPLES as f64 - 0.5) * TAU / 2.0;
+-                [angle.cos(), angle.sin()]
+-            })
+-            .collect(),
++        directions: contact_directions(ANGLE_SAMPLES),
+         passes: Vec::new(),
+     };
+ 
+@@ -1203,26 +996,55 @@ fn plan(level: &Level) -> Result<Plan, String> {
+         WALL_RAIL_MARGIN,
+         EndType::Polygon,
+     );
+-    let rough_wall = offset(&wall, radius / 4.0, EndType::Polygon);
+     let blank = rings(&section.stock_polylines);
+     let (open, pockets) = pocket::divide(&flow.domain, &blank, radius);
+     let mut gaps = pocket::unreachable(section, radius, &flow.domain);
+     let mut entries = Vec::new();
+     let reach = offset(&flow.domain, radius, EndType::Polygon);
++    let slot_centres = open_rings::slot_centres(&open, radius, step);
++    let shoulder_reach = if slot_centres.is_empty() {
++        Paths64::new()
++    } else {
++        let shoulders = difference_64(&open, &slot_centres, FillRule::NonZero);
++        offset(&shoulders, radius, EndType::Polygon)
++    };
+     flow.domain = open;
+-    flow.run_bands(&protected, &wall, &rough_wall, step)?;
+-    let open_reach = offset(&flow.domain, radius, EndType::Polygon);
+-    let open_rest = intersect_64(&flow.live, &open_reach, FillRule::NonZero);
+-    if area_paths(&open_rest) > radius * SAG * GRID.powi(2) {
+-        gaps.push(Gap::new(AdaptiveGapReason::BoundedOpenFront, &open_rest));
++    open_rings::run(&mut flow, incoming, &blank, &wall, step)?;
++    if !flow.domain.is_empty() {
++        flow.finish_wall(&wall, &protected, step)?;
+     }
++    let open_reach = offset(&flow.domain, radius, EndType::Polygon);
++    let mut closed_reach = Paths64::new();
+     for component in pockets {
+         flow.domain = component;
+         let reach = offset(&flow.domain, radius, EndType::Polygon);
+-        if area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) < (SAG * GRID).powi(2) {
+-            continue;
++        if area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) >= (SAG * GRID).powi(2) {
++            closed::plan(&mut flow, &reach, step, &mut entries, &mut gaps)?;
++        }
++        if !slot_centres.is_empty() {
++            closed_reach.extend(reach);
+         }
+-        closed::plan(&mut flow, &reach, step, &mut entries, &mut gaps)?;
++    }
++    let mut open_rest = intersect_64(&flow.live, &open_reach, FillRule::NonZero);
++    if !slot_centres.is_empty() {
++        // Stock in a reserved corridor may also be reachable from a
++        // neighbouring open or closed cut. Count only the exclusive residue.
++        let cut_reach = union_64(&shoulder_reach, &closed_reach, FillRule::NonZero);
++        let slot_reach = difference_64(
++            &offset(&slot_centres, radius, EndType::Polygon),
++            &cut_reach,
++            FillRule::NonZero,
++        );
++        let slot_rest = intersect_64(&flow.live, &slot_reach, FillRule::NonZero);
++        open_rest = difference_64(&open_rest, &slot_rest, FillRule::NonZero);
++        for component in pocket::components(&slot_rest) {
++            if area_paths(&component) > radius * SAG * GRID.powi(2) {
++                gaps.push(Gap::new(AdaptiveGapReason::EngagementLimitedSlot, &component));
++            }
++        }
++    }
++    if area_paths(&open_rest) > radius * SAG * GRID.powi(2) {
++        gaps.push(Gap::new(AdaptiveGapReason::BoundedOpenFront, &open_rest));
+     }
+     gaps.extend(pocket::clearance_margin(
+         section, &flow.live, &reach, radius,
+@@ -1233,59 +1055,3 @@ fn plan(level: &Level) -> Result<Plan, String> {
+         gaps,
+     })
+ }
+-
+-impl Flow<'_> {
+-    fn run_bands(
+-        &mut self,
+-        protected: &Paths64,
+-        wall: &Paths64,
+-        rough_wall: &Paths64,
+-        step: f64,
+-    ) -> Result<usize, String> {
+-        if self.domain.is_empty() {
+-            return Ok(0);
+-        }
+-        let radius = self.level.tool_radius;
+-        let mut bands = 0;
+-        loop {
+-            let solid = union_64(&self.live, protected, FillRule::NonZero);
+-            let band = next_band(&solid, wall, radius, step);
+-            if band.wall {
+-                break;
+-            }
+-            let envelope = union_64(&band.front, rough_wall, FillRule::NonZero);
+-            // Closing the envelope rounds re-entrant joins on the cleared side.
+-            let round = offset(
+-                &offset(&envelope, radius, EndType::Polygon),
+-                -radius,
+-                EndType::Polygon,
+-            );
+-            let frontier = union_64(&envelope, &round, FillRule::NonZero);
+-            let before = self.passes.len();
+-            let mut contours = cuttable_contours(frontier, &self.domain)?;
+-            while !contours.is_empty() {
+-                let at = self
+-                    .passes
+-                    .last()
+-                    .and_then(|pass| pass.points.last())
+-                    .copied();
+-                let cut = open_bay::next_contour(
+-                    &mut contours,
+-                    at,
+-                    &Region::new(&self.live),
+-                    &self.directions,
+-                    radius,
+-                );
+-                self.add(cut, false);
+-            }
+-            if self.passes.len() == before {
+-                break;
+-            }
+-            bands += 1;
+-            if bands == 256 {
+-                return Err("flow reached the band limit without exhausting the open front".into());
+-            }
+-        }
+-        Ok(bands + self.finish_wall(wall, protected, step)?)
+-    }
+-}
+diff --git a/cam/spikes/s5-front/src/polygon_flow/open_bay.rs b/cam/spikes/s5-front/src/polygon_flow/open_bay.rs
+index 8111a294..6f396cc6 100644
+--- a/cam/spikes/s5-front/src/polygon_flow/open_bay.rs
++++ b/cam/spikes/s5-front/src/polygon_flow/open_bay.rs
+@@ -1,6 +1,6 @@
+ use super::{
+-    FillRule, Flow, GRID, Path64, Paths64, Point, Region, area_paths, difference_64, direction,
+-    distance, dot, edge_contact, intersect_64, mix, mm, near_segment, sampled, sweep,
++    FillRule, Flow, GRID, Path64, area_paths, difference_64, direction,
++    distance, dot, intersect_64, mix, mm, near_segment, sweep,
+ };
+ use std::ops::Range;
+ 
+@@ -93,47 +93,3 @@ pub(super) fn trim_close_ends(path: Path64, flow: &Flow<'_>, step: f64) -> Path6
+     }
+     path
+ }
+-
+-/// Choose the closest climb arrival among contours of one concurrent front.
+-pub(super) fn next_contour(
+-    paths: &mut Paths64,
+-    at: Option<Point>,
+-    live: &Region,
+-    directions: &[Point],
+-    radius: f64,
+-) -> Path64 {
+-    let Some(at) = at.filter(|_| paths.len() > 1) else {
+-        return paths.remove(0);
+-    };
+-    let score = |path: &Path64| {
+-        if path.len() < 2 {
+-            return f64::INFINITY;
+-        }
+-        let path = sampled(path);
+-        let mut side = 0.0;
+-        let mut ends = None;
+-        for edge in path.windows(2) {
+-            if edge[0] == edge[1] {
+-                continue;
+-            }
+-            let [a, b] = [mm(edge[0]), mm(edge[1])];
+-            let contact = edge_contact(live, directions, edge, radius);
+-            side += (contact.right as f64 - contact.left as f64) * distance(a, b);
+-            if contact.total() > super::CONTACT_ON {
+-                let ends = ends.get_or_insert([a, b]);
+-                ends[1] = b;
+-            }
+-        }
+-        ends.map_or(f64::INFINITY, |[first, last]| {
+-            distance(at, if side >= 0.0 { first } else { last })
+-        })
+-    };
+-    let next = paths
+-        .iter()
+-        .map(score)
+-        .enumerate()
+-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+-        .unwrap()
+-        .0;
+-    paths.remove(next)
+-}
+diff --git a/cam/spikes/s5-front/src/polygon_flow/open_rings.rs b/cam/spikes/s5-front/src/polygon_flow/open_rings.rs
+new file mode 100644
+index 00000000..d3b4706b
+--- /dev/null
++++ b/cam/spikes/s5-front/src/polygon_flow/open_rings.rs
+@@ -0,0 +1,388 @@
++//! The original stock perimeter defines every ring. Chronological stock
++//! determines each ring's engagement and available arrival stations.
++
++use super::*;
++
++/// Identify elongated centre corridors with no room for a full advance on
++/// either side. Report stock left in the corridor separately from its shoulders.
++pub(super) fn slot_centres(domain: &Paths64, radius: f64, step: f64) -> Paths64 {
++    let core = offset(domain, -step, EndType::Polygon);
++    let broad = offset(&core, step, EndType::Polygon);
++    let pinches = difference_64(domain, &broad, FillRule::NonZero);
++    pocket::components(&pinches)
++        .into_iter()
++        .filter(|part| {
++            let outer = &part[0];
++            let first = mm(outer[0]);
++            let (low, high) =
++                outer
++                    .iter()
++                    .copied()
++                    .map(mm)
++                    .fold((first, first), |(low, high), p| {
++                        (
++                            [low[0].min(p[0]), low[1].min(p[1])],
++                            [high[0].max(p[0]), high[1].max(p[1])],
++                        )
++                    });
++            (high[0] - low[0]).max(high[1] - low[1]) > radius
++        })
++        .flatten()
++        .collect()
++}
++
++pub(super) fn run(
++    flow: &mut Flow<'_>,
++    incoming: &ClearedColumns,
++    blank: &Paths64,
++    wall: &Paths64,
++    step: f64,
++) -> Result<(), String> {
++    if flow.domain.is_empty() {
++        return Ok(());
++    }
++    let radius = flow.level.tool_radius;
++    let ring_at = |inset: f64| {
++        let ring = offset(blank, -inset, EndType::Polygon);
++        let bend = radius / 2.0;
++        if inset <= -bend {
++            return ring;
++        }
++        let core = offset(&ring, -bend, EndType::Polygon);
++        if core.is_empty() {
++            ring
++        } else {
++            offset(&core, bend, EndType::Polygon)
++        }
++    };
++    let terminal = |inset, domain: &Paths64| {
++        let inside = intersect_64(&ring_at(inset), domain, FillRule::NonZero);
++        area_paths(&inside) <= (SAG * GRID).powi(2)
++    };
++    let max_last = 1.25 * step;
++    let min_strip = radius / 4.0;
++    // Leave room for the engagement increase at a stock corner.
++    let aim = flow.level.max_engagement_rad;
++    let nominal = step.min(radius * (1.0 - (0.95 * aim).cos()));
++    let mut stock = incoming.clone();
++    let mut inset = -radius;
++    // The last cut against a part is the wall rail. Find the end of the
++    // remaining stock-offset bands before leaving it a fractional stepover.
++    for _ in 0..256 {
++        if terminal(inset + max_last, &flow.domain) {
++            break;
++        }
++        let advance = if terminal(inset + 3.0 * max_last, &flow.domain) {
++            let mut lo = max_last;
++            let mut hi = 3.0 * max_last;
++            while hi - lo > SAG {
++                let mid = (lo + hi) / 2.0;
++                if terminal(inset + mid, &flow.domain) {
++                    hi = mid;
++                } else {
++                    lo = mid;
++                }
++            }
++            let width = hi / (hi / max_last).ceil();
++            if width < min_strip {
++                // The remaining band cannot be divided without a thin
++                // strip. Leave it to the bounded wall pass or report it.
++                break;
++            }
++            width
++        } else {
++            nominal
++        };
++        inset += advance;
++        // Defer a near-wall strip when the nominal band and the remainder
++        // fit together in one finishing pass. Wider remainders still need
++        // the stock ring before a wall pass can enter them.
++        let merge_width = (max_last - advance).clamp(0.0, min_strip);
++        let domain = if inset >= 0.0 {
++            let wall_strip = offset(wall, merge_width, EndType::Polygon);
++            difference_64(&flow.domain, &wall_strip, FillRule::NonZero)
++        } else {
++            flow.domain.clone()
++        };
++        let mut paths = cuttable_contours(ring_at(inset), &domain)?;
++        paths.retain(|path| path.len() >= 2);
++        while !paths.is_empty() {
++            let index = flow
++                .passes
++                .last()
++                .and_then(|pass| pass.points.last())
++                .map_or(0, |&at| {
++                    paths
++                        .iter()
++                        .enumerate()
++                        .min_by(|(_, a), (_, b)| {
++                            distance(at, mm(a[0])).total_cmp(&distance(at, mm(b[0])))
++                        })
++                        .unwrap()
++                        .0
++                });
++            let mut path = paths.remove(index);
++            path = sampled(&path);
++            remove_short_chords(&mut path);
++            cut(flow, &mut stock, path, advance, false);
++        }
++    }
++    // Finish the wall arcs that already fit after the stock rings. Handle
++    // overloaded junctions separately so one pinch cannot fragment the
++    // rest of the wall.
++    for mut path in cuttable_contours(wall.clone(), &flow.domain)? {
++        if path.len() < 2 {
++            continue;
++        }
++        path = sampled(&path);
++        remove_short_chords(&mut path);
++        cut(flow, &mut stock, path, step, true);
++    }
++    Ok(())
++}
++
++fn cut(flow: &mut Flow<'_>, stock: &mut ClearedColumns, path: Path64, advance: f64, wall: bool) {
++    let radius = flow.level.tool_radius;
++    let limit = (1.25 * flow.level.max_engagement_rad * ANGLE_SAMPLES as f64 / (TAU / 2.0)).floor()
++        as usize;
++    let live = Region::new(&flow.live);
++    let allowed = path
++        .windows(2)
++        .map(|edge| edge_allowed(&live, &flow.directions, edge, radius, limit))
++        .collect();
++    for arc in split(path, allowed) {
++        cut_active_arcs(flow, stock, arc, advance, limit, wall);
++    }
++}
++
++fn cut_active_arcs(
++    flow: &mut Flow<'_>,
++    stock: &mut ClearedColumns,
++    mut path: Path64,
++    advance: f64,
++    limit: usize,
++    wall: bool,
++) {
++    let live = Region::new(&flow.live);
++    let radius = flow.level.tool_radius;
++    let mut loaded: Vec<_> = path
++        .windows(2)
++        .map(|edge| edge_contact(&live, &flow.directions, edge, radius).total() > CONTACT_OFF)
++        .collect();
++    let Some(first_loaded) = loaded.iter().position(|&cut| cut) else {
++        return;
++    };
++    if path.first() == path.last() {
++        path.pop();
++        path.rotate_left(first_loaded);
++        path.push(path[0]);
++        loaded.rotate_left(first_loaded);
++    }
++    let mut keep = vec![true; loaded.len()];
++    let mut start = None;
++    for (end, cut) in loaded.into_iter().chain([true]).enumerate() {
++        if !cut {
++            start.get_or_insert(end);
++        } else if let Some(first) = start.take() {
++            // Preserve short idle arcs in one continuous climb pass.
++            // Remove a long, already-cleared return along a finished wall.
++            let gap: f64 = path[first..=end]
++                .windows(2)
++                .map(|edge| distance(mm(edge[0]), mm(edge[1])))
++                .sum();
++            if gap > (2.0 * radius).max(5.0) {
++                keep[first..end].fill(false);
++            }
++        }
++    }
++    for arc in split(path, keep) {
++        if !wall || pocket::length(&arc) >= radius {
++            enter(flow, stock, arc, advance, limit, wall);
++        }
++    }
++}
++
++fn edge_allowed(
++    live: &Region,
++    directions: &[Point],
++    edge: &[Point64],
++    radius: f64,
++    limit: usize,
++) -> bool {
++    turn_contacts(live, directions, edge, radius)
++        .all(|contact| contact.total() <= limit && contact.left <= contact.right)
++}
++
++pub(super) fn split(mut path: Path64, mut allowed: Vec<bool>) -> Paths64 {
++    let Some(seam) = allowed.iter().position(|&fits| !fits) else {
++        return vec![path];
++    };
++    if path.first() == path.last() {
++        path.pop();
++        path.rotate_left(seam);
++        path.push(path[0]);
++        allowed.rotate_left(seam);
++    }
++    let mut start = 0;
++    let mut spans = Vec::new();
++    for (end, fits) in allowed.into_iter().chain([false]).enumerate() {
++        if !fits {
++            if end > start {
++                spans.push(path[start..=end].to_vec());
++            }
++            start = end + 1;
++        }
++    }
++    spans
++}
++
++fn enter(
++    flow: &mut Flow<'_>,
++    stock: &mut ClearedColumns,
++    mut path: Path64,
++    advance: f64,
++    limit: usize,
++    wall: bool,
++) {
++    if path.len() < 2 {
++        return;
++    }
++    let radius = flow.level.tool_radius;
++    let live = Region::new(&flow.live);
++    if !path
++        .windows(2)
++        .any(|edge| edge_contact(&live, &flow.directions, edge, radius).total() > CONTACT_ON)
++    {
++        return;
++    }
++    if !path
++        .windows(2)
++        .all(|edge| edge_allowed(&live, &flow.directions, edge, radius, limit))
++    {
++        return;
++    }
++    let domain = Region::new(&flow.domain);
++    let blocked = Region::new(&offset(&flow.live, radius + WALL_MARGIN, EndType::Polygon));
++    let depth = flow.level.depth;
++    let arrived = |at| stock.clear_arrival(at, depth) && stock.clear_posted_axial(at, depth);
++    let legal = |entry: &Path64| {
++        clip_open(entry, &flow.domain).is_ok_and(|pieces| pieces.len() == 1 && pieces[0] == *entry)
++    };
++    let closed = path.first() == path.last();
++    let at = flow
++        .passes
++        .last()
++        .and_then(|pass| pass.points.last())
++        .copied();
++    let mut seams = Vec::new();
++    let mut along = 0.0;
++    let mut next_seam = 0.0;
++    for (index, edge) in path.windows(2).enumerate() {
++        if !closed && along > 4.0 * radius {
++            break;
++        }
++        if along >= next_seam {
++            seams.push(index);
++            next_seam = along + radius / 12.0;
++        }
++        along += distance(mm(edge[0]), mm(edge[1]));
++    }
++    if closed {
++        seams.sort_by(|&a, &b| {
++            at.map_or(0.0, |at| distance(at, mm(path[a])))
++                .total_cmp(&at.map_or(0.0, |at| distance(at, mm(path[b]))))
++        });
++    }
++    let approach = seams.into_iter().find_map(|index| {
++        let edge = &path[index..=index + 1];
++        let start = mm(edge[0]);
++        if (!blocked.contains(start) || at == Some(start)) && arrived(start) {
++            return Some((index, Vec::new()));
++        }
++        let tangent = direction(start, mm(edge[1]));
++        [0.75, 1.25, 1.75, 2.5]
++            .into_iter()
++            .flat_map(|span| {
++                [advance + 4.0 * WALL_MARGIN, advance + radius / 8.0]
++                    .map(move |setback| tapered_entry(start, tangent, setback, span * radius))
++            })
++            .find(|entry| {
++                !blocked.contains(mm(entry[0]))
++                    && entry.iter().all(|&point| domain.contains(mm(point)))
++                    && arrived(mm(entry[0]))
++                    && entry
++                        .windows(2)
++                        .all(|edge| edge_allowed(&live, &flow.directions, edge, radius, limit))
++                    && legal(entry)
++            })
++            .or_else(|| {
++                lead(
++                    edge,
++                    &domain,
++                    &live,
++                    &blocked,
++                    &flow.directions,
++                    radius,
++                    limit,
++                    true,
++                )
++            })
++            .filter(|entry| {
++                entry.first().is_some_and(|&p| arrived(mm(p)))
++                    && entry
++                        .windows(2)
++                        .all(|edge| edge_allowed(&live, &flow.directions, edge, radius, limit))
++                    && legal(entry)
++            })
++            .map(|entry| (index, entry))
++    });
++    let Some((index, approach)) = approach else {
++        return;
++    };
++    if closed {
++        path.pop();
++        path.rotate_left(index);
++        path.push(path[0]);
++    } else {
++        path.drain(..index);
++    }
++    let lead_chords = approach.len();
++    if lead_chords > 0 {
++        path.splice(..1, approach);
++    }
++    let compact = simplify_pass(&path);
++    let compressed_fits = compact.len() >= 2
++        && legal(&compact)
++        && sampled(&compact)
++            .windows(2)
++            .all(|edge| edge_allowed(&live, &flow.directions, edge, radius, limit));
++    let proved = if compressed_fits {
++        compact
++    } else {
++        path.clone()
++    };
++    if flow.commit_polyline(proved, &path, wall, false, lead_chords, 0) {
++        let pass = flow.passes.last().unwrap();
++        let point = |[x, y]: Point| PathPoint {
++            x,
++            y,
++            z_chart_depth: depth,
++            kind: MoveKind::Cut,
++        };
++        for chord in pass.points.windows(2) {
++            stock.stamp(point(chord[0]), point(chord[1]));
++        }
++    }
++}
++
++fn tapered_entry(at: Point, tangent: Point, setback: f64, span: f64) -> Path64 {
++    let count = (span / SAMPLE).ceil() as usize;
++    (0..=count)
++        .rev()
++        .map(|index| {
++            let t = index as f64 / count as f64;
++            let p = [at[0] - span * t * tangent[0], at[1] - span * t * tangent[1]];
++            scaled(shifted(p, tangent, setback * t * t * (3.0 - 2.0 * t)))
++        })
++        .collect()
++}
+diff --git a/cam/spikes/s5-front/src/polygon_flow/pocket.rs b/cam/spikes/s5-front/src/polygon_flow/pocket.rs
+index ddf88a17..9fadf291 100644
+--- a/cam/spikes/s5-front/src/polygon_flow/pocket.rs
++++ b/cam/spikes/s5-front/src/polygon_flow/pocket.rs
+@@ -247,7 +247,10 @@ pub(super) fn grow_open_wall(
+     let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
+         .floor() as usize;
+     let domain = Region::new(&flow.domain);
+-    let min_advance = 4.0 * SAG;
++    let min_advance = radius / 4.0;
++    if step < min_advance {
++        return Ok(0);
++    }
+     for band in 0..256 {
+         let mut advance = step;
+         let mut offers = Vec::new();
+@@ -287,8 +290,11 @@ pub(super) fn grow_open_wall(
+                         stretch
+                     };
+                     for piece in trial.split(stretch) {
+-                        if let Some(cut) = trial.approach(piece)
+-                            && open_climb(flow, &live, &cut)
++                        if length(&piece) >= radius
++                            && let Some(cut) = trial.approach(piece)
++                            && cut.windows(2).all(|edge| {
++                                open_wall_edge(flow, &live, &flow.directions, edge, 0.0)
++                            })
+                         {
+                             cuts.push(cut);
+                         }
+@@ -312,7 +318,10 @@ pub(super) fn grow_open_wall(
+             if selected_advance > 2.0 * advance {
+                 break;
+             }
+-            advance /= 2.0;
++            if advance == min_advance {
++                break;
++            }
++            advance = (advance / 2.0).max(min_advance);
+         }
+         offers.sort_by(|a, b| b.0.total_cmp(&a.0));
+         let committed = offers
+@@ -336,32 +345,79 @@ fn commit_band(
+         distance(mm(*position), mm(a[0])).total_cmp(&distance(mm(*position), mm(b[0])))
+     });
+     let mut advanced = false;
++    let domain = Region::new(&flow.domain);
++    let fine = contact_directions(2 * flow.directions.len());
++    let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
++        .floor() as usize;
+     for cut in cuts {
+         let live = Region::new(&flow.live);
+-        if !open_climb(flow, &live, &cut) {
+-            continue;
+-        }
+-        if flow.commit_pass(cut, false, false) {
+-            let pass = flow.passes.last().unwrap();
+-            let committed = pass.points.iter().copied().map(scaled).collect::<Path64>();
+-            *position = *committed.last().unwrap();
+-            *cleared = union_64(cleared, &sweep(&committed, radius), FillRule::NonZero);
+-            advanced = true;
++        let mut cut = sampled(&cut);
++        remove_short_chords(&mut cut);
++        let legal = cut
++            .windows(2)
++            .map(|edge| open_wall_edge(flow, &live, &fine, edge, 0.5))
++            .collect();
++        for piece in open_rings::split(cut, legal) {
++            if length(&piece) < radius {
++                continue;
++            }
++            let live = Region::new(&flow.live);
++            let available = Region::new(&offset(cleared, -radius - WALL_MARGIN, EndType::Polygon));
++            let approach = PocketPass {
++                flow,
++                available: &available,
++                domain: &domain,
++                live: &live,
++                limit,
++                position: *position,
++            };
++            let Some(path) = approach.approach(piece) else {
++                continue;
++            };
++            let bounded = |path: &Path64| {
++                sampled(path)
++                    .windows(2)
++                    .all(|edge| open_wall_edge(flow, &live, &fine, edge, 0.5))
++            };
++            if !bounded(&path) {
++                continue;
++            }
++            let compact = simplify_pass(&path);
++            let proved = if compact.len() >= 2 && bounded(&compact) {
++                compact
++            } else {
++                path.clone()
++            };
++            if flow.commit_polyline(proved, &path, false, false, 0, 0) {
++                let pass = flow.passes.last().unwrap();
++                let committed = pass.points.iter().copied().map(scaled).collect::<Path64>();
++                *position = *committed.last().unwrap();
++                *cleared = union_64(cleared, &sweep(&committed, radius), FillRule::NonZero);
++                advanced = true;
++            }
+         }
+     }
+     advanced
+ }
+ 
+-fn open_climb(flow: &Flow<'_>, live: &Region, cut: &Path64) -> bool {
++fn open_wall_edge(
++    flow: &Flow<'_>,
++    live: &Region,
++    directions: &[Point],
++    edge: &[Point64],
++    reserve: f64,
++) -> bool {
+     let radius = flow.level.tool_radius;
+-    cut.windows(2).all(|edge| {
+-        let (a, b) = (mm(edge[0]), mm(edge[1]));
+-        let heading = direction(a, b);
+-        [0.0, 0.25, 0.50, 0.75, 1.0].into_iter().all(|t| {
+-            [radius, radius + SAG].into_iter().all(|r| {
+-                let engagement = contact(live, &flow.directions, mix(a, b, t), heading, r);
+-                engagement.left == 0 || engagement.right > engagement.left
+-            })
++    // Keep an angular sampling allowance on the points actually emitted.
++    let limit =
++        1.25 * flow.level.max_engagement_rad * directions.len() as f64 / (TAU / 2.0) - reserve;
++    let (a, b) = (mm(edge[0]), mm(edge[1]));
++    let heading = direction(a, b);
++    [0.0, 0.25, 0.50, 0.75, 1.0].into_iter().all(|t| {
++        [radius, radius + SAG].into_iter().all(|r| {
++            let engagement = contact(live, directions, mix(a, b, t), heading, r);
++            engagement.total() as f64 <= limit
++                && (engagement.left == 0 || engagement.right > engagement.left)
+         })
+     })
+ }
+-- 
+2.56.0
+
