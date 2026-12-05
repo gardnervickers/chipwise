@@ -19,27 +19,35 @@ impl Bitmap {
         }
     }
 
-    pub fn row(&self, y: usize) -> &[u64] {
-        &self.words[y * self.stride..(y + 1) * self.stride]
-    }
-
     pub fn count(&self) -> u64 {
         self.words.iter().map(|w| u64::from(w.count_ones())).sum()
     }
 
     /// Word index and mask for each word of bits `x0..=x1` in row `y`,
     /// clipped to the grid.
-    fn span(&self, y: i64, x0: i64, x1: i64, mut each: impl FnMut(usize, u64)) {
-        if y < 0 || y >= self.height as i64 {
+    fn span(&self, y: i64, x0: i64, x1: i64, each: impl FnMut(usize, u64)) {
+        Self::words_of(self.width, self.height, self.stride, y, x0, x1, each);
+    }
+
+    fn words_of(
+        width: usize,
+        height: usize,
+        stride: usize,
+        y: i64,
+        x0: i64,
+        x1: i64,
+        mut each: impl FnMut(usize, u64),
+    ) {
+        if y < 0 || y >= height as i64 {
             return;
         }
-        let x1 = x1.min(self.width as i64 - 1);
+        let x1 = x1.min(width as i64 - 1);
         let x0 = x0.max(0);
         if x1 < x0 {
             return;
         }
         let (x0, x1) = (x0 as usize, x1 as usize);
-        let base = y as usize * self.stride;
+        let base = y as usize * stride;
         let (w0, w1) = (x0 / 64, x1 / 64);
         let head = !0u64 << (x0 % 64);
         let tail = !0u64 >> (63 - x1 % 64);
@@ -68,6 +76,67 @@ impl Bitmap {
                 each(j, i0, i1);
             }
         }
+    }
+
+    /// The span of row `j` inside a disc, if any.
+    fn disc_span(cx: f64, cy: f64, r: f64, j: i64) -> Option<(i64, i64)> {
+        let dy = j as f64 + 0.5 - cy;
+        if dy.abs() >= r {
+            return None;
+        }
+        let half = (r * r - dy * dy).sqrt();
+        let i0 = (cx - half - 0.5).ceil() as i64;
+        let i1 = (cx + half - 0.5).floor() as i64;
+        (i1 >= i0).then_some((i0, i1))
+    }
+
+    /// Row spans of the disc at `c` that lie outside the same disc at `prev`.
+    fn crescent_rows(c: [f64; 2], prev: [f64; 2], r: f64, mut each: impl FnMut(i64, i64, i64)) {
+        Self::disc_rows(c[0], c[1], r, |j, a0, a1| match Self::disc_span(prev[0], prev[1], r, j) {
+            None => each(j, a0, a1),
+            Some((b0, b1)) => {
+                if a0 < b0 {
+                    each(j, a0, a1.min(b0 - 1));
+                }
+                if a1 > b1 {
+                    each(j, a0.max(b1 + 1), a1);
+                }
+            }
+        });
+    }
+
+    /// Material cells under the disc at `c` and outside the disc at `prev`.
+    pub fn crescent_count(&self, c: [f64; 2], prev: [f64; 2], r: f64) -> u64 {
+        let mut total = 0u64;
+        Self::crescent_rows(c, prev, r, |j, i0, i1| {
+            self.span(j, i0, i1, |w, mask| {
+                total += u64::from((self.words[w] & mask).count_ones());
+            });
+        });
+        total
+    }
+
+    /// Removes the material under the disc at `c` and outside the disc at
+    /// `prev`; returns how many cells it held.
+    pub fn crescent_clear(&mut self, c: [f64; 2], prev: [f64; 2], r: f64) -> u64 {
+        let (width, height, stride) = (self.width, self.height, self.stride);
+        let words = &mut self.words;
+        let mut total = 0u64;
+        Self::crescent_rows(c, prev, r, |j, i0, i1| {
+            Self::words_of(width, height, stride, j, i0, i1, |w, mask| {
+                total += u64::from((words[w] & mask).count_ones());
+                words[w] &= !mask;
+            });
+        });
+        total
+    }
+
+    /// Whether the `size`-cell block at block coordinates `(i, j)` holds
+    /// any material.
+    pub fn block_any(&self, i: usize, j: usize, size: usize) -> bool {
+        let x = i * size;
+        let mask = ((1u64 << size) - 1) << (x % 64);
+        (0..size).any(|k| self.words[(j * size + k) * self.stride + x / 64] & mask != 0)
     }
 
     /// Material cells under the disc.

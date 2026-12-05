@@ -33,6 +33,8 @@ const OVER: f64 = 1.25;
 const MIN_PASS_AREA: f64 = 0.5;
 const MIN_PASS_LENGTH: f64 = 3.0;
 const MAX_PASSES: usize = 20_000;
+/// Link resampling, mm.
+const LINK_SPACING: f64 = 0.5;
 /// Material the tool can cut less than this many coarse cells into is out of
 /// reach.
 const REACH_CELLS: f64 = 1.0;
@@ -107,6 +109,7 @@ struct Planner {
     cw: usize,
     ch: usize,
     helix_discs: Vec<(P, f64)>,
+    scratch: link::Scratch,
     out: Output,
 }
 
@@ -170,6 +173,7 @@ pub fn plan(input: &Input) -> Output {
         cw,
         ch,
         helix_discs: Vec::new(),
+        scratch: link::Scratch::default(),
         out: Output {
             cell: c,
             ..Output::default()
@@ -278,32 +282,49 @@ impl Planner {
         }
     }
 
-    /// Distance, in coarse cells, from each node to the nearest coarse cell
-    /// that still holds material.
-    fn material_distance(&self) -> Option<Field> {
+    /// Brings `dm`, the distance in coarse cells from each node to the nearest
+    /// coarse cell holding material (capped at `cap`), up to date inside
+    /// `dirty`. Returns whether any material is left.
+    fn refresh(&self, dm: &mut Field, dirty: &mut Option<[usize; 4]>, cap: f32) -> bool {
+        if self.material.count() == 0 {
+            return false;
+        }
         let (w, h) = (self.cw, self.ch);
-        let mut held = vec![false; w * h];
-        let mut any = false;
-        for j in 0..h {
-            let mut merged = self.material.row(j * COARSE).to_vec();
-            for k in 1..COARSE {
-                for (m, word) in merged.iter_mut().zip(self.material.row(j * COARSE + k)) {
-                    *m |= word;
-                }
-            }
-            for (n, word) in merged.iter().enumerate() {
-                if *word == 0 {
-                    continue;
-                }
-                for nibble in 0..64 / COARSE {
-                    if word >> (nibble * COARSE) & 0xf != 0 {
-                        held[j * w + n * (64 / COARSE) + nibble] = true;
-                        any = true;
-                    }
-                }
+        let Some([i0, i1, j0, j1]) = dirty.take() else {
+            return true;
+        };
+        // Values up to `cap` inside the window depend only on material
+        // within `cap` of it.
+        let pad = cap.ceil() as usize + 1;
+        let (a0, a1) = (i0.saturating_sub(pad), (i1 + pad).min(w - 1));
+        let (b0, b1) = (j0.saturating_sub(pad), (j1 + pad).min(h - 1));
+        let (c0, c1) = (a0.saturating_sub(pad), (a1 + pad).min(w - 1));
+        let (d0, d1) = (b0.saturating_sub(pad), (b1 + pad).min(h - 1));
+        let local = distance(c1 - c0 + 1, d1 - d0 + 1, |i, j| {
+            self.material.block_any(i + c0, j + d0, COARSE)
+        });
+        for j in b0..=b1 {
+            for i in a0..=a1 {
+                dm.values[j * w + i] = local.at(i - c0, j - d0).min(cap);
             }
         }
-        any.then(|| distance(w, h, |i, j| held[j * w + i]))
+        true
+    }
+
+    /// Marks the coarse cells within the tool radius of `points` as changed.
+    fn touch(&self, dirty: &mut Option<[usize; 4]>, points: &[P], reach: f64) {
+        for p in points {
+            let c = self.coarse(*p);
+            let r = reach / self.cg + 1.0;
+            let i0 = (c[0] - r).floor().max(0.0) as usize;
+            let i1 = ((c[0] + r).ceil().max(0.0) as usize).min(self.cw - 1);
+            let j0 = (c[1] - r).floor().max(0.0) as usize;
+            let j1 = ((c[1] + r).ceil().max(0.0) as usize).min(self.ch - 1);
+            *dirty = Some(match *dirty {
+                None => [i0, i1, j0, j1],
+                Some(d) => [d[0].min(i0), d[1].max(i1), d[2].min(j0), d[3].max(j1)],
+            });
+        }
     }
 
     fn run(&mut self) {
@@ -314,6 +335,12 @@ impl Planner {
         let free_level = (self.r / self.cg + 0.5 + LINK_CLEAR_CELLS) as f32;
         let mut pos: Option<P> = None;
         let mut last_start: Option<P> = None;
+        let mut dm = Field {
+            width: self.cw,
+            height: self.ch,
+            values: vec![0.0; self.cw * self.ch],
+        };
+        let mut dirty = Some([0, self.cw - 1, 0, self.ch - 1]);
         let mut clock = [std::time::Duration::ZERO; 5];
         let mut lap = std::time::Instant::now();
         let mut tick = |slot: usize, lap: &mut std::time::Instant| {
@@ -322,11 +349,12 @@ impl Planner {
         };
         for _ in 0..MAX_PASSES {
             tick(4, &mut lap);
-            let Some(dm) = self.material_distance() else {
+            if !self.refresh(&mut dm, &mut dirty, level + 3.0) {
                 break;
-            };
+            }
+            let dm = &dm;
             tick(0, &mut lap);
-            let guides: Vec<Guide> = guide::contours(&dm, level, |i, j| {
+            let guides: Vec<Guide> = guide::contours(dm, level, |i, j| {
                 self.guide_valid(i, j) && !self.blocked[j * self.cw + i]
             })
             .into_iter()
@@ -334,8 +362,10 @@ impl Planner {
             .map(|g| guide::smooth(&g, GUIDE_SPACING / self.cg))
             .collect();
             if guides.is_empty() {
-                match self.helix(&dm, free_level, pos) {
+                match self.helix(dm, free_level, pos) {
                     Some(at) => {
+                        let (centre, reach) = *self.helix_discs.last().expect("a helix");
+                        self.touch(&mut dirty, &[centre], reach);
                         pos = Some(at);
                         continue;
                     }
@@ -448,7 +478,8 @@ impl Planner {
             if !carry && !chosen.closed {
                 last_start = Some(samples[0].g);
             }
-            pos = self.emit(&marched, &engaged, pos, carry, &dm, free_level, &keep);
+            self.touch(&mut dirty, &marched.points, self.r);
+            pos = self.emit(&marched, &engaged, pos, carry, dm, free_level, &keep);
             tick(3, &mut lap);
         }
         if std::env::var_os("ADAPTIVE_DEBUG").is_some() {
@@ -569,8 +600,9 @@ impl Planner {
                 Some(prev) => {
                     let excess = |l: f64, factor: f64, this: &Self| {
                         let p = at(l);
-                        let f = this.fine(p);
-                        this.material.disc_count(f[0], f[1], rc) as f64 * cell_area
+                        this.material
+                            .crescent_count(this.fine(p), this.fine(prev), rc) as f64
+                            * cell_area
                             - factor * this.w * dist(p, prev)
                     };
                     if excess(hi, 1.0, self) <= 0.0 {
@@ -609,7 +641,11 @@ impl Planner {
             lambda = chosen;
             let p = at(lambda);
             let f = self.fine(p);
-            let removed = self.material.disc_clear(f[0], f[1], rc) as f64 * cell_area;
+            let removed = match prev {
+                Some(q) => self.material.crescent_clear(f, self.fine(q), rc),
+                None => self.material.disc_clear(f[0], f[1], rc),
+            } as f64
+                * cell_area;
             out.points.push(p);
             out.removed.push(removed);
             out.advance.push(prev.map_or(0.0, |q| dist(p, q)));
@@ -704,16 +740,53 @@ impl Planner {
         let free = |i: usize, j: usize| {
             dm.at(i, j) >= free_level && self.domain.field.at(i, j) >= GUIDE_MARGIN_CELLS
         };
-        let route = link::route(self.cw, self.ch, self.coarse(from), self.coarse(to), free);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let route = link::route(
+            &mut scratch,
+            self.cw,
+            self.ch,
+            self.coarse(from),
+            self.coarse(to),
+            free,
+        );
+        self.scratch = scratch;
         let Some(route) = route else {
             return Motion {
                 kind: Kind::Lift,
                 points: vec![from, to],
             };
         };
-        let mut points = vec![from];
-        points.extend(route.into_iter().map(|p| self.world(p)));
-        points.push(to);
+        let mut raw = vec![from];
+        raw.extend(route.into_iter().map(|p| self.world(p)));
+        raw.push(to);
+        // The grid route hugs free space in stair steps. Resample and relax
+        // them; the check below still judges the result.
+        let total = guide::length(&raw, false);
+        let count = ((total / LINK_SPACING).ceil() as usize).max(1);
+        let mut points = Vec::with_capacity(count + 1);
+        let (mut k, mut walked) = (0usize, 0.0f64);
+        for n in 0..=count {
+            let target = total * n as f64 / count as f64;
+            while k + 2 < raw.len() && walked + dist(raw[k], raw[k + 1]) < target {
+                walked += dist(raw[k], raw[k + 1]);
+                k += 1;
+            }
+            let seg = dist(raw[k], raw[k + 1]);
+            let t = if seg > 0.0 { ((target - walked) / seg).clamp(0.0, 1.0) } else { 0.0 };
+            points.push([
+                raw[k][0] + t * (raw[k + 1][0] - raw[k][0]),
+                raw[k][1] + t * (raw[k + 1][1] - raw[k][1]),
+            ]);
+        }
+        for _ in 0..12 {
+            let old = points.clone();
+            for i in 1..points.len() - 1 {
+                points[i] = [
+                    0.25 * old[i - 1][0] + 0.5 * old[i][0] + 0.25 * old[i + 1][0],
+                    0.25 * old[i - 1][1] + 0.5 * old[i][1] + 0.25 * old[i + 1][1],
+                ];
+            }
+        }
         // Independent check on the fine stock: a link must touch nothing.
         let rc = self.r / self.c - 1.0;
         let mut touched = 0u64;

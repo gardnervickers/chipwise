@@ -55,9 +55,20 @@ fn sight(w: usize, a: P, b: P, free: &impl Fn(usize, usize) -> bool) -> bool {
     })
 }
 
+/// Search arrays kept between routes; a generation stamp stands in for
+/// clearing them.
+#[derive(Default)]
+pub struct Scratch {
+    cost: Vec<f32>,
+    parent: Vec<u32>,
+    stamp: Vec<u32>,
+    generation: u32,
+}
+
 /// A taut route from `from` to `to` (coarse cells) through free nodes, or
 /// `None` when free space does not connect them.
 pub fn route(
+    scratch: &mut Scratch,
     w: usize,
     h: usize,
     from: P,
@@ -68,14 +79,27 @@ pub fn route(
     let goal = snap(w, h, to, 24, &free)?;
     let centre = |n: usize| [(n % w) as f64 + 0.5, (n / w) as f64 + 0.5];
     let target = centre(goal);
-    let mut cost = vec![f32::INFINITY; w * h];
-    let mut parent = vec![u32::MAX; w * h];
+    if scratch.cost.len() != w * h {
+        scratch.cost = vec![f32::INFINITY; w * h];
+        scratch.parent = vec![u32::MAX; w * h];
+        scratch.stamp = vec![0; w * h];
+        scratch.generation = 0;
+    }
+    scratch.generation += 1;
+    let generation = scratch.generation;
+    let Scratch {
+        cost,
+        parent,
+        stamp,
+        ..
+    } = scratch;
     let mut open = BinaryHeap::new();
     let estimate = |n: usize| {
         let p = centre(n);
         (p[0] - target[0]).hypot(p[1] - target[1]) as f32
     };
     cost[start] = 0.0;
+    stamp[start] = generation;
     open.push(Open(estimate(start), start as u32));
     let mut found = false;
     while let Some(Open(_, n)) = open.pop() {
@@ -93,7 +117,8 @@ pub fn route(
             let m = y as usize * w + x as usize;
             let step = if di != 0 && dj != 0 { std::f32::consts::SQRT_2 } else { 1.0 };
             let next = cost[n] + step;
-            if next < cost[m] {
+            if stamp[m] != generation || next < cost[m] {
+                stamp[m] = generation;
                 cost[m] = next;
                 parent[m] = n as u32;
                 open.push(Open(next + estimate(m), m as u32));

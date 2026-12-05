@@ -93,7 +93,7 @@ pub fn contours(field: &Field, level: f32, valid: impl Fn(usize, usize) -> bool)
     let ends: std::collections::HashSet<usize> = segments.iter().map(|(k, _)| k[1]).collect();
     let mut used = vec![false; segments.len()];
     let mut guides = Vec::new();
-    let mut chain = |first: usize, used: &mut Vec<bool>| {
+    let chain = |first: usize, used: &mut Vec<bool>| {
         let mut points = vec![segments[first].1[0]];
         let mut at = first;
         let closed = loop {
