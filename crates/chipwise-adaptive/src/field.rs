@@ -1,0 +1,265 @@
+//! Scalar fields on the coarse grid: Euclidean distance transforms and the
+//! signed distance to the tool-centre domain boundary.
+
+pub type P = [f64; 2];
+
+/// Values at coarse nodes. Node `(i, j)` sits at `(i + 0.5, j + 0.5)` in
+/// coarse-cell coordinates.
+#[derive(Clone)]
+pub struct Field {
+    pub width: usize,
+    pub height: usize,
+    pub values: Vec<f32>,
+}
+
+impl Field {
+    pub fn at(&self, i: usize, j: usize) -> f32 {
+        self.values[j * self.width + i]
+    }
+
+    /// Bilinear sample at coarse-cell coordinates, clamped to the grid.
+    pub fn sample(&self, p: P) -> f64 {
+        let x = (p[0] - 0.5).clamp(0.0, self.width as f64 - 1.001);
+        let y = (p[1] - 0.5).clamp(0.0, self.height as f64 - 1.001);
+        let (i, j) = (x as usize, y as usize);
+        let (u, v) = (x - i as f64, y - j as f64);
+        let f = |i, j| f64::from(self.at(i, j));
+        (f(i, j) * (1.0 - u) + f(i + 1, j) * u) * (1.0 - v)
+            + (f(i, j + 1) * (1.0 - u) + f(i + 1, j + 1) * u) * v
+    }
+}
+
+/// Exact Euclidean distance, in cells, from every node to the nearest node
+/// where `feature` is set (Felzenszwalb and Huttenlocher's two passes).
+pub fn distance(width: usize, height: usize, feature: impl Fn(usize, usize) -> bool) -> Field {
+    const FAR: f32 = 1.0e9;
+    let mut columns = vec![FAR; width * height];
+    for i in 0..width {
+        let mut run = FAR;
+        for j in 0..height {
+            run = if feature(i, j) { 0.0 } else { run + 1.0 };
+            columns[j * width + i] = run;
+        }
+        run = FAR;
+        for j in (0..height).rev() {
+            run = if feature(i, j) { 0.0 } else { run + 1.0 };
+            let cell = &mut columns[j * width + i];
+            *cell = cell.min(run);
+        }
+    }
+    let mut values = vec![0.0f32; width * height];
+    let mut hull = vec![0usize; width];
+    let mut bounds = vec![0.0f32; width + 1];
+    for j in 0..height {
+        let row = &columns[j * width..(j + 1) * width];
+        let f = |q: usize| {
+            let g = row[q].min(1.0e4);
+            g * g
+        };
+        let mut k = 0usize;
+        hull[0] = 0;
+        bounds[0] = f32::NEG_INFINITY;
+        bounds[1] = f32::INFINITY;
+        for q in 1..width {
+            loop {
+                let v = hull[k];
+                let s = ((f(q) + (q * q) as f32) - (f(v) + (v * v) as f32))
+                    / (2.0 * (q as f32 - v as f32));
+                if s <= bounds[k] && k > 0 {
+                    k -= 1;
+                } else {
+                    k += 1;
+                    hull[k] = q;
+                    bounds[k] = s;
+                    bounds[k + 1] = f32::INFINITY;
+                    break;
+                }
+            }
+        }
+        k = 0;
+        for q in 0..width {
+            while bounds[k + 1] < q as f32 {
+                k += 1;
+            }
+            let v = hull[k];
+            let d = q as f32 - v as f32;
+            values[j * width + q] = (d * d + f(v)).sqrt();
+        }
+    }
+    Field {
+        width,
+        height,
+        values,
+    }
+}
+
+/// The tool-centre domain: signed clearance (positive inside) with exact
+/// polygon distance near the boundary.
+pub struct Domain {
+    /// Signed clearance at coarse nodes, in coarse cells.
+    pub field: Field,
+    /// Distance, in coarse cells, to the part of the domain at least
+    /// `min_width / 2` clear of the boundary. A node is in the opened domain
+    /// when this is at most `min_width / 2`.
+    pub opened: Field,
+    pub open_radius: f64,
+    segments: Vec<[P; 2]>,
+    buckets: Vec<Vec<u32>>,
+    bucket_cells: usize,
+    bucket_width: usize,
+    bucket_height: usize,
+    rows: Vec<Vec<u32>>,
+}
+
+const BUCKET: usize = 4;
+
+impl Domain {
+    /// `rings` are in coarse-cell coordinates, even-odd.
+    pub fn new(width: usize, height: usize, rings: &[Vec<P>], open_radius: f64) -> Self {
+        let mut segments = Vec::new();
+        for ring in rings {
+            for (k, &a) in ring.iter().enumerate() {
+                let b = ring[(k + 1) % ring.len()];
+                if a != b {
+                    segments.push([a, b]);
+                }
+            }
+        }
+        let bucket_width = width.div_ceil(BUCKET) + 1;
+        let bucket_height = height.div_ceil(BUCKET) + 1;
+        let mut buckets = vec![Vec::new(); bucket_width * bucket_height];
+        let mut rows = vec![Vec::new(); height + 1];
+        for (index, [a, b]) in segments.iter().enumerate() {
+            let x0 = (a[0].min(b[0]) / BUCKET as f64).floor().max(0.0) as usize;
+            let x1 = ((a[0].max(b[0]) / BUCKET as f64).floor().max(0.0) as usize)
+                .min(bucket_width - 1);
+            let y0 = (a[1].min(b[1]) / BUCKET as f64).floor().max(0.0) as usize;
+            let y1 = ((a[1].max(b[1]) / BUCKET as f64).floor().max(0.0) as usize)
+                .min(bucket_height - 1);
+            for by in y0..=y1 {
+                for bx in x0..=x1 {
+                    buckets[by * bucket_width + bx].push(index as u32);
+                }
+            }
+            let r0 = a[1].min(b[1]).floor().max(0.0) as usize;
+            let r1 = (a[1].max(b[1]).floor().max(0.0) as usize).min(height);
+            for row in &mut rows[r0..=r1] {
+                row.push(index as u32);
+            }
+        }
+        let mut domain = Self {
+            field: Field {
+                width,
+                height,
+                values: Vec::new(),
+            },
+            opened: Field {
+                width,
+                height,
+                values: Vec::new(),
+            },
+            open_radius,
+            segments,
+            buckets,
+            bucket_cells: BUCKET,
+            bucket_width,
+            bucket_height,
+            rows,
+        };
+        let inside: Vec<bool> = (0..width * height)
+            .map(|n| domain.inside([(n % width) as f64 + 0.5, (n / width) as f64 + 0.5]))
+            .collect();
+        let to_outside = distance(width, height, |i, j| !inside[j * width + i]);
+        let to_inside = distance(width, height, |i, j| inside[j * width + i]);
+        let mut values = vec![0.0f32; width * height];
+        for n in 0..width * height {
+            let rough = if inside[n] {
+                to_outside.values[n] - 0.5
+            } else {
+                0.5 - to_inside.values[n]
+            };
+            let p = [(n % width) as f64 + 0.5, (n / width) as f64 + 0.5];
+            values[n] = match domain.exact_unsigned(p) {
+                Some(exact) if rough.abs() < 3.0 => {
+                    if inside[n] { exact as f32 } else { -exact as f32 }
+                }
+                _ => rough,
+            };
+        }
+        domain.field.values = values;
+        let field = &domain.field;
+        domain.opened = distance(width, height, |i, j| {
+            f64::from(field.at(i, j)) >= open_radius
+        });
+        domain
+    }
+
+    /// Even-odd containment by counting boundary crossings to the right.
+    fn inside(&self, p: P) -> bool {
+        let Some(row) = self.rows.get(p[1].floor().max(0.0) as usize) else {
+            return false;
+        };
+        let mut odd = false;
+        for &index in row {
+            let [a, b] = self.segments[index as usize];
+            if (a[1] <= p[1]) != (b[1] <= p[1])
+                && a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > p[0]
+            {
+                odd = !odd;
+            }
+        }
+        odd
+    }
+
+    /// Exact distance to the boundary when it is within one bucket.
+    fn exact_unsigned(&self, p: P) -> Option<f64> {
+        let bx = (p[0] / self.bucket_cells as f64).floor() as i64;
+        let by = (p[1] / self.bucket_cells as f64).floor() as i64;
+        let mut best = f64::INFINITY;
+        for y in by - 1..=by + 1 {
+            for x in bx - 1..=bx + 1 {
+                if x < 0
+                    || y < 0
+                    || x >= self.bucket_width as i64
+                    || y >= self.bucket_height as i64
+                {
+                    continue;
+                }
+                for &index in &self.buckets[y as usize * self.bucket_width + x as usize] {
+                    let [a, b] = self.segments[index as usize];
+                    let e = [b[0] - a[0], b[1] - a[1]];
+                    let t = (((p[0] - a[0]) * e[0] + (p[1] - a[1]) * e[1])
+                        / (e[0] * e[0] + e[1] * e[1]))
+                        .clamp(0.0, 1.0);
+                    let d = (p[0] - a[0] - t * e[0]).hypot(p[1] - a[1] - t * e[1]);
+                    best = best.min(d);
+                }
+            }
+        }
+        (best <= self.bucket_cells as f64).then_some(best)
+    }
+
+    /// Signed clearance at `p` (coarse cells), exact within two cells of the
+    /// boundary.
+    pub fn clearance(&self, p: P) -> f64 {
+        let rough = self.field.sample(p);
+        if rough.abs() >= 2.0 {
+            return rough;
+        }
+        match self.exact_unsigned(p) {
+            Some(exact) => {
+                if self.inside(p) {
+                    exact
+                } else {
+                    -exact
+                }
+            }
+            None => rough,
+        }
+    }
+
+    /// Whether node `(i, j)` lies in the domain opened by `open_radius`.
+    pub fn open_at(&self, i: usize, j: usize) -> bool {
+        f64::from(self.opened.at(i, j)) <= self.open_radius + 0.5
+    }
+}
