@@ -510,7 +510,7 @@ fn ease_rough_front(
     radius: f64,
     aim: f64,
 ) -> Path64 {
-    let domain = Region::new(domain_paths);
+    let domain = Region::indexed(domain_paths);
     let aim = aim * directions.len() as f64 / (TAU / 2.0);
     let closed = path.first() == path.last();
     for _ in 0..4 {
@@ -753,8 +753,8 @@ impl Flow<'_> {
         let radius = self.level.tool_radius;
         let limit = (1.20 * self.level.max_engagement_rad * self.directions.len() as f64
             / (TAU / 2.0)) as usize;
-        let live = Region::new(&self.live);
-        let domain = Region::new(&self.domain);
+        let live = Region::indexed(&self.live);
+        let domain = Region::indexed(&self.domain);
         let mut path = sampled(&path);
         remove_short_chords(&mut path);
         if path.len() < 2 {
@@ -771,10 +771,11 @@ impl Flow<'_> {
             );
         }
         let stretches = active_stretches(&path, &live, &self.directions, radius);
-        let blank = Region::new(&rings(&self.level.section.stock_polylines));
+        let blank = Region::indexed(&rings(&self.level.section.stock_polylines));
         for mut stretch in stretches {
-            let live = Region::new(&self.live);
-            let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+            let live = Region::indexed(&self.live);
+            let blocked =
+                Region::indexed(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
             let side = stretch.windows(2).fold(0.0, |side, edge| {
                 let c = edge_contact(&live, &self.directions, edge, radius);
                 side + (c.right as f64 - c.left as f64) * distance(mm(edge[0]), mm(edge[1]))
@@ -1084,7 +1085,7 @@ impl Flow<'_> {
                 break;
             }
         }
-        let live = Region::new(&self.live);
+        let live = Region::indexed(&self.live);
         let limit = 1.245 * aim * self.directions.len() as f64 / (TAU / 2.0);
         let mut finish = rail;
         let mut best_peak = peak_load(&finish, &live, &self.directions, radius);
@@ -1329,7 +1330,7 @@ impl Flow<'_> {
                 let cut = open_bay::next_contour(
                     &mut contours,
                     at,
-                    &Region::new(&self.live),
+                    &Region::indexed(&self.live),
                     &self.directions,
                     radius,
                 );
