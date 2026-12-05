@@ -12,7 +12,7 @@ use chipwise_cam::engine::AdaptiveGapReason;
 
 use crate::{
     ClearedColumns, LeadTag, Level, LevelPlanner, MoveKind, PassFamily, PassTag, PathPoint,
-    Planned, Point, Section,
+    Planned, Point, PostedModel, Section,
     plan::{HelixEntry, LINK_MARGIN, LevelGap},
 };
 
@@ -21,6 +21,7 @@ mod closed;
 mod open_bay;
 mod open_exit;
 mod pocket;
+mod region_index;
 
 pub(crate) use arrival_gap::missed_arrival_gaps;
 use pocket::Gap;
@@ -39,7 +40,7 @@ pub struct PolygonFlow;
 impl LevelPlanner for PolygonFlow {
     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
         level.validate(&[])?;
-        let plan = plan(level)?;
+        let plan = plan(level, incoming.model)?;
         let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
             x,
             y,
@@ -60,6 +61,7 @@ impl LevelPlanner for PolygonFlow {
         let mut points: Vec<_> = anchor.into_iter().collect();
         let mut passes = Vec::with_capacity(plan.passes.len());
         let mut leads = Vec::new();
+        let mut pocket_shortcuts = Vec::new();
         for pass in plan.passes {
             let (kind, family) = if pass.wall {
                 (MoveKind::WallContour, PassFamily::WallOffset)
@@ -76,6 +78,9 @@ impl LevelPlanner for PolygonFlow {
                     .map(|&point| at(point, level.depth, kind)),
             );
             let last_chord = points.len() - 1;
+            if pass.pocket_shortcut {
+                pocket_shortcuts.push(passes.len());
+            }
             passes.push(PassTag {
                 first_chord,
                 last_chord,
@@ -106,6 +111,7 @@ impl LevelPlanner for PolygonFlow {
             .collect();
         Ok(Planned::from_path(points, passes, leads)
             .with_entries(plan.entries)
+            .with_pocket_shortcuts(pocket_shortcuts)
             .with_gaps(gaps))
     }
 }
@@ -117,6 +123,7 @@ struct Pass {
     approach_chords: usize,
     departure_chords: usize,
     air_exit: Option<usize>,
+    pocket_shortcut: bool,
 }
 
 struct Plan {
@@ -255,7 +262,10 @@ fn cuttable_contours(rings: Paths64, domain: &Paths64) -> Result<Paths64, String
     Ok(cuts)
 }
 
-struct Region(Vec<(Path64, [i64; 4], f64)>);
+struct Region(
+    Vec<(Path64, [i64; 4], f64)>,
+    Option<Vec<region_index::RingIndex>>,
+);
 
 impl Region {
     fn new(paths: &Paths64) -> Self {
@@ -275,17 +285,34 @@ impl Region {
                     (path.clone(), bounds, area(path).signum())
                 })
                 .collect(),
+            None,
         )
+    }
+
+    fn indexed(paths: &Paths64) -> Self {
+        let mut region = Self::new(paths);
+        region.1 = Some(
+            region
+                .0
+                .iter()
+                .map(|(ring, bounds, _)| region_index::RingIndex::new(ring, bounds[1], bounds[3]))
+                .collect(),
+        );
+        region
     }
 
     fn contains(&self, point: Point) -> bool {
         let point = scaled(point);
         let mut winding = 0.0;
-        for (path, [x0, y0, x1, y1], sign) in &self.0 {
+        for (i, (path, [x0, y0, x1, y1], sign)) in self.0.iter().enumerate() {
             if point.x < *x0 || point.x > *x1 || point.y < *y0 || point.y > *y1 {
                 continue;
             }
-            match point_in_polygon(point, path) {
+            let hit = self.1.as_ref().map_or_else(
+                || point_in_polygon(point, path),
+                |indices| indices[i].locate(point),
+            );
+            match hit {
                 PointInPolygonResult::IsOn => return true,
                 PointInPolygonResult::IsInside => winding += sign,
                 PointInPolygonResult::IsOutside => {}
@@ -318,14 +345,18 @@ fn sampled(path: &Path64) -> Path64 {
 }
 
 fn remove_short_chords(path: &mut Path64) {
+    remove_chords_below(path, MIN_CHORD);
+}
+
+fn remove_chords_below(path: &mut Path64, minimum: f64) {
     let mut write = 1;
     for read in 1..path.len() {
-        if distance(mm(path[write - 1]), mm(path[read])) >= MIN_CHORD {
+        if distance(mm(path[write - 1]), mm(path[read])) >= minimum {
             path[write] = path[read];
             write += 1;
         } else if read + 1 == path.len()
             && write > 1
-            && distance(mm(path[write - 2]), mm(path[read])) >= MIN_CHORD
+            && distance(mm(path[write - 2]), mm(path[read])) >= minimum
         {
             path[write - 1] = path[read];
         }
@@ -707,6 +738,7 @@ fn peak_load(paths: &Paths64, live: &Region, directions: &[Point], radius: f64) 
 
 struct Flow<'a> {
     level: &'a Level,
+    posted: PostedModel,
     domain: Paths64,
     live: Paths64,
     directions: Vec<Point>,
@@ -869,10 +901,30 @@ impl Flow<'_> {
     ) -> bool {
         let mut path = ramer_douglas_peucker(&source, MIN_CHORD * GRID / 20.0);
         remove_short_chords(&mut path);
-        if path.len() < 2 {
-            return false;
-        }
+        self.commit_polyline(path, &source, wall, cleanup, approach_len, departure_len)
+    }
+
+    fn commit_polyline(
+        &mut self,
+        mut path: Path64,
+        source: &[Point64],
+        wall: bool,
+        cleanup: bool,
+        approach_len: usize,
+        departure_len: usize,
+    ) -> bool {
         let radius = self.level.tool_radius;
+        let exit = loop {
+            let Some(&[previous, last]) = path.last_chunk::<2>() else {
+                return false;
+            };
+            let exit = self.posted.floor_exit(mm(previous), mm(last), radius);
+            if scaled(exit) != previous {
+                *path.last_mut().unwrap() = scaled(exit);
+                break exit;
+            }
+            path.pop();
+        };
         let remaining = difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero);
         if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
             return false;
@@ -889,13 +941,16 @@ impl Flow<'_> {
             .rev()
             .take_while(|point| departure.contains(point))
             .count();
+        let mut points: Vec<_> = path.into_iter().map(mm).collect();
+        *points.last_mut().unwrap() = exit;
         self.passes.push(Pass {
-            points: path.into_iter().map(mm).collect(),
+            points,
             wall,
             cleanup,
             approach_chords,
             departure_chords,
             air_exit: None,
+            pocket_shortcut: false,
         });
         self.live = remaining;
         true
@@ -1169,7 +1224,7 @@ fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
     union_subjects_64(&live, FillRule::NonZero)
 }
 
-fn plan(level: &Level) -> Result<Plan, String> {
+fn plan(level: &Level, posted: PostedModel) -> Result<Plan, String> {
     let radius = level.tool_radius;
     let aim = level.max_engagement_rad;
     let step = level.stepover.min(radius * (1.0 - aim.cos()));
@@ -1185,6 +1240,7 @@ fn plan(level: &Level) -> Result<Plan, String> {
     let protected = union_subjects_64(&rings(&section.protected_polylines), FillRule::NonZero);
     let mut flow = Flow {
         level,
+        posted,
         domain,
         live: initial_stock(section, &protected),
         directions: (0..ANGLE_SAMPLES)

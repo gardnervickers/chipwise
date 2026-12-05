@@ -18,6 +18,8 @@ use crate::{
 mod axial_geometry;
 
 const MARGIN: f64 = 0.05;
+// Stock replay uses this target width to place the transverse dexel rays.
+const POSTED_REPLAY_PITCH_MM: f64 = 0.25;
 // A reused native curve and the planner's approximation can each be a
 // chord tolerance away from the curve. Erode entry evidence on both axes.
 const NATIVE_ENTRY_PAD: f64 = 0.0201;
@@ -43,6 +45,46 @@ pub struct PostedModel {
     pub flute_length_mm: f64,
     pub blank_min: [f64; 3],
     pub blank_max: [f64; 3],
+}
+
+impl PostedModel {
+    fn on_transverse_replay_ray(self, axis: usize, coordinate: f64) -> bool {
+        let low = self.blank_min[axis];
+        let width = self.blank_max[axis] - low;
+        let cells = (width / POSTED_REPLAY_PITCH_MM - 1e-9).ceil().max(1.0);
+        let pitch = width / cells;
+        let row = ((coordinate - low) / pitch - 0.5).round();
+        (0.0..cells).contains(&row)
+            && (coordinate - (low + (row + 0.5) * pitch)).abs() <= POSTED_TOLERANCE_MM
+    }
+
+    /// Move a cut's terminal station back along its own chord if the posted
+    /// endpoint would leave a transverse dexel tangent to the tool cap.
+    pub(crate) fn floor_exit(self, previous: Point, mut end: Point, radius: f64) -> Point {
+        let start = previous.map(posted_coordinate);
+        for _ in 0..4 {
+            let posted = end.map(posted_coordinate);
+            let mut retreat = 0.0_f64;
+            for axis in 0..2 {
+                let direction = posted[axis] - start[axis];
+                if direction != 0.0
+                    && self
+                        .on_transverse_replay_ray(axis, posted[axis] + radius.copysign(direction))
+                {
+                    retreat =
+                        retreat.max(2.0 * POSTED_TOLERANCE_MM / (end[axis] - previous[axis]).abs());
+                }
+            }
+            if retreat == 0.0 {
+                return end;
+            }
+            if retreat >= 1.0 {
+                break;
+            }
+            end = std::array::from_fn(|axis| end[axis] + retreat * (previous[axis] - end[axis]));
+        }
+        previous
+    }
 }
 
 #[derive(Clone)]
@@ -269,7 +311,27 @@ impl ClearedColumns {
     }
 
     pub fn clear_posted_fed_strip(&self, a: Point, b: Point, depth: f64) -> bool {
-        self.fed_strip(a, b, depth, true)
+        self.posted_strip_caps_stable(a, b, depth) && self.fed_strip(a, b, depth, true)
+    }
+
+    fn posted_strip_caps_stable(&self, a: Point, b: Point, depth: f64) -> bool {
+        let [a, b] = [a, b].map(|p| p.map(posted_coordinate));
+        if a[0] == b[0] || a[1] == b[1] {
+            return true;
+        }
+        // At each axial extremum of an oblique sweep, a transverse replay
+        // ray can be tangent to the end disk. A zero-width intersection of
+        // the prior cut at that ray does not clear a positive interval in
+        // replay. Require interior swept stock when the extremum falls on
+        // a replay ray, within the uncertainty of transforming posted poses.
+        [(a, b), (b, a)].into_iter().all(|(end, other)| {
+            (0..2).all(|axis| {
+                let mut point = end;
+                point[axis] += self.radius.copysign(end[axis] - other[axis]);
+                !self.model.on_transverse_replay_ray(axis, point[axis])
+                    || self.point_clear(point, depth + POSTED_TOLERANCE_MM)
+            })
+        })
     }
 
     fn fed_strip(&self, a: Point, b: Point, depth: f64, posted: bool) -> bool {
@@ -951,6 +1013,44 @@ fn swept_segment_contains(a: Point, b: Point, from: Point, to: Point) -> bool {
                     .into_iter()
                     .all(|p| (a[free].min(b[free])..=a[free].max(b[free])).contains(&p[free]))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oblique_floor_link_requires_interior_coverage_on_a_tangent_replay_ray() {
+        let depth = -2.0;
+        let model = PostedModel {
+            cut_feed_mm_min: 1_200.0,
+            entry_feed_mm_min: 300.0,
+            flute_length_mm: 12.0,
+            blank_min: [-20.0, -20.0, -8.0],
+            blank_max: [20.0, 20.0, 0.0],
+        };
+        let mut stock = ClearedColumns::from_radius(1.0, model).unwrap();
+        let cut = |[x, y]: Point| PathPoint {
+            x,
+            y,
+            z_chart_depth: depth,
+            kind: MoveKind::Cut,
+        };
+        let from = [2.125, 0.25];
+        let to = [0.0, 1.0];
+        let prior = [2.0, 0.0];
+        stock.stamp(cut(prior), cut(from));
+        assert!(!stock.posted_strip_caps_stable(from, to, depth));
+
+        let exit = model.floor_exit(prior, from, 1.0);
+        assert!((prior[0]..from[0]).contains(&exit[0]));
+        assert!((exit[1] - 2.0 * (exit[0] - prior[0])).abs() <= 4.0 * f64::EPSILON);
+        assert!(!model.on_transverse_replay_ray(0, posted_coordinate(exit[0]) + 1.0));
+        assert_eq!(model.floor_exit(prior, exit, 1.0), exit);
+
+        stock.stamp(cut(from), cut([2.3, 0.25]));
+        assert!(stock.posted_strip_caps_stable(from, to, depth));
+    }
 }
 
 fn clip_sweep(a: PathPoint, b: PathPoint, bottom: f64, top: f64) -> Option<[Point; 2]> {

@@ -1,8 +1,10 @@
 use super::pocket::{PocketPass, length};
 use super::*;
 
-/// Grow each connected pocket from the floor lap. The clipped contour stays
-/// intact through short air intervals and through contact with the final wall.
+mod remainder;
+
+/// Grow from the helix until the next ring reaches the wall, then follow
+/// the stock left by the completed sweeps.
 pub(super) fn plan(
     flow: &mut Flow<'_>,
     reach: &Paths64,
@@ -27,7 +29,7 @@ pub(super) fn plan(
         record_slot(flow, reach, gaps);
         cuts
     } else {
-        let bands = grow_rings(flow, footprint, orbit[0], step)?;
+        let bands = grow_rings(flow, reach, footprint, orbit[0], step)?;
         let rest = intersect_64(&flow.live, reach, FillRule::NonZero);
         if area_paths(&rest) > radius * SAG * GRID.powi(2) {
             gaps.push(Gap::uncut_pocket(&rest));
@@ -101,12 +103,21 @@ fn long_axis(path: &Path64) -> (Point64, Point64) {
 
 fn grow_rings(
     flow: &mut Flow<'_>,
+    reach: &Paths64,
     mut cleared: Paths64,
     mut position: Point64,
     step: f64,
 ) -> Result<usize, String> {
     let min_advance = (step / 16.0).max(4.0 * SAG);
+    let keep_rings = convex_pocket(&flow.domain);
     for band in 0..256 {
+        let next = offset(&cleared, step - flow.level.tool_radius, EndType::Polygon);
+        if !keep_rings
+            && area_paths(&difference_64(&next, &flow.domain, FillRule::NonZero))
+                > (SAG * GRID).powi(2)
+        {
+            return Ok(band + remainder::cut(flow, reach, cleared, position, step, 256 - band)?);
+        }
         let mut advance = step;
         let mut complete = Vec::new();
         let mut partial = Vec::new();
@@ -131,57 +142,33 @@ fn grow_rings(
         });
         let mut advanced = false;
         for path in paths {
-            advanced |= commit(flow, path, &mut cleared, &mut position);
+            if commit(flow, path, &mut cleared, &mut position) {
+                flow.passes.last_mut().unwrap().pocket_shortcut = keep_rings;
+                advanced = true;
+            }
         }
         if !advanced {
-            let remaining = finish_pinches(flow, cleared, position, step, 256 - band)?;
-            return Ok(band + remaining);
+            return Ok(band + remainder::cut(flow, reach, cleared, position, step, 256 - band)?);
         }
     }
     Err("pocket reached the band limit".into())
 }
 
-/// Try finer rounded offsets where the ordinary band cannot turn within
-/// the engagement limit. Keep each accepted contour as one pass.
-fn finish_pinches(
-    flow: &mut Flow<'_>,
-    mut cleared: Paths64,
-    mut position: Point64,
-    step: f64,
-    bands_left: usize,
-) -> Result<usize, String> {
-    let radius = flow.level.tool_radius;
-    for band in 0..bands_left {
-        let trial = trial(flow, &cleared, position);
-        let mut advance = step;
-        let mut accepted = None;
-        while advance >= 4.0 * SAG && accepted.is_none() {
-            let front = offset(&cleared, advance - radius, EndType::Polygon);
-            let envelope = intersect_64(&front, &flow.domain, FillRule::NonZero);
-            accepted = [0.0, radius / 32.0, radius / 16.0, radius / 8.0]
-                .into_iter()
-                .flat_map(|blend| rounded_ring_paths(&envelope, blend))
-                .filter(|path| trial.active(path) && trial.fits(path))
-                .find_map(|path| {
-                    let swept = sweep(&path, radius);
-                    let removed = intersect_64(&flow.live, &swept, FillRule::NonZero);
-                    if area_paths(&removed) < radius * SAG * GRID.powi(2) {
-                        return None;
-                    }
-                    trial
-                        .trim_air(&path, advance)
-                        .or_else(|| trial.enter(path, advance))
-                });
-            advance /= 2.0;
-        }
-        let Some(path) = accepted else {
-            return Ok(band);
-        };
-        if !commit(flow, path, &mut cleared, &mut position) {
-            return Ok(band);
-        }
+/// An uninterrupted convex pocket can keep advancing a climb ring after
+/// one side reaches the wall. Let the ordinary ring certificate try that
+/// contour before breaking the opposing stock bands into short stretches.
+fn convex_pocket(domain: &Paths64) -> bool {
+    let [ring] = domain.as_slice() else {
+        return false;
+    };
+    let ring = simplify_path(ring, SAG * GRID, true);
+    if ring.len() < 3 || area(&ring) <= 0.0 {
+        return false;
     }
-    Err("pocket reached the band limit".into())
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .zip(ring.iter().cycle().skip(2))
+        .all(|((&a, &b), &c)| clipper2_rust::cross_product_sign(a, b, c) >= 0)
 }
 
 fn offer(
@@ -246,7 +233,7 @@ fn rounded_ring_paths(envelope: &Paths64, blend: f64) -> impl Iterator<Item = Pa
         path.push(path[0]);
         let mut path = sampled(&path);
         remove_short_chords(&mut path);
-        Some(path)
+        (path.len() >= 4 && path.first() == path.last()).then_some(path)
     })
 }
 
