@@ -561,6 +561,20 @@ fn explain(
                 .into(),
         );
     }
+    // The cleanup cut is there but switched off (by hand, or deferred from
+    // a verification fix): say so, and switch it back on in one click.
+    if text.starts_with("A required cleanup cut has no toolpath")
+        && let Some(op) = op.filter(|op| op.view["enabled"] == false)
+    {
+        issue["fixes"] = json!([{"label":"Switch on",
+            "commands":[{"action":"edit","target":op.id(),"body":{"enabled":true}}]}]);
+        return (
+            format!("“{}” is switched off, but the flip needs it", op.name()),
+            "After the flip, this setup needs it to cut away what the first setup left. \
+             Switch it back on."
+                .into(),
+        );
+    }
     if text.contains("in the automatic flip cleanup")
         || text.contains("outside the automatic flip cleanup")
     {
@@ -1276,6 +1290,36 @@ mod tests {
         assert_eq!(
             round_numbers("X33.000, Y36.000, Z-10.95"),
             "X33, Y36, Z-10.95"
+        );
+    }
+
+    #[test]
+    fn a_switched_off_cleanup_cut_says_so_and_switches_back_on() {
+        let snapshot = json!({"setups":[
+            {"id":"top","name":"Top","ops":[]},
+            {"id":"bottom","name":"Bottom (vise)","ops":[
+                {"id":"bf","n":1,"name":"Face stock","enabled":false},
+            ]},
+        ]});
+        let raw = vec![
+            json!({"id":"blocker:0","severity":"blocks-post","source":"readiness",
+            "kind":"flip_workholding_refused",
+            "text":"Setup bottom: A required cleanup cut has no toolpath. Review the tool reach and jaw clearance, or use soft jaws or a plate.",
+            "target":{"setup":"bottom","op":"bf","faces":[3]}}),
+        ];
+        let job = Job::new(&snapshot);
+        let issues = present(&job, raw);
+        assert_eq!(issues.len(), 1, "{issues:#?}");
+        let issue = &issues[0];
+        assert_eq!(
+            issue["title"],
+            "“Face stock” is switched off, but the flip needs it"
+        );
+        assert!(!issue["detail"].as_str().unwrap().contains("jaw clearance"));
+        assert_eq!(
+            issue["fixes"],
+            json!([{"label":"Switch on",
+                "commands":[{"action":"edit","target":"bf","body":{"enabled":true}}]}])
         );
     }
 
