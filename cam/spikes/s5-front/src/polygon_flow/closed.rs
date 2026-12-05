@@ -109,9 +109,12 @@ fn grow_rings(
     step: f64,
 ) -> Result<usize, String> {
     let min_advance = (step / 16.0).max(4.0 * SAG);
+    let keep_rings = convex_pocket(&flow.domain);
     for band in 0..256 {
         let next = offset(&cleared, step - flow.level.tool_radius, EndType::Polygon);
-        if area_paths(&difference_64(&next, &flow.domain, FillRule::NonZero)) > (SAG * GRID).powi(2)
+        if !keep_rings
+            && area_paths(&difference_64(&next, &flow.domain, FillRule::NonZero))
+                > (SAG * GRID).powi(2)
         {
             return Ok(band + remainder::cut(flow, reach, cleared, position, step, 256 - band)?);
         }
@@ -139,13 +142,33 @@ fn grow_rings(
         });
         let mut advanced = false;
         for path in paths {
-            advanced |= commit(flow, path, &mut cleared, &mut position);
+            if commit(flow, path, &mut cleared, &mut position) {
+                flow.passes.last_mut().unwrap().pocket_shortcut = keep_rings;
+                advanced = true;
+            }
         }
         if !advanced {
             return Ok(band + remainder::cut(flow, reach, cleared, position, step, 256 - band)?);
         }
     }
     Err("pocket reached the band limit".into())
+}
+
+/// An uninterrupted convex pocket can keep advancing a climb ring after
+/// one side reaches the wall. Let the ordinary ring certificate try that
+/// contour before breaking the opposing stock bands into short stretches.
+fn convex_pocket(domain: &Paths64) -> bool {
+    let [ring] = domain.as_slice() else {
+        return false;
+    };
+    let ring = simplify_path(ring, SAG * GRID, true);
+    if ring.len() < 3 || area(&ring) <= 0.0 {
+        return false;
+    }
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .zip(ring.iter().cycle().skip(2))
+        .all(|((&a, &b), &c)| clipper2_rust::cross_product_sign(a, b, c) >= 0)
 }
 
 fn offer(
