@@ -26,6 +26,7 @@ pub struct Planned {
     gaps: Option<Vec<LevelGap>>,
     entries: Vec<HelixEntry>,
     pocket_shortcuts: Vec<usize>,
+    field_links: bool,
 }
 
 pub(crate) struct LevelGap {
@@ -42,6 +43,35 @@ pub(super) struct Certified {
     // contain several contact stretches joined by certified floor travel.
     pub(super) pass_ends: Vec<usize>,
     pub(super) skipped: Vec<LevelGap>,
+    pub(super) exit_ready: bool,
+}
+
+impl Certified {
+    pub(super) fn leave_for_later(mut self, level: &Level, stock: &ClearedColumns) -> Self {
+        let mut paths: Vec<Vec<_>> = Vec::new();
+        for edge in self.path.windows(2) {
+            if edge[1].kind.is_cut_pass()
+                || edge[1].kind == MoveKind::Lead
+                || edge[1].kind.is_entry()
+            {
+                let [a, b] = [edge[0].xy(), edge[1].xy()];
+                if a != b {
+                    if let Some(run) = paths.last_mut().filter(|run| run.last() == Some(&a)) {
+                        run.push(b);
+                    } else {
+                        paths.push(vec![a, b]);
+                    }
+                }
+            }
+        }
+        self.skipped
+            .extend(crate::polygon_flow::missed_arrival_gaps(
+                level, stock, &paths,
+            ));
+        self.path.clear();
+        self.pass_ends.clear();
+        self
+    }
 }
 
 impl Planned {
@@ -57,6 +87,7 @@ impl Planned {
             gaps: None,
             entries: Vec::new(),
             pocket_shortcuts: Vec::new(),
+            field_links: false,
         }
     }
 
@@ -75,6 +106,11 @@ impl Planned {
         self
     }
 
+    pub(crate) fn with_field_links(mut self, field_links: bool) -> Self {
+        self.field_links = field_links;
+        self
+    }
+
     pub(super) fn take_gaps(&mut self) -> impl Iterator<Item = LevelGap> + use<> {
         self.gaps.take().into_iter().flatten()
     }
@@ -83,12 +119,28 @@ impl Planned {
         self.points.first().copied()
     }
 
+    pub(super) fn uses_field_links(&self) -> bool {
+        self.field_links
+    }
+
     pub(super) fn certify(
         self,
         level: &Level,
         stock: &mut ClearedColumns,
         rapid_floor: f64,
     ) -> Result<Certified, String> {
+        self.certify_from(level, stock, rapid_floor, None)
+    }
+
+    pub(super) fn certify_from(
+        self,
+        level: &Level,
+        stock: &mut ClearedColumns,
+        rapid_floor: f64,
+        incoming_pose: Option<PathPoint>,
+    ) -> Result<Certified, String> {
+        let started = std::time::Instant::now();
+        let mut link_time = std::time::Duration::ZERO;
         level.validate(&self.points)?;
         if self.lead_tags.iter().any(|tag| {
             tag.first_chord == 0
@@ -98,10 +150,11 @@ impl Planned {
             return Err("Invalid level lead chord range".into());
         }
         let domain = TravelDomain::new(&level.section, level.tool_radius);
-        let mut connections = link::Connections::new(level, &domain, rapid_floor)?;
-        let mut path: Path = self.anchor().into_iter().collect();
-        if path
-            .first()
+        let mut connections =
+            link::Connections::new(level, &domain, rapid_floor)?.with_field_links(self.field_links);
+        let anchor = self.anchor();
+        let mut path: Path = incoming_pose.or(anchor).into_iter().collect();
+        if anchor
             .is_some_and(|anchor| anchor.z_chart_depth < stock.model.blank_max[2] + LINK_MARGIN)
         {
             return Err("Level anchor is below blank clearance".into());
@@ -153,8 +206,23 @@ impl Planned {
             let mut trial = recheck_load.then(|| stock.clone());
             let active = trial.as_mut().unwrap_or(&mut *stock);
             let pocket_shortcut = self.pocket_shortcuts.binary_search(&index).is_ok();
-            if !connections.connect_pass(&mut path, start, active, pocket_shortcut)
-                && !arrival::recover_open_lead(
+            let link_started = std::time::Instant::now();
+            let interlevel = incoming_pose.is_some() && pass_ends.is_empty();
+            let connected = (interlevel
+                && (connections.stay_down_to_level(&mut path, start, active)
+                    || arrival::recover_ramp(&mut path, start, next, active, level, &connections)
+                    || arrival::recover_helix(
+                        &mut path,
+                        start,
+                        next,
+                        active,
+                        level,
+                        &domain,
+                        rapid_floor,
+                    )
+                    || arrival::recover_plunge(&mut path, start, active, &connections)))
+                || connections.connect_pass(&mut path, start, active, pocket_shortcut)
+                || arrival::recover_open_lead(
                     &mut path,
                     start,
                     next,
@@ -162,7 +230,7 @@ impl Planned {
                     level,
                     &mut connections,
                 )
-                && !arrival::recover_staged_lead(
+                || arrival::recover_staged_lead(
                     &mut path,
                     start,
                     next,
@@ -170,9 +238,20 @@ impl Planned {
                     level,
                     &mut connections,
                 )
-                && !arrival::recover_ramp(&mut path, start, next, active, level, &connections)
-                && !arrival::recover_plunge(&mut path, start, active, &connections)
-            {
+                || (!interlevel
+                    && (arrival::recover_ramp(
+                        &mut path,
+                        start,
+                        next,
+                        active,
+                        level,
+                        &connections,
+                    ) || arrival::recover_plunge(&mut path, start, active, &connections)));
+            link_time += link_started.elapsed();
+            if !connected {
+                if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+                    eprintln!("adapter-skip level={} pass={index} reason=no-connection start={:?}", level.level, start.xy());
+                }
                 skipped.push(cut.iter().map(|point| point.xy()).collect());
                 continue;
             }
@@ -185,6 +264,9 @@ impl Planned {
                 true
             });
             if !accepted {
+                if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+                    eprintln!("adapter-skip level={} pass={index} reason=recheck start={:?}", level.level, start.xy());
+                }
                 path.truncate(checkpoint);
                 connections.rewind();
                 skipped.push(cut.iter().map(|point| point.xy()).collect());
@@ -218,10 +300,26 @@ impl Planned {
         if pass_ends.is_empty() {
             path.clear();
         }
+        let exit_ready = !self.field_links || connections.find_retract_column(&mut path, stock);
+        if exit_ready && let Some(end) = pass_ends.last_mut() {
+            *end = path.len() - 1;
+        }
+        let gaps_started = std::time::Instant::now();
+        let skipped = crate::polygon_flow::missed_arrival_gaps(level, stock, &skipped);
+        if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+            eprintln!(
+                "adaptive-link level={} ms={:.3} certify_ms={:.3} gap_ms={:.3}",
+                level.level,
+                link_time.as_secs_f64() * 1_000.0,
+                started.elapsed().as_secs_f64() * 1_000.0,
+                gaps_started.elapsed().as_secs_f64() * 1_000.0,
+            );
+        }
         Ok(Certified {
             path,
             pass_ends,
-            skipped: crate::polygon_flow::missed_arrival_gaps(level, stock, &skipped),
+            skipped,
+            exit_ready,
         })
     }
 }

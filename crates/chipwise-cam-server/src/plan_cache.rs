@@ -200,10 +200,24 @@ fn key_for_build(build: &str, step_sha: &str, job: &Value) -> String {
     canonical.sort_all_objects();
     let job_sha = Sha256::digest(canonical.to_string());
     let mut digest = Sha256::new();
-    digest.update(build);
+    update_build_key(&mut digest, build);
     digest.update(step_sha);
     digest.update(job_sha);
     format!("{:x}", digest.finalize())
+}
+
+fn update_build_key(digest: &mut Sha256, build: &str) {
+    digest.update(build);
+    #[cfg(feature = "prepared-native")]
+    if let Some(morph) = std::env::var_os(chipwise_s5_adapter::PolygonFlow::POCKET_MORPH_ENV) {
+        digest.update(b"/pocket-morph/");
+        digest.update(Sha256::digest(morph.as_encoded_bytes()));
+    }
+    #[cfg(feature = "prepared-native")]
+    if let Some(core) = std::env::var_os(chipwise_s5_adapter::PolygonFlow::FLOW_CORE_ENV) {
+        digest.update(b"/flow-core/");
+        digest.update(Sha256::digest(core.as_encoded_bytes()));
+    }
 }
 
 fn checksum(name: &str, payload: &[u8]) -> [u8; DIGEST_LEN] {
