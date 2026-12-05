@@ -388,20 +388,21 @@ async fn create(
                     }
                 };
                 let filename = format!("{sample}.step");
-                // The round bar each rotary sample is cut from.
+                // The round bar each rotary sample is cut from: its
+                // diameter and the stock left past each end.
                 let bar = match sample.as_str() {
-                    "shaft" => Some(24.),
-                    "bearing-block" => Some(46.),
+                    "shaft" => Some((24., 1.)),
+                    "bearing-block" => Some((46., 0.)),
                     _ => None,
                 };
-                let session = if let Some(diameter) = bar {
+                let session = if let Some((diameter, ends)) = bar {
                     // A bar for rotary work: round stock along X, work zero
                     // on the bar's axis at its left end face, which is where
                     // a rotary's centreline is touched off, and the owner's
                     // 4th-axis mill.
                     app.create_with(&filename, step.to_vec(), |settings| {
                         settings["stock"] =
-                            json!({"mode":"cylinder","axis":"x","diameter":diameter,"ends":1.});
+                            json!({"mode":"cylinder","axis":"x","diameter":diameter,"ends":ends});
                         settings["origin"] = json!({"custom":[0.,0.,0.]});
                         settings["machine"]["profileId"] = json!("pm728vt");
                         // The bar is held in the rotary's chuck, not a vise.

@@ -138,18 +138,22 @@ def bearing_block():
     """A bearing block for rotary work, axis along X through the origin: a
     36 mm square body 90 long with R8 corners, cut from 46 mm round bar.
     Two seats for 6000 bearings (26 mm, 8 deep) at x 20 and 70 on the +Z
-    face with 12 mm bores through, a slot 12 wide, 18 long and 8 deep
-    between them, and two 5 mm mounting holes 10 deep on the -Z face."""
+    face with a 10 mm bore through each for the shaft, a slot 12 wide, 18
+    long and 8 deep between them, and two drilled 5 mm mounting holes 10
+    deep on the -Z face."""
     S, L, R = 36, 90, 8
     body = Pos(L / 2, 0, 0) * Box(L, S, S)
     body = fillet(body.edges().filter_by(Axis.X), R)
     top = S / 2
     for x in (20, 70):
         body -= Pos(x, 0, top) * Cylinder(13, 8, align=(Align.CENTER, Align.CENTER, Align.MAX))
-        body -= Pos(x, 0, 0) * Cylinder(6, S + 2)
+        body -= Pos(x, 0, 0) * Cylinder(5, S + 2)
     body -= Pos(L / 2, 0, top) * Box(18, 12, 8, align=(Align.CENTER, Align.CENTER, Align.MAX))
+    # drilled: a 118 degree point below 10 mm of full diameter
+    tip = 2.5 / math.tan(math.radians(59))
     for x in (8, 82):
         body -= Pos(x, 0, -top) * Cylinder(2.5, 10, align=BOT)
+        body -= Pos(x, 0, -top + 10) * Cone(2.5, 0, tip, align=BOT)
     return body
 
 for name, fn in (("bracket", bracket), ("manifold", manifold), ("mold", mold), ("shaft", shaft),
