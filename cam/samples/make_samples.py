@@ -12,8 +12,8 @@ shaft.step    - 24 mm round bar along X for rotary work: a wrapped pocket with
                 radial walls, a flat on the opposite side and a cross hole.
 shaft-groove.step - the shaft with a groove all the way around (a test fixture).
 lobe.step     - a cam: an eccentric lobe between two 24 mm journals (a test fixture).
-bearing-block.step - a square bearing block from round bar for rotary work: two
-                bearing seats with a slot between them, mounting holes beneath.
+bearing-block.step - two bearing blocks in one part from round bar for rotary
+                work, their bearing bores lined up across a slot.
 """
 import math, sys, os
 from build123d import *
@@ -135,21 +135,17 @@ def lobe():
     return journal + lobe + Pos(35, 0, 0) * journal
 
 def bearing_block():
-    """A bearing block for rotary work, axis along X through the origin: a
-    36 mm square body 90 long with R8 corners, cut from 46 mm round bar.
-    Two seats for 6000 bearings (26 mm, 8 deep) at x 20 and 70 on the +Z
-    face with 12 mm bores through, a slot 12 wide, 18 long and 8 deep
-    between them, and two 5 mm mounting holes 10 deep on the -Z face."""
-    S, L, R = 36, 90, 8
+    """Two bearing blocks in one part for rotary work, cut from 46 mm round
+    bar along X: a 36 mm square body 50 long with R8 corners, split from
+    the top by a slot 16 wide and 18 deep along X into two blocks on a
+    common base. Each block has a 22 mm bore for a 608 bearing, both on one
+    axis along Y at x 25, z 6, across the slot."""
+    S, L, R = 36, 50, 8
     body = Pos(L / 2, 0, 0) * Box(L, S, S)
     body = fillet(body.edges().filter_by(Axis.X), R)
     top = S / 2
-    for x in (20, 70):
-        body -= Pos(x, 0, top) * Cylinder(13, 8, align=(Align.CENTER, Align.CENTER, Align.MAX))
-        body -= Pos(x, 0, 0) * Cylinder(6, S + 2)
-    body -= Pos(L / 2, 0, top) * Box(18, 12, 8, align=(Align.CENTER, Align.CENTER, Align.MAX))
-    for x in (8, 82):
-        body -= Pos(x, 0, -top) * Cylinder(2.5, 10, align=BOT)
+    body -= Pos(L / 2, 0, top) * Box(L + 2, 16, 18, align=(Align.CENTER, Align.CENTER, Align.MAX))
+    body -= Pos(25, 0, 6) * Rot(90, 0, 0) * Cylinder(11, S + 2)
     return body
 
 for name, fn in (("bracket", bracket), ("manifold", manifold), ("mold", mold), ("shaft", shaft),

@@ -346,6 +346,15 @@ pub(crate) fn height_line(
     })))
 }
 
+/// The level of a setup document's rotary line along its tool axis, in its
+/// chart. None without a line.
+pub(crate) fn axis_level(document: &Value) -> Option<f64> {
+    let point: [f64; 3] = serde_json::from_value(document["rotary_line"]["point"].clone()).ok()?;
+    let origin: [f64; 3] = serde_json::from_value(document["origin_model"].clone()).ok()?;
+    let up: [f64; 3] = serde_json::from_value(document["rotation"][2].clone()).ok()?;
+    Some((0..3).map(|i| (point[i] - origin[i]) * up[i]).sum())
+}
+
 /// Where a suggested rotary line comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -467,8 +476,15 @@ const FLOOR_DEPTH_MM: f64 = 0.01;
 /// Angle and offset within which a cylinder shares the bar's axis.
 const AXIS_TOLERANCE: f64 = 1e-6;
 const AXIS_OFFSET_MM: f64 = 1e-3;
-/// How closely a flat must face straight out from the bar's axis.
-const FLAT_TOLERANCE: f64 = 1e-3;
+/// Cosine of the largest angle between a flat's normal and the direction
+/// from the bar's axis to its centroid.
+const FLAT_FACING: f64 = 0.5;
+/// Holes wider than this are milled rather than drilled, in mm.
+const MILLED_ABOVE_MM: f64 = 10.0;
+/// How far the two halves of a hole cut from both ends overlap, in mm.
+const HALF_OVERLAP_MM: f64 = 0.5;
+/// How far below the part's outermost reach a flat may lie, in mm.
+const FLAT_DEPTH_MM: f64 = 1e-3;
 
 /// One wrapped pocket template per coaxial cylindrical floor below the bar's
 /// surface, such as a groove, a turned step or a pocket with radial walls.
@@ -592,6 +608,54 @@ pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
         return Ok(Vec::new());
     }
     let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    let positions: Vec<f64> =
+        serde_json::from_value(part.mesh["positions"].clone()).unwrap_or_default();
+    let indices: Vec<usize> =
+        serde_json::from_value(part.mesh["indices"].clone()).unwrap_or_default();
+    let vertex = |i: usize| -> [f64; 3] {
+        std::array::from_fn(|k| positions.get(3 * i + k).copied().unwrap_or(0.0) - bar.point[k])
+    };
+    // How far the part reaches from the axis along a face's normal over
+    // the face's own footprint: a seat or step sunk into a flat has the
+    // flat standing above it there.
+    let reach = |id: u64, normal: [f64; 3]| -> Option<f64> {
+        let range = part.mesh["faces"].get(usize::try_from(id).ok()?)?;
+        let (start, count) = (range[0].as_u64()? as usize, range[1].as_u64()? as usize);
+        let across: [f64; 3] = std::array::from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            normal[j] * bar.direction[k] - normal[k] * bar.direction[j]
+        });
+        let plane = |p: [f64; 3]| (dot(p, bar.direction), dot(p, across));
+        let mut bounds = [
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for &i in indices.get(3 * start..3 * (start + count))? {
+            let (u, v) = plane(vertex(i));
+            bounds = [
+                bounds[0].min(u),
+                bounds[1].max(u),
+                bounds[2].min(v),
+                bounds[3].max(v),
+            ];
+        }
+        let inside = |p: [f64; 3]| {
+            let (u, v) = plane(p);
+            u > bounds[0] + FLAT_DEPTH_MM
+                && u < bounds[1] - FLAT_DEPTH_MM
+                && v > bounds[2] + FLAT_DEPTH_MM
+                && v < bounds[3] - FLAT_DEPTH_MM
+        };
+        Some(
+            (0..positions.len() / 3)
+                .map(vertex)
+                .filter(|&p| inside(p))
+                .map(|p| dot(p, normal))
+                .fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
     Ok(part.analysis["faces"]
         .as_array()
         .into_iter()
@@ -601,16 +665,20 @@ pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
             let id = face["id"].as_u64()?;
             let normal: [f64; 3] = serde_json::from_value(face["direction"].clone()).ok()?;
             let centroid: [f64; 3] = serde_json::from_value(face["centroid"].clone()).ok()?;
-            // A flat faces away from the axis through its middle; a pocket's
-            // radial wall faces around it instead.
+            // A flat faces away from the axis, roughly through its middle;
+            // a pocket's radial wall faces around it instead. Holes and
+            // seats in the flat move its centroid off its middle.
             let on = bar.nearest(centroid);
             let outward = crate::RotaryLine::new(on, std::array::from_fn(|i| centroid[i] - on[i]))
                 .ok()?
                 .direction;
-            // Across the rotary, facing out from it, and not already facing
-            // the spindle.
+            // Across the rotary, facing out from it, the outermost face that
+            // way rather than a seat or step sunk into it, and not already
+            // facing the spindle.
+            let out = dot(std::array::from_fn(|i| centroid[i] - bar.point[i]), normal);
             (dot(normal, bar.direction).abs() <= AXIS_TOLERANCE
-                && dot(normal, outward) >= 1.0 - FLAT_TOLERANCE
+                && dot(normal, outward) >= FLAT_FACING
+                && reach(id, normal).is_none_or(|reach| out >= reach - FLAT_DEPTH_MM)
                 && dot(normal, up) < 1.0 - AXIS_TOLERANCE)
                 .then(|| {
                     json!({
@@ -625,8 +693,8 @@ pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
 }
 
 /// A drilling template for each hole of a bar whose axis crosses the rotary
-/// and is not along the spindle, drilled at the index that turns its mouth
-/// to the spindle. Its geometry is placed in that index's chart when the
+/// and whose mouth does not face the spindle, drilled at the index that
+/// turns its mouth to the spindle. Its geometry is placed in that index's chart when the
 /// index is known (see [hole_in_chart]).
 pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
     let Some(bar) = bar_line(job, part)? else {
@@ -646,24 +714,76 @@ pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
             let axis: [f64; 3] = serde_json::from_value(record["axis"].clone()).ok()?;
             let id = feature["id"].as_str()?;
             // The record's axis runs from the mouth into the part.
-            (dot(axis, bar.direction).abs() <= AXIS_TOLERANCE
-                && dot(axis, up).abs() < 1.0 - AXIS_TOLERANCE)
-                .then(|| {
-                    json!({
-                        "kind": crate::spec::targets::HOLES,
-                        "orientation": {"kind":"tool_axis", "axis": axis.map(|v| -v)},
-                        "hole": record,
-                        "features": [id],
-                        "target_key": format!("indexed-hole-{id}"),
-                    })
+            if dot(axis, bar.direction).abs() > AXIS_TOLERANCE {
+                return None;
+            }
+            let template = |kind: &str, key: &str, record: &Value, axis: [f64; 3]| {
+                json!({
+                    "kind": kind,
+                    "orientation": {"kind":"tool_axis", "axis": axis.map(|v| -v)},
+                    "hole": record,
+                    "features": [id],
+                    "target_key": format!("indexed-{key}-{id}"),
                 })
+            };
+            let plain = record["cbore"].is_null()
+                && record["csink"].is_null()
+                && record["spotface"].is_null();
+            let depth = record["depth"].as_f64()?;
+            // A plain hole through the bar too big to drill is milled
+            // halfway from each end, turning the bar between, so neither
+            // half needs the reach of the whole. The halves overlap a
+            // little in the middle.
+            if plain
+                && record["bottom"] == "through"
+                && record["diameter"].as_f64()? > MILLED_ABOVE_MM
+            {
+                let location: [f64; 3] = serde_json::from_value(record["location"].clone()).ok()?;
+                let half = 0.5 * depth + HALF_OVERLAP_MM;
+                let exit: [f64; 3] = std::array::from_fn(|i| location[i] + axis[i] * depth);
+                // Each half is a blind flat-bottomed hole to just past the
+                // middle.
+                let mut near = record.clone();
+                near["depth"] = json!(half);
+                near["bottom"] = json!("flat");
+                let mut far = near.clone();
+                far["location"] = json!(exit);
+                far["axis"] = json!(axis.map(|v| -v));
+                return Some(vec![
+                    template(crate::spec::targets::HOLES, "hole", &near, axis),
+                    template(
+                        crate::spec::targets::HOLES,
+                        "hole-far",
+                        &far,
+                        axis.map(|v| -v),
+                    ),
+                ]);
+            }
+            // A hole whose mouth faces the spindle is drilled without
+            // turning. A seat at the mouth is cut first; the drill then
+            // passes through it from the mouth.
+            (dot(axis, up) > -(1.0 - AXIS_TOLERANCE)).then(|| {
+                let mut cuts = Vec::new();
+                if record["cbore"].is_object() {
+                    cuts.push(template(
+                        crate::spec::targets::COUNTERBORE_KIND,
+                        "cbore",
+                        record,
+                        axis,
+                    ));
+                }
+                cuts.push(template(crate::spec::targets::HOLES, "hole", record, axis));
+                cuts
+            })
         })
+        .flatten()
         .collect())
 }
 
-/// A hole template's drilling geometry in an index chart given by a setup
-/// document's rotation and origin: its mouth's chart position, depth and
-/// diameter, marked as authored in that chart.
+/// A hole template's geometry in an index chart given by a setup
+/// document's rotation and origin, marked as authored in that chart: for
+/// drilling, the hole from its mouth down through any seat there, with its
+/// position, depth and diameter; for a counterbore, the seat itself.
 pub(crate) fn hole_in_chart(template: &Value, setup: &Value) -> Result<Value, String> {
     let record = &template["hole"];
     let read = |key: &str| {
@@ -682,13 +802,33 @@ pub(crate) fn hole_in_chart(template: &Value, setup: &Value) -> Result<Value, St
             .as_f64()
             .ok_or_else(|| format!("hole {key} is missing"))
     };
-    let top = chart[2];
+    let mouth = chart[2];
+    let seat = &record["cbore"];
+    if template["kind"] == crate::spec::targets::COUNTERBORE_KIND {
+        let size = |key: &str| {
+            seat[key]
+                .as_f64()
+                .ok_or_else(|| format!("hole counterbore {key} is missing"))
+        };
+        return Ok(json!({
+            "kind": crate::spec::targets::COUNTERBORE_KIND,
+            "diameter": size("diameter")?,
+            "top_z": mouth,
+            "floor_z": mouth - size("depth")?,
+            "centers": [[chart[0], chart[1]]],
+            "features": template["features"],
+            "target_key": template["target_key"],
+            "index_chart": true,
+        }));
+    }
+    // The drill enters at the mouth and runs on below any seat there.
+    let seat_depth = seat["depth"].as_f64().unwrap_or(0.0);
     let mut geometry = json!({
         "kind": crate::spec::targets::HOLES,
         "diameter": number("diameter")?,
-        "top_z": top,
-        "bore_top_z": top,
-        "bottom_z": top - number("depth")?,
+        "top_z": mouth,
+        "bore_top_z": mouth,
+        "bottom_z": mouth - seat_depth - number("depth")?,
         "bottom": record["bottom"],
         "centers": [[chart[0], chart[1]]],
         "features": template["features"],

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chartToModel, depthLine, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../ui/planes.js';
+import { chartToModel, depthLine, indexTurn, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../ui/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
@@ -81,4 +81,14 @@ test('the depth a toolpath cuts to is a radius when it turns the part, along its
   assert.equal(depthLine({zMin:-22.1, readouts:{rotaryIndex:{A:180}, heights:{chart:flipped, used:{bottom:{z:10.7}}}}}), 'Down to Z 10.7 at A180');
   assert.equal(depthLine({zMin:-3.5, readouts:{rotaryIndex:{A:0}, heights:{chart:flipped, used:{bottom:{z:-3.5}}}}}), 'Down to Z -3.5');
   assert.equal(depthLine({zMin:null, readouts:{}}), '');
+});
+
+test('a cut at a rotary index turns the part to put its tool axis up', () => {
+  const upright = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  assert.equal(Math.round(indexTurn(flipped, upright, [1, 0, 0])*180/Math.PI), 180);
+  const quarter = {originModel:[0, 0, 0], rotation:[[1, 0, 0], [0, 0, -1], [0, 1, 0]], min:[0, 0], max:[1, 1]};
+  // The chart's tool axis is model +Y; turning +90 about +X brings it up.
+  assert.equal(Math.round(indexTurn(quarter, upright, [1, 0, 0])*180/Math.PI), 90);
+  assert.equal(indexTurn({...quarter, rotation:upright}, upright, [1, 0, 0]), null);
+  assert.equal(indexTurn(around, upright, [1, 0, 0]), null);
 });
