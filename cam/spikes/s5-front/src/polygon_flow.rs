@@ -67,8 +67,10 @@ impl LevelPlanner for PolygonFlow {
     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
         level.validate(&[])?;
         match std::env::var(Self::FLOW_CORE_ENV).as_deref() {
-            Ok("field") => return field_core::FieldPlanner.plan(level, incoming),
-            Ok("polygon") | Err(std::env::VarError::NotPresent) => {}
+            Ok("field") | Err(std::env::VarError::NotPresent) => {
+                return field_core::FieldPlanner.plan(level, incoming)
+            }
+            Ok("polygon") => {}
             _ => return Err("CHIPWISE_CAM_FLOW_CORE must be polygon or field".into()),
         }
         let plan = plan(level, incoming.model, PocketMorph::configured()?)?;
