@@ -40,7 +40,11 @@
 //! - libstdc++ `std::sort` (needed for identical tie order) -> [`cpp_sort`]
 
 // Keep upstream's statement shapes so the code diffs cleanly against the C++.
-#![allow(clippy::collapsible_if, clippy::manual_range_contains, clippy::needless_range_loop)]
+#![allow(
+    clippy::collapsible_if,
+    clippy::manual_range_contains,
+    clippy::needless_range_loop
+)]
 
 mod cleared_area;
 mod cpp_sort;
