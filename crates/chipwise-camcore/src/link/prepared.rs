@@ -163,7 +163,7 @@ impl PreparedLeg {
         let start = planar(self.from);
         let angle = |q: Point3| {
             let q = planar(q);
-            start.cross(q).dot(normal).atan2(start.dot(q))
+            chipwise_trig::atan2(start.cross(q).dot(normal), start.dot(q))
         };
         let tau = std::f64::consts::TAU;
         let mut sweep = angle(self.to).rem_euclid(tau);

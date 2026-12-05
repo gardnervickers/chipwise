@@ -349,6 +349,7 @@ dependencies = [
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-trig",
  "flate2",
  "proptest",
  "rayon",
