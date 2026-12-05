@@ -2,8 +2,9 @@
 //! FreeCAD's 2D adaptive clearing), selected with `CHIPWISE_CAM_FLOW_CORE=classic`.
 //!
 //! The level is posed as FreeCAD's outside clearing: the stock rings bound the
-//! work, the protected region and the held stock are the "part" to clear around,
-//! and the stock already removed above or by earlier levels is passed as cleared.
+//! work; the protected region, the held stock and the stock out of the tool's
+//! reach from the centre domain are the "part" to clear around; and the stock
+//! already removed above or by earlier levels is passed as cleared.
 
 use super::*;
 use crate::tolerance::POSTED_TOLERANCE_MM;
@@ -100,7 +101,25 @@ fn plan(
         live = difference_64(&live, &carried_clearance, FillRule::NonZero);
     }
 
-    let keep = union_64(&protected, &held, FillRule::NonZero);
+    // Stock the tool cannot reach from the level's legal region (the same
+    // restricted centre domain guided.rs plans in) is kept too, so Classic's
+    // tool bounds become the closing of that domain. Skins are opened away as
+    // for held stock.
+    let unreachable = difference_64(
+        &stock,
+        &offset(&domain, radius, EndType::Polygon),
+        FillRule::NonZero,
+    );
+    let unreachable = offset(
+        &offset(&unreachable, -HELD_SKIN, EndType::Polygon),
+        HELD_SKIN,
+        EndType::Polygon,
+    );
+    let keep = union_64(
+        &union_64(&protected, &held, FillRule::NonZero),
+        &unreachable,
+        FillRule::NonZero,
+    );
     let already_cleared = difference_64(&stock, &live, FillRule::NonZero);
     let mut classic = Adaptive2d::new();
     classic.op_type = OperationType::ClearingOutside;
