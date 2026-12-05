@@ -190,6 +190,43 @@ impl<'a> Connections<'a> {
         true
     }
 
+    /// A loaded lead can end at a station without a proved axial exit.
+    /// Try earlier cleared stations on this floor before abandoning the cut.
+    pub(super) fn find_retract_column(
+        &mut self,
+        output: &mut Vec<PathPoint>,
+        stock: &ClearedColumns,
+    ) -> bool {
+        let Some(&from) = output.last() else {
+            return true;
+        };
+        let depth = from.z_chart_depth;
+        if stock.clear_posted_axial(from.xy(), depth) {
+            return true;
+        }
+        let max_distance = (4.0 * self.level.tool_radius).min(30.0);
+        let mut targets: Vec<_> = output
+            .iter()
+            .rev()
+            .copied()
+            .filter(|point| {
+                point.z_chart_depth == depth
+                    && point.xy() != from.xy()
+                    && (point.x - from.x).hypot(point.y - from.y) <= max_distance
+            })
+            .collect();
+        targets.sort_by(|a, b| {
+            (a.x - from.x)
+                .hypot(a.y - from.y)
+                .total_cmp(&(b.x - from.x).hypot(b.y - from.y))
+        });
+        targets.dedup_by_key(|point| point.xy());
+        targets.into_iter().any(|target| {
+            stock.clear_posted_axial(target.xy(), depth)
+                && self.connect_pass(output, target, stock, true)
+        })
+    }
+
     pub(super) fn rewind(&mut self) {
         *self = Self::new(self.level, self.domain, self.rapid_floor)
             .expect("level already supports clearance tracking")

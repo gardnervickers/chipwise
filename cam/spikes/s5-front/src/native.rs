@@ -222,7 +222,15 @@ impl LivePattern<'_> {
                 // Connect the first actual cut to the preceding certified
                 // pose. A failed first station can then be skipped by the
                 // same arrival search used for the rest of the floor.
-                plan.certify_from(&level, stock, self.rapid_floor, prepared.tail())?
+                let mut staged = stock.clone();
+                let certified =
+                    plan.certify_from(&level, &mut staged, self.rapid_floor, prepared.tail())?;
+                if certified.exit_ready {
+                    *stock = staged;
+                    certified
+                } else {
+                    certified.leave_for_later(&level, stock)
+                }
             } else {
                 let bridge_start = prepared.stream.legs.len();
                 let bridge = prepared.bridge(
