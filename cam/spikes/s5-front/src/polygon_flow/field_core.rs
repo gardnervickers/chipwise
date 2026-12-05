@@ -622,12 +622,33 @@ impl Core<'_> {
                         )
                     })
                     .sum::<f64>();
-                paths.extend(stretches(
-                    &path,
-                    &probes,
-                    self.minimum_load(),
-                    |edge, probe| probe.climb(limit) && in_band(edge),
-                ));
+                let allowed = |edge: &[Point64], probe: Probe| probe.climb(limit) && in_band(edge);
+                let found = if self.offset_mode {
+                    bridged_stretches(&path, &probes, self.minimum_load(), limit, OFFSET_BRIDGE * radius, allowed)
+                } else {
+                    stretches(&path, &probes, self.minimum_load(), allowed)
+                };
+                if found.len() > 1 && std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+                    let minimum = self.minimum_load();
+                    let mut prev = None;
+                    let mut notes = String::new();
+                    for (i, probe) in probes.iter().enumerate() {
+                        let state = if probe.middle.angle() <= minimum {
+                            "light"
+                        } else if !probe.climb(limit) {
+                            if probe.middle.angle() > limit { "heavy" } else { "conventional" }
+                        } else {
+                            "ok"
+                        };
+                        if prev != Some(state) {
+                            let at = mm(path[i]);
+                            notes += &format!(" {state}@[{:.1},{:.1}]({:.0})", at[0], at[1], probe.middle.angle().to_degrees());
+                            prev = Some(state);
+                        }
+                    }
+                    eprintln!("offset-band-split level={} iso={iso:.3} pieces={}{notes}", self.level.level, found.len());
+                }
+                paths.extend(found);
             }
             if arrival == Arrival::ClosedRing {
                 paths.retain(|path| path.first() == path.last());
@@ -801,9 +822,41 @@ impl Core<'_> {
             // this one. Trim against current stock before authoring the lead.
             let path_samples = sampled(&path);
             let probes = gauge.probes(&path_samples);
-            let stretches = stretches(&path_samples, &probes, self.minimum_load(), |_, probe| {
-                probe.climb(self.limit())
-            });
+            let stretches = if self.offset_mode {
+                bridged_stretches(
+                    &path_samples,
+                    &probes,
+                    self.minimum_load(),
+                    self.limit(),
+                    OFFSET_BRIDGE * radius,
+                    |_, probe| probe.climb(self.limit()),
+                )
+            } else {
+                stretches(&path_samples, &probes, self.minimum_load(), |_, probe| {
+                    probe.climb(self.limit())
+                })
+            };
+            if stretches.len() != 1 && std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+                let limit = self.limit();
+                let minimum = self.minimum_load();
+                let mut prev = None;
+                let mut notes = String::new();
+                for (i, probe) in probes.iter().enumerate() {
+                    let state = if probe.middle.angle() <= minimum {
+                        "light"
+                    } else if !probe.climb(limit) {
+                        "unclimb"
+                    } else {
+                        "ok"
+                    };
+                    if prev != Some(state) {
+                        let at = mm(path_samples[i]);
+                        notes += &format!(" {i}:{state}@[{:.1},{:.1}]({:.0}deg)", at[0], at[1], probe.middle.angle().to_degrees());
+                        prev = Some(state);
+                    }
+                }
+                eprintln!("offset-split level={} pieces={}{notes}", self.level.level, stretches.len());
+            }
             if stretches.len() != 1 {
                 // Revisit split pieces against the updated stock in path order.
                 paths.extend(stretches);
@@ -828,6 +881,8 @@ impl Core<'_> {
             let open = path.first() != path.last();
             let approach = if self.nearby_clear_start(mm(path[0]), position) {
                 0
+            } else if self.offset_mode && self.starts_clear(&path) {
+                0
             } else if self.offset_mode
                 && let Some(chords) = self.trimmed_lead(&mut path, &gauge)
             {
@@ -846,7 +901,17 @@ impl Core<'_> {
                 }
             };
             let cut_end = path.len();
+            let ends_clear = self.offset_mode && {
+                let end = vec![path[path.len() - 1]; 2];
+                intersect_64(
+                    &difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero),
+                    &sweep(&end, radius + LINK_MARGIN),
+                    FillRule::NonZero,
+                )
+                .is_empty()
+            };
             if open
+                && !ends_clear
                 && !self.extend_air(&mut path, &gauge, false)
                 && !(self.offset_mode && self.normal_lead(&mut path, &gauge, false))
             {
@@ -1040,6 +1105,19 @@ impl Core<'_> {
             skipped += SAMPLE;
         }
         None
+    }
+
+    /// The pass begins with the cutter clear of stock, so the adapter can
+    /// link straight to it.
+    fn starts_clear(&self, path: &Path64) -> bool {
+        let radius = self.level.tool_radius;
+        let start = mm(path[0]);
+        intersect_64(
+            &self.live,
+            &sweep(&vec![scaled(start), scaled(start)], radius + LINK_MARGIN),
+            FillRule::NonZero,
+        )
+        .is_empty()
     }
 
     fn nearby_clear_start(&self, start: Point, previous: Option<Point>) -> bool {
@@ -1475,11 +1553,103 @@ fn stretches(
     result
 }
 
+/// Contact stretches of an offset ring, kept as one pass across short gaps
+/// where the ring runs through cleared stock. The tool stays on the ring
+/// there at no load instead of leaving and entering again.
+fn bridged_stretches(
+    path: &Path64,
+    loads: &[Probe],
+    minimum: f64,
+    limit: f64,
+    bridge: f64,
+    allowed: impl Fn(&[Point64], Probe) -> bool,
+) -> Paths64 {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut first = None;
+    let mut engaged = false;
+    for i in 0..loads.len() {
+        let threshold = if engaged { 0.85 * minimum } else { minimum };
+        let active = loads[i].middle.angle() > threshold && allowed(&path[i..=i + 1], loads[i]);
+        match (first, active) {
+            (None, true) => first = Some(i),
+            (Some(start), false) => {
+                runs.push((start, i));
+                first = None;
+            }
+            _ => {}
+        }
+        engaged = active;
+    }
+    if let Some(start) = first {
+        runs.push((start, loads.len()));
+    }
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for run in runs {
+        if let Some(last) = merged.last_mut() {
+            let gap = &path[last.1..=run.0];
+            let length: f64 = gap.windows(2).map(|w| distance(mm(w[0]), mm(w[1]))).sum();
+            let quiet = (last.1..run.0).all(|i| loads[i].climb(limit) && allowed(&path[i..=i + 1], loads[i]) || loads[i].middle.angle() <= minimum && loads[i].climb(limit));
+            if length <= bridge && quiet {
+                last.1 = run.1;
+                continue;
+            }
+        }
+        merged.push(run);
+    }
+    // Start each pass back along the ring where the cutter is still in
+    // cleared stock, so it begins tangent to the front at no load.
+    let mut floor = 0;
+    for run in &mut merged {
+        let mut back = 0.0;
+        while run.0 > floor
+            && loads[run.0 - 1].middle.angle() <= minimum
+            && loads[run.0 - 1].climb(limit)
+            && back < bridge / 2.0
+        {
+            run.0 -= 1;
+            back += distance(mm(path[run.0]), mm(path[run.0 + 1]));
+            if loads[run.0].middle.angle() <= 1e-6 {
+                break;
+            }
+        }
+        floor = run.1;
+    }
+    // Likewise finish each pass out along the ring into cleared stock.
+    for index in 0..merged.len() {
+        let ceiling = merged.get(index + 1).map_or(loads.len(), |next| next.0);
+        let run = &mut merged[index];
+        let mut ahead = 0.0;
+        while run.1 < ceiling
+            && loads[run.1].middle.angle() <= minimum
+            && loads[run.1].climb(limit)
+            && ahead < bridge / 2.0
+        {
+            ahead += distance(mm(path[run.1]), mm(path[run.1 + 1]));
+            run.1 += 1;
+            if loads[run.1 - 1].middle.angle() <= 1e-6 {
+                break;
+            }
+        }
+    }
+    let mut result: Paths64 = merged.iter().map(|&(a, b)| path[a..=b].to_vec()).collect();
+    if path.first() == path.last()
+        && result.len() > 1
+        && result[0].first() == path.first()
+        && result.last().and_then(|path| path.last()) == path.last()
+    {
+        let head = result.remove(0);
+        result.last_mut().unwrap().extend(head.into_iter().skip(1));
+    }
+    result
+}
+
 /// Opening radius, as a fraction of the stepover, that rounds the corners
 /// of each offset ring.
 const OFFSET_SMOOTHING: f64 = 0.5;
 const OFFSET_SKIM: f64 = 0.05;
 const OFFSET_TRIM: f64 = 0.75;
+/// Longest cleared gap, in tool radii, that an offset pass crosses on the ring.
+const OFFSET_BRIDGE: f64 = 2.0;
 
 /// Drop `length` from the start of an open path.
 fn trim_head(path: &Path64, length: f64) -> Path64 {
