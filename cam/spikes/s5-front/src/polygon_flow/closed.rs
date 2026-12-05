@@ -253,9 +253,9 @@ fn trial<'a>(flow: &'a Flow<'a>, cleared: &Paths64, position: Point64) -> Trial<
     );
     Trial {
         flow,
-        available: Region::new(&free_centres),
-        domain: Region::new(&flow.domain),
-        live: Region::new(&flow.live),
+        available: Region::indexed(&free_centres),
+        domain: Region::indexed(&flow.domain),
+        live: Region::indexed(&flow.live),
         position,
     }
 }

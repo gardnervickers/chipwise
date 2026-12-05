@@ -6,6 +6,7 @@ use clipper2_rust::{
     inflate_paths_64, intersect_64, point_in_polygon, ramer_douglas_peucker, simplify_path,
     union_64, union_subjects_64,
 };
+use rayon::prelude::*;
 use std::f64::consts::TAU;
 
 use chipwise_cam::engine::AdaptiveGapReason;
@@ -510,7 +511,7 @@ fn ease_rough_front(
     radius: f64,
     aim: f64,
 ) -> Path64 {
-    let domain = Region::new(domain_paths);
+    let domain = Region::indexed(domain_paths);
     let aim = aim * directions.len() as f64 / (TAU / 2.0);
     let closed = path.first() == path.last();
     for _ in 0..4 {
@@ -753,8 +754,8 @@ impl Flow<'_> {
         let radius = self.level.tool_radius;
         let limit = (1.20 * self.level.max_engagement_rad * self.directions.len() as f64
             / (TAU / 2.0)) as usize;
-        let live = Region::new(&self.live);
-        let domain = Region::new(&self.domain);
+        let live = Region::indexed(&self.live);
+        let domain = Region::indexed(&self.domain);
         let mut path = sampled(&path);
         remove_short_chords(&mut path);
         if path.len() < 2 {
@@ -771,10 +772,11 @@ impl Flow<'_> {
             );
         }
         let stretches = active_stretches(&path, &live, &self.directions, radius);
-        let blank = Region::new(&rings(&self.level.section.stock_polylines));
+        let blank = Region::indexed(&rings(&self.level.section.stock_polylines));
         for mut stretch in stretches {
-            let live = Region::new(&self.live);
-            let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+            let live = Region::indexed(&self.live);
+            let blocked =
+                Region::indexed(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
             let side = stretch.windows(2).fold(0.0, |side, edge| {
                 let c = edge_contact(&live, &self.directions, edge, radius);
                 side + (c.right as f64 - c.left as f64) * distance(mm(edge[0]), mm(edge[1]))
@@ -975,12 +977,12 @@ impl Flow<'_> {
                 path
             })
             .collect();
-        let domain = Region::new(&self.domain);
+        let domain = Region::indexed(&self.domain);
 
         // Relieve a tight turn from a cleared approach. The rail on both
         // sides of peak load sets the tangent and the direction of advance.
         for _ in 0..24 {
-            let live = Region::new(&self.live);
+            let live = Region::indexed(&self.live);
             let worst = samples
                 .iter()
                 .filter_map(|path| {
@@ -1020,7 +1022,8 @@ impl Flow<'_> {
                 .map(mm)
                 .max_by(|&a, &b| dot(a, right).total_cmp(&dot(b, right)))
                 .unwrap();
-            let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+            let blocked =
+                Region::indexed(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
             let mut best = None;
             let mut best_removal = 0.0;
             for scale in [0.05, 0.10, 0.18, 0.30, 0.45, 0.68, 1.0] {
@@ -1083,7 +1086,7 @@ impl Flow<'_> {
                 break;
             }
         }
-        let live = Region::new(&self.live);
+        let live = Region::indexed(&self.live);
         let limit = 1.245 * aim * self.directions.len() as f64 / (TAU / 2.0);
         let mut finish = rail;
         let mut best_peak = peak_load(&finish, &live, &self.directions, radius);
@@ -1150,25 +1153,17 @@ fn next_band(solid: &Paths64, wall: &Paths64, radius: f64, step: f64) -> Band {
         let outside = difference_64(&front(advance), wall, FillRule::NonZero);
         area_paths(&outside) <= (SAG * GRID).powi(2)
     };
-    if fits(max_last) {
+    // Look ahead a band so an even split can move the preceding pass when
+    // splitting only the last nominal remainder would create a thin strip.
+    let (last, ahead) = rayon::join(|| fits(max_last), || fits(3.0 * max_last));
+    if last {
         return Band {
             front: Vec::new(),
             wall: true,
         };
     }
-    // Look ahead a band so an even split can move the preceding pass when
-    // splitting only the last nominal remainder would create a thin strip.
-    if fits(3.0 * max_last) {
-        let mut lo = max_last;
-        let mut hi = 3.0 * max_last;
-        while hi - lo > SAG {
-            let mid = (lo + hi) / 2.0;
-            if fits(mid) {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
+    if ahead {
+        let hi = smallest_fit(max_last, 3.0 * max_last, &fits);
         let count = (hi / max_last).ceil();
         let width = hi / count;
         if width >= min_strip {
@@ -1182,6 +1177,37 @@ fn next_band(solid: &Paths64, wall: &Paths64, radius: f64, step: f64) -> Band {
         front: front(step),
         wall: false,
     }
+}
+
+/// Bisect to within SAG for the smallest advance that fits. Evaluates the
+/// next few bisection steps in parallel; the midpoints and the result match a
+/// serial bisection for any thread count.
+fn smallest_fit(mut lo: f64, mut hi: f64, fits: &(impl Fn(f64) -> bool + Sync)) -> f64 {
+    const STEPS: usize = 3;
+    while hi - lo > SAG {
+        // Bisection tree in heap order: node i continues to 2i + 1 when its
+        // midpoint fits and to 2i + 2 when it does not.
+        let mut nodes = vec![(lo, hi)];
+        for i in 0..(1 << STEPS) - 1 {
+            let (a, b) = nodes[i];
+            let mid = (a + b) / 2.0;
+            nodes.extend([(a, mid), (mid, b)]);
+        }
+        let fit: Vec<_> = nodes[..(1 << STEPS) - 1]
+            .par_iter()
+            .map(|&(a, b)| b - a > SAG && fits((a + b) / 2.0))
+            .collect();
+        let mut i = 0;
+        for _ in 0..STEPS {
+            let (a, b) = nodes[i];
+            if b - a <= SAG {
+                break;
+            }
+            i = if fit[i] { 2 * i + 1 } else { 2 * i + 2 };
+        }
+        (lo, hi) = nodes[i];
+    }
+    hi
 }
 
 // Open exterior targets can be inset from the physical blank. Extend those
@@ -1328,7 +1354,7 @@ impl Flow<'_> {
                 let cut = open_bay::next_contour(
                     &mut contours,
                     at,
-                    &Region::new(&self.live),
+                    &Region::indexed(&self.live),
                     &self.directions,
                     radius,
                 );

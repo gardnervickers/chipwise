@@ -199,6 +199,18 @@ pub trait Pattern: Send + Sync {
         ))
     }
 
+    /// Supply the complete motion as [`Pattern::generate_prepared`] does,
+    /// reporting the stream whenever its legs so far are settled. Settled legs
+    /// must remain an unchanged prefix of the final stream, so the caller may
+    /// audit them while generation continues.
+    fn generate_prepared_settling(
+        &self,
+        ctx: &PatternCtx<'_>,
+        _settled: &mut dyn FnMut(&crate::link::PreparedStream),
+    ) -> Result<crate::link::PreparedStream, PlanError> {
+        self.generate_prepared(ctx)
+    }
+
     /// Receive the chronological audit receipt, including on whole-operation refusal.
     fn record_prepared_audit(&self, _report: &crate::link::PreparedAudit) -> Result<(), PlanError> {
         Ok(())

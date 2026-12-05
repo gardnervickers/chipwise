@@ -26,6 +26,8 @@ use std::{
 };
 
 const TILE: usize = 16;
+/// Sparse continuations with at least this many active tiles sweep them in parallel.
+const SPARSE_PARALLEL_TILES: usize = 4;
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
 
 fn profile_phase(label: &str, started: std::time::Instant) {
@@ -543,17 +545,15 @@ struct RayState {
     live_check: LiveCheck,
 }
 
-/// Most cut rays have only one or two live intervals, even when they retain a
+/// Most cut rays have one to three live intervals, even when they retain a
 /// long history of cuts. Keep their slot indices in the ray state's padding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum LiveCheck {
     #[default]
     Search,
     Envelope,
-    Slots {
-        first: u16,
-        last: u16,
-    },
+    /// Live slot indices in order. Fewer live intervals repeat a slot.
+    Slots([u16; 3]),
 }
 
 impl LiveCheck {
@@ -561,22 +561,22 @@ impl LiveCheck {
         if exact_envelope {
             return Self::Envelope;
         }
-        if !(1..=2).contains(&live_count) || intervals.len() > usize::from(u16::MAX) {
+        if !(1..=3).contains(&live_count) || intervals.len() > usize::from(u16::MAX) {
             return Self::Search;
         }
-        let live = |interval: &Interval| interval.source == UNCUT;
-        let first = intervals.iter().position(live).expect("live interval");
-        let last = if live_count == 1 {
-            first
-        } else {
-            intervals.iter().rposition(live).expect("live interval")
-        };
-        Self::Slots {
-            first: first as u16,
-            last: last as u16,
-        }
+        let mut live = intervals
+            .iter()
+            .enumerate()
+            .filter(|(_, interval)| interval.source == UNCUT)
+            .map(|(index, _)| index as u16);
+        let first = live.next().expect("live interval");
+        let middle = live.next().unwrap_or(first);
+        Self::Slots([first, middle, live.next().unwrap_or(middle)])
     }
 }
+
+// Interned planning snapshots hold millions of ray states.
+const _: () = assert!(size_of::<RayState>() <= 64);
 
 impl Deref for Ray {
     type Target = RayState;
@@ -674,13 +674,15 @@ impl Ray {
         match self.live_check {
             LiveCheck::Envelope => true,
             LiveCheck::Search => self.intervals.has_material(range),
-            LiveCheck::Slots { first, last } => {
+            LiveCheck::Slots([first, middle, last]) => {
                 let overlaps = |slot| {
                     let interval = self.intervals.get(usize::from(slot)).expect("live slot");
                     let ends_before = interval.range.high <= range.low;
                     !ends_before && interval.range.low < range.high
                 };
-                overlaps(first) || (first != last && overlaps(last))
+                overlaps(first)
+                    || (middle != first && overlaps(middle))
+                    || (last != middle && overlaps(last))
             }
         }
     }
@@ -1870,7 +1872,9 @@ fn sweep_tiles(
         }
         Ok::<(), String>(())
     };
-    if sparse_bins {
+    // A short continuation touches only a few tiles. Spawning costs more
+    // than sweeping them in place.
+    if sparse_bins && tiles.len() < SPARSE_PARALLEL_TILES {
         tiles.iter_mut().try_for_each(sweep_one_tile)?;
     } else {
         tiles.par_iter_mut().try_for_each(sweep_one_tile)?;
@@ -2786,7 +2790,7 @@ mod tests {
     #[test]
     fn sparse_live_slots_match_archive_search_at_cuts_and_gaps() {
         for compact in [false, true] {
-            for live_count in [1, 2, 3] {
+            for live_count in [1, 2, 3, 4] {
                 let intervals: Vec<_> = (0..8)
                     .map(|index| Interval {
                         range: Range::new(f64::from(index), f64::from(index + 1)),

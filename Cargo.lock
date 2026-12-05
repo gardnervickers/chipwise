@@ -597,6 +597,7 @@ dependencies = [
  "chipwise-ops-prismatic",
  "chipwise-toolpath",
  "clipper2-rust",
+ "rayon",
  "serde",
  "serde_json",
 ]

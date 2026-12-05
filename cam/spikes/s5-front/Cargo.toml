@@ -8,11 +8,12 @@ description = "Opt-in S5 level planner and prepared adaptive preview adapter"
 [features]
 prepared-native = [
     "dep:chipwise-cam", "dep:chipwise-camcore", "dep:chipwise-cutter",
-    "dep:chipwise-geom", "dep:chipwise-ops-prismatic", "dep:chipwise-toolpath",
+    "dep:chipwise-geom", "dep:chipwise-ops-prismatic", "dep:chipwise-toolpath", "dep:rayon",
 ]
 
 [dependencies]
 clipper2-rust = "=1.2.0"
+rayon = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 chipwise-cam = { path = "../../../crates/chipwise-cam", optional = true }

@@ -180,7 +180,15 @@ impl Pattern for LivePattern<'_> {
     }
 
     fn generate_prepared(&self, ctx: &PatternCtx<'_>) -> Result<PreparedStream, PlanError> {
-        self.prepare(ctx).map_err(|message| {
+        self.generate_prepared_settling(ctx, &mut |_| {})
+    }
+
+    fn generate_prepared_settling(
+        &self,
+        ctx: &PatternCtx<'_>,
+        settled: &mut dyn FnMut(&PreparedStream),
+    ) -> Result<PreparedStream, PlanError> {
+        self.prepare(ctx, settled).map_err(|message| {
             PlanError::new(
                 ctx.op,
                 Stage::Pattern,
@@ -193,7 +201,11 @@ impl Pattern for LivePattern<'_> {
 }
 
 impl LivePattern<'_> {
-    fn prepare(&self, ctx: &PatternCtx<'_>) -> Result<PreparedStream, String> {
+    fn prepare(
+        &self,
+        ctx: &PatternCtx<'_>,
+        settled: &mut dyn FnMut(&PreparedStream),
+    ) -> Result<PreparedStream, String> {
         let mut prepared =
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
         let schedule = self.recipe.schedule(ctx)?;
@@ -244,6 +256,8 @@ impl LivePattern<'_> {
                 gaps.chain(skipped),
             )?;
             pass_count += certified.pass_ends.len();
+            // Later levels only append, after their own bridge.
+            settled(&prepared.stream);
         }
         if pass_count == 0 {
             *self.gaps.lock().expect("prepared gap collection") =

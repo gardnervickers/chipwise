@@ -157,7 +157,7 @@ impl Ord for Cell {
 /// The signed boundary distance is 1-Lipschitz. A square's half diagonal
 /// bounds its best possible improvement over the centre sample.
 fn inscribed_circle(component: &Paths64) -> Cell {
-    let region = Region::new(component);
+    let region = Region::indexed(component);
     let [x0, y0, x1, y1] = region.0[0].1.map(|v| v as f64 / GRID);
     let edges: Vec<_> = component
         .iter()
@@ -246,16 +246,16 @@ pub(super) fn grow_open_wall(
     let radius = flow.level.tool_radius;
     let limit = (1.22 * flow.level.max_engagement_rad * flow.directions.len() as f64 / (TAU / 2.0))
         .floor() as usize;
-    let domain = Region::new(&flow.domain);
+    let domain = Region::indexed(&flow.domain);
     let min_advance = 4.0 * SAG;
     for band in 0..256 {
         let mut advance = step;
         let mut offers = Vec::new();
         let mut best_score = 0.0;
         let mut selected_advance = 0.0;
-        let live = Region::new(&flow.live);
+        let live = Region::indexed(&flow.live);
         let free_centres = offset(&cleared, -radius - WALL_MARGIN, EndType::Polygon);
-        let available = Region::new(&free_centres);
+        let available = Region::indexed(&free_centres);
         while advance >= min_advance {
             let trial = PocketPass {
                 flow,
@@ -337,7 +337,7 @@ fn commit_band(
     });
     let mut advanced = false;
     for cut in cuts {
-        let live = Region::new(&flow.live);
+        let live = Region::indexed(&flow.live);
         if !open_climb(flow, &live, &cut) {
             continue;
         }
