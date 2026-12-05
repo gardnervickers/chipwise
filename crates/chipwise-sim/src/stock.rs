@@ -26,6 +26,8 @@ use std::{
 };
 
 const TILE: usize = 16;
+/// Sparse continuations with at least this many active tiles sweep them in parallel.
+const SPARSE_PARALLEL_TILES: usize = 4;
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
 
 fn profile_phase(label: &str, started: std::time::Instant) {
@@ -543,17 +545,15 @@ struct RayState {
     live_check: LiveCheck,
 }
 
-/// Most cut rays have only one or two live intervals, even when they retain a
+/// Most cut rays have one to three live intervals, even when they retain a
 /// long history of cuts. Keep their slot indices in the ray state's padding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum LiveCheck {
     #[default]
     Search,
     Envelope,
-    Slots {
-        first: u16,
-        last: u16,
-    },
+    /// Live slot indices in order. Fewer live intervals repeat a slot.
+    Slots([u16; 3]),
 }
 
 impl LiveCheck {
@@ -561,22 +561,22 @@ impl LiveCheck {
         if exact_envelope {
             return Self::Envelope;
         }
-        if !(1..=2).contains(&live_count) || intervals.len() > usize::from(u16::MAX) {
+        if !(1..=3).contains(&live_count) || intervals.len() > usize::from(u16::MAX) {
             return Self::Search;
         }
-        let live = |interval: &Interval| interval.source == UNCUT;
-        let first = intervals.iter().position(live).expect("live interval");
-        let last = if live_count == 1 {
-            first
-        } else {
-            intervals.iter().rposition(live).expect("live interval")
-        };
-        Self::Slots {
-            first: first as u16,
-            last: last as u16,
-        }
+        let mut live = intervals
+            .iter()
+            .enumerate()
+            .filter(|(_, interval)| interval.source == UNCUT)
+            .map(|(index, _)| index as u16);
+        let first = live.next().expect("live interval");
+        let middle = live.next().unwrap_or(first);
+        Self::Slots([first, middle, live.next().unwrap_or(middle)])
     }
 }
+
+// Interned planning snapshots hold millions of ray states.
+const _: () = assert!(size_of::<RayState>() <= 64);
 
 impl Deref for Ray {
     type Target = RayState;
@@ -674,13 +674,15 @@ impl Ray {
         match self.live_check {
             LiveCheck::Envelope => true,
             LiveCheck::Search => self.intervals.has_material(range),
-            LiveCheck::Slots { first, last } => {
+            LiveCheck::Slots([first, middle, last]) => {
                 let overlaps = |slot| {
                     let interval = self.intervals.get(usize::from(slot)).expect("live slot");
                     let ends_before = interval.range.high <= range.low;
                     !ends_before && interval.range.low < range.high
                 };
-                overlaps(first) || (first != last && overlaps(last))
+                overlaps(first)
+                    || (middle != first && overlaps(middle))
+                    || (last != middle && overlaps(last))
             }
         }
     }
@@ -711,6 +713,13 @@ impl Ray {
     /// A single sweep can splice one sorted interval archive in place order.
     /// Keep all first-removal sources and the regular replay's bound cache.
     fn after_single_removal(&self, range: Range, source: u32, compact: bool) -> Self {
+        if compact && let Some(ray) = self.contiguous_single_removal(range, source) {
+            return ray;
+        }
+        self.general_single_removal(range, source, compact)
+    }
+
+    fn general_single_removal(&self, range: Range, source: u32, compact: bool) -> Self {
         // Disjoint live intervals can add at most two boundary fragments.
         let mut intervals = Vec::with_capacity(self.intervals.len() + 2);
         let mut first_live = None::<Range>;
@@ -772,6 +781,127 @@ impl Ray {
                 .is_some_and(|(live, bounds)| bounds.low == live.low && bounds.high == live.high);
         let live_check = LiveCheck::new(&intervals, live_count, exact_envelope);
         Ray::new(Archive::new(intervals, compact), material, live_check)
+    }
+}
+
+impl Ray {
+    /// The general single removal for a contiguous archive with known live
+    /// slots, copying the unaffected history instead of rebuilding it. Returns
+    /// `None` wherever the general path could differ: unknown live slots,
+    /// history that is not strictly increasing (including placeholders), or
+    /// fragments that would break contiguity.
+    fn contiguous_single_removal(&self, range: Range, source: u32) -> Option<Self> {
+        let Archive::Contiguous { low, entries } = &self.intervals else {
+            return None;
+        };
+        let (low, n) = (*low, entries.len());
+        let lower = |i: usize| {
+            if i == 0 {
+                low
+            } else {
+                archive::endpoint(entries[i - 1])
+            }
+        };
+        let mut slots = [0; 3];
+        let slots = match self.live_check {
+            LiveCheck::Slots([first, middle, last]) => {
+                let mut count = 0;
+                for slot in [first, middle, last] {
+                    if count == 0 || slots[count - 1] != usize::from(slot) {
+                        slots[count] = usize::from(slot);
+                        count += 1;
+                    }
+                }
+                &slots[..count]
+            }
+            LiveCheck::Envelope => {
+                let bounds = self.material?;
+                let i = entries.partition_point(|&e| archive::endpoint(e) < bounds.high);
+                if i >= n || lower(i) != bounds.low || archive::endpoint(entries[i]) != bounds.high
+                {
+                    return None;
+                }
+                slots[0] = i;
+                &slots[..1]
+            }
+            LiveCheck::Search => return None,
+        };
+        let mut previous = low;
+        for &e in entries.iter() {
+            let high = archive::endpoint(e);
+            if !(previous < high) {
+                return None;
+            }
+            previous = high;
+        }
+        let mut output = Vec::with_capacity(n + 2 * slots.len());
+        let mut live = Vec::with_capacity(slots.len() + 2);
+        let mut copied = 0;
+        let mut changed = false;
+        for &i in slots {
+            let span = Range::new(lower(i), archive::endpoint(*entries.get(i)?));
+            if entries[i][2] != UNCUT || !slots.windows(2).all(|pair| pair[0] < pair[1]) {
+                return None;
+            }
+            output.extend_from_slice(&entries[copied..i]);
+            copied = i + 1;
+            let removed = (span.high > range.low && span.low < range.high)
+                .then(|| clipped_removal(span, range))
+                .flatten();
+            let Some(removed) = removed else {
+                live.push((output.len(), span));
+                output.push(entries[i]);
+                continue;
+            };
+            changed = true;
+            if removed.low > span.low + RAY_SNAP_MM {
+                live.push((output.len(), Range::new(span.low, removed.low)));
+                output.push(archive::entry(removed.low, UNCUT));
+            } else if removed.low.to_bits() != span.low.to_bits() {
+                return None;
+            }
+            output.push(archive::entry(removed.high, source));
+            if removed.high < span.high - RAY_SNAP_MM {
+                live.push((output.len(), Range::new(removed.high, span.high)));
+                output.push(archive::entry(span.high, UNCUT));
+            } else if removed.high.to_bits() != span.high.to_bits() {
+                return None;
+            }
+        }
+        output.extend_from_slice(&entries[copied..]);
+        let first_live = live.first().map(|&(_, range)| range);
+        let last_live = live.last().map(|&(_, range)| range);
+        let material = if changed
+            && self
+                .material
+                .is_some_and(|m| range.low <= m.low || range.high >= m.high)
+        {
+            first_live
+                .zip(last_live)
+                .map(|(first, last)| Range::new(first.low, last.high))
+        } else {
+            self.material
+        };
+        let exact_envelope = live.len() == 1
+            && first_live
+                .zip(material)
+                .is_some_and(|(live, bounds)| bounds.low == live.low && bounds.high == live.high);
+        let live_check = if exact_envelope {
+            LiveCheck::Envelope
+        } else if !(1..=3).contains(&live.len()) || output.len() > usize::from(u16::MAX) {
+            LiveCheck::Search
+        } else {
+            let slot = |k: usize| live[k.min(live.len() - 1)].0 as u16;
+            LiveCheck::Slots([slot(0), slot(1), slot(2)])
+        };
+        Some(Ray::new(
+            Archive::Contiguous {
+                low,
+                entries: output.into_boxed_slice(),
+            },
+            material,
+            live_check,
+        ))
     }
 }
 
@@ -1870,7 +2000,9 @@ fn sweep_tiles(
         }
         Ok::<(), String>(())
     };
-    if sparse_bins {
+    // A short continuation touches only a few tiles. Spawning costs more
+    // than sweeping them in place.
+    if sparse_bins && tiles.len() < SPARSE_PARALLEL_TILES {
         tiles.iter_mut().try_for_each(sweep_one_tile)?;
     } else {
         tiles.par_iter_mut().try_for_each(sweep_one_tile)?;
@@ -2784,9 +2916,80 @@ mod tests {
     }
 
     #[test]
+    fn contiguous_single_removal_matches_the_general_path() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let mut fast = 0;
+        for trial in 0..200 {
+            // One to three live segments, some with adjacent cut history.
+            let segments = 1 + trial % 3;
+            let mut intervals = Vec::new();
+            let mut at = 0.0;
+            for segment in 0..segments {
+                if segment > 0 || trial % 2 == 0 {
+                    let high = at + 1.0 + next() * 4.0;
+                    intervals.push(Interval {
+                        range: Range::new(at, high),
+                        source: 7,
+                    });
+                    at = high;
+                }
+                let high = at + 5.0 + next() * 20.0;
+                intervals.push(Interval {
+                    range: Range::new(at, high),
+                    source: UNCUT,
+                });
+                at = high;
+            }
+            let live = intervals.iter().filter(|i| i.source == UNCUT).count();
+            let material = Some(Range::new(0.0, at));
+            let mut ray = Ray::new(
+                Archive::new(intervals.clone(), true),
+                material,
+                LiveCheck::new(&intervals, live, false),
+            );
+            for step in 0..60_u32 {
+                let ends: Vec<f64> = ray.intervals.iter().map(|i| i.range.high).collect();
+                let mut pick = || match (next() * 4.0) as u32 {
+                    // Land exactly on, or within snapping distance of, a boundary.
+                    0 => ends[(next() * ends.len() as f64) as usize],
+                    1 => ends[(next() * ends.len() as f64) as usize] + (next() - 0.5) * 4e-9,
+                    _ => next() * at,
+                };
+                let (a, b) = (pick(), pick());
+                let range = Range::new(a.min(b), a.max(b) + next() * 3.0);
+                if !ray.has_material(range) {
+                    continue;
+                }
+                let general = ray.general_single_removal(range, step, true);
+                if let Some(candidate) = ray.contiguous_single_removal(range, step) {
+                    fast += 1;
+                    assert_eq!(candidate, general, "trial {trial} step {step}");
+                    assert_eq!(candidate.live_check, general.live_check);
+                    assert_eq!(
+                        candidate
+                            .material
+                            .map(|m| (m.low.to_bits(), m.high.to_bits())),
+                        general
+                            .material
+                            .map(|m| (m.low.to_bits(), m.high.to_bits())),
+                    );
+                }
+                ray = general;
+            }
+        }
+        assert!(fast > 1000, "{fast} fast removals");
+    }
+
+    #[test]
     fn sparse_live_slots_match_archive_search_at_cuts_and_gaps() {
         for compact in [false, true] {
-            for live_count in [1, 2, 3] {
+            for live_count in [1, 2, 3, 4] {
                 let intervals: Vec<_> = (0..8)
                     .map(|index| Interval {
                         range: Range::new(f64::from(index), f64::from(index + 1)),

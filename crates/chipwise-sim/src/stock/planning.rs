@@ -410,9 +410,36 @@ fn ray_area(grid: Grid, axis: usize) -> f64 {
 
 impl ReplayTotals<'_> {
     fn add_ray(&mut self, axis: usize, index: usize, ray: &Ray, sum_remaining: bool) {
+        let counted: Vec<_> = self.counted(ray, sum_remaining).collect();
+        self.add_intervals(axis, index, counted, sum_remaining);
+    }
+
+    /// The intervals of `ray` that [`ReplayTotals::add_intervals`] counts, in order.
+    fn counted<'r>(
+        &self,
+        ray: &'r Ray,
+        sum_remaining: bool,
+    ) -> impl Iterator<Item = Interval> + 'r {
+        let offset = self.offset;
+        ray.intervals.filtered(move |source| {
+            if source == UNCUT {
+                sum_remaining
+            } else {
+                source >= offset
+            }
+        })
+    }
+
+    fn add_intervals(
+        &mut self,
+        axis: usize,
+        index: usize,
+        counted: impl IntoIterator<Item = Interval>,
+        sum_remaining: bool,
+    ) {
         let area = ray_area(self.grid, axis);
         let (u, _) = axes(axis);
-        for interval in ray.intervals.iter() {
+        for interval in counted {
             if interval.source == UNCUT {
                 if sum_remaining {
                     self.remaining_mm3 += (interval.range.high - interval.range.low) * area;
