@@ -345,14 +345,18 @@ fn sampled(path: &Path64) -> Path64 {
 }
 
 fn remove_short_chords(path: &mut Path64) {
+    remove_chords_below(path, MIN_CHORD);
+}
+
+fn remove_chords_below(path: &mut Path64, minimum: f64) {
     let mut write = 1;
     for read in 1..path.len() {
-        if distance(mm(path[write - 1]), mm(path[read])) >= MIN_CHORD {
+        if distance(mm(path[write - 1]), mm(path[read])) >= minimum {
             path[write] = path[read];
             write += 1;
         } else if read + 1 == path.len()
             && write > 1
-            && distance(mm(path[write - 2]), mm(path[read])) >= MIN_CHORD
+            && distance(mm(path[write - 2]), mm(path[read])) >= minimum
         {
             path[write - 1] = path[read];
         }

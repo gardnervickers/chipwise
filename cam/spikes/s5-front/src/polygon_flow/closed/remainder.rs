@@ -1,5 +1,6 @@
 //! Bounded contact stretches on the stock remaining after the entry rings.
 use super::*;
+use crate::tolerance::POSTED_TOLERANCE_MM;
 
 pub(super) fn cut(
     flow: &mut Flow<'_>,
@@ -282,13 +283,17 @@ fn approach(
     if length(&path) < min_length {
         return None;
     }
-    let path = if path.first() == path.last() {
+    let mut path = if path.first() == path.last() {
         trial.enter(path, advance)
     } else if ring.first() == ring.last() {
         trial.enter_piece(ring, path, advance)
     } else {
         trial.pass().approach(path)
     }?;
+    // Preserve the wall vertices during contact detection. Merge only the
+    // chords too short to keep their direction at posted precision, then
+    // recertify the resulting geometry before it can update stock.
+    remove_chords_below(&mut path, 4.0 * POSTED_TOLERANCE_MM);
     let tolerance = if ring.first() == ring.last() {
         MIN_CHORD / 20.0
     } else {
