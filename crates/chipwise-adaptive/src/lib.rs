@@ -34,7 +34,7 @@ const MIN_PASS_AREA: f64 = 0.5;
 const MIN_PASS_LENGTH: f64 = 3.0;
 const MAX_PASSES: usize = 20_000;
 /// Output chords stay this close (mm) to the marched path.
-const CUT_TOLERANCE: f64 = 0.004;
+const CUT_TOLERANCE: f64 = 0.008;
 const LINK_TOLERANCE: f64 = 0.02;
 /// Length (mm) over which a pass rolls in from, and out to, its guide.
 const ROLL_LENGTH: f64 = 2.0;
@@ -668,36 +668,61 @@ impl Planner {
                             * cell_area
                             - factor * this.w * dist(p, prev)
                     };
-                    if excess(hi, 1.0, self) <= 0.0 {
-                        hi
-                    } else if excess(lo, 1.0, self) >= 0.0 {
-                        // Over target even at the shallowest rate-limited
-                        // depth: back off as far as the engagement bound needs.
-                        if lo > 0.0 && excess(lo, OVER, self) > 0.0 {
-                            let (mut under, mut over) = (0.0, lo);
-                            for _ in 0..8 {
-                                let mid = 0.5 * (under + over);
-                                if excess(mid, 1.0, self) <= 0.0 {
-                                    under = mid;
-                                } else {
-                                    over = mid;
+                    // Width of cut is within 2% under target: good enough.
+                    let slack = 0.02 * self.w * STEP;
+                    // False position between an under-target and an
+                    // over-target depth, halving a stale end (Illinois).
+                    let solve = |mut a: f64, mut fa: f64, mut b: f64, mut fb: f64, this: &Self| {
+                        let mut side = 0i8;
+                        for _ in 0..8 {
+                            let mid = (a * fb - b * fa) / (fb - fa);
+                            let f = excess(mid, 1.0, this);
+                            if f <= 0.0 {
+                                (a, fa) = (mid, f);
+                                if f >= -slack {
+                                    break;
                                 }
+                                if side == -1 {
+                                    fb *= 0.5;
+                                }
+                                side = -1;
+                            } else {
+                                (b, fb) = (mid, f);
+                                if side == 1 {
+                                    fa *= 0.5;
+                                }
+                                side = 1;
                             }
-                            under
+                        }
+                        a
+                    };
+                    let guess = lambda.clamp(lo, hi);
+                    let at_guess = excess(guess, 1.0, self);
+                    if (-slack..=0.0).contains(&at_guess) {
+                        guess
+                    } else if at_guess < 0.0 {
+                        let at_hi = if guess < hi { excess(hi, 1.0, self) } else { at_guess };
+                        if at_hi <= 0.0 {
+                            hi
+                        } else {
+                            solve(guess, at_guess, hi, at_hi, self)
+                        }
+                    } else {
+                        let at_lo = if guess > lo { excess(lo, 1.0, self) } else { at_guess };
+                        if at_lo < 0.0 {
+                            solve(lo, at_lo, guess, at_guess, self)
+                        } else if lo > 0.0 && excess(lo, OVER, self) > 0.0 {
+                            // Over the engagement bound even at the
+                            // shallowest rate-limited depth: back off further.
+                            let at_zero = excess(0.0, 1.0, self);
+                            if at_zero < 0.0 {
+                                solve(0.0, at_zero, lo, at_lo, self)
+                            } else {
+                                0.0
+                            }
                         } else {
                             lo
                         }
-                    } else {
-                        let (mut under, mut over) = (lo, hi);
-                        for _ in 0..8 {
-                            let mid = 0.5 * (under + over);
-                            if excess(mid, 1.0, self) <= 0.0 {
-                                under = mid;
-                            } else {
-                                over = mid;
-                            }
-                        }
-                        under
                     }
                 }
             };
@@ -874,8 +899,9 @@ impl Planner {
                     points,
                 });
             }
-            let ends_loop = closed && n + 1 == runs.len() && last + 1 == count;
-            if ends_loop {
+            // The last run of a closed pass may carry straight on into the
+            // next lap, so its roll-out waits.
+            if closed && n + 1 == runs.len() {
                 resume = Some(marched.points[last]);
                 self.rollout = Some(tail);
             } else {

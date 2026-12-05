@@ -3,6 +3,9 @@
 use super::*;
 use crate::tolerance::POSTED_TOLERANCE_MM;
 
+/// Held stock thinner than twice this (mm) is boundary noise.
+const HELD_SKIN: f64 = 0.05;
+
 pub(super) struct GuidedPlanner;
 
 impl LevelPlanner for GuidedPlanner {
@@ -32,6 +35,29 @@ fn plan(
     let domain = rings(&section.centre_domain_polylines);
     let protected = union_subjects_64(&rings(&section.protected_polylines), FillRule::NonZero);
     let mut live = initial_stock(section, &protected);
+    // Stock that is present but not this level's to cut, as on a floor
+    // level limited to one shelf. Tool centres keep clear of it. The small
+    // opening drops the skins that boundary arithmetic leaves.
+    let held = difference_64(
+        &difference_64(&rings(&section.stock_polylines), &live, FillRule::NonZero),
+        &protected,
+        FillRule::NonZero,
+    );
+    let held = offset(
+        &offset(&held, -HELD_SKIN, EndType::Polygon),
+        HELD_SKIN,
+        EndType::Polygon,
+    );
+    let open_domain = domain.clone();
+    let domain = if held.is_empty() {
+        domain
+    } else {
+        difference_64(
+            &domain,
+            &offset(&held, radius + WALL_MARGIN, EndType::Polygon),
+            FillRule::NonZero,
+        )
+    };
     let carried_clearance: Paths64 = incoming
         .floor_sweeps(level.depth)
         .filter(|[a, b]| scaled(*a) != scaled(*b))
@@ -87,20 +113,33 @@ fn plan(
             chipwise_adaptive::Kind::Lift => pending = None,
         }
     }
-    let mut gaps = pocket::unreachable(section, radius, &domain);
+    let mut gaps = pocket::unreachable(section, radius, &open_domain);
+    let significant = radius * SAG * GRID.powi(2);
+    let uncut = difference_64(&live, &cleared, FillRule::NonZero);
     let reach = offset(&domain, radius, EndType::Polygon);
-    let remaining = intersect_64(
-        &difference_64(&live, &cleared, FillRule::NonZero),
+    // Within reach but left: the kernel declined it. Out of reach only
+    // because held stock stands in the way: a later level must open it.
+    let declined = intersect_64(&uncut, &reach, FillRule::NonZero);
+    let walled_in = difference_64(
+        &intersect_64(
+            &uncut,
+            &offset(&open_domain, radius, EndType::Polygon),
+            FillRule::NonZero,
+        ),
         &reach,
         FillRule::NonZero,
     );
-    let significant = radius * SAG * GRID.powi(2);
-    gaps.extend(
-        pocket::components(&remaining)
-            .iter()
-            .filter(|part| area_paths(part) > significant)
-            .map(|part| Gap::new(AdaptiveGapReason::EngagementLimitedSlot, part)),
-    );
+    for (reason, region) in [
+        (AdaptiveGapReason::EngagementLimitedSlot, declined),
+        (AdaptiveGapReason::BoundedPocketFront, walled_in),
+    ] {
+        gaps.extend(
+            pocket::components(&region)
+                .iter()
+                .filter(|part| area_paths(part) > significant)
+                .map(|part| Gap::new(reason, part)),
+        );
+    }
     if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
         eprintln!(
             "guided-core level={} depth={:.6} passes={} rejected={} left_mm2={:.3} ms={:.3}",
