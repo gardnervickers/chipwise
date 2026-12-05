@@ -42,7 +42,9 @@ impl Hash for Archive {
             Self::Plain(entries) => entries.iter().map(key).for_each(|entry| entry.hash(state)),
             Self::Contiguous { low, entries } => {
                 low.to_bits().hash(state);
-                entries.hash(state);
+                // One write of the packed words. Interning hashes every
+                // changed ray, and long histories dominate replay time.
+                entries.as_flattened().hash(state);
             }
         }
     }
