@@ -545,7 +545,9 @@ export class Viewport extends EventTarget {
     if (!s.oldVolume) s.volume?.setTime(t);
     s.paths.focus(op,t);
     const timeline = s.timeline;
-    if (s.stale) this.showTool(null);
+    // Past what a simulation of the toolpaths made so far covers, only
+    // their paths play.
+    if (s.stale || timeline?.partial && t > timeline.total) this.showTool(null);
     else if (timeline?.count) {
       const head = atTime(timeline,t);
       const joints = jointsAt(timeline,head);

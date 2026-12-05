@@ -126,6 +126,20 @@ test('job clock waits through tool changes so its total is the machine time', ()
   }
 });
 
+test('a simulation of the toolpaths made so far leads its setup, the rest follow behind the fence', () => {
+  const doc = buildDocument(manifest, job());
+  const sims = new Map([['s1', {timeline:{total:12, partial:true, ops:[{id:'a', t0:0, t1:12}]}}]]);
+  const preview = {pending:new Set(['c', 'd']), seconds:() => 0, guess:(op) => op.playbackTime};
+  const clock = Timeline.fromDocument(doc, sims, {preview});
+  assert.deepEqual(clock.spans.map((s) => [s.op, s.t0, s.t1, Boolean(s.pending)]),
+    [['a', 0, 12, false], ['c', 12, 32, true], ['d', 32, 38, true]]);
+  assert.equal(clock.fence, 12);
+  assert.equal(clock.at(6).local, 6);
+  // Without a plan being made the simulation is the whole setup.
+  const whole = Timeline.fromDocument(doc, sims);
+  assert.deepEqual(whole.spans.map((s) => s.op), ['a', 'd']);
+});
+
 test('status pill shows the worst open issue without gating on verification', () => {
   assert.equal(pill(job()).text, 'Ready to post');
   assert.equal(pill(job({planRevision:3, readiness:{blockers:[]}})).tone, 'busy');  // a server without readiness.state
