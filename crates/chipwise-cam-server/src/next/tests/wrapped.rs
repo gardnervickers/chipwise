@@ -947,15 +947,14 @@ async fn bearing_block_opens_on_the_rotary() {
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
     assert_eq!(snapshot["setups"].as_array().unwrap().len(), 1);
     let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
-    let indexed = ops
+    // Every cut the bar turns to after the first shows that cylinder.
+    let between: Vec<f64> = ops
         .iter()
-        .find(|op| {
-            op["status"] == "generated"
-                && op["readouts"]["rotaryIndex"]["A"]
-                    .as_f64()
-                    .is_some_and(|a| a.abs() > 1.0)
-        })
-        .unwrap();
-    let between = &indexed["readouts"]["heights"]["used"]["between"];
-    assert!(between["radius"].as_f64().unwrap() > 23.0, "{between}");
+        .filter(|op| op["status"] == "generated")
+        .filter_map(|op| op["readouts"]["heights"]["used"]["between"]["radius"].as_f64())
+        .collect();
+    assert!(
+        !between.is_empty() && between.iter().all(|radius| *radius > 23.0),
+        "{between:?}"
+    );
 }
