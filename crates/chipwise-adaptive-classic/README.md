@@ -30,7 +30,8 @@ to check the translation against a C++ build of the pinned upstream files.
 
 ## Deliberate deviations
 
-Only debugging and console code is left out; none of it affects the output.
+Debugging and console code is left out (none of it affects the output), and one
+timing source is changed:
 
 - `DEV_MODE`, `DEBUG_SVG` and `PerfCounter` code is not translated (`DebugSVGInfo`,
   `writePreprocessingSVG`, the perf counters and the DEV_MODE statistics). As upstream
@@ -38,8 +39,12 @@ Only debugging and console code is left out; none of it affects the output.
 - Messages upstream writes to `std::cout`/`std::cerr` are not printed (each is marked by
   a comment where it was).
 - The progress callback is a `&mut dyn FnMut(&TPaths) -> bool` instead of
-  `std::function<bool(TPaths)>`; returning true still stops processing. Progress timing
-  still uses the C `clock()` interval, as upstream.
+  `std::function<bool(TPaths)>`; returning true still stops processing.
+- The CPU-time budget of `ResolveLinkPath` (and the progress interval) is measured with
+  the calling thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`, in the same microsecond units
+  and with the same budget) instead of `clock()`, falling back to `clock()` where the
+  thread clock is unavailable. `clock()` is process CPU time, so inside a multithreaded
+  host the output depended on how busy the other threads were.
 
 Notes on equivalences that are not one-line-for-one-line:
 
@@ -53,5 +58,5 @@ Notes on equivalences that are not one-line-for-one-line:
 - Upstream leaves `ReturnMotionType` and `ClearedArea` uninitialised for a region whose
   start point is not found; here they are 0.
 - As upstream, `ResolveLinkPath` gives up after a CPU-time budget
-  (`max(keepToolDownDistRatio, 3) / 6` seconds of `clock()`), so on very slow machines
-  link resolution can differ between runs.
+  (`max(keepToolDownDistRatio, 3) / 6` seconds of this thread's CPU time), so on very slow
+  machines link resolution can differ between runs.

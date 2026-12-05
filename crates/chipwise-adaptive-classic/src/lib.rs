@@ -244,15 +244,65 @@ impl Adaptive2d {
 }
 
 pub(crate) mod clock {
-    //! C `clock()`: upstream bounds link-path resolution and progress reporting by
-    //! process CPU time.
+    //! CPU time in `clock()` units (microseconds), used for upstream's link-path
+    //! resolution budget and progress interval. Upstream calls C `clock()`, which is
+    //! process CPU time; here it is the calling thread's CPU time, so the budget does
+    //! not depend on what other threads of the host process are doing. Where the
+    //! thread clock is unavailable this falls back to `clock()`.
+    use core::ffi::c_long;
+
     unsafe extern "C" {
         #[link_name = "clock"]
-        fn c_clock() -> core::ffi::c_long;
+        fn c_clock() -> c_long;
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    mod thread {
+        use core::ffi::c_int;
+
+        #[repr(C)]
+        pub(super) struct Timespec {
+            pub(super) tv_sec: i64,
+            pub(super) tv_nsec: i64,
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(super) const CLOCK_THREAD_CPUTIME_ID: c_int = 3;
+        #[cfg(target_os = "macos")]
+        pub(super) const CLOCK_THREAD_CPUTIME_ID: c_int = 16;
+
+        unsafe extern "C" {
+            pub(super) fn clock_gettime(clock_id: c_int, tp: *mut Timespec) -> c_int;
+        }
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    fn thread_cpu_micros() -> Option<i64> {
+        let mut ts = thread::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, writable timespec for the duration of the call.
+        let rc = unsafe { thread::clock_gettime(thread::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        (rc == 0).then(|| ts.tv_sec * 1_000_000 + ts.tv_nsec / 1_000)
+    }
+
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
+    fn thread_cpu_micros() -> Option<i64> {
+        None
     }
 
     pub(crate) fn clock() -> i64 {
         // SAFETY: clock() takes no arguments and has no preconditions.
-        unsafe { c_clock() as i64 }
+        thread_cpu_micros().unwrap_or_else(|| unsafe { c_clock() as i64 })
     }
 }
