@@ -94,6 +94,7 @@ pub(super) struct Connections<'a> {
     level: &'a Level,
     rapid_floor: f64,
     router: Router,
+    field_links: bool,
 }
 
 impl<'a> Connections<'a> {
@@ -109,7 +110,13 @@ impl<'a> Connections<'a> {
             level,
             rapid_floor,
             router: Router::default(),
+            field_links: false,
         })
+    }
+
+    pub(super) fn with_field_links(mut self, enabled: bool) -> Self {
+        self.field_links = enabled;
+        self
     }
 
     pub(super) fn connect(
@@ -118,7 +125,7 @@ impl<'a> Connections<'a> {
         target: PathPoint,
         stock: &ClearedColumns,
     ) -> bool {
-        self.connect_pass(output, target, stock, false, false)
+        self.connect_pass(output, target, stock, false)
     }
 
     pub(super) fn connect_pass(
@@ -127,7 +134,6 @@ impl<'a> Connections<'a> {
         target: PathPoint,
         stock: &ClearedColumns,
         pocket_shortcut: bool,
-        air_loops: bool,
     ) -> bool {
         for chord in output[self.cursor..].windows(2) {
             self.section.stamp(chord[0], chord[1]);
@@ -148,7 +154,8 @@ impl<'a> Connections<'a> {
             section: &self.section,
             domain: self.domain,
         };
-        let Some(path) = choice::choose(request, &mut self.router, pocket_shortcut, air_loops)
+        let Some(path) =
+            choice::choose(request, &mut self.router, pocket_shortcut, self.field_links)
         else {
             return false;
         };
@@ -158,7 +165,8 @@ impl<'a> Connections<'a> {
 
     pub(super) fn rewind(&mut self) {
         *self = Self::new(self.level, self.domain, self.rapid_floor)
-            .expect("level already supports clearance tracking");
+            .expect("level already supports clearance tracking")
+            .with_field_links(self.field_links);
     }
 
     /// Full clearance transfer followed by a stock-checked, fed axial entry.

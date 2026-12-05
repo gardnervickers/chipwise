@@ -26,7 +26,7 @@ pub struct Planned {
     gaps: Option<Vec<LevelGap>>,
     entries: Vec<HelixEntry>,
     pocket_shortcuts: Vec<usize>,
-    air_loops: bool,
+    field_links: bool,
 }
 
 pub(crate) struct LevelGap {
@@ -58,7 +58,7 @@ impl Planned {
             gaps: None,
             entries: Vec::new(),
             pocket_shortcuts: Vec::new(),
-            air_loops: false,
+            field_links: false,
         }
     }
 
@@ -77,8 +77,8 @@ impl Planned {
         self
     }
 
-    pub(crate) fn with_air_loops(mut self, air_loops: bool) -> Self {
-        self.air_loops = air_loops;
+    pub(crate) fn with_field_links(mut self, field_links: bool) -> Self {
+        self.field_links = field_links;
         self
     }
 
@@ -96,6 +96,7 @@ impl Planned {
         stock: &mut ClearedColumns,
         rapid_floor: f64,
     ) -> Result<Certified, String> {
+        let mut link_time = std::time::Duration::ZERO;
         level.validate(&self.points)?;
         if self.lead_tags.iter().any(|tag| {
             tag.first_chord == 0
@@ -105,7 +106,8 @@ impl Planned {
             return Err("Invalid level lead chord range".into());
         }
         let domain = TravelDomain::new(&level.section, level.tool_radius);
-        let mut connections = link::Connections::new(level, &domain, rapid_floor)?;
+        let mut connections =
+            link::Connections::new(level, &domain, rapid_floor)?.with_field_links(self.field_links);
         let mut path: Path = self.anchor().into_iter().collect();
         if path
             .first()
@@ -160,8 +162,9 @@ impl Planned {
             let mut trial = recheck_load.then(|| stock.clone());
             let active = trial.as_mut().unwrap_or(&mut *stock);
             let pocket_shortcut = self.pocket_shortcuts.binary_search(&index).is_ok();
-            if !connections.connect_pass(&mut path, start, active, pocket_shortcut, self.air_loops)
-                && !arrival::recover_open_lead(
+            let link_started = std::time::Instant::now();
+            let connected = connections.connect_pass(&mut path, start, active, pocket_shortcut)
+                || arrival::recover_open_lead(
                     &mut path,
                     start,
                     next,
@@ -169,7 +172,7 @@ impl Planned {
                     level,
                     &mut connections,
                 )
-                && !arrival::recover_staged_lead(
+                || arrival::recover_staged_lead(
                     &mut path,
                     start,
                     next,
@@ -177,9 +180,10 @@ impl Planned {
                     level,
                     &mut connections,
                 )
-                && !arrival::recover_ramp(&mut path, start, next, active, level, &connections)
-                && !arrival::recover_plunge(&mut path, start, active, &connections)
-            {
+                || arrival::recover_ramp(&mut path, start, next, active, level, &connections)
+                || arrival::recover_plunge(&mut path, start, active, &connections);
+            link_time += link_started.elapsed();
+            if !connected {
                 skipped.push(cut.iter().map(|point| point.xy()).collect());
                 continue;
             }
@@ -224,6 +228,13 @@ impl Planned {
         }
         if pass_ends.is_empty() {
             path.clear();
+        }
+        if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+            eprintln!(
+                "adaptive-link level={} ms={:.3}",
+                level.level,
+                link_time.as_secs_f64() * 1_000.0
+            );
         }
         Ok(Certified {
             path,

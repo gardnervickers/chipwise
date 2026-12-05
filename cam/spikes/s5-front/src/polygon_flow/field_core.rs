@@ -3,7 +3,10 @@
 use super::{closed::morph::field::Field, *};
 use crate::certification::TravelDomain;
 use crate::tolerance::POSTED_TOLERANCE_MM;
-use std::ops::Range;
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 mod engagement;
 use engagement::{Gauge, Probe};
@@ -21,6 +24,7 @@ impl LevelPlanner for FieldPlanner {
 }
 
 fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
+    let started = Instant::now();
     let radius = level.tool_radius;
     let step = level
         .stepover
@@ -60,6 +64,7 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
         gaps: pocket::unreachable(section, radius, &domain),
         solves: 0,
         resolves: 0,
+        timing: Timing::default(),
     };
     let reach = offset(&domain, radius, EndType::Polygon);
     for legal in pocket::components(&domain) {
@@ -72,11 +77,52 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
         "field-core level={} depth={:.6} solves={} re-solves={}",
         level.level, level.depth, core.solves, core.resolves,
     );
+    if core.timing.enabled {
+        eprintln!(
+            "field-time level={} total_ms={:.3} solve_ms={:.3} resolve_ms={:.3} extraction_ms={:.3} bisection_ms={:.3} update_ms={:.3} probes={}",
+            level.level,
+            ms(started.elapsed()),
+            ms(core.timing.solve),
+            ms(core.timing.resolve),
+            ms(core.timing.extraction),
+            ms(core.timing.bisection),
+            ms(core.timing.update),
+            core.timing.probes,
+        );
+    }
     Ok(Plan {
         passes: core.passes,
         entries: core.entries,
         gaps: core.gaps,
     })
+}
+
+struct Timing {
+    enabled: bool,
+    solve: Duration,
+    resolve: Duration,
+    extraction: Duration,
+    bisection: Duration,
+    update: Duration,
+    probes: usize,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            enabled: std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some(),
+            solve: Duration::ZERO,
+            resolve: Duration::ZERO,
+            extraction: Duration::ZERO,
+            bisection: Duration::ZERO,
+            update: Duration::ZERO,
+            probes: 0,
+        }
+    }
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1_000.0
 }
 
 struct Core<'a> {
@@ -92,6 +138,7 @@ struct Core<'a> {
     gaps: Vec<Gap>,
     solves: usize,
     resolves: usize,
+    timing: Timing,
 }
 
 impl Core<'_> {
@@ -145,6 +192,7 @@ impl Core<'_> {
     }
 
     fn clear(&mut self, path: &Path64) {
+        let started = Instant::now();
         // Subtracting each swept disc from the initial stock is the
         // incremental complement of unioning it into cleared stock.
         self.live = difference_64(
@@ -152,6 +200,7 @@ impl Core<'_> {
             &sweep(path, self.level.tool_radius),
             FillRule::NonZero,
         );
+        self.timing.update += started.elapsed();
     }
 
     fn grow(
@@ -164,11 +213,10 @@ impl Core<'_> {
         let mut touching = self.touching(legal);
         let mut topology = Topology::new(&touching, &self.live, &reach);
         let mut fronts = if let Some(entry) = entry {
-            self.solves += 1;
-            Field::new(legal, entry, PITCH)
-                .map(Front::new)
-                .into_iter()
-                .collect()
+            let started = Instant::now();
+            let field = Field::new(legal, entry, PITCH);
+            self.record_solve(&field, false, started.elapsed());
+            field.map(Front::new).into_iter().collect()
         } else {
             self.solve(&touching, legal, blocked, false)
         };
@@ -193,7 +241,7 @@ impl Core<'_> {
             }
             let before = self.passes.len();
             let wall_load = self.wall_band(&rails, false);
-            if wall_load.is_empty() {
+            if !self.commit(wall_load, true, arrival) {
                 if let (Some(entry), Some(advance)) = (entry, entry_advance) {
                     // A split first guide can start outside the entry's swept
                     // footprint. Prefer a whole ring with a cleared approach.
@@ -230,8 +278,6 @@ impl Core<'_> {
                     // Offer the same level sets there under the normal load limits.
                     self.advance_fronts(&mut fronts, legal, &rails, None, arrival)?;
                 }
-            } else {
-                self.commit(wall_load, true, arrival);
             }
             if before == self.passes.len() {
                 break;
@@ -264,14 +310,32 @@ impl Core<'_> {
                 if area_paths(&component) <= GRID.powi(2) * PITCH.powi(2) {
                     return None;
                 }
-                self.solves += 1;
-                self.resolves += usize::from(refresh);
-                Field::mixed(&component, &clear, blocked, PITCH, |p| {
+                let started = Instant::now();
+                let field = Field::mixed(&component, &clear, blocked, PITCH, |p| {
                     self.air_edge.sources(p)
-                })
-                .map(Front::new)
+                });
+                self.record_solve(&field, refresh, started.elapsed());
+                field.map(Front::new)
             })
             .collect()
+    }
+
+    fn record_solve(&mut self, field: &Option<Field>, refresh: bool, elapsed: Duration) {
+        self.solves += 1;
+        self.resolves += usize::from(refresh);
+        self.timing.solve += elapsed;
+        if refresh {
+            self.timing.resolve += elapsed;
+        }
+        if self.timing.enabled {
+            eprintln!(
+                "field-solve level={} refresh={} cells={} ms={:.3}",
+                self.level.level,
+                refresh,
+                field.as_ref().map_or(0, Field::cell_count),
+                ms(elapsed),
+            );
+        }
     }
 
     fn wall_band(&self, rails: &Paths64, split: bool) -> Paths64 {
@@ -338,6 +402,8 @@ impl Core<'_> {
         if low >= high - f64::EPSILON {
             return Ok(None);
         }
+        let started = Instant::now();
+        let mut extraction = Duration::ZERO;
         let radius = self.level.tool_radius;
         let gauge = Gauge::new(&self.live, radius);
         let aim = self.rough_aim(rails);
@@ -350,7 +416,10 @@ impl Core<'_> {
             let mut loads = Vec::new();
             let mut paths = Vec::new();
             let mut strict = Vec::new();
-            for contour in contours(iso) {
+            let started = Instant::now();
+            let contours = contours(iso);
+            extraction += started.elapsed();
+            for contour in contours {
                 let mut contour = simplify_path(&contour, SAG * GRID / 2.0, false);
                 remove_short_chords(&mut contour);
                 if contour.len() < 2 {
@@ -383,12 +452,11 @@ impl Core<'_> {
                     ));
                 }
             }
-            for offers in [&mut paths, &mut strict] {
-                if arrival == Arrival::ClosedRing {
-                    offers.retain(|path| path.first() == path.last());
-                } else {
-                    self.defer_joinable(offers);
-                }
+            for candidates in [&mut paths, &mut strict] {
+                candidates.retain(|path| {
+                    (arrival != Arrival::ClosedRing || path.first() == path.last())
+                        && pocket::length(path) >= self.minimum_cut_length()
+                });
             }
             if !strict.is_empty() {
                 let length = strict.iter().map(pocket::length).sum::<f64>();
@@ -406,6 +474,9 @@ impl Core<'_> {
                 high = iso;
             }
         }
+        self.timing.extraction += extraction;
+        self.timing.bisection += started.elapsed().saturating_sub(extraction);
+        self.timing.probes += BISECTIONS;
         for (iso, paths) in offers
             .into_iter()
             .rev()
@@ -418,22 +489,8 @@ impl Core<'_> {
         Ok(None)
     }
 
-    fn defer_joinable(&self, paths: &mut Paths64) {
-        let diameter = 2.0 * self.level.tool_radius;
-        let neighbours: Vec<_> = paths
-            .iter()
-            .filter(|path| path.first() == path.last() || pocket::length(path) >= diameter)
-            .flat_map(|path| [mm(path[0]), mm(*path.last().unwrap())])
-            .collect();
-        paths.retain(|path| {
-            path.first() == path.last()
-                || pocket::length(path) >= diameter
-                || ![mm(path[0]), mm(*path.last().unwrap())].iter().any(|&end| {
-                    neighbours.iter().any(|&start| {
-                        distance(end, start) <= self.step && self.domain.legal(end, start)
-                    })
-                })
-        });
+    fn minimum_cut_length(&self) -> f64 {
+        6.0 * self.level.tool_radius
     }
 
     fn minimum_load(&self) -> f64 {
@@ -477,6 +534,8 @@ impl Core<'_> {
     fn commit(&mut self, mut paths: Paths64, wall: bool, arrival: Arrival) -> bool {
         let before = self.passes.len();
         let radius = self.level.tool_radius;
+        let minimum_length = self.minimum_cut_length();
+        paths.retain(|path| pocket::length(path) >= minimum_length);
         while !paths.is_empty() {
             let position = self
                 .entries
@@ -505,7 +564,8 @@ impl Core<'_> {
             }
             let gauge = Gauge::new(&self.live, radius);
             let fits = |path: &Path64| {
-                gauge.fits(path, self.limit())
+                path.len() > 1
+                    && gauge.fits(path, self.limit())
                     && path
                         .windows(2)
                         .all(|edge| self.domain.legal(mm(edge[0]), mm(edge[1])))
@@ -513,15 +573,44 @@ impl Core<'_> {
             if !fits(&path) {
                 path = source;
                 remove_short_chords(&mut path);
-                if path.len() < 2 || !fits(&path) {
+                if !fits(&path) {
                     continue;
                 }
             }
-            if !gauge
-                .probes(&sampled(&path))
-                .iter()
-                .any(|probe| probe.middle.angle() > self.minimum_load())
-            {
+            // An open contour can bend back toward a source/wall junction.
+            // Leave along the tangent when that chord reaches air at target load.
+            if !wall && path.first() != path.last() {
+                self.run_out_to_air(&mut path, &gauge);
+            }
+            // Earlier stretches of the same band may have removed an end of
+            // this one. Trim against current stock before authoring the lead.
+            let path_samples = sampled(&path);
+            let probes = gauge.probes(&path_samples);
+            let stretches = stretches(&path_samples, &probes, self.minimum_load(), |_, probe| {
+                probe.climb(self.limit())
+            });
+            if stretches.len() != 1 {
+                // Revisit split pieces against the updated stock in path order.
+                paths.extend(
+                    stretches
+                        .into_iter()
+                        .filter(|piece| pocket::length(piece) >= minimum_length),
+                );
+                continue;
+            }
+            let contact = &stretches[0];
+            if contact.first() != path.first() || contact.last() != path.last() {
+                path = simplify_path(contact, SAG * GRID / 2.0, false);
+                remove_short_chords(&mut path);
+                if !fits(&path) {
+                    path = contact.clone();
+                    remove_short_chords(&mut path);
+                    if !fits(&path) {
+                        continue;
+                    }
+                }
+            }
+            if pocket::length(&path) < minimum_length {
                 continue;
             }
             let open = path.first() != path.last();
@@ -534,14 +623,22 @@ impl Core<'_> {
                     None => 0,
                 }
             };
-            let departure = open && self.extend_air(&mut path, &gauge, false);
-            let points_before_retreat = path.len();
+            let cut_end = path.len();
+            if open && !self.extend_air(&mut path, &gauge, false) {
+                self.depart_into_clear(&mut path);
+            }
             let Some(exit) = retreat_floor_exit(&mut path, self.posted, radius) else {
                 continue;
             };
-            let departure = departure && path.len() == points_before_retreat;
-            let cut_end = path.len() - usize::from(departure);
-            if cut_end < 2 + approach {
+            let departure = path.len().saturating_sub(cut_end);
+            let cut_end = cut_end.min(path.len());
+            if cut_end < 2 + approach
+                || path[approach..cut_end]
+                    .windows(2)
+                    .map(|edge| distance(mm(edge[0]), mm(edge[1])))
+                    .sum::<f64>()
+                    < minimum_length
+            {
                 continue;
             }
             let mut points: Vec<_> = path.iter().copied().map(mm).collect();
@@ -552,7 +649,7 @@ impl Core<'_> {
                 wall,
                 cleanup: false,
                 approach_chords: approach,
-                departure_chords: usize::from(departure),
+                departure_chords: departure,
                 air_exit: None,
                 pocket_shortcut: true,
             });
@@ -634,20 +731,108 @@ impl Core<'_> {
         None
     }
 
-    fn extend_air(&self, path: &mut Path64, gauge: &Gauge, start: bool) -> bool {
-        let [a, b] = if start {
-            [mm(path[0]), mm(path[1])]
-        } else {
-            [mm(path[path.len() - 1]), mm(path[path.len() - 2])]
-        };
-        if !self.outside_air.contains(a) {
-            return false;
+    /// Follow the terminal tangent, easing toward the cleared side. Check
+    /// the proposed lead against stock after the cut, with the same climb
+    /// and engagement bounds. The adapter certifies the resulting exit.
+    fn depart_into_clear(&self, path: &mut Path64) {
+        let radius = self.level.tool_radius;
+        let &[previous, end] = path.last_chunk::<2>().expect("cut has a chord");
+        let end = mm(end);
+        let heading = direction(mm(previous), end);
+        let remaining = difference_64(&self.live, &sweep(path, radius), FillRule::NonZero);
+        let touching = Region::indexed(&offset(&remaining, radius + 8.0 * SAG, EndType::Polygon));
+        if !touching.contains(end) {
+            return;
         }
-        let outward = direction(b, a);
+        let gauge = Gauge::new(&remaining, radius);
+        for span in [radius / 2.0, radius, 2.0 * radius] {
+            let count = (span / SAMPLE).ceil() as usize;
+            let mut lead = vec![scaled(end)];
+            for i in 1..=count {
+                let t = i as f64 / count as f64;
+                let forward = std::array::from_fn(|axis| end[axis] + t * span * heading[axis]);
+                let setback = self.step * t * t * (3.0 - 2.0 * t);
+                let point = shifted(forward, heading, setback);
+                if !self.domain.legal(mm(*lead.last().unwrap()), point) {
+                    break;
+                }
+                lead.push(scaled(point));
+                if !touching.contains(point) {
+                    if gauge.fits(&lead, self.limit()) {
+                        path.extend(lead.into_iter().skip(1));
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn run_out_to_air(&self, path: &mut Path64, gauge: &Gauge) {
+        let radius = self.level.tool_radius;
+        let aim = (1.0 - self.step / radius)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .min(self.level.max_engagement_rad);
+        let mut stations = sampled(path);
+        let mut changed = false;
+        for start in [false, true] {
+            if start {
+                stations.reverse();
+            }
+            let end = mm(*stations.last().unwrap());
+            let mut travelled = 0.0;
+            for i in (1..stations.len() - 1).rev() {
+                let station = mm(stations[i]);
+                travelled += distance(station, mm(stations[i + 1]));
+                if travelled > 2.0 * radius {
+                    break;
+                }
+                let heading = direction(mm(stations[i - 1]), station);
+                let Some(air) = self.air_station(station, heading) else {
+                    continue;
+                };
+                if near_segment(end, station, mm(air)) <= PITCH
+                    || !self.domain.legal(station, mm(air))
+                {
+                    continue;
+                }
+                let mut chord = vec![stations[i], air];
+                if start {
+                    chord.reverse();
+                }
+                if gauge.fits(&chord, aim) {
+                    stations.truncate(i + 1);
+                    stations.push(air);
+                    changed = true;
+                    break;
+                }
+            }
+            if start {
+                stations.reverse();
+            }
+        }
+        if !changed {
+            return;
+        }
+        let mut candidate = simplify_path(&stations, SAG * GRID / 2.0, false);
+        remove_short_chords(&mut candidate);
+        if candidate.len() >= 2
+            && pocket::length(&candidate) >= self.minimum_cut_length()
+            && gauge.fits(&candidate, self.limit())
+            && candidate
+                .windows(2)
+                .all(|edge| self.domain.legal(mm(edge[0]), mm(edge[1])))
+        {
+            *path = candidate;
+        }
+    }
+
+    fn air_station(&self, a: Point, outward: Point) -> Option<Point64> {
         let length = 2.0 * self.level.tool_radius;
         let at = |d| std::array::from_fn(|i| a[i] + d * outward[i]);
-        if self.outside_air.contains(at(length)) {
-            return false;
+        if !self.outside_air.contains(a) || self.outside_air.contains(at(length)) {
+            return None;
         }
         let (mut lo, mut hi) = (0.0, length);
         while hi - lo > SAG {
@@ -658,7 +843,18 @@ impl Core<'_> {
                 hi = mid;
             }
         }
-        let p = scaled(at(hi + LINK_MARGIN));
+        Some(scaled(at(hi + LINK_MARGIN)))
+    }
+
+    fn extend_air(&self, path: &mut Path64, gauge: &Gauge, start: bool) -> bool {
+        let [a, b] = if start {
+            [mm(path[0]), mm(path[1])]
+        } else {
+            [mm(path[path.len() - 1]), mm(path[path.len() - 2])]
+        };
+        let Some(p) = self.air_station(a, direction(b, a)) else {
+            return false;
+        };
         let ends = if start {
             [p, scaled(a)]
         } else {

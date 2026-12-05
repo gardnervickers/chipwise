@@ -29,6 +29,10 @@ pub(in crate::polygon_flow) struct Field {
 }
 
 impl Field {
+    pub(in crate::polygon_flow) fn cell_count(&self) -> usize {
+        self.values.len()
+    }
+
     pub(in crate::polygon_flow) fn new(
         wall: &Paths64,
         clear: &Paths64,
