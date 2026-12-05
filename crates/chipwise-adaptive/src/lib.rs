@@ -12,9 +12,8 @@ use guide::Guide;
 
 /// Coarse cells are this many fine cells wide.
 const COARSE: usize = 4;
-/// Guides stand this many coarse cells clear of the material.
-const STANDOFF_CELLS: f64 = 2.5;
-/// Stay-down links keep this many coarse cells clear of the material.
+/// Stay-down links keep at least this many coarse cells clear of the
+/// material, and guides stand one cell further off.
 const LINK_CLEAR_CELLS: f64 = 1.5;
 /// Guide nodes keep this many coarse cells inside the domain.
 const GUIDE_MARGIN_CELLS: f32 = 0.75;
@@ -57,6 +56,10 @@ pub struct Input {
     /// Free width below which the domain is not entered; `None` picks
     /// `max(0.5 * radius, 3 mm)`.
     pub min_clearing_width: Option<f64>,
+    /// Clearance (mm) stay-down link routes keep from the domain boundary;
+    /// `None` picks three quarters of a coarse cell. Raise it to what the
+    /// caller's own check demands of travel beside a wall.
+    pub link_clearance: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -105,6 +108,10 @@ struct Marched {
 struct Planner {
     r: f64,
     w: f64,
+    /// How far (mm) guides stand off the material.
+    standoff: f64,
+    /// How far (mm) link routes keep inside the domain.
+    wall_clearance: f64,
     c: f64,
     cg: f64,
     origin: P,
@@ -212,6 +219,8 @@ pub fn plan(input: &Input) -> Output {
     let mut planner = Planner {
         r,
         w: input.width_of_cut,
+        standoff: (LINK_CLEAR_CELLS + 1.0) * cg,
+        wall_clearance: input.link_clearance.unwrap_or(0.0),
         c,
         cg,
         origin,
@@ -386,11 +395,11 @@ impl Planner {
     }
 
     fn run(&mut self) {
-        let standoff = STANDOFF_CELLS * self.cg;
+        let standoff = self.standoff;
         // Node distances are roots of integers; an off-lattice level keeps the
         // contour from passing exactly through nodes.
-        let level = (self.r / self.cg + 0.5 + STANDOFF_CELLS) as f32 + 0.013_7;
-        let free_level = (self.r / self.cg + 0.5 + LINK_CLEAR_CELLS) as f32;
+        let level = ((self.r + self.standoff) / self.cg + 0.5) as f32 + 0.013_7;
+        let free_level = ((self.r + self.standoff) / self.cg - 0.5) as f32;
         let mut pos: Option<P> = None;
         let mut dm = Field {
             width: self.cw,
@@ -591,7 +600,7 @@ impl Planner {
                 (None, None) => [0.0, 0.0],
             }
         };
-        let reach = STANDOFF_CELLS * self.cg + 2.0 * self.w;
+        let reach = self.standoff + 2.0 * self.w;
         let mut out = Vec::new();
         for k in 0..segments {
             let (a, b) = (points[k], points[k + 1]);
@@ -626,7 +635,7 @@ impl Planner {
     }
 
     fn march(&mut self, samples: &[Sample], lambda0: f64, from: Option<P>) -> Marched {
-        let cap = STANDOFF_CELLS * self.cg + 2.5 * self.w;
+        let cap = self.standoff + 2.5 * self.w;
         let rc = self.r / self.c;
         let cell_area = self.c * self.c;
         let mut out = Marched {
@@ -916,9 +925,9 @@ impl Planner {
     }
 
     fn link(&mut self, from: P, to: P, dm: &Field, free_level: f32, stock: &Bitmap) -> Motion {
-        let free = |i: usize, j: usize| {
-            dm.at(i, j) >= free_level && self.domain.field.at(i, j) >= GUIDE_MARGIN_CELLS
-        };
+        let inside = GUIDE_MARGIN_CELLS.max((self.wall_clearance / self.cg) as f32);
+        let free =
+            |i: usize, j: usize| dm.at(i, j) >= free_level && self.domain.field.at(i, j) >= inside;
         let mut scratch = std::mem::take(&mut self.scratch);
         let route = link::route(
             &mut scratch,

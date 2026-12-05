@@ -75,6 +75,10 @@ fn plan(
         material: polylines(&union_subjects_64(&live, FillRule::NonZero)),
         cell: None,
         min_clearing_width: None,
+        // The certificate tests links on a grid of pitch radius / 24 with
+        // the tool grown by a margin and half a cell diagonal, against stock
+        // it stamped with the tool shrunk likewise.
+        link_clearance: Some(LINK_MARGIN + 2.5 * radius / 24.0),
     });
     let mut passes = Vec::new();
     let mut links = Vec::new();

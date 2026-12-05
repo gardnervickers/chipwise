@@ -34,6 +34,7 @@ fn main() {
         domain,
         material,
         cell: None,
+        link_clearance: std::env::var("ADAPTIVE_LINK_CLEARANCE").ok().map(|v| v.parse().expect("number")),
         min_clearing_width: std::env::var("ADAPTIVE_MIN_WIDTH").ok().map(|v| v.parse().expect("number")),
     });
     let ms = started.elapsed().as_secs_f64() * 1000.0;
