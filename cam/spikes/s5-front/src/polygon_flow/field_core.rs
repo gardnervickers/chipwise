@@ -517,7 +517,7 @@ impl Core<'_> {
                     loads.extend(path.windows(2).zip(&middles).filter_map(|(edge, load)| {
                         (in_band(edge)
                             && load.angle() > self.minimum_load()
-                            && load.climb(f64::INFINITY))
+                            && (arrival != Arrival::Adapter || load.climb(f64::INFINITY)))
                         .then_some(load.angle())
                     }));
                     pieces.push((path, middles));
