@@ -412,7 +412,15 @@ impl ReplayTotals<'_> {
     fn add_ray(&mut self, axis: usize, index: usize, ray: &Ray, sum_remaining: bool) {
         let area = ray_area(self.grid, axis);
         let (u, _) = axes(axis);
-        for interval in ray.intervals.iter() {
+        let offset = self.offset;
+        let counted = ray.intervals.filtered(|source| {
+            if source == UNCUT {
+                sum_remaining
+            } else {
+                source >= offset
+            }
+        });
+        for interval in counted {
             if interval.source == UNCUT {
                 if sum_remaining {
                     self.remaining_mm3 += (interval.range.high - interval.range.low) * area;
