@@ -3,7 +3,7 @@
 use super::{Interval, Range, UNCUT};
 use std::hash::{Hash, Hasher};
 
-fn endpoint(bits: [u32; 3]) -> f64 {
+pub(super) fn endpoint(bits: [u32; 3]) -> f64 {
     f64::from_bits(u64::from(bits[0]) | (u64::from(bits[1]) << 32))
 }
 
@@ -50,6 +50,12 @@ impl Hash for Archive {
     }
 }
 
+/// Packs an interval's upper endpoint and source as a contiguous entry.
+pub(super) fn entry(high: f64, source: u32) -> [u32; 3] {
+    let bits = high.to_bits();
+    [bits as u32, (bits >> 32) as u32, source]
+}
+
 impl Default for Archive {
     fn default() -> Self {
         Self::Plain(Vec::new())
@@ -67,10 +73,7 @@ impl Archive {
                 let low = intervals[0].range.low;
                 let entries = intervals
                     .into_iter()
-                    .map(|entry| {
-                        let bits = entry.range.high.to_bits();
-                        [bits as u32, (bits >> 32) as u32, entry.source]
-                    })
+                    .map(|interval| entry(interval.range.high, interval.source))
                     .collect();
                 return Self::Contiguous { low, entries };
             }
