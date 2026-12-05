@@ -249,6 +249,9 @@ impl Planned {
                     ) || arrival::recover_plunge(&mut path, start, active, &connections)));
             link_time += link_started.elapsed();
             if !connected {
+                if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+                    eprintln!("adapter-skip level={} pass={index} reason=no-connection start={:?}", level.level, start.xy());
+                }
                 skipped.push(cut.iter().map(|point| point.xy()).collect());
                 continue;
             }
@@ -261,6 +264,9 @@ impl Planned {
                 true
             });
             if !accepted {
+                if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+                    eprintln!("adapter-skip level={} pass={index} reason=recheck start={:?}", level.level, start.xy());
+                }
                 path.truncate(checkpoint);
                 connections.rewind();
                 skipped.push(cut.iter().map(|point| point.xy()).collect());

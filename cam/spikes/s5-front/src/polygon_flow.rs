@@ -69,8 +69,9 @@ impl LevelPlanner for PolygonFlow {
             Ok("field") | Err(std::env::VarError::NotPresent) => {
                 return field_core::FieldPlanner.plan(level, incoming)
             }
+            Ok("offset") => return field_core::FieldPlanner.plan(level, incoming),
             Ok("polygon") => {}
-            _ => return Err("CHIPWISE_CAM_FLOW_CORE must be polygon or field".into()),
+            _ => return Err("CHIPWISE_CAM_FLOW_CORE must be polygon, field or offset".into()),
         }
         let plan = plan(level, incoming.model, PocketMorph::configured()?)?;
         submit(plan, level, incoming, false)
