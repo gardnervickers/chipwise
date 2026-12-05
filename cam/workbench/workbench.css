@@ -553,3 +553,9 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 #kindcard dd{margin:0}
 #kindcard .labnote{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--lab-bg);border:1px dashed rgba(199,166,255,.5);color:#e4d6ff;font-size:12.5px}
 @media (max-width:900px){#kindcard{display:none}}
+/* The picker takes the pane's full height down to the timeline, and each
+   summary keeps to one line so several stages show at once; the card has the rest. */
+#right.adding{max-height:calc(100% - 218px - 118px)}
+.kindpick small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kindpick{padding-block:4px}
+#layers.under{opacity:0;pointer-events:none}

@@ -649,6 +649,7 @@ function renderAdder() {
   const index = S.job.setups.indexOf(setup);
   inspector.target = {type:'adder', id:S.selected};
   inspector.title(`Add a toolpath · Setup ${index + 1}`);
+  hideKindCard();
   inspector.render(adderHtml(adderArgs(setup)));
   inspector.open();
 }
@@ -678,7 +679,9 @@ function showKindCard(row) {
   const at = row.getBoundingClientRect();
   const app = $('#app').getBoundingClientRect();
   card.style.right = `${app.right - pane.left + 12}px`;
-  const top = Math.min(at.top - app.top - 8, app.height - card.offsetHeight - 16);
+  // It stays clear of the timeline along the bottom.
+  const floor = ($('#bar')?.getBoundingClientRect().top ?? app.bottom) - app.top - 12;
+  const top = Math.min(at.top - app.top - 8, floor - card.offsetHeight);
   card.style.top = `${Math.max(16, top)}px`;
 }
 function hideKindCard() { const card = $('#kindcard'); if (card) card.hidden = true; }
@@ -829,6 +832,10 @@ function withPending(op) {
 }
 
 function renderInspector() {
+  $('#right').classList.toggle('adding', !!S.adding);
+  // The layer switches sit under the pane; the picker uses their room.
+  $('#layers').classList.toggle('under', !!S.adding);
+  if (!S.adding) hideKindCard();
   renderPane();
   syncPlanes();
   syncSnaps();
@@ -1918,7 +1925,7 @@ window.addEventListener('keydown', (e) => {
     else if (S.focus) setFocus(null);
     return;
   }
-  if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
+  if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (e.target.closest('button')) return;
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'f') viewport.fit();

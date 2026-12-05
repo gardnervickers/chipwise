@@ -146,7 +146,10 @@ const TABLE: &[(&str, PickerInfo)] = &[
     ("swarf", info(Stage::SurfaceFinishing, "flank", "Cuts ruled, tapered walls with the side of the tool.", "Tapered and ruled walls", None, "flank side taper multi-axis 5 axis")),
     ("spot", info(Stage::HoleMaking, "points", "A short centre mark so drills start true.", "Every drilled hole, before drilling", None, "spot centre center drill start")),
     ("drill", info(Stage::HoleMaking, "pecks", "Drills picked holes, pecking when they are deep.", "Holes up to the drill size", None, "drill hole peck deep")),
-    ("drilling", info(Stage::HoleMaking, "pecks", "One canned drill cycle, with an optional pilot size.", "Holes that need a single fixed cycle", None, "drill hole canned cycle pilot")),
+    ("drilling", PickerInfo {
+        name: Some("Drill (canned cycle)"),
+        ..info(Stage::HoleMaking, "pecks", "One canned drill cycle, with an optional pilot size.", "Holes that need a single fixed cycle", None, "drill hole canned cycle pilot")
+    }),
     ("peck", info(Stage::HoleMaking, "pecks", "Drills in pecks to clear chips from deep holes.", "Holes deeper than about 3 diameters", None, "drill hole deep peck chip break")),
     ("bore", info(Stage::HoleMaking, "helix", "Spirals an end mill down to open holes bigger than the tool.", "Holes and bores bigger than the tool", None, "hole bore helical spiral interpolate")),
     ("counterbore", info(Stage::HoleMaking, "seat", "Flat-bottomed seats for screw heads.", "Screw head seats", None, "counterbore seat cap screw")),
