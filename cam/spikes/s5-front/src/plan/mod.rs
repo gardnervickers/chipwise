@@ -26,6 +26,7 @@ pub struct Planned {
     gaps: Option<Vec<LevelGap>>,
     entries: Vec<HelixEntry>,
     pocket_shortcuts: Vec<usize>,
+    air_loops: bool,
 }
 
 pub(crate) struct LevelGap {
@@ -57,6 +58,7 @@ impl Planned {
             gaps: None,
             entries: Vec::new(),
             pocket_shortcuts: Vec::new(),
+            air_loops: false,
         }
     }
 
@@ -72,6 +74,11 @@ impl Planned {
 
     pub(crate) fn with_pocket_shortcuts(mut self, passes: Vec<usize>) -> Self {
         self.pocket_shortcuts = passes;
+        self
+    }
+
+    pub(crate) fn with_air_loops(mut self, air_loops: bool) -> Self {
+        self.air_loops = air_loops;
         self
     }
 
@@ -153,7 +160,7 @@ impl Planned {
             let mut trial = recheck_load.then(|| stock.clone());
             let active = trial.as_mut().unwrap_or(&mut *stock);
             let pocket_shortcut = self.pocket_shortcuts.binary_search(&index).is_ok();
-            if !connections.connect_pass(&mut path, start, active, pocket_shortcut)
+            if !connections.connect_pass(&mut path, start, active, pocket_shortcut, self.air_loops)
                 && !arrival::recover_open_lead(
                     &mut path,
                     start,

@@ -8,6 +8,15 @@ const RELATIVE_RESIDUAL: f64 = 1e-10;
 // Five-point Dirichlet stencil with an IC(0) preconditioner. Off-diagonal
 // stencil neighbors have no triangles, so their lower factors need no fill.
 pub(super) fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<Vec<f64>> {
+    solve_with_tolerance(neighbors, rhs, RELATIVE_RESIDUAL, ITERATIONS)
+}
+
+pub(super) fn solve_with_tolerance(
+    neighbors: &[[(usize, f64); 4]],
+    rhs: &[f64],
+    relative_residual: f64,
+    iterations: usize,
+) -> Option<Vec<f64>> {
     let n = rhs.len();
     let stencil_diagonal: Vec<_> = neighbors
         .iter()
@@ -22,7 +31,7 @@ pub(super) fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<Vec<
         diagonal[i] = (stencil_diagonal[i] - sum).sqrt();
     }
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-    let tolerance2 = dot(rhs, rhs) * RELATIVE_RESIDUAL.powi(2);
+    let tolerance2 = dot(rhs, rhs) * relative_residual.powi(2);
     let precondition = |r: &[f64], z: &mut [f64]| {
         for (i, a) in neighbors.iter().enumerate() {
             z[i] = (r[i]
@@ -52,7 +61,7 @@ pub(super) fn solve(neighbors: &[[(usize, f64); 4]], rhs: &[f64]) -> Option<Vec<
     precondition(&r, &mut z);
     let mut p = z.clone();
     let mut rz = dot(&r, &z);
-    for _ in 0..ITERATIONS {
+    for _ in 0..iterations {
         for (i, a) in neighbors.iter().enumerate() {
             stencil[i] = stencil_diagonal[i] * p[i]
                 - a.iter()

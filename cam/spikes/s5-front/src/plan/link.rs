@@ -118,7 +118,7 @@ impl<'a> Connections<'a> {
         target: PathPoint,
         stock: &ClearedColumns,
     ) -> bool {
-        self.connect_pass(output, target, stock, false)
+        self.connect_pass(output, target, stock, false, false)
     }
 
     pub(super) fn connect_pass(
@@ -127,6 +127,7 @@ impl<'a> Connections<'a> {
         target: PathPoint,
         stock: &ClearedColumns,
         pocket_shortcut: bool,
+        air_loops: bool,
     ) -> bool {
         for chord in output[self.cursor..].windows(2) {
             self.section.stamp(chord[0], chord[1]);
@@ -147,7 +148,8 @@ impl<'a> Connections<'a> {
             section: &self.section,
             domain: self.domain,
         };
-        let Some(path) = choice::choose(request, &mut self.router, pocket_shortcut) else {
+        let Some(path) = choice::choose(request, &mut self.router, pocket_shortcut, air_loops)
+        else {
             return false;
         };
         output.extend(path);

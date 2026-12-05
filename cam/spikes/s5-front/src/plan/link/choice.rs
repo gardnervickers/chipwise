@@ -106,14 +106,16 @@ impl Request<'_> {
         points
     }
 
-    fn floor_route(&self, route: &[Point]) -> Option<Choice> {
+    fn floor_route(&self, route: &[Point], air_only: bool) -> Option<Choice> {
         let mut a = self.from.xy();
         let mut start = 0;
         let mut points = Vec::new();
         while start < route.len() {
-            let next = (start..route.len())
-                .rev()
-                .find(|&i| a == route[i] || self.fed_air(a, route[i]))?;
+            let next = (start..route.len()).rev().find(|&i| {
+                a == route[i]
+                    || ((!air_only || self.stock.outside_blank(a, route[i]))
+                        && self.fed_air(a, route[i]))
+            })?;
             let b = route[next];
             if a != b {
                 let kind = if self.depth >= self.rapid_floor
@@ -131,6 +133,39 @@ impl Request<'_> {
         }
         (a == self.to.xy() && !points.is_empty()).then(|| self.price(points, true))
     }
+
+    fn air_loop(&self) -> Option<Choice> {
+        let [a, b] = [self.from.xy(), self.to.xy()];
+        let bounds = &self.stock.model;
+        let margin = self.radius + 2.0 * LINK_MARGIN;
+        let mut best = None::<Choice>;
+        let mut offer = |points: &[Point]| {
+            if let Some(choice) = self.floor_route(points, true)
+                && best
+                    .as_ref()
+                    .is_none_or(|other| choice.seconds < other.seconds)
+            {
+                best = Some(choice);
+            }
+        };
+        offer(&[b]);
+        for axis in 0..2 {
+            let cross = 1 - axis;
+            let mut elbow = a;
+            elbow[cross] = b[cross];
+            offer(&[elbow, b]);
+            for rail in [
+                bounds.blank_min[cross] - margin,
+                bounds.blank_max[cross] + margin,
+            ] {
+                let [mut first, mut last] = [a, b];
+                first[cross] = rail;
+                last[cross] = rail;
+                offer(&[first, last, b]);
+            }
+        }
+        best
+    }
 }
 
 /// Prefer a certified floor transfer for nearby pocket stretches, using the
@@ -140,6 +175,7 @@ pub(super) fn choose(
     query: Request<'_>,
     router: &mut Router,
     pocket_shortcut: bool,
+    air_loops: bool,
 ) -> Option<Vec<PathPoint>> {
     let Request {
         from,
@@ -154,6 +190,14 @@ pub(super) fn choose(
     let [a, b] = [from.xy(), to.xy()];
     let max_fed_mm = MAX_FED_AIR_DIAMETERS * 2.0 * radius;
     let at_floor = from.z_chart_depth == depth && to.z_chart_depth == depth && a != b;
+    if air_loops
+        && at_floor
+        && stock.outside_blank(a, a)
+        && stock.outside_blank(b, b)
+        && let Some(route) = query.air_loop()
+    {
+        return Some(route.points);
+    }
     let prefer_floor = pocket_shortcut && at_floor && distance(a, b) <= 4.0 * radius;
     if prefer_floor && query.fed_air(a, b) {
         return Some(vec![at(b, depth, MoveKind::Link)]);
@@ -186,13 +230,13 @@ pub(super) fn choose(
         let exterior = stock.outside_blank(a, b);
         let direct = (near || exterior) && query.fed_air(a, b);
         if direct {
-            floor_offer(query.floor_route(&[b]));
+            floor_offer(query.floor_route(&[b], false));
         } else {
             if let Search::Found(route) = router.with_retrace(stock, domain, a, b, depth, radius) {
-                floor_offer(query.floor_route(&route));
+                floor_offer(query.floor_route(&route, false));
             }
             for route in router.around_blank(stock, domain, a, b, depth, radius) {
-                floor_offer(query.floor_route(&route));
+                floor_offer(query.floor_route(&route, false));
             }
             if near {
                 let first = query.portals(a, b);
@@ -208,7 +252,7 @@ pub(super) fn choose(
                             let mut points = vec![start];
                             points.extend(middle);
                             points.push(b);
-                            floor_offer(query.floor_route(&points));
+                            floor_offer(query.floor_route(&points, false));
                         }
                     }
                 }

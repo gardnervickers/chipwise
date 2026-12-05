@@ -213,6 +213,11 @@ fn update_build_key(digest: &mut Sha256, build: &str) {
         digest.update(b"/pocket-morph/");
         digest.update(Sha256::digest(morph.as_encoded_bytes()));
     }
+    #[cfg(feature = "prepared-native")]
+    if let Some(core) = std::env::var_os(chipwise_s5_adapter::PolygonFlow::FLOW_CORE_ENV) {
+        digest.update(b"/flow-core/");
+        digest.update(Sha256::digest(core.as_encoded_bytes()));
+    }
 }
 
 fn checksum(name: &str, payload: &[u8]) -> [u8; DIGEST_LEN] {
