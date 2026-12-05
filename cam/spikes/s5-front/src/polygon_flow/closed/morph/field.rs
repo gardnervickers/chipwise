@@ -14,9 +14,10 @@ enum Cell {
     Clear,
     Interior,
     Wall,
+    Reflect,
 }
 
-pub(super) struct Field {
+pub(in crate::polygon_flow) struct Field {
     origin: Point,
     pitch: f64,
     width: usize,
@@ -28,11 +29,39 @@ pub(super) struct Field {
 }
 
 impl Field {
-    pub(super) fn new(wall: &Paths64, clear: &Paths64, mut pitch: f64) -> Option<Self> {
+    pub(super) fn new(wall: &Paths64, clear: &Paths64, pitch: f64) -> Option<Self> {
+        Self::build(wall, clear, None, pitch, |_| true)
+    }
+
+    /// The touching region bounds the unknowns. Across its boundary, the
+    /// protected centre offset is one, cleared space is zero and the
+    /// remaining edge of the legal enclosure has zero normal flux.
+    pub(in crate::polygon_flow) fn mixed(
+        touching: &Paths64,
+        clear: &Paths64,
+        blocked: &Paths64,
+        pitch: f64,
+        source_at: impl Fn(Point) -> bool,
+    ) -> Option<Self> {
+        Self::build(touching, clear, Some(blocked), pitch, source_at)
+    }
+
+    fn build(
+        bounds: &Paths64,
+        clear: &Paths64,
+        blocked: Option<&Paths64>,
+        mut pitch: f64,
+        source_at: impl Fn(Point) -> bool,
+    ) -> Option<Self> {
         if !pitch.is_finite() || pitch <= 0.0 {
             return None;
         }
-        let mut points = wall.iter().flatten().copied().map(mm);
+        let max_cells = if blocked.is_some() {
+            200_000
+        } else {
+            MAX_CELLS
+        };
+        let mut points = bounds.iter().flatten().copied().map(mm);
         let first = points.next()?;
         let (low, high) = points.fold((first, first), |(low, high), p| {
             (
@@ -41,11 +70,11 @@ impl Field {
             )
         });
         let span = [high[0] - low[0], high[1] - low[1]];
-        pitch = pitch.max(span[0].max(span[1]) / (MAX_CELLS as f64 / 6.0));
+        pitch = pitch.max(span[0].max(span[1]) / (max_cells as f64 / 6.0));
         let [width, height] = loop {
             // Sample at least one fixed wall station outside the bounding box.
             let size = span.map(|extent| (extent / pitch).ceil() as usize + 3);
-            if size[0] * size[1] <= MAX_CELLS {
+            if size[0] * size[1] <= max_cells {
                 break size;
             }
             pitch *= 1.25;
@@ -55,20 +84,29 @@ impl Field {
             low[axis] + 0.5 * (span[axis] - (count - 1) as f64 * pitch)
         });
         let point = |i: usize| station(origin, pitch, i % width, i / width);
-        let wall = Region::indexed(wall);
+        let bounds = Region::indexed(bounds);
         let clear = Region::indexed(clear);
-        let cells: Vec<_> = (0..width * height)
-            .map(|i| {
-                let p = point(i);
-                if !wall.contains(p) {
+        let blocked = blocked.map(Region::indexed);
+        let classify = |p| {
+            if let Some(blocked) = &blocked {
+                if bounds.contains(p) {
+                    Cell::Interior
+                } else if blocked.contains(p) {
                     Cell::Wall
-                } else if clear.contains(p) {
+                } else if clear.contains(p) && source_at(p) {
                     Cell::Clear
                 } else {
-                    Cell::Interior
+                    Cell::Reflect
                 }
-            })
-            .collect();
+            } else if !bounds.contains(p) {
+                Cell::Wall
+            } else if clear.contains(p) {
+                Cell::Clear
+            } else {
+                Cell::Interior
+            }
+        };
+        let cells: Vec<_> = (0..width * height).map(|i| classify(point(i))).collect();
         let active: Vec<_> = cells
             .iter()
             .enumerate()
@@ -96,9 +134,16 @@ impl Field {
                     let a = point(i);
                     let b = point(j);
                     let crosses = |from, to, cell| match cell {
-                        Cell::Clear => interface_fraction(|t| clear.contains(mix(from, to, t))),
-                        Cell::Wall => interface_fraction(|t| !wall.contains(mix(from, to, t))),
-                        Cell::Interior => 0.0,
+                        Cell::Clear if blocked.is_none() => {
+                            interface_fraction(|t| clear.contains(mix(from, to, t)))
+                        }
+                        Cell::Wall if blocked.is_none() => {
+                            interface_fraction(|t| !bounds.contains(mix(from, to, t)))
+                        }
+                        Cell::Clear | Cell::Wall => {
+                            interface_fraction(|t| classify(mix(from, to, t)) == cell)
+                        }
+                        Cell::Interior | Cell::Reflect => 0.0,
                     };
                     let lo = crosses(a, b, cells[i]);
                     let hi = 1.0 - crosses(b, a, cells[j]);
@@ -135,11 +180,24 @@ impl Field {
             );
             // S5's shortened Dirichlet arms and unit interior conductance
             // preserve a symmetric system for the tracker solver.
-            neighbors.push(std::array::from_fn(|k| {
-                (ids[adjacent[k]], conductance(distances[k]))
-            }));
+            let weight = |k| {
+                if cells[adjacent[k]] == Cell::Reflect {
+                    0.0
+                } else {
+                    conductance(distances[k])
+                }
+            };
+            let mut row = std::array::from_fn(|k| (ids[adjacent[k]], weight(k)));
+            if row.iter().all(|&(_, weight)| weight == 0.0) {
+                row[0] = (FIXED, 1.0);
+            }
+            neighbors.push(row);
         }
-        let solution = solve::solve(&neighbors, &rhs)?;
+        let solution = if blocked.is_some() {
+            solve::solve_with_tolerance(&neighbors, &rhs, 1e-6, 768)?
+        } else {
+            solve::solve(&neighbors, &rhs)?
+        };
         let mut values: Vec<_> = cells
             .iter()
             .map(|&cell| f64::from(cell == Cell::Wall))
@@ -147,13 +205,40 @@ impl Field {
         for (index, value) in active.into_iter().zip(solution) {
             values[index] = value.clamp(0.0, 1.0);
         }
+        // Extrapolate one ghost layer for contour extraction. The caller
+        // clips the extrapolated contour at the legal enclosure.
+        let mut extended = values.clone();
+        for (i, cell) in cells.iter().enumerate() {
+            if *cell != Cell::Reflect {
+                continue;
+            }
+            let adjacent = [
+                i.checked_sub(1).filter(|_| i % width > 0),
+                i.checked_sub(width),
+                (i % width + 1 < width).then_some(i + 1),
+                (i + width < cells.len()).then_some(i + width),
+            ];
+            let mut count = 0;
+            let mut sum = 0.0;
+            for j in adjacent
+                .into_iter()
+                .flatten()
+                .filter(|&j| cells[j] != Cell::Reflect)
+            {
+                sum += values[j];
+                count += 1;
+            }
+            if count > 0 {
+                extended[i] = sum / f64::from(count);
+            }
+        }
 
         Some(Self {
             origin,
             pitch,
             width,
             height,
-            values,
+            values: extended,
             edges,
         })
     }
@@ -172,6 +257,32 @@ impl Field {
                 mix(a, b, t)
             },
         )
+    }
+
+    pub(in crate::polygon_flow) fn contours(&self, level: f64) -> Paths64 {
+        contour::marching_squares(
+            self.width,
+            self.height,
+            &self.values,
+            level,
+            |x, y, dx, dy, t| {
+                let [lo, hi] = self.edges[y * self.width + x][dy];
+                let a = station(self.origin, self.pitch, x, y);
+                let b = station(self.origin, self.pitch, x + dx, y + dy);
+                mix(a, b, lo + (hi - lo) * t)
+            },
+        )
+        .into_iter()
+        .filter_map(|contour| {
+            let mut path = ring(&contour.points);
+            // Keep high potential (stock) on the right of the cut.
+            path.reverse();
+            if contour.closed && path.len() >= 3 {
+                path.push(path[0]);
+            }
+            (path.len() >= 2).then_some(path)
+        })
+        .collect()
     }
 }
 
@@ -240,6 +351,33 @@ fn trace(
 mod tests {
     use super::*;
     use std::f64::consts::TAU;
+
+    #[test]
+    fn straight_level_set_between_source_wall_and_reflecting_ends() {
+        let rectangle = |left, right, bottom, top| {
+            vec![ring(&[
+                [left, bottom],
+                [right, bottom],
+                [right, top],
+                [left, top],
+            ])]
+        };
+        let touching = rectangle(0.0, 16.0, 0.0, 24.0);
+        let source = rectangle(-2.0, 0.0, 0.0, 24.0);
+        let wall = rectangle(16.0, 18.0, 0.0, 24.0);
+        let field = Field::mixed(&touching, &source, &wall, 0.3, |_| true).unwrap();
+        let level = field.contours(0.5);
+        let interior: Vec<_> = level
+            .iter()
+            .flatten()
+            .copied()
+            .map(mm)
+            .filter(|p| p[0] > 0.0 && p[0] < 16.0 && p[1] > 1.0 && p[1] < 23.0)
+            .collect();
+        assert!(interior.len() > 50);
+        assert!(interior.iter().all(|p| (p[0] - 8.0).abs() < 0.02));
+        assert!(interior.windows(2).all(|pair| pair[0][1] < pair[1][1]));
+    }
 
     #[test]
     fn annulus_interpolates_between_polygon_boundaries() {

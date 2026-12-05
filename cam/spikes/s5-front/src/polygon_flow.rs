@@ -19,6 +19,7 @@ use crate::{
 
 mod arrival_gap;
 mod closed;
+mod field_core;
 mod open_bay;
 mod open_exit;
 mod pocket;
@@ -41,6 +42,7 @@ pub struct PolygonFlow;
 impl PolygonFlow {
     /// Process-wide setting for the prepared-native closed-pocket planner.
     pub const POCKET_MORPH_ENV: &str = "CHIPWISE_CAM_POCKET_MORPH";
+    pub const FLOW_CORE_ENV: &str = "CHIPWISE_CAM_FLOW_CORE";
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,80 +66,100 @@ impl PocketMorph {
 impl LevelPlanner for PolygonFlow {
     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
         level.validate(&[])?;
-        let plan = plan(level, incoming.model, PocketMorph::configured()?)?;
-        let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
-            x,
-            y,
-            z_chart_depth,
-            kind,
-        };
-        let anchor = if let Some(entry) = plan.entries.first().filter(|e| e.before_pass == 0) {
-            Some(entry.anchor(level, incoming)?)
-        } else {
-            plan.passes.first().map(|pass| {
-                at(
-                    pass.points[0],
-                    incoming.model.blank_max[2] + LINK_MARGIN,
-                    MoveKind::Rapid,
-                )
-            })
-        };
-        let mut points: Vec<_> = anchor.into_iter().collect();
-        let mut passes = Vec::with_capacity(plan.passes.len());
-        let mut leads = Vec::new();
-        let mut pocket_shortcuts = Vec::new();
-        for pass in plan.passes {
-            let (kind, family) = if pass.wall {
-                (MoveKind::WallContour, PassFamily::WallOffset)
-            } else if pass.cleanup {
-                (MoveKind::Cut, PassFamily::CornerPeel)
-            } else {
-                (MoveKind::Cut, PassFamily::OffsetRing)
-            };
-            points.push(at(pass.points[0], level.depth, MoveKind::Link));
-            let first_chord = points.len();
-            points.extend(
-                pass.points[1..]
-                    .iter()
-                    .map(|&point| at(point, level.depth, kind)),
-            );
-            let last_chord = points.len() - 1;
-            if pass.pocket_shortcut {
-                pocket_shortcuts.push(passes.len());
-            }
-            passes.push(PassTag {
-                first_chord,
-                last_chord,
-                family,
-            });
-            if pass.approach_chords > 0 {
-                leads.push(LeadTag {
-                    first_chord,
-                    last_chord: first_chord + pass.approach_chords - 1,
-                });
-            }
-            if pass.departure_chords > 0 {
-                leads.push(LeadTag {
-                    first_chord: last_chord + 1 - pass.departure_chords,
-                    last_chord,
-                });
-            }
+        match std::env::var(Self::FLOW_CORE_ENV).as_deref() {
+            Ok("field") => return field_core::FieldPlanner.plan(level, incoming),
+            Ok("polygon") | Err(std::env::VarError::NotPresent) => {}
+            _ => return Err("CHIPWISE_CAM_FLOW_CORE must be polygon or field".into()),
         }
-        let gaps = plan
-            .gaps
-            .into_iter()
-            .map(|gap| LevelGap {
-                reason: gap.reason,
-                area_mm2: gap.area_mm2,
-                rings: gap.polylines,
-                depth: level.depth,
-            })
-            .collect();
-        Ok(Planned::from_path(points, passes, leads)
-            .with_entries(plan.entries)
-            .with_pocket_shortcuts(pocket_shortcuts)
-            .with_gaps(gaps))
+        let plan = plan(level, incoming.model, PocketMorph::configured()?)?;
+        submit(plan, level, incoming, false)
     }
+}
+
+fn submit(
+    plan: Plan,
+    level: &Level,
+    incoming: &ClearedColumns,
+    field: bool,
+) -> Result<Planned, String> {
+    let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
+        x,
+        y,
+        z_chart_depth,
+        kind,
+    };
+    let anchor = if let Some(entry) = plan.entries.first().filter(|e| e.before_pass == 0) {
+        Some(entry.anchor(level, incoming)?)
+    } else {
+        plan.passes.first().map(|pass| {
+            at(
+                pass.points[0],
+                incoming.model.blank_max[2] + LINK_MARGIN,
+                MoveKind::Rapid,
+            )
+        })
+    };
+    let mut points: Vec<_> = anchor.into_iter().collect();
+    let mut passes = Vec::with_capacity(plan.passes.len());
+    let mut leads = Vec::new();
+    let mut pocket_shortcuts = Vec::new();
+    for pass in plan.passes {
+        let (kind, family) = if pass.wall {
+            (MoveKind::WallContour, PassFamily::WallOffset)
+        } else if pass.cleanup {
+            (MoveKind::Cut, PassFamily::CornerPeel)
+        } else {
+            (MoveKind::Cut, PassFamily::OffsetRing)
+        };
+        points.push(at(pass.points[0], level.depth, MoveKind::Link));
+        let first_chord = points.len();
+        points.extend(pass.points[1..].iter().enumerate().map(|(i, &point)| {
+            let is_lead =
+                i < pass.approach_chords || i >= pass.points.len() - 1 - pass.departure_chords;
+            let kind = if field && is_lead {
+                MoveKind::Lead
+            } else {
+                kind
+            };
+            at(point, level.depth, kind)
+        }));
+        let last_chord = points.len() - 1;
+        if pass.pocket_shortcut {
+            pocket_shortcuts.push(passes.len());
+        }
+        passes.push(PassTag {
+            first_chord,
+            last_chord,
+            family,
+        });
+        if pass.approach_chords > 0 {
+            leads.push(LeadTag {
+                first_chord,
+                last_chord: first_chord + pass.approach_chords - 1,
+            });
+        }
+        if pass.departure_chords > 0 {
+            leads.push(LeadTag {
+                first_chord: last_chord + 1 - pass.departure_chords,
+                last_chord,
+            });
+        }
+    }
+    let gaps = plan
+        .gaps
+        .into_iter()
+        .map(|gap| LevelGap {
+            reason: gap.reason,
+            area_mm2: gap.area_mm2,
+            rings: gap.polylines,
+            depth: level.depth,
+        })
+        .collect();
+    Ok(Planned::from_path(points, passes, leads)
+        .with_entries(plan.entries)
+        .with_pocket_shortcuts(pocket_shortcuts)
+        .with_air_loops(field)
+        .with_gaps(gaps))
 }
 
 struct Pass {
@@ -386,6 +408,18 @@ fn remove_chords_below(path: &mut Path64, minimum: f64) {
         }
     }
     path.truncate(write);
+}
+
+fn retreat_floor_exit(path: &mut Path64, posted: PostedModel, radius: f64) -> Option<Point> {
+    loop {
+        let &[previous, last] = path.last_chunk::<2>()?;
+        let exit = posted.floor_exit(mm(previous), mm(last), radius);
+        if scaled(exit) != previous {
+            *path.last_mut().unwrap() = scaled(exit);
+            return Some(exit);
+        }
+        path.pop();
+    }
 }
 
 #[derive(Default)]
@@ -939,16 +973,8 @@ impl Flow<'_> {
         departure_len: usize,
     ) -> bool {
         let radius = self.level.tool_radius;
-        let exit = loop {
-            let Some(&[previous, last]) = path.last_chunk::<2>() else {
-                return false;
-            };
-            let exit = self.posted.floor_exit(mm(previous), mm(last), radius);
-            if scaled(exit) != previous {
-                *path.last_mut().unwrap() = scaled(exit);
-                break exit;
-            }
-            path.pop();
+        let Some(exit) = retreat_floor_exit(&mut path, self.posted, radius) else {
+            return false;
         };
         let remaining = difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero);
         if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {

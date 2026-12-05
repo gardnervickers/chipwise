@@ -4,7 +4,7 @@
 use super::*;
 
 mod blend;
-mod field;
+pub(in crate::polygon_flow) mod field;
 
 const BISECTIONS: usize = 9;
 

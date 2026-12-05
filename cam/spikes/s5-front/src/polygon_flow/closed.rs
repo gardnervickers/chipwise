@@ -1,7 +1,7 @@
 use super::pocket::{PocketPass, length};
 use super::*;
 
-mod morph;
+pub(super) mod morph;
 mod remainder;
 
 /// Grow from the helix, then finish from the stock left by the completed sweeps.
