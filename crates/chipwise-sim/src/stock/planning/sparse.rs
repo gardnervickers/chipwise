@@ -33,9 +33,10 @@ impl Remaining {
 fn has_live_volume(ray: &Ray, area: f64) -> bool {
     ray.material.is_some_and(|material| {
         (material.high - material.low) * area > 0.0
-            && ray.intervals.iter().any(|interval| {
-                interval.source == UNCUT && (interval.range.high - interval.range.low) * area > 0.0
-            })
+            && ray
+                .intervals
+                .filtered(|source| source == UNCUT)
+                .any(|interval| (interval.range.high - interval.range.low) * area > 0.0)
     })
 }
 
@@ -76,10 +77,27 @@ pub(super) fn continue_rays(
     let rays = [x, y, z].into_iter().enumerate().map(|(axis, changes)| {
         let previous = &stock.rays[axis];
         let area = ray_area(grid, axis);
-        for (index, ray) in &changes {
-            remaining.live_rays -= usize::from(has_live_volume(&previous[*index], area));
-            remaining.live_rays += usize::from(has_live_volume(ray, area));
-            totals.add_ray(axis, *index, ray, false);
+        // Scan the changed histories in parallel, then add their counted
+        // intervals in the original ray order so every sum is unchanged.
+        let scanned: Vec<_> = changes
+            .par_iter()
+            .map(|(index, ray)| {
+                // Most changed rays gain one counted interval. Keep the
+                // first two inline so the common case does not allocate.
+                let mut counted = totals.counted(ray, false);
+                let head = [counted.next(), counted.next()];
+                let tail: Vec<_> = counted.collect();
+                (
+                    has_live_volume(&previous[*index], area),
+                    has_live_volume(ray, area),
+                    head.into_iter().flatten().chain(tail),
+                )
+            })
+            .collect();
+        for ((index, _), (before, after, counted)) in changes.iter().zip(scanned) {
+            remaining.live_rays -= usize::from(before);
+            remaining.live_rays += usize::from(after);
+            totals.add_intervals(axis, *index, counted, false);
         }
         previous.replace_sorted(changes)
     });

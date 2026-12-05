@@ -3,7 +3,7 @@
 use super::{Interval, Range, UNCUT};
 use std::hash::{Hash, Hasher};
 
-fn endpoint(bits: [u32; 3]) -> f64 {
+pub(super) fn endpoint(bits: [u32; 3]) -> f64 {
     f64::from_bits(u64::from(bits[0]) | (u64::from(bits[1]) << 32))
 }
 
@@ -35,6 +35,9 @@ fn key(interval: &Interval) -> (u64, u64, u32) {
     )
 }
 
+/// Contiguous entries sampled by the interning hash.
+const HASHED_ENTRIES: usize = 32;
+
 impl Hash for Archive {
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
@@ -42,11 +45,47 @@ impl Hash for Archive {
             Self::Plain(entries) => entries.iter().map(key).for_each(|entry| entry.hash(state)),
             Self::Contiguous { low, entries } => {
                 low.to_bits().hash(state);
-                // One write of the packed words. Interning hashes every
-                // changed ray, and long histories dominate replay time.
-                entries.as_flattened().hash(state);
+                // Interning hashes every changed ray, and long histories
+                // dominate replay time. Equal archives still hash equally;
+                // a sampled collision only costs an equality check.
+                entries.len().hash(state);
+                let stride = entries.len().div_ceil(HASHED_ENTRIES).max(1);
+                for entry in entries.iter().rev().step_by(stride) {
+                    entry.hash(state);
+                }
             }
         }
+    }
+}
+
+/// Packs an interval's upper endpoint and source as a contiguous entry.
+pub(super) fn entry(high: f64, source: u32) -> [u32; 3] {
+    let bits = high.to_bits();
+    [bits as u32, (bits >> 32) as u32, source]
+}
+
+pub(super) struct Filtered<'a, K> {
+    archive: &'a Archive,
+    keep: K,
+    next: usize,
+}
+
+impl<K: Fn(u32) -> bool> Iterator for Filtered<'_, K> {
+    type Item = Interval;
+
+    fn next(&mut self) -> Option<Interval> {
+        let start = self.next.min(self.archive.len());
+        let found = match self.archive {
+            Archive::Plain(entries) => entries[start..]
+                .iter()
+                .position(|entry| (self.keep)(entry.source)),
+            Archive::Contiguous { entries, .. } => entries[start..]
+                .iter()
+                .position(|entry| (self.keep)(entry[2])),
+        };
+        let index = start + found?;
+        self.next = index + 1;
+        self.archive.get(index)
     }
 }
 
@@ -67,10 +106,7 @@ impl Archive {
                 let low = intervals[0].range.low;
                 let entries = intervals
                     .into_iter()
-                    .map(|entry| {
-                        let bits = entry.range.high.to_bits();
-                        [bits as u32, (bits >> 32) as u32, entry.source]
-                    })
+                    .map(|interval| entry(interval.range.high, interval.source))
                     .collect();
                 return Self::Contiguous { low, entries };
             }
@@ -114,6 +150,15 @@ impl Archive {
 
     pub(super) fn iter(&self) -> impl Iterator<Item = Interval> + '_ {
         self.from(0)
+    }
+
+    /// Intervals whose source passes `keep`, in order, decoding only those.
+    pub(super) fn filtered<K: Fn(u32) -> bool>(&self, keep: K) -> Filtered<'_, K> {
+        Filtered {
+            archive: self,
+            keep,
+            next: 0,
+        }
     }
 
     pub(super) fn from(&self, first: usize) -> impl Iterator<Item = Interval> + '_ {
