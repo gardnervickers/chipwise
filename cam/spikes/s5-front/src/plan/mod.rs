@@ -43,6 +43,35 @@ pub(super) struct Certified {
     // contain several contact stretches joined by certified floor travel.
     pub(super) pass_ends: Vec<usize>,
     pub(super) skipped: Vec<LevelGap>,
+    pub(super) exit_ready: bool,
+}
+
+impl Certified {
+    pub(super) fn leave_for_later(mut self, level: &Level, stock: &ClearedColumns) -> Self {
+        let mut paths: Vec<Vec<_>> = Vec::new();
+        for edge in self.path.windows(2) {
+            if edge[1].kind.is_cut_pass()
+                || edge[1].kind == MoveKind::Lead
+                || edge[1].kind.is_entry()
+            {
+                let [a, b] = [edge[0].xy(), edge[1].xy()];
+                if a != b {
+                    if let Some(run) = paths.last_mut().filter(|run| run.last() == Some(&a)) {
+                        run.push(b);
+                    } else {
+                        paths.push(vec![a, b]);
+                    }
+                }
+            }
+        }
+        self.skipped
+            .extend(crate::polygon_flow::missed_arrival_gaps(
+                level, stock, &paths,
+            ));
+        self.path.clear();
+        self.pass_ends.clear();
+        self
+    }
 }
 
 impl Planned {
@@ -265,6 +294,10 @@ impl Planned {
         if pass_ends.is_empty() {
             path.clear();
         }
+        let exit_ready = !self.field_links || connections.find_retract_column(&mut path, stock);
+        if exit_ready && let Some(end) = pass_ends.last_mut() {
+            *end = path.len() - 1;
+        }
         let gaps_started = std::time::Instant::now();
         let skipped = crate::polygon_flow::missed_arrival_gaps(level, stock, &skipped);
         if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
@@ -280,6 +313,7 @@ impl Planned {
             path,
             pass_ends,
             skipped,
+            exit_ready,
         })
     }
 }

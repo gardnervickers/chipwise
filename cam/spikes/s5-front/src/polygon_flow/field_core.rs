@@ -275,6 +275,7 @@ impl Core<'_> {
             Arrival::Adapter
         };
         let mut entry_advance = entry.map(|_| 0.0);
+        let mut prefer_closed = entry.is_some();
         let mut rails = offset(legal, -WALL_MARGIN - 2.0 / GRID, EndType::Polygon);
         let interior = Region::indexed(&offset(
             legal,
@@ -321,8 +322,9 @@ impl Core<'_> {
                             .map(|advance| advance.level)
                             .filter(|&next| next < self.step - SAG);
                     }
-                } else if entry.is_some() {
+                } else if prefer_closed {
                     self.advance_fronts(&mut fronts, legal, &rails, None, Arrival::ClosedRing)?;
+                    prefer_closed = before != self.passes.len();
                 }
                 if before == self.passes.len() {
                     self.advance_fronts(&mut fronts, legal, &rails, Some(&interior), arrival)?;
@@ -343,6 +345,7 @@ impl Core<'_> {
             if topology != next {
                 topology = next;
                 fronts = self.solve(&touching, legal, blocked, true);
+                prefer_closed = false;
             }
         }
         // A field can pinch before reaching the wall. Admit only the wall
@@ -512,8 +515,10 @@ impl Core<'_> {
                     let path = sampled(&piece);
                     let middles = gauge.midpoints(&path);
                     loads.extend(path.windows(2).zip(&middles).filter_map(|(edge, load)| {
-                        (in_band(edge) && load.angle() > self.minimum_load())
-                            .then_some(load.angle())
+                        (in_band(edge)
+                            && load.angle() > self.minimum_load()
+                            && load.climb(f64::INFINITY))
+                        .then_some(load.angle())
                     }));
                     pieces.push((path, middles));
                 }
@@ -575,33 +580,18 @@ impl Core<'_> {
         }
         self.timing.extraction += extraction;
         self.timing.bisection += started.elapsed().saturating_sub(extraction);
-        // When a fast-moving portion drives the full ring above aim, its
-        // climb-safe complement can still take a useful band. Keep the
-        // previous lower bracket so the deferred portion can catch up.
-        let partial_first = arrival == Arrival::Adapter
-            && deferred.as_ref().is_some_and(|(_, _, area)| {
-                offers.last().is_none_or(|(_, _, full)| *area > 1.10 * full)
-            });
-        let mut ordered: Vec<_> = offers
+        for (iso, paths) in offers
             .into_iter()
             .rev()
-            .map(|(iso, paths, _)| (iso, paths, false))
-            .collect();
-        if let Some((iso, paths, _)) = deferred {
-            let index = if partial_first { 0 } else { ordered.len() };
-            ordered.insert(index, (iso, paths, true));
-        }
-        for (iso, paths, partial) in ordered {
+            .chain(deferred)
+            .map(|(iso, paths, _)| (iso, paths))
+        {
             if self.commit(paths, false, arrival) {
                 if let Some(metrics) = &mut self.metrics {
                     metrics.bands += 1;
                 }
                 return Ok(Some(Advance {
-                    level: if partial && partial_first {
-                        range.start
-                    } else {
-                        iso
-                    },
+                    level: iso,
                     gap: iso - range.start,
                 }));
             }
