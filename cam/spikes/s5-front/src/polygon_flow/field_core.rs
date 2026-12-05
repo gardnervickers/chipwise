@@ -695,7 +695,7 @@ impl Core<'_> {
                 });
             }
             let source = paths.remove(0);
-            let mut path = ramer_douglas_peucker(&source, SAG * GRID);
+            let mut path = simplify_cut(&source);
             remove_short_chords(&mut path);
             if path.len() < 2 {
                 continue;
@@ -735,7 +735,7 @@ impl Core<'_> {
             }
             let contact = &stretches[0];
             if contact.first() != path.first() || contact.last() != path.last() {
-                path = ramer_douglas_peucker(contact, SAG * GRID);
+                path = simplify_cut(contact);
                 remove_short_chords(&mut path);
                 if !fits(&path) {
                     path = contact.clone();
@@ -1157,6 +1157,15 @@ fn nearest(path: &Path64, position: Point) -> usize {
         .map_or(0, |(index, _)| index)
 }
 
+fn simplify_cut(path: &Path64) -> Path64 {
+    if path.first() == path.last() {
+        // The open-path simplifier drops the repeated closing station.
+        simplify_path(path, SAG * GRID / 2.0, false)
+    } else {
+        ramer_douglas_peucker(path, SAG * GRID)
+    }
+}
+
 fn midpoint(edge: &[Point64]) -> Point {
     mix(mm(edge[0]), mm(edge[1]), 0.5)
 }
@@ -1226,4 +1235,24 @@ fn stretches(
         result.last_mut().unwrap().extend(head.into_iter().skip(1));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simplifying_a_starter_ring_preserves_its_closed_seam() {
+        let mut path = ring(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 2.0],
+            [0.0, 2.0],
+        ]);
+        path.push(path[0]);
+        let simplified = simplify_cut(&path);
+        assert_eq!(simplified.first(), simplified.last());
+        assert!(simplified.len() >= 5);
+    }
 }
