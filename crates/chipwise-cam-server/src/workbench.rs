@@ -13,7 +13,13 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use chipwise_cam::{Planned, spec::SettingFamily};
+use chipwise_cam::{
+    Planned,
+    spec::{
+        SettingFamily,
+        picker::{self, Stage},
+    },
+};
 use serde_json::{Value, json};
 
 use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
@@ -168,6 +174,7 @@ workbench_assets!(
     "ui/compound.js",
     "ui/planes.js",
     "ui/adder.js",
+    "ui/glyphs.js",
     "ui/items.js",
     "contracts/setup.js",
     "ui/options.js",
@@ -336,21 +343,21 @@ fn entity_kinds() -> Value {
 /// feature id, by its faces, or as an edge); `generic` kinds lose to a
 /// specific feature when both own the picked face.
 fn feature_kinds() -> Value {
-    let kind = |name: &str, label: &str, dimensions: &str| {
+    let kind = |name: &str, label: &str, plural: &str, dimensions: &str| {
         let id = crate::geometry::feature_kind(name).unwrap_or(name);
-        json!({"id":id,"label":label,"dimensions":dimensions,"address":"features","generic":false})
+        json!({"id":id,"label":label,"plural":plural,"dimensions":dimensions,"address":"features","generic":false})
     };
     let generic = |id: &str, label: &str, dimensions: &str, address: &str| json!({"id":id,"label":label,"dimensions":dimensions,"address":address,"generic":true});
     json!([
-        kind("hole", "Hole", "Ø{dia} · {depth} deep"),
-        kind("open_pockets", "Pocket", "{depth} deep"),
-        kind("slots", "Slot", "{size} wide · {depth} deep"),
-        kind("bosses", "Boss", "{size}"),
-        kind("step_level", "Step", "floor at Z{z}"),
-        kind("through_step", "Through step", "floor at Z{z}"),
-        kind("riser", "Riser", "top at Z{z}"),
-        kind("oriented_chamfers", "Chamfer", "at Z{z}"),
-        kind("fillet", "Fillet", "at Z{z}"),
+        kind("hole", "Hole", "holes", "Ø{dia} · {depth} deep"),
+        kind("open_pockets", "Pocket", "pockets", "{depth} deep"),
+        kind("slots", "Slot", "slots", "{size} wide · {depth} deep"),
+        kind("bosses", "Boss", "bosses", "{size}"),
+        kind("step_level", "Step", "steps", "floor at Z{z}"),
+        kind("through_step", "Through step", "through steps", "floor at Z{z}"),
+        kind("riser", "Riser", "risers", "top at Z{z}"),
+        kind("oriented_chamfers", "Chamfer", "chamfers", "at Z{z}"),
+        kind("fillet", "Fillet", "fillets", "at Z{z}"),
         generic(crate::geometry::FACE, "Face", "at Z{z}", "faces"),
         generic(crate::geometry::EDGE, "Edge", "", "edges"),
     ])
@@ -603,13 +610,48 @@ fn with_operation_steps(mut kinds: Value) -> Value {
     kinds
 }
 
+/// Adds what the "Add a toolpath" picker shows for each kind: its stage,
+/// what it is for, a path picture and whether it is experimental. Kinds come
+/// out in picker order.
+fn with_picker(mut kinds: Value) -> Value {
+    for kind in kinds.as_array_mut().into_iter().flatten() {
+        let id = kind["id"].as_str().unwrap_or_default().to_owned();
+        let Some(info) = picker::picker_info(&id) else {
+            continue;
+        };
+        kind["picker"] = json!({
+            "stage": info.stage.as_str(),
+            "name": info.name,
+            "summary": info.summary,
+            "goodFor": info.good_for,
+            "avoid": info.avoid,
+            "glyph": info.glyph,
+            "maturity": info.maturity.as_str(),
+            "keywords": info.keywords,
+        });
+    }
+    if let Some(list) = kinds.as_array_mut() {
+        list.sort_by_key(|kind| picker::picker_order(kind["id"].as_str().unwrap_or_default()));
+    }
+    kinds
+}
+
+/// The picker's groups, in the order a job runs them.
+fn toolpath_stages() -> Value {
+    Stage::ALL
+        .iter()
+        .map(|stage| json!({"id":stage.as_str(),"label":stage.label(),"note":stage.note()}))
+        .collect()
+}
+
 pub(crate) fn manifest() -> &'static Value {
     static MANIFEST: OnceLock<Value> = OnceLock::new();
     MANIFEST.get_or_init(|| {
         let libraries = presentation::libraries();
         json!({
             "version": 1,
-            "toolpathKinds": with_operation_steps(libraries["operationKinds"].clone()),
+            "toolpathKinds": with_picker(with_operation_steps(libraries["operationKinds"].clone())),
+            "toolpathStages": toolpath_stages(),
             "operationRoute": operation_route(),
             "entityKinds": with_steps(entity_kinds()),
             "setupRoute": setup_route(),
@@ -653,6 +695,25 @@ mod tests {
                     field["key"]
                 );
             }
+        }
+    }
+
+    /// Every toolpath the picker lists says what it is for, and its stage is
+    /// one the manifest lists.
+    #[test]
+    fn every_toolpath_kind_has_picker_info() {
+        let manifest = manifest();
+        let stages: Vec<&str> = manifest["toolpathStages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stage| stage["id"].as_str().unwrap())
+            .collect();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let picker = &kind["picker"];
+            assert!(picker.is_object(), "{} has no picker info", kind["id"]);
+            assert!(stages.contains(&picker["stage"].as_str().unwrap()));
+            assert!(!picker["summary"].as_str().unwrap().is_empty());
         }
     }
 
