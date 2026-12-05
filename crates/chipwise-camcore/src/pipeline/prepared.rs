@@ -48,6 +48,7 @@ pub(super) fn finish(
         .stock
         .ok_or_else(|| invalid("Prepared motion needs replayable incoming stock."))?;
     env.cancellation.check(&job.op, Stage::Pattern)?;
+    let generate = Instant::now();
     let stream = job.pattern.generate_prepared(&PatternCtx {
         op: &job.op,
         chart: job.chart,
@@ -82,7 +83,11 @@ pub(super) fn finish(
     }
     let timing = std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some();
     if timing {
-        eprintln!("prepared audit: start");
+        eprintln!(
+            "prepared audit: start after {:.3} ms generating {} legs",
+            generate.elapsed().as_secs_f64() * 1000.0,
+            stream.legs.len(),
+        );
     }
     let mut stock_timings = timing.then(BTreeMap::new);
     let start = Instant::now();
