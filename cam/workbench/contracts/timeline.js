@@ -4,6 +4,11 @@
 // so far are timed from their paths and the rest wait behind a fence.
 import { loadSimulationManifest, loadSimulationVolume } from '../sim.js';
 
+// The machine's tool change before a toolpath, in seconds: the clock waits
+// that long before the toolpath starts, so 1× stays real machine time and
+// the job's total is the server's cycle time.
+const changeBefore = (op) => Number(op?.timeBreakdown?.toolChange) || 0;
+
 export class Timeline {
   constructor() {
     this.spans = [];    // [{setup, op, t0, t1, local0, local1, removed}]
@@ -36,20 +41,23 @@ export class Timeline {
         }
         offset += local;
       } else if (sim) {
+        let wait = 0;
         for (const span of sim.ops) {
           if (!(span.t1 > span.t0)) continue;
-          clock.spans.push({setup:setup.id, op:span.id, t0:offset+span.t0, t1:offset+span.t1, local0:span.t0, local1:span.t1});
+          wait += changeBefore(doc.ops.get(span.id));
+          clock.spans.push({setup:setup.id, op:span.id, t0:offset+wait+span.t0, t1:offset+wait+span.t1, local0:span.t0, local1:span.t1});
         }
-        offset += sim.total;
+        offset += sim.total + wait;
       } else {
-        let local = 0;
+        let local = 0, wait = 0;
         for (const op of setup.ops) {
           const d = op.enabled === false ? 0 : op.playbackTime ?? 0;
           if (!(d > 0)) continue;
-          clock.spans.push({setup:setup.id, op:op.id, t0:offset+local, t1:offset+local+d, local0:local, local1:local+d});
+          wait += changeBefore(op);
+          clock.spans.push({setup:setup.id, op:op.id, t0:offset+wait+local, t1:offset+wait+local+d, local0:local, local1:local+d});
           local += d;
         }
-        offset += local;
+        offset += local + wait;
       }
       clock.setups.push({id:setup.id, t0:start, t1:offset, timeline:sim});
     }
@@ -92,7 +100,13 @@ export class Timeline {
     if (k < 0) return null;
     const span = this.spans[k];
     const setup = this.setups.find((s) => s.id === span.setup);
-    return {span, index:k, setup:span.setup, local:Math.min(t, setup.t1) - setup.t0};
+    // The setup's own clock leaves out the tool changes before this span,
+    // and stands still through the change before the next one.
+    const waited = span.t0 - setup.t0 - span.local0;
+    let local = Math.max(0, Math.min(t, setup.t1) - setup.t0 - waited);
+    const next = this.spans[k+1];
+    if (next?.setup === span.setup) local = Math.min(local, next.local0);
+    return {span, index:k, setup:span.setup, local};
   }
 
   span(op) { return this.spans.find((s) => s.op === op); }

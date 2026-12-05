@@ -554,9 +554,8 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
   if (!at) { S.playing = false; return; }
   // Waiting on a toolpath still being made: hold until it is.
   if (S.t > S.timeline.limit) return;
-  const span = at.span;
+  // Between toolpaths (a tool change) the clock runs on in machine time.
   let t = S.t + dt*S.speed;
-  if (t >= span.t1 && at.index < S.timeline.spans.length-1) t = Math.max(t, S.timeline.spans[at.index+1].t0);
   // At the fence playback waits for the next toolpath, then carries on.
   if (S.timeline.fence != null) t = Math.min(t, S.timeline.limit);
   else if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
