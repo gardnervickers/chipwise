@@ -190,7 +190,11 @@ pub(super) fn choose(
     let [a, b] = [from.xy(), to.xy()];
     let max_fed_mm = MAX_FED_AIR_DIAMETERS * 2.0 * radius;
     let at_floor = from.z_chart_depth == depth && to.z_chart_depth == depth && a != b;
-    let floor_budget = 4.0 * radius;
+    let floor_budget = if field_links {
+        (4.0 * radius).min(30.0)
+    } else {
+        4.0 * radius
+    };
     let nearby = distance(a, b) <= floor_budget;
     let within_floor_budget = |route: &Choice| {
         std::iter::once(from)
@@ -274,7 +278,9 @@ pub(super) fn choose(
     if let Some(shortcut) = shortcut {
         return Some(shortcut.points);
     }
-    if stock.clear_arrival(b, to.z_chart_depth) {
+    if stock.clear_arrival(b, to.z_chart_depth)
+        && (!field_links || stock.clear_posted_axial(a, from.z_chart_depth))
+    {
         let end_height = from.z_chart_depth.max(to.z_chart_depth);
         let minimum_lift = if at_floor {
             end_height + 1.0

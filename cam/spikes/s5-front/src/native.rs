@@ -230,22 +230,30 @@ impl LivePattern<'_> {
                 scheduled.source != "additional"
                     || gap.reason != AdaptiveGapReason::OutsideToolReach
             });
-            let bridge_start = prepared.stream.legs.len();
-            let bridge = prepared.bridge(
-                index,
-                pass_count,
-                plan.anchor(),
-                &self.recipe.frame,
-                stock,
-                self.clearance_margin,
-                self.rapid_floor,
-            );
-            let mut certified = plan.certify(&level, stock, self.rapid_floor)?;
-            if certified.path.is_empty() {
-                prepared.stream.legs.truncate(bridge_start);
+            let mut certified = if plan.uses_field_links() {
+                // Connect the first actual cut to the preceding certified
+                // pose. A failed first station can then be skipped by the
+                // same arrival search used for the rest of the floor.
+                plan.certify_from(&level, stock, self.rapid_floor, prepared.tail())?
             } else {
-                bridge?;
-            }
+                let bridge_start = prepared.stream.legs.len();
+                let bridge = prepared.bridge(
+                    index,
+                    pass_count,
+                    plan.anchor(),
+                    &self.recipe.frame,
+                    stock,
+                    self.clearance_margin,
+                    self.rapid_floor,
+                );
+                let certified = plan.certify(&level, stock, self.rapid_floor)?;
+                if certified.path.is_empty() {
+                    prepared.stream.legs.truncate(bridge_start);
+                } else {
+                    bridge?;
+                }
+                certified
+            };
             let skipped = std::mem::take(&mut certified.skipped);
             prepared.append(
                 index,
