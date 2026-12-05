@@ -223,6 +223,13 @@ impl LivePattern<'_> {
             let stock = incoming
                 .as_mut()
                 .ok_or("Live stock enclosure exceeds adapter limits")?;
+            // The enclosure starts as a full box. Open the columns the real
+            // stock leaves empty above this level: the corners round a bar,
+            // and what earlier operations cut away. Without the projection
+            // the box stands, which is safe.
+            if let Ok((above, error)) = self.recipe.stock_above(ctx, level.depth) {
+                stock.open_above(&above, level.depth, error);
+            }
             let mut plan = self.planner.plan(&level, stock)?;
             let gaps = plan.take_gaps().filter(|gap| {
                 // Refinement limits the centre domain to the selected pocket.

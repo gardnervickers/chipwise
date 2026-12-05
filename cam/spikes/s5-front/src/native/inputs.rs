@@ -4,7 +4,7 @@ use chipwise_cam::{
 };
 use chipwise_camcore::pattern::PatternCtx;
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Point3, PointIn, Region2, Unit3, Vec3, VecIn};
+use chipwise_geom::{Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, VecIn};
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
@@ -187,6 +187,28 @@ impl<'a> Recipe<'a> {
             entry_feed_mm_min: self.entry_feed,
             flute_length_mm: ctx.cutter.flute_length(),
         })
+    }
+
+    /// Everything the incoming stock holds above the plane at `depth`,
+    /// projected onto it, with the outline's sampling error.
+    pub(super) fn stock_above(
+        &self,
+        ctx: &PatternCtx<'_>,
+        depth: f64,
+    ) -> Result<(Polylines, f64), String> {
+        let stock = ctx
+            .stock
+            .ok_or("Native roughing requires incoming StockView")?;
+        let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
+        let centre = lift(Point2::ZERO)?;
+        let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
+        let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
+        let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
+        let pitch = ctx.tolerance.total().min(0.1);
+        let above = stock
+            .section_above(&frame, pitch)
+            .map_err(|err| err.to_string())?;
+        Ok((polylines(&above.region)?, pitch))
     }
 
     pub(super) fn level(
