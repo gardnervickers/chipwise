@@ -515,10 +515,8 @@ impl Core<'_> {
                     let path = sampled(&piece);
                     let middles = gauge.midpoints(&path);
                     loads.extend(path.windows(2).zip(&middles).filter_map(|(edge, load)| {
-                        (in_band(edge)
-                            && load.angle() > self.minimum_load()
-                            && (arrival != Arrival::Adapter || load.climb(f64::INFINITY)))
-                        .then_some(load.angle())
+                        (in_band(edge) && load.angle() > self.minimum_load())
+                            .then_some(load.angle())
                     }));
                     pieces.push((path, middles));
                 }
@@ -557,7 +555,7 @@ impl Core<'_> {
                 low = iso;
                 if has_paths {
                     offers.push((iso, paths, removal));
-                    if p95 >= 0.92 * aim {
+                    if offers.len() >= 2 && p95 >= 0.92 * aim {
                         break;
                     }
                 }
@@ -601,36 +599,19 @@ impl Core<'_> {
 
     fn defer_joinable(&self, paths: &mut Paths64) {
         let diameter = 2.0 * self.level.tool_radius;
-        let candidates: Vec<_> = paths
+        let neighbours: Vec<_> = paths
             .iter()
-            .map(|path| {
-                (
-                    path.first() == path.last(),
-                    pocket::length(path),
-                    [mm(path[0]), mm(*path.last().unwrap())],
-                )
-            })
+            .filter(|path| path.first() == path.last() || pocket::length(path) >= diameter)
+            .flat_map(|path| [mm(path[0]), mm(*path.last().unwrap())])
             .collect();
-        let mut index = 0;
-        paths.retain(|_| {
-            let i = index;
-            index += 1;
-            let (closed, length, endpoints) = candidates[i];
-            closed
-                || length >= diameter
-                || !candidates
-                    .iter()
-                    .enumerate()
-                    .any(|(j, &(closed, other, neighbours))| {
-                        j != i
-                            && (closed || other > length || (other == length && j < i))
-                            && endpoints.iter().any(|&end| {
-                                neighbours.iter().any(|&start| {
-                                    distance(end, start) <= diameter
-                                        && self.domain.legal(end, start)
-                                })
-                            })
+        paths.retain(|path| {
+            path.first() == path.last()
+                || pocket::length(path) >= diameter
+                || ![mm(path[0]), mm(*path.last().unwrap())].iter().any(|&end| {
+                    neighbours.iter().any(|&start| {
+                        distance(end, start) <= self.step && self.domain.legal(end, start)
                     })
+                })
         });
     }
 
@@ -1158,12 +1139,8 @@ fn nearest(path: &Path64, position: Point) -> usize {
 }
 
 fn simplify_cut(path: &Path64) -> Path64 {
-    if path.first() == path.last() {
-        // The open-path simplifier drops the repeated closing station.
-        simplify_path(path, SAG * GRID / 2.0, false)
-    } else {
-        ramer_douglas_peucker(path, SAG * GRID)
-    }
+    // Preserve both the ordered contour and the closing station of a ring.
+    simplify_path(path, SAG * GRID / 2.0, false)
 }
 
 fn midpoint(edge: &[Point64]) -> Point {
@@ -1243,13 +1220,7 @@ mod tests {
 
     #[test]
     fn simplifying_a_starter_ring_preserves_its_closed_seam() {
-        let mut path = ring(&[
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [2.0, 0.0],
-            [2.0, 2.0],
-            [0.0, 2.0],
-        ]);
+        let mut path = ring(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]);
         path.push(path[0]);
         let simplified = simplify_cut(&path);
         assert_eq!(simplified.first(), simplified.last());
