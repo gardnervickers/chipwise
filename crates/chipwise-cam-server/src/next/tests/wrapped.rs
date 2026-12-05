@@ -916,3 +916,46 @@ async fn shaft_heights_are_radii_about_the_rotary() {
         "{heights}"
     );
 }
+
+/// The bearing block opens like the shaft: 46 mm bar along X on the PM728
+/// with its zero on the bar's axis, and cuts its sides at indexes that
+/// turn inside the safe cylinder about the rotary.
+#[tokio::test]
+#[ignore = "STEP sample default plan"]
+async fn bearing_block_opens_on_the_rotary() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"bearing-block"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(600)).await;
+    let draft = call(
+        &app,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(draft["settings"]["stock"]["diameter"], 46.0);
+    assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
+    assert_eq!(snapshot["setups"].as_array().unwrap().len(), 1);
+    let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
+    let indexed = ops
+        .iter()
+        .find(|op| {
+            op["status"] == "generated"
+                && op["readouts"]["rotaryIndex"]["A"]
+                    .as_f64()
+                    .is_some_and(|a| a.abs() > 1.0)
+        })
+        .unwrap();
+    let between = &indexed["readouts"]["heights"]["used"]["between"];
+    assert!(between["radius"].as_f64().unwrap() > 23.0, "{between}");
+}
