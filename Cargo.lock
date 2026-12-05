@@ -603,6 +603,7 @@ name = "chipwise-s5-adapter"
 version = "0.1.0"
 dependencies = [
  "chipwise-adaptive",
+ "chipwise-adaptive-classic",
  "chipwise-cam",
  "chipwise-camcore",
  "chipwise-cutter",

@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod arrival_gap;
+mod classic;
 mod closed;
 mod field_core;
 mod guided;
@@ -72,10 +73,12 @@ impl LevelPlanner for PolygonFlow {
                 return field_core::FieldPlanner.plan(level, incoming)
             }
             Ok("guided") => return guided::GuidedPlanner.plan(level, incoming),
+            Ok("classic") => return classic::ClassicPlanner.plan(level, incoming),
             Ok("polygon") => {}
             _ => {
                 return Err(
-                    "CHIPWISE_CAM_FLOW_CORE must be polygon, field, offset or guided".into(),
+                    "CHIPWISE_CAM_FLOW_CORE must be polygon, field, offset, guided or classic"
+                        .into(),
                 );
             }
         }
