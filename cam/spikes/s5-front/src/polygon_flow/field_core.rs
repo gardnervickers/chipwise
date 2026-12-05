@@ -836,6 +836,10 @@ impl Core<'_> {
                 1
             } else {
                 match self.lead_from_clear(&mut path, &gauge) {
+                    // Offset passes only claim stock they can enter. An
+                    // unreachable band stays live, and the next front is
+                    // derived from what was actually cut.
+                    Some(0) | None if self.offset_mode => continue,
                     Some(chords) => chords,
                     None if arrival != Arrival::Adapter => continue,
                     None => 0,
