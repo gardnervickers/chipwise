@@ -12,6 +12,7 @@ use chipwise_stockview::{
     swept_stock_clear,
 };
 use chipwise_toolpath::Toolpath;
+use rayon::prelude::*;
 
 use crate::link::{PreparedAudit, PreparedIntent, PreparedLeg, PreparedStream};
 use crate::pattern::PatternCtx;
@@ -113,6 +114,10 @@ pub(super) fn finish(
     Ok(path)
 }
 
+/// Legs whose fixed-scene clearance is certified together before the
+/// chronological stock walk. Bounds the work done past a failing leg.
+const SCENE_BATCH: usize = 256;
+
 struct Witness {
     at: Point3,
     detail: String,
@@ -188,27 +193,51 @@ fn audit(
             .map_err(|e| init_error(&e.to_string()))?,
         ..CommitOptions::default()
     };
-    let mut successor = None;
-    for (index, (leg, span)) in stream.legs.iter().zip(&path.spans).enumerate() {
-        env.cancellation.check(&path.op, Stage::Linking)?;
-        let row = report.levels.entry(leg.source.level).or_default();
-        row.audited += 1;
-        let stock = successor.as_deref().unwrap_or(incoming);
-        let curve = FixedAxisCurve::new(
+    let curve = |leg: &PreparedLeg| {
+        FixedAxisCurve::new(
             chipwise_geom::Curve3::Line {
                 from: leg.from,
                 to: leg.to,
             },
             stream.axis,
-        );
-        let mut check = || {
-            certify_scene(leg, &curve, &checker, sweep)?;
-            if let Some(hit) = env
-                .pose_obstacles
-                .and_then(|machine| machine.motion_hit(curve.pose(0.0), curve.pose(1.0)))
-            {
-                return Err(Witness::unknown(hit.location, hit));
-            }
+        )
+    };
+    // The fixed scene and machine bodies do not depend on the evolving
+    // stock. Certify each batch in parallel, then walk the stock in order
+    // so the first failing leg and its witness are unchanged.
+    let mut fixed = Vec::new();
+    let mut successor = None;
+    for (index, (leg, span)) in stream.legs.iter().zip(&path.spans).enumerate() {
+        env.cancellation.check(&path.op, Stage::Linking)?;
+        if index % SCENE_BATCH == 0 {
+            let end = (index + SCENE_BATCH).min(stream.legs.len());
+            fixed = stream.legs[index..end]
+                .par_iter()
+                .map(|leg| {
+                    let curve = curve(leg);
+                    certify_scene(leg, &curve, &checker, sweep)?;
+                    match env
+                        .pose_obstacles
+                        .and_then(|machine| machine.motion_hit(curve.pose(0.0), curve.pose(1.0)))
+                    {
+                        Some(hit) => Err(Witness::unknown(hit.location, hit)),
+                        None => Ok(()),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(Some)
+                .collect();
+        }
+        let fixed = fixed[index % SCENE_BATCH]
+            .take()
+            .expect("one fixed-scene verdict per leg");
+        let row = report.levels.entry(leg.source.level).or_default();
+        row.audited += 1;
+        let stock = successor.as_deref().unwrap_or(incoming);
+        let curve = curve(leg);
+        let check = || {
+            fixed?;
             if !swept_stock_clear(stock, &curve, env.assembly, true, 0.0) {
                 let mut local = ClearanceScene::with_backend(env.scene.backend());
                 let source = stock
