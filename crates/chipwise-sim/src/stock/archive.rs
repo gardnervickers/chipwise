@@ -64,6 +64,31 @@ pub(super) fn entry(high: f64, source: u32) -> [u32; 3] {
     [bits as u32, (bits >> 32) as u32, source]
 }
 
+pub(super) struct Filtered<'a, K> {
+    archive: &'a Archive,
+    keep: K,
+    next: usize,
+}
+
+impl<K: Fn(u32) -> bool> Iterator for Filtered<'_, K> {
+    type Item = Interval;
+
+    fn next(&mut self) -> Option<Interval> {
+        let start = self.next.min(self.archive.len());
+        let found = match self.archive {
+            Archive::Plain(entries) => entries[start..]
+                .iter()
+                .position(|entry| (self.keep)(entry.source)),
+            Archive::Contiguous { entries, .. } => entries[start..]
+                .iter()
+                .position(|entry| (self.keep)(entry[2])),
+        };
+        let index = start + found?;
+        self.next = index + 1;
+        self.archive.get(index)
+    }
+}
+
 impl Default for Archive {
     fn default() -> Self {
         Self::Plain(Vec::new())
@@ -128,14 +153,12 @@ impl Archive {
     }
 
     /// Intervals whose source passes `keep`, in order, decoding only those.
-    pub(super) fn filtered(&self, keep: impl Fn(u32) -> bool) -> impl Iterator<Item = Interval> {
-        (0..self.len()).filter_map(move |index| {
-            let source = match self {
-                Self::Plain(entries) => entries[index].source,
-                Self::Contiguous { entries, .. } => entries[index][2],
-            };
-            keep(source).then(|| self.get(index).expect("indexed interval"))
-        })
+    pub(super) fn filtered<K: Fn(u32) -> bool>(&self, keep: K) -> Filtered<'_, K> {
+        Filtered {
+            archive: self,
+            keep,
+            next: 0,
+        }
     }
 
     pub(super) fn from(&self, first: usize) -> impl Iterator<Item = Interval> + '_ {

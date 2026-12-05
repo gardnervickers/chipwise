@@ -82,10 +82,15 @@ pub(super) fn continue_rays(
         let scanned: Vec<_> = changes
             .par_iter()
             .map(|(index, ray)| {
+                // Most changed rays gain one counted interval. Keep the
+                // first two inline so the common case does not allocate.
+                let mut counted = totals.counted(ray, false);
+                let head = [counted.next(), counted.next()];
+                let tail: Vec<_> = counted.collect();
                 (
                     has_live_volume(&previous[*index], area),
                     has_live_volume(ray, area),
-                    totals.counted(ray, false).collect::<Vec<_>>(),
+                    head.into_iter().flatten().chain(tail),
                 )
             })
             .collect();
