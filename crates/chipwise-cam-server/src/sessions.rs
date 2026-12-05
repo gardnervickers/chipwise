@@ -1831,12 +1831,18 @@ mod tests {
         let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
         let deadline = Instant::now() + Duration::from_secs(120);
         while !planned(&opened) {
-            assert!(!planned(&resumed), "the resumed job planned before the opened one");
+            assert!(
+                !planned(&resumed),
+                "the resumed job planned before the opened one"
+            );
             assert!(Instant::now() < deadline, "the opened job never planned");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         while !planned(&resumed) {
-            assert!(Instant::now() < deadline, "the resumed job never planned after it");
+            assert!(
+                Instant::now() < deadline,
+                "the resumed job never planned after it"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -1850,7 +1856,10 @@ mod tests {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let saved = {
             let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
-            app.create("bracket.step", bracket.to_vec()).unwrap().id.clone()
+            app.create("bracket.step", bracket.to_vec())
+                .unwrap()
+                .id
+                .clone()
         };
         let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
         let resumed = app.find(&saved).unwrap();
@@ -1868,7 +1877,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         while !planned(&resumed) {
-            assert!(Instant::now() < deadline, "the resumed job never planned again");
+            assert!(
+                Instant::now() < deadline,
+                "the resumed job never planned again"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(resumed.lock().unwrap().error.is_none());
@@ -2076,10 +2088,8 @@ pub(crate) fn application_registry() -> &'static NextRegistry {
     static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
         let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register_experimental_adaptive(NativeAdapter::new(
-            PolygonFlow,
-            Settings::default(),
-        ));
+        registry
+            .register_experimental_adaptive(NativeAdapter::new(PolygonFlow, Settings::default()));
         registry
     })
 }

@@ -6,14 +6,14 @@
 //! it into fed motion. Neither can make a move lower than the linker proved.
 
 use chipwise_camcore::link::{ClearanceChoice, LinkOptions};
-use chipwise_geom::{Curve3, Point3, PointIn};
-use chipwise_toolpath::{Feed, Move, MoveKind, Span, Toolpath};
+use chipwise_geom::{Curve3, Point3, PointIn, Unit3};
+use chipwise_toolpath::{Clearance, Feed, Move, MoveKind, Span, Toolpath};
 
 use serde_json::{Value, json};
 
 use super::{
     frame::OperationFrame,
-    spec::heights::{HeightFrame, Resolved, Retraction, Slot},
+    spec::heights::{HeightFrame, HeightSurface, Resolved, Retraction, Slot},
 };
 
 /// Smallest piece kept when a rapid is split at the feed height, in mm.
@@ -23,7 +23,8 @@ pub(crate) struct MillingHeights {
     resolved: Resolved,
     origin: Point3,
     axis: Point3,
-    frame: OperationFrame,
+    /// The operation's chart, for heights that are planes across its axis.
+    frame: Option<OperationFrame>,
 }
 
 impl MillingHeights {
@@ -35,7 +36,18 @@ impl MillingHeights {
                 .apply_point(PointIn::new(Point3::ZERO))
                 .into_inner(),
             axis: frame.axis.get(),
-            frame,
+            frame: Some(frame),
+        }
+    }
+
+    /// Heights that are radii about the rotary axis the operation turns
+    /// the part about.
+    pub(crate) fn turning(resolved: Resolved) -> Self {
+        Self {
+            origin: Point3::from_array(resolved.axis_point),
+            axis: Point3::from_array(resolved.axis_direction),
+            resolved,
+            frame: None,
         }
     }
 
@@ -44,14 +56,33 @@ impl MillingHeights {
     }
 
     /// Retract height becomes the minimum transfer plane, and full
-    /// retraction sends every transfer up to it.
+    /// retraction sends every transfer up to it. A clearance radius about
+    /// the rotary becomes the cylinder links stay outside.
     pub(crate) fn link(&self, options: &mut LinkOptions) -> Result<(), String> {
+        let Some(frame) = &self.frame else {
+            if let Some(radius) = self.resolved.at(Slot::Clearance) {
+                if options.clearance != ClearanceChoice::Auto {
+                    return Err("This strategy sets its own clearance surface, so it cannot use a clearance height.".into());
+                }
+                let axis = Unit3::new(self.axis)
+                    .ok_or("The rotary axis for the clearance height is invalid.")?;
+                if !(radius.is_finite() && radius > 0.0) {
+                    return Err("The clearance radius must be above the rotary axis.".into());
+                }
+                options.clearance = ClearanceChoice::Explicit(Clearance::Cylinder {
+                    point: self.origin,
+                    axis,
+                    radius,
+                });
+            }
+            return Ok(());
+        };
         if let Some(z) = self.resolved.at(Slot::Retract) {
             if options.clearance != ClearanceChoice::Auto {
                 return Err("This strategy sets its own clearance surface, so it cannot use a retract height.".into());
             }
             options.minimum_transfer_plane_point = Some(
-                self.frame
+                frame
                     .frame
                     .apply_point(PointIn::new(Point3::new(0.0, 0.0, z)))
                     .into_inner(),
@@ -65,6 +96,9 @@ impl MillingHeights {
 
     /// Rapid descent below the feed height becomes fed at the plunge rate.
     pub(crate) fn feed(&self, path: &mut Toolpath, plunge_mm_min: f64) {
+        if self.frame.is_none() {
+            return;
+        }
         let Some(feed_z) = self.resolved.at(Slot::Feed) else {
             return;
         };
@@ -194,12 +228,18 @@ impl Used {
 }
 
 /// What a planned toolpath used for each height, the reference levels it
-/// was measured against, and the chart they live in, all along the
-/// operation's own axis. `None` when the setup has no chart for heights.
-pub(crate) fn report(setup: &Value, path: &Toolpath) -> Option<Value> {
-    let frame = HeightFrame::from_setup(setup).ok()?;
+/// was measured against, and the chart they live in: along the operation's
+/// own axis, or as radii from the rotary axis for an operation that turns
+/// the part while it cuts. A safe cylinder or sphere the tool reaches
+/// before the part turns to another orientation is reported apart from the
+/// planes of a fixed-axis operation. `None` when the setup has no chart
+/// for heights.
+pub(crate) fn report(kind: &str, setup: &Value, path: &Toolpath) -> Option<Value> {
+    let frame = HeightFrame::for_operation(kind, setup).ok()?;
     let level = |p: Point3| frame.level_of([p.x, p.y, p.z]);
+    let round = |z: f64| (z * 1000.0).round() / 1000.0;
     let mut used = Used::default();
+    let mut between: Option<Value> = None;
     for span in &path.spans {
         match span {
             Span::ConstantAxis { moves, .. } => {
@@ -227,15 +267,43 @@ pub(crate) fn report(setup: &Value, path: &Toolpath) -> Option<Value> {
                     Used::low(&mut used.bottom, tip);
                 }
             }
+            Span::Reposition { via, .. } if frame.surface == HeightSurface::Cylinder => {
+                if let Clearance::Cylinder { radius, .. } = via {
+                    Used::high(&mut used.clearance, *radius);
+                }
+            }
+            Span::Reposition { via, .. } if between_orientations(via).is_some() => {
+                between = between_orientations(via);
+            }
             Span::Reposition { from, to, .. } => {
                 Used::high(&mut used.clearance, level(from.tip).max(level(to.tip)));
             }
             Span::Event(_) => {}
         }
     }
-    let round = |z: f64| (z * 1000.0).round() / 1000.0;
+    if frame.surface == HeightSurface::Cylinder {
+        let line = &setup["rotary_line"];
+        return Some(json!({
+            "used": used.json(),
+            "levels": {
+                "stockTop": round(frame.stock_top),
+                "modelTop": round(frame.model_top),
+                "modelBottom": round(frame.model_bottom),
+            },
+            "chart": {
+                "surface": "cylinder",
+                "point": line["point"],
+                "axis": line["direction"],
+                "along": line["along"],
+            },
+        }));
+    }
+    let mut used = used.json();
+    if let Some(between) = between {
+        used["between"] = between;
+    }
     Some(json!({
-        "used": used.json(),
+        "used": used,
         "levels": {
             "stockTop": round(frame.stock_top),
             "stockBottom": round(frame.stock_bottom),
@@ -249,6 +317,30 @@ pub(crate) fn report(setup: &Value, path: &Toolpath) -> Option<Value> {
             "max": [setup["stock"]["max"][0], setup["stock"]["max"][1]],
         },
     }))
+}
+
+/// The safe surface a reposition between orientations reaches, as a
+/// heights readout entry: a cylinder about the rotary the part turns
+/// inside, or a sphere about the pivot. None for a plane, which is one of
+/// the operation's own heights.
+pub(crate) fn between_orientations(via: &Clearance) -> Option<Value> {
+    let round = |z: f64| (z * 1000.0).round() / 1000.0;
+    match via {
+        Clearance::Plane { .. } => None,
+        Clearance::Cylinder {
+            point,
+            axis,
+            radius,
+        } => Some(json!({
+            "surface": "cylinder", "radius": round(*radius),
+            "point": point.to_array().map(round), "axis": axis.get().to_array(),
+            "how": "safe cylinder around the rotary that the part turns inside between orientations",
+        })),
+        Clearance::Sphere { center, radius } => Some(json!({
+            "surface": "sphere", "radius": round(*radius), "center": center.to_array().map(round),
+            "how": "safe sphere around the pivot that the tool turns outside between orientations",
+        })),
+    }
 }
 
 #[cfg(test)]

@@ -839,3 +839,80 @@ async fn surface_edge_engraving_asks_for_a_depth() {
         "{engraving}"
     );
 }
+
+/// On the rotary, a cut that turns the bar measures its heights as radii
+/// from the rotary axis, and a clearance set on it is a cylinder its links
+/// stay outside. An indexed cut keeps planes along its own tool axis and
+/// shows the safe cylinder the bar turns inside to reach its index.
+#[tokio::test]
+#[ignore = "STEP sample default plan"]
+async fn shaft_heights_are_radii_about_the_rotary() {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let created = call(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"sample":"shaft"}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let snapshot = wait_for_plan(&app, &job).await;
+    let ops = snapshot["setups"][0]["ops"].as_array().unwrap().clone();
+    let wrapped = ops.iter().find(|op| op["kind"] == WRAPPED_POCKET).unwrap();
+    let heights = &wrapped["readouts"]["heights"];
+    assert_eq!(heights["chart"]["surface"], "cylinder", "{heights}");
+    assert_eq!(heights["chart"]["axis"], json!([1.0, 0.0, 0.0]));
+    assert_eq!(heights["levels"]["stockTop"], 12.0, "the bar's radius");
+    // The pocket's floor is the R10 cylinder; its cuts sit between it and the bar.
+    let radius = |key: &str| heights["used"][key]["z"].as_f64().unwrap();
+    assert!((radius("bottom") - 10.0).abs() < 0.05, "{heights}");
+    assert!(
+        radius("top") <= 12.0 && radius("clearance") > 12.0,
+        "{heights}"
+    );
+    let indexed = ops
+        .iter()
+        .find(|op| {
+            op["readouts"]["rotaryIndex"]["A"]
+                .as_f64()
+                .is_some_and(|a| a.abs() > 1.0)
+        })
+        .unwrap();
+    let heights = &indexed["readouts"]["heights"];
+    assert!(heights["chart"]["rotation"].is_array(), "{heights}");
+    let between = &heights["used"]["between"];
+    assert_eq!(between["surface"], "cylinder", "{heights}");
+    assert!(between["radius"].as_f64().unwrap() > 12.0);
+
+    // A clearance radius set on the pocket bounds its links from outside.
+    let id = wrapped["id"].as_str().unwrap();
+    let edit = call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{id}"),
+        json!({"params":{"heights":{"clearance":{"from":"stockTop","offset":20}}}}),
+        StatusCode::OK,
+    )
+    .await;
+    let edit = if edit["job"]["planning"] == true {
+        wait_for_plan(&app, &job).await
+    } else {
+        edit["job"].clone()
+    };
+    let wrapped = edit["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert_eq!(wrapped["status"], "generated", "{wrapped}");
+    let heights = &wrapped["readouts"]["heights"];
+    assert_eq!(heights["clearance"]["z"], 32.0, "{heights}");
+    // Its links now rise to that cylinder, where before they stayed below R 25.
+    assert!(
+        heights["used"]["clearance"]["z"].as_f64().unwrap() >= 32.0,
+        "{heights}"
+    );
+}

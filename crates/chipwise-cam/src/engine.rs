@@ -633,6 +633,9 @@ pub(crate) fn run(
                     .is_some_and(|strategy| !spec::heights::HeightSupport::for_spec(strategy).holes)
             })
             .map(|resolved| {
+                if resolved.surface == spec::heights::HeightSurface::Cylinder {
+                    return Ok(heights::MillingHeights::turning(resolved));
+                }
                 frame
                     .as_ref()
                     .map(|frame| heights::MillingHeights::new(resolved, *frame))

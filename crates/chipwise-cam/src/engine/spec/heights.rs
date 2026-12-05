@@ -396,6 +396,19 @@ impl HeightSupport {
         chamfer_depth: true,
         retraction: false,
     };
+    /// Operations that turn the part while they cut: the clearance is the
+    /// radius of the cylinder about the rotary that links stay outside.
+    pub const TURNING: Self = Self {
+        clearance: true,
+        retract: false,
+        feed: false,
+        top: false,
+        bottom: false,
+        holes: false,
+        drill_tip: false,
+        chamfer_depth: false,
+        retraction: false,
+    };
     pub const NONE: Self = Self {
         clearance: false,
         retract: false,
@@ -452,16 +465,30 @@ impl HeightSupport {
     }
 }
 
+/// The surfaces an operation's heights are levels of.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum HeightSurface {
+    /// Planes across the operation's tool axis: a level is a signed
+    /// distance along the axis from the chart origin.
+    #[default]
+    Plane,
+    /// Cylinders about the rotary axis that turns the part while the
+    /// operation cuts: a level is a radius from that axis.
+    Cylinder,
+}
+
 /// Operation-local levels the references measure from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeightFrame {
+    pub surface: HeightSurface,
     pub stock_top: f64,
     pub stock_bottom: f64,
     pub model_top: f64,
     pub model_bottom: f64,
-    /// Chart origin in the model frame.
+    /// Chart origin in the model frame, or a point on the rotary axis.
     pub origin: [f64; 3],
-    /// Unit tool axis in the model frame, pointing from tip to spindle.
+    /// Unit tool axis in the model frame, pointing from tip to spindle, or
+    /// the rotary axis's direction.
     pub axis: [f64; 3],
 }
 
@@ -486,6 +513,7 @@ impl HeightFrame {
         let stock = &setup["stock"];
         let part = &setup["part_bounds"];
         Ok(Self {
+            surface: HeightSurface::Plane,
             stock_top: level(&stock["max"][2], "stock top")?,
             stock_bottom: level(&stock["min"][2], "stock bottom")?,
             model_top: level(&part["max"][2], "model top")?,
@@ -495,11 +523,48 @@ impl HeightFrame {
         })
     }
 
-    /// Level of a model-frame point along the operation axis.
+    /// The frame an operation's heights are measured in: radii from the
+    /// setup's rotary line for an operation that turns the part while it
+    /// cuts, planes along the operation's tool axis otherwise.
+    pub fn for_operation(kind: &str, setup: &Value) -> Result<Self, String> {
+        let line = &setup["rotary_line"];
+        if !(super::turns_during_cut(kind) && line.is_object()) {
+            return Self::from_setup(setup);
+        }
+        let vector = |key: &str| {
+            serde_json::from_value::<[f64; 3]>(line[key].clone())
+                .map_err(|_| "The setup's rotary axis is incomplete.".to_string())
+        };
+        let radius = |key: &str| {
+            line[key]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| "The setup's rotary axis is incomplete.".to_string())
+        };
+        Ok(Self {
+            surface: HeightSurface::Cylinder,
+            stock_top: radius("stock_radius")?,
+            stock_bottom: 0.0,
+            model_top: radius("model_max_radius")?,
+            model_bottom: radius("model_min_radius")?,
+            origin: vector("point")?,
+            axis: vector("direction")?,
+        })
+    }
+
+    /// Level of a model-frame point: along the operation axis, or its
+    /// distance from the rotary axis.
     pub fn level_of(&self, point: [f64; 3]) -> f64 {
-        (0..3)
+        let along: f64 = (0..3)
             .map(|i| (point[i] - self.origin[i]) * self.axis[i])
-            .sum()
+            .sum();
+        match self.surface {
+            HeightSurface::Plane => along,
+            HeightSurface::Cylinder => (0..3)
+                .map(|i| (point[i] - self.origin[i] - self.axis[i] * along).powi(2))
+                .sum::<f64>()
+                .sqrt(),
+        }
     }
 
     /// Model-frame point on the axis through the chart origin at a level.
@@ -587,6 +652,10 @@ fn round(value: f64) -> f64 {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Resolved {
     levels: [Option<Level>; 5],
+    /// The surfaces the levels are on, with the rotary axis for cylinders.
+    pub surface: HeightSurface,
+    pub axis_point: [f64; 3],
+    pub axis_direction: [f64; 3],
     pub retraction: Option<Retraction>,
     pub drill_tip_through_bottom: Option<bool>,
     pub break_through_depth: Option<f64>,
@@ -648,6 +717,9 @@ impl Heights {
         }
         let resolved = Resolved {
             levels,
+            surface: frame.surface,
+            axis_point: frame.origin,
+            axis_direction: frame.axis,
             retraction: self.retraction,
             drill_tip_through_bottom: self.drill_tip_through_bottom,
             break_through_depth: self.break_through_depth,
@@ -859,7 +931,7 @@ pub fn resolve_for(
         return Ok(None);
     }
     let spec = super::spec(kind).ok_or_else(|| format!("{kind} has no heights."))?;
-    let frame = HeightFrame::from_setup(setup)?;
+    let frame = HeightFrame::for_operation(kind, setup)?;
     heights
         .resolve(
             &frame,
@@ -880,6 +952,10 @@ pub fn apply(
     let Some(resolved) = resolve_for(kind, overrides, setup)? else {
         return Ok(None);
     };
+    // Radii about the rotary are applied when the operation links.
+    if resolved.surface == HeightSurface::Cylinder {
+        return Ok(Some(resolved.readout()));
+    }
     if let Some(z) = resolved.at(Slot::Clearance) {
         overrides.insert(settings::CLEARANCE.native.into(), json!(z));
     }

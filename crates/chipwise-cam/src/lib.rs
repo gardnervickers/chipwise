@@ -1514,9 +1514,11 @@ fn plan_with_assemblies(
                 }
                 if let Some(path) = planned.path {
                     // What the plan used for each height, beside any heights the user set.
-                    if let Some(report) =
-                        engine::heights::report(operation_setup.as_ref().unwrap_or(setup), &path)
-                    {
+                    if let Some(report) = engine::heights::report(
+                        &operation.kind,
+                        operation_setup.as_ref().unwrap_or(setup),
+                        &path,
+                    ) {
                         let readout = &mut operation.readouts[spec::heights::KEY];
                         if readout.is_object() {
                             for (key, value) in report.as_object().into_iter().flatten() {
@@ -1758,6 +1760,17 @@ fn plan_with_assemblies(
                     bounds,
                 )
                 .map_err(|error| error.to_string())?;
+                // Show where the part turns to this toolpath's orientation.
+                if let Some(Span::Reposition { via, .. }) = suffix[0].spans.first()
+                    && let Some(between) = engine::heights::between_orientations(via)
+                    && let Some(operation) = job
+                        .operations
+                        .iter_mut()
+                        .find(|operation| operation.id == suffix[0].op.0)
+                    && operation.readouts[spec::heights::KEY]["used"].is_object()
+                {
+                    operation.readouts[spec::heights::KEY]["used"]["between"] = between;
+                }
             }
         }
     }
@@ -2211,6 +2224,10 @@ fn normalize_operations(
         document["work_offset_number"] = json!(setup.offset_number()?);
         document["work_offset_source"] = json!(offset_source);
         document["workholding"] = json!({"value":workholding,"source":source});
+        // Heights of cuts that turn the part are radii from this line.
+        if let Some(line) = rotary_plan::height_line(job, part, &setup)? {
+            document["rotary_line"] = line;
+        }
         fixtures::resolve(document, &job.fixtures, Some(workholding.into()), part.bbox)?;
         let frame = GeometryFrame {
             side: setup.side.clone(),

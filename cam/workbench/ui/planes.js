@@ -3,7 +3,12 @@
 // level a height the user set resolved to, and for a height left automatic,
 // the level the toolpath actually used. Levels are along the operation's own
 // axis, in the chart the readout describes ({originModel, rotation} with
-// rotation rows being the chart axes in the model frame).
+// rotation rows being the chart axes in the model frame). An operation that
+// turns the part while it cuts has a cylinder chart ({surface:'cylinder',
+// point, axis, along}) instead: its levels are radii from the rotary axis and
+// its heights are cylinders about it. A fixed-axis operation on a rotary also
+// says where the part turns to its orientation: a safe cylinder about the
+// rotary, or a sphere about the pivot, outside which the tool waits.
 import { num } from '../format.js';
 
 // One colour per height, in the order the schema lists them.
@@ -20,10 +25,19 @@ function definition(set, slot) {
   return off ? `${level(Math.abs(off))} ${off > 0 ? 'above' : 'below'} ${name}` : name;
 }
 
+// Whether a chart's levels are radii from a rotary axis.
+export const radial = (chart) => chart?.surface === 'cylinder';
+
+// Colour of the surface a fixed-axis operation turns to its orientation inside.
+export const BETWEEN_COLOR = '#c7c7c7';
+
 // One row per height the kind takes: its level now and where it came from.
+// About a rotary axis the plan's other levels show too, read-only. A row
+// for the safe surface between orientations follows when there is one.
 export function heightLevels(block, value, readout) {
-  return (block?.heights ?? []).map((slot, i) => ({slot, color:HEIGHT_COLORS[i % HEIGHT_COLORS.length]}))
-    .filter(({slot}) => slot.supported)
+  const around = radial(readout?.chart);
+  const rows = (block?.heights ?? []).map((slot, i) => ({slot, color:HEIGHT_COLORS[i % HEIGHT_COLORS.length]}))
+    .filter(({slot}) => slot.supported || around && readout?.used?.[slot.key])
     .map(({slot, color}) => {
       const set = value?.[slot.key];
       const now = readout?.[slot.key];
@@ -38,12 +52,18 @@ export function heightLevels(block, value, readout) {
       return {key:slot.key, label:slot.label, color, set:false, z:used?.z ?? null, high:used?.high ?? null,
         source:used ? `Auto · ${used.how}` : readout?.chart ? 'Auto · this toolpath makes no such move' : 'Auto · shown once planned', pending:false};
     });
+  if (around) for (const row of rows) row.radial = true;
+  const between = readout?.used?.between;
+  if (between) rows.push({key:'between', label:'Turn clearance', color:BETWEEN_COLOR, set:false, z:between.radius, high:null,
+    radial:true, surface:between, source:`Auto · ${between.how}`, pending:false});
+  return rows;
 }
 
 // The level shown for a row: one number, or the range automatic feed spans.
 export function levelText(row) {
   if (row.z == null) return '—';
-  return row.high != null ? `${level(row.z)} – ${level(row.high)}` : level(row.z);
+  const text = row.high != null ? `${level(row.z)} – ${level(row.high)}` : level(row.z);
+  return row.radial ? `R ${text}` : text;
 }
 
 // A chart point (x, y along the chart axes, z along the tool axis) in the model frame.
@@ -52,10 +72,103 @@ export function chartToModel(chart, [x, y, z]) {
   return [0, 1, 2].map((i) => o[i] + r[0][i]*x + r[1][i]*y + r[2][i]*z);
 }
 
-// Level of a model-frame point along the chart's tool axis.
+// Level of a model-frame point along the chart's tool axis, or its distance
+// from the rotary axis for a cylinder chart.
 export function levelAt(chart, point) {
+  if (radial(chart)) return radiusAt(chart.point, chart.axis, point);
   const r = chart.rotation[2], o = chart.originModel;
   return [0, 1, 2].reduce((sum, i) => sum + (point[i] - o[i])*r[i], 0);
+}
+
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+const cross = (a, b) => [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+
+function radiusAt(point, axis, p) {
+  const d = p.map((v, i) => v - point[i]);
+  const along = dot(d, axis);
+  return Math.hypot(...d.map((v, i) => v - along*axis[i]));
+}
+
+// Two unit vectors across an axis.
+function across(axis) {
+  const seed = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const u = unit(cross(axis, seed));
+  return [u, cross(axis, u)];
+}
+
+const SEGMENTS = 48;
+
+// A cylinder of a radius about a line, between two positions along it: its
+// rings and the lines along it as outline, triangles for the sheet, and the
+// points labels anchor to.
+export function cylinderSurface(point, axis, along, radius) {
+  const a = unit(axis), [u, v] = across(a);
+  const at = (t, k) => {
+    const angle = 2*Math.PI*k/SEGMENTS, c = Math.cos(angle)*radius, s = Math.sin(angle)*radius;
+    return [0, 1, 2].map((i) => point[i] + a[i]*t + u[i]*c + v[i]*s);
+  };
+  const [t0, t1] = along;
+  const ring = (t) => Array.from({length:SEGMENTS}, (_, k) => at(t, k));
+  const near = ring(t0), far = ring(t1);
+  const triangles = [];
+  for (let k = 0; k < SEGMENTS; k++) {
+    const n = (k + 1) % SEGMENTS;
+    triangles.push(near[k], far[k], far[n], near[k], far[n], near[n]);
+  }
+  const lines = [0, SEGMENTS/4, SEGMENTS/2, 3*SEGMENTS/4].map((k) => [near[k], far[k]]);
+  return {corners:[...near, ...far], triangles, loops:[near, far], lines};
+}
+
+// A sphere of a radius about a centre: three great circles as outline.
+export function sphereSurface(center, radius) {
+  const rings = [[[1, 0, 0], [0, 1, 0]], [[0, 1, 0], [0, 0, 1]], [[1, 0, 0], [0, 0, 1]]].map(([u, v]) =>
+    Array.from({length:SEGMENTS}, (_, k) => {
+      const angle = 2*Math.PI*k/SEGMENTS, c = Math.cos(angle)*radius, s = Math.sin(angle)*radius;
+      return [0, 1, 2].map((i) => center[i] + u[i]*c + v[i]*s);
+    }));
+  const triangles = [];
+  const LAT = 16, point = (i, k) => {
+    const theta = Math.PI*i/LAT, phi = 2*Math.PI*k/SEGMENTS;
+    return [center[0] + radius*Math.sin(theta)*Math.cos(phi), center[1] + radius*Math.sin(theta)*Math.sin(phi), center[2] + radius*Math.cos(theta)];
+  };
+  for (let i = 0; i < LAT; i++) for (let k = 0; k < SEGMENTS; k++) {
+    const a = point(i, k), b = point(i + 1, k), c = point(i + 1, k + 1), d = point(i, k + 1);
+    triangles.push(a, b, c, a, c, d);
+  }
+  return {corners:rings.flat(), triangles, loops:rings, lines:[]};
+}
+
+// Where a fixed-axis chart's stock reaches along a line: the stock box's
+// corners projected onto it, with a little margin.
+function reach(chart, levels, point, axis) {
+  const [x0, y0] = chart.min, [x1, y1] = chart.max;
+  const zs = [levels?.stockBottom ?? 0, levels?.stockTop ?? 0];
+  const ts = [x0, x1].flatMap((x) => [y0, y1].flatMap((y) => zs.map((z) => {
+    const p = chartToModel(chart, [x, y, z]);
+    return dot(p.map((v, i) => v - point[i]), unit(axis));
+  })));
+  const pad = Math.max(4, 0.08*(Math.max(...ts) - Math.min(...ts)));
+  return [Math.min(...ts) - pad, Math.max(...ts) + pad];
+}
+
+// The surface a height row draws as, in the model frame: a plane across the
+// tool axis, a cylinder about the rotary or a sphere about the pivot.
+export function heightSurface(chart, row, z = row.z, levels = null) {
+  const between = row.surface;
+  if (between?.surface === 'sphere') return sphereSurface(between.center, between.radius);
+  if (between?.surface === 'cylinder') {
+    const along = radial(chart) ? padded(chart.along) : reach(chart, levels, between.point, between.axis);
+    return cylinderSurface(between.point, between.axis, along, between.radius);
+  }
+  if (radial(chart)) return cylinderSurface(chart.point, chart.axis, padded(chart.along), z);
+  const corners = planeCorners(chart, z);
+  return {corners, triangles:[corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]], loops:[corners], lines:[]};
+}
+
+function padded([t0, t1]) {
+  const pad = Math.max(4, 0.08*(t1 - t0));
+  return [t0 - pad, t1 + pad];
 }
 
 // The four model-frame corners of a plane at a level, a little wider than the stock.

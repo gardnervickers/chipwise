@@ -808,18 +808,27 @@ export class Viewport extends EventTarget {
   // at; a ghost is a level being picked, drawn dashed.
   setPlanes(planes = []) {
     for (const child of [...this.planes.children]) { this.planes.remove(child); dispose(child); }
+    // A plane is four corners; a cylinder or sphere brings its own
+    // triangles, outline loops and lines.
     for (const plane of planes) {
       const corners = plane.corners.map((c) => new V3(...c));
       const color = new THREE.Color(plane.color);
-      const sheet = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([corners[0],corners[1],corners[2],corners[0],corners[2],corners[3]]),
+      const triangles = plane.triangles?.map((c) => new V3(...c)) ?? [corners[0],corners[1],corners[2],corners[0],corners[2],corners[3]];
+      const sheet = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints(triangles),
         new THREE.MeshBasicMaterial({color,transparent:true,opacity:plane.strong || plane.ghost ? .2 : .07,side:THREE.DoubleSide,depthWrite:false}));
       sheet.renderOrder = 8;
-      const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(corners),
-        plane.ghost ? new THREE.LineDashedMaterial({color,dashSize:3,gapSize:2,transparent:true,depthTest:false})
-          : new THREE.LineBasicMaterial({color,transparent:true,opacity:plane.strong ? 1 : .6,depthTest:false}));
-      edge.computeLineDistances();
-      edge.renderOrder = 9;
-      this.planes.add(sheet, edge);
+      this.planes.add(sheet);
+      const material = () => plane.ghost ? new THREE.LineDashedMaterial({color,dashSize:3,gapSize:2,transparent:true,depthTest:false})
+        : new THREE.LineBasicMaterial({color,transparent:true,opacity:plane.strong ? 1 : .6,depthTest:false});
+      const outline = [
+        ...(plane.loops ?? [plane.corners]).map((loop) => new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(loop.map((c) => new V3(...c))), material())),
+        ...(plane.lines?.length ? [new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(plane.lines.flat().map((c) => new V3(...c))), material())] : []),
+      ];
+      for (const edge of outline) {
+        edge.computeLineDistances();
+        edge.renderOrder = 9;
+        this.planes.add(edge);
+      }
     }
     this.dirty();
   }
