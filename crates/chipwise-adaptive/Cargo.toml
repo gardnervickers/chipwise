@@ -6,9 +6,3 @@ license = "Apache-2.0"
 description = "Guided-front adaptive clearing on a raster stock."
 
 [dependencies]
-
-# Standalone until the kernel is wired into the CAM workspace.
-[workspace]
-
-[profile.release]
-debug = 1

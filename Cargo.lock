@@ -255,6 +255,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-adaptive"
+version = "0.1.0"
+
+[[package]]
 name = "chipwise-adaptive-classic"
 version = "0.1.0"
 dependencies = [
@@ -598,6 +602,7 @@ dependencies = [
 name = "chipwise-s5-adapter"
 version = "0.1.0"
 dependencies = [
+ "chipwise-adaptive",
  "chipwise-cam",
  "chipwise-camcore",
  "chipwise-cutter",
