@@ -2,6 +2,7 @@
 // own workholding row and its toolpaths. Setups collapse.
 import { $, clock, h } from '../format.js';
 import { elapsed, rowText } from '../contracts/progress.js';
+import { badgeHtml } from './adder.js';
 
 export class Tree {
   constructor(pane, {onSelect, onSetup, onReorder, onAdd, onFocus}) {
@@ -66,7 +67,7 @@ export class Tree {
   }
 
   render(doc, opts) {
-    const {selected, current, done, total, planning = null, focus = null, chips = () => ''} = opts;
+    const {selected, current, done, total, planning = null, focus = null, chips = () => '', experimental = () => false} = opts;
     // Each setup shows its steps (part, stock, workholding, zero) as a row of
     // chips above its toolpaths; the machine lives in the top bar.
     let out = '';
@@ -80,7 +81,7 @@ export class Tree {
         <span class="num fade">${clock(setup.time)}</span>
         <span class="lock fade" role="button" data-focus="${h(setup.id)}" title="${lock}" aria-label="${lock}" aria-pressed="${focus === setup.id}">${LOCK}</span>
         <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
-        <div class="kids${shut ? ' shut' : ''}"><div><div class="schips">${chips(setup.id)}</div>${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id), took:elapsed(planning)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
+        <div class="kids${shut ? ' shut' : ''}"><div><div class="schips">${chips(setup.id)}</div>${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id), took:elapsed(planning), lab:experimental(op)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
     }
     this.list.innerHTML = out;
     $('#total').textContent = total ? clock(total) : '';
@@ -97,14 +98,14 @@ export class Tree {
 
 const LOCK = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="3.6"/><path d="M6 .8v2M6 9.2v2M.8 6h2M9.2 6h2"/></svg>';
 
-function opRow(op, {selected, current, done, plan, took}) {
+function opRow(op, {selected, current, done, plan, took, lab}) {
   const off = op.enabled === false;
   if (plan && !off) return planRow(op, plan, selected === op.id, took);
   const refused = !off && (op.refusal || op.status === 'refused' || op.status === 'unavailable');
-  const cls = ['op', current === op.id || selected === op.id ? 'on' : '', done.has(op.id) ? 'done' : '', off ? 'off' : '', refused ? 'warn' : ''];
+  const cls = ['op', lab ? 'exp' : '', current === op.id || selected === op.id ? 'on' : '', done.has(op.id) ? 'done' : '', off ? 'off' : '', refused ? 'warn' : ''];
   const time = op.playbackTime ?? (op.time > 0 ? op.time : null);
   const sub = refused ? `<small class="why">${h(op.refusal?.title ?? op.reason ?? 'No toolpath')}</small>`
-    : `<small>${op.toolNumber != null ? `T${h(op.toolNumber)} · ` : ''}${h(op.toolDescription ?? '')}</small>`;
+    : `<small>${lab ? badgeHtml() : ''}${op.toolNumber != null ? `T${h(op.toolNumber)} · ` : ''}${h(op.toolDescription ?? '')}</small>`;
   return `<button class="${cls.filter(Boolean).join(' ')}" data-select="${h(op.id)}" data-type="toolpath" aria-current="${current === op.id}" draggable="true" title="Drag to change the order">
     <span class="n">${h(op.n)}</span><span class="fade" style="min-width:0"><b>${h(op.name)}${op.isNew ? '<span class="new">NEW</span>' : ''}</b>${sub}</span>
     <span class="num fade">${off ? 'off' : time ? clock(time) : ''}</span></button>`;
