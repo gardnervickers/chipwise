@@ -1,6 +1,7 @@
 # Guided-front adaptive clearing
 
-Status: design frozen 2026-12-05. Benchmark: Classic Adaptive (the FreeCAD
+Status: design frozen 2026-12-05; sections 3.2, 3.4, 6 and 7 updated the same
+day from what the implementation showed. Benchmark: Classic Adaptive (the FreeCAD
 port) on whole parts. This note separates what correctness needs from what is
 a choice.
 
@@ -83,9 +84,17 @@ and `lambda(s)` is found by a 1D root search at each step so that
 
 - the clamp `clearance(p) >= margin` (C1), which makes the last pass in a bay
   slide along the wall and leave the even skin with no separate wall pass;
-- a rate limit on `lambda`, which gives a tangential roll-in from free space
-  and a roll-out, so passes need no lead arcs;
-- the measured engaged arc staying under the 1.25 x limit (C4).
+- the measured width of cut staying under the 1.25 x limit (C4).
+
+The same law governs entry: a pass starts on its guide, where it touches
+nothing, and `lambda` grows only as fast as the removal target allows. No
+separate rate limit or lead arc is needed. (An earlier fixed roll-in slope
+starved short guides and was removed.)
+
+Each engaged run is emitted with a short roll-in from the guide and a
+roll-out back to it, so every link starts and ends standing clear of the
+stock. A closed lap holds its roll-out until the next pass is known, so a
+spiral carries on without stepping out.
 
 Why this shape: a free heading search (the old kernel) can wander and tangle
 because nothing ties it to the front. Precomputed offset rings (the offset
@@ -109,8 +118,13 @@ start is the shortest path through free space (`dM >= R + delta/2`, inside
 feed. A lifted link is used only when no free path exists or the free path
 takes more than 1.5 x as long ("cut air rather than retract").
 
-Front order: finish the current front before leaving it; then take the front
-whose start is quickest to reach.
+Front order: carry on round a closed front; otherwise take the front whose
+start is nearest. Round a part with several bays this circulates from bay to
+bay, so a link is the short hop to the next bay and not a return along the
+pass just cut. (Staying on one front until it was finished made links 24%
+longer than Classic's; nearest-start brought them to within 5%.)
+
+Links shorter than 3 mm fold into the following pass as its approach.
 
 ### 3.5 What is left on purpose
 
@@ -141,21 +155,32 @@ cleared set.
 - Caps on passes per level and steps per pass (C6 backstop).
 - Grid size cap, with `c` raised and reported for very large levels.
 
-## 6. Performance model
+## 6. Inputs the caller owns
 
-`removal` costs about `(2R/c)` rows of a few 64-bit words: roughly a
-microsecond. A step costs about 8 of them. 70 m of cutting at 0.25 mm steps is
-about 2 million queries, a few seconds on one core for the largest part here,
-before running levels in parallel. The coarse guide update is about a
-millisecond per pass. These are estimates until measured.
+- **Held stock.** Material present at the level but not this level's to cut
+  (a floor level limited to one shelf) is not in `M`, so the caller removes
+  tool centres within reach of it from `D`. The kernel never infers it.
+- **Link clearance.** How far link routes keep from the boundary of `D`. A
+  caller whose own check grows the tool by a margin passes that margin.
 
-## 7. Open questions
+## 7. Performance, measured
+
+On the ten reference parts (113 levels) the kernel takes 85 s summed on one
+core of a loaded box, against 302 s for the FreeCAD driver. Per level the
+time splits between the march, the coarse distance update, guide extraction
+and link search, in that order. The distance update is windowed to what a
+pass changed; a step counts only the crescent it adds. Levels are
+independent and are not yet planned in parallel.
+
+## 8. Open questions
 
 - Non-isometric charts (5-axis offset surfaces) need a metric in the march
   and a different `removal`. Not designed here.
-- Whether the rate-limited roll-in ever violates C4 on a concave front. The
-  1.25 x check catches it; the response (shrink `lambda`) is designed, the
-  frequency is unknown.
+- Pinched tips. Where two walls converge, the only strokes that respect the
+  engagement bound get shorter than 3 mm, so the tip is left and reported.
+  Classic cuts it with short moves. Which is wanted is the owner's call.
+- Where a spiral ends, the held roll-out steps radially back by about one
+  width of cut. It is in air, but it is a kink.
 - Patent position: this is in the same public family as FreeCAD's adaptive
   (engagement-controlled stepping). No legal analysis has been done. It does
   not use backfill moves, trochoidal loops inserted at corners, or
