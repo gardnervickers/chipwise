@@ -178,3 +178,15 @@ export function planeCorners(chart, z) {
   return [[x0 - pad, y0 - pad], [x1 + pad, y0 - pad], [x1 + pad, y1 + pad], [x0 - pad, y1 + pad]]
     .map(([x, y]) => chartToModel(chart, [x, y, z]));
 }
+
+// How deep a toolpath cuts, for its heights step. A cut that turns the part
+// goes down to a radius; a cut at a rotary index goes down along its own
+// tool axis; anything else down to a Z in the setup.
+export function depthLine(op) {
+  const heights = op.readouts?.heights;
+  const bottom = heights?.used?.bottom?.z;
+  if (radial(heights?.chart) && bottom != null) return `Down to R ${num(bottom, 2)}`;
+  const a = op.readouts?.rotaryIndex?.A;
+  if (a != null && Math.abs(a) > 1e-6 && bottom != null) return `Down to Z ${num(bottom, 2)} at A${num(a, 1)}`;
+  return op.zMin != null ? `Down to Z ${num(op.zMin, 2)}` : '';
+}

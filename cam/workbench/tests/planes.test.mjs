@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chartToModel, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../ui/planes.js';
+import { chartToModel, depthLine, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../ui/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
@@ -74,4 +74,11 @@ test('three-axis heights draw the same plane as before', () => {
   const rows = heightLevels(block, {}, {chart:flipped, used:{clearance:{z:22, how:'highest rapid'}}});
   assert.equal(rows.some((r) => r.key === 'between' || r.radial), false);
   assert.deepEqual(heightSurface(flipped, rows[0]).corners, planeCorners(flipped, 22));
+});
+
+test('the depth a toolpath cuts to is a radius when it turns the part, along its axis at an index', () => {
+  assert.equal(depthLine({zMin:9.93, readouts:{heights:{chart:around, used:{bottom:{z:10}}}}}), 'Down to R 10');
+  assert.equal(depthLine({zMin:-22.1, readouts:{rotaryIndex:{A:180}, heights:{chart:flipped, used:{bottom:{z:10.7}}}}}), 'Down to Z 10.7 at A180');
+  assert.equal(depthLine({zMin:-3.5, readouts:{rotaryIndex:{A:0}, heights:{chart:flipped, used:{bottom:{z:-3.5}}}}}), 'Down to Z -3.5');
+  assert.equal(depthLine({zMin:null, readouts:{}}), '');
 });

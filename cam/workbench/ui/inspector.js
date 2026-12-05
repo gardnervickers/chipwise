@@ -5,6 +5,7 @@ import { $, clock, get, h, num, sentence, template } from '../format.js';
 import { readField, renderFields, stateOf, widgetOf } from './fields.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
+import { depthLine } from './planes.js';
 import { changedFrom, firstOpen, groupSteps, nextNeeding, problemStep, remembered, stepHead, stepLine } from './opsteps.js';
 
 // The field that picks the cutter, drawn with the job's tool list.
@@ -253,7 +254,7 @@ export class Inspector {
       const {step, core, more} = group;
       const open = this.ostep.open.has(step.id);
       const dot = [...core, ...more].some(changed) || core.some(isTool) && op.toolSource === 'override';
-      const head = stepHead(group, i, {open, dot, warn:problem === step.id, line:stepLine(group, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) && op.zMin != null ? `Down to Z ${num(op.zMin, 2)}` : ''})});
+      const head = stepHead(group, i, {open, dot, warn:problem === step.id, line:stepLine(group, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) ? depthLine(op) : ''})});
       if (!open) { out += `<section class="ostep" data-ostep="${h(step.id)}">${head}</section>`; return; }
       let body = step.targets ? targets : '';
       const lead = core.filter(isTool);
