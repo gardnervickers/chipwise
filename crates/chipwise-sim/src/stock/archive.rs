@@ -35,6 +35,9 @@ fn key(interval: &Interval) -> (u64, u64, u32) {
     )
 }
 
+/// Contiguous entries sampled by the interning hash.
+const HASHED_ENTRIES: usize = 32;
+
 impl Hash for Archive {
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
@@ -42,9 +45,14 @@ impl Hash for Archive {
             Self::Plain(entries) => entries.iter().map(key).for_each(|entry| entry.hash(state)),
             Self::Contiguous { low, entries } => {
                 low.to_bits().hash(state);
-                // One write of the packed words. Interning hashes every
-                // changed ray, and long histories dominate replay time.
-                entries.as_flattened().hash(state);
+                // Interning hashes every changed ray, and long histories
+                // dominate replay time. Equal archives still hash equally;
+                // a sampled collision only costs an equality check.
+                entries.len().hash(state);
+                let stride = entries.len().div_ceil(HASHED_ENTRIES).max(1);
+                for entry in entries.iter().rev().step_by(stride) {
+                    entry.hash(state);
+                }
             }
         }
     }
@@ -117,6 +125,17 @@ impl Archive {
 
     pub(super) fn iter(&self) -> impl Iterator<Item = Interval> + '_ {
         self.from(0)
+    }
+
+    /// Intervals whose source passes `keep`, in order, decoding only those.
+    pub(super) fn filtered(&self, keep: impl Fn(u32) -> bool) -> impl Iterator<Item = Interval> {
+        (0..self.len()).filter_map(move |index| {
+            let source = match self {
+                Self::Plain(entries) => entries[index].source,
+                Self::Contiguous { entries, .. } => entries[index][2],
+            };
+            keep(source).then(|| self.get(index).expect("indexed interval"))
+        })
     }
 
     pub(super) fn from(&self, first: usize) -> impl Iterator<Item = Interval> + '_ {
