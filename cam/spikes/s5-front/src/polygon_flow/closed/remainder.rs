@@ -54,13 +54,14 @@ pub(super) fn cut(
         else {
             return Ok(band);
         };
-        let footprint = sweep(&path, radius);
         if !flow.commit_polyline(path, &[], on_wall, false, 0, 0) {
             return Ok(band);
         }
+        let pass = flow.passes.last_mut().unwrap();
+        let committed = pass.points.iter().copied().map(scaled).collect();
+        let footprint = sweep(&committed, radius);
         stock = difference_64(&stock, &footprint, FillRule::NonZero);
         cleared = union_64(&cleared, &footprint, FillRule::NonZero);
-        let pass = flow.passes.last_mut().unwrap();
         pass.pocket_shortcut = true;
         position = scaled(*pass.points.last().unwrap());
     }
@@ -199,6 +200,7 @@ struct Stretch<'a> {
     ring: &'a Path64,
     path: Path64,
     score: f64,
+    gap: f64,
 }
 
 fn choose(
@@ -245,16 +247,20 @@ fn choose(
                 ring: rail,
                 path,
                 score,
+                gap,
             });
         }
     }
-    pieces.sort_by(|a, b| b.score.total_cmp(&a.score));
-    for Stretch { ring, path, .. } in &pieces {
-        if let Some(accepted) =
-            approach(trial, stock, ring, path.clone(), advance, min_length, skin)
-        {
-            return Some(accepted);
-        }
+    let join_gap = 4.0 * radius;
+    pieces.sort_by(|a, b| {
+        (b.gap <= join_gap)
+            .cmp(&(a.gap <= join_gap))
+            .then_with(|| b.score.total_cmp(&a.score))
+    });
+    if let Some(path) = pieces.iter().find_map(|Stretch { ring, path, .. }| {
+        approach(trial, stock, ring, path.clone(), advance, min_length, skin)
+    }) {
+        return Some(path);
     }
     for Stretch { ring, path, .. } in pieces {
         // If the previous sweep cannot relieve the turn, take a bounded

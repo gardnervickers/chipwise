@@ -12,7 +12,7 @@ use chipwise_cam::engine::AdaptiveGapReason;
 
 use crate::{
     ClearedColumns, LeadTag, Level, LevelPlanner, MoveKind, PassFamily, PassTag, PathPoint,
-    Planned, Point, Section,
+    Planned, Point, PostedModel, Section,
     plan::{HelixEntry, LINK_MARGIN, LevelGap},
 };
 
@@ -40,7 +40,7 @@ pub struct PolygonFlow;
 impl LevelPlanner for PolygonFlow {
     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
         level.validate(&[])?;
-        let plan = plan(level)?;
+        let plan = plan(level, incoming.model)?;
         let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
             x,
             y,
@@ -738,6 +738,7 @@ fn peak_load(paths: &Paths64, live: &Region, directions: &[Point], radius: f64) 
 
 struct Flow<'a> {
     level: &'a Level,
+    posted: PostedModel,
     domain: Paths64,
     live: Paths64,
     directions: Vec<Point>,
@@ -905,17 +906,25 @@ impl Flow<'_> {
 
     fn commit_polyline(
         &mut self,
-        path: Path64,
+        mut path: Path64,
         source: &[Point64],
         wall: bool,
         cleanup: bool,
         approach_len: usize,
         departure_len: usize,
     ) -> bool {
-        if path.len() < 2 {
-            return false;
-        }
         let radius = self.level.tool_radius;
+        let exit = loop {
+            let Some(&[previous, last]) = path.last_chunk::<2>() else {
+                return false;
+            };
+            let exit = self.posted.floor_exit(mm(previous), mm(last), radius);
+            if scaled(exit) != previous {
+                *path.last_mut().unwrap() = scaled(exit);
+                break exit;
+            }
+            path.pop();
+        };
         let remaining = difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero);
         if area_paths(&self.live) - area_paths(&remaining) < (SAG * GRID).powi(2) {
             return false;
@@ -932,8 +941,10 @@ impl Flow<'_> {
             .rev()
             .take_while(|point| departure.contains(point))
             .count();
+        let mut points: Vec<_> = path.into_iter().map(mm).collect();
+        *points.last_mut().unwrap() = exit;
         self.passes.push(Pass {
-            points: path.into_iter().map(mm).collect(),
+            points,
             wall,
             cleanup,
             approach_chords,
@@ -1213,7 +1224,7 @@ fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
     union_subjects_64(&live, FillRule::NonZero)
 }
 
-fn plan(level: &Level) -> Result<Plan, String> {
+fn plan(level: &Level, posted: PostedModel) -> Result<Plan, String> {
     let radius = level.tool_radius;
     let aim = level.max_engagement_rad;
     let step = level.stepover.min(radius * (1.0 - aim.cos()));
@@ -1229,6 +1240,7 @@ fn plan(level: &Level) -> Result<Plan, String> {
     let protected = union_subjects_64(&rings(&section.protected_polylines), FillRule::NonZero);
     let mut flow = Flow {
         level,
+        posted,
         domain,
         live: initial_stock(section, &protected),
         directions: (0..ANGLE_SAMPLES)
