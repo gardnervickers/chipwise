@@ -1718,6 +1718,11 @@ fn bridged_stretches(
 const OFFSET_SMOOTHING: f64 = 0.5;
 const OFFSET_SKIM: f64 = 0.05;
 const OFFSET_TRIM: f64 = 0.75;
+/// Smallest radius, in tool radii, of a ring's convex corners.
+const OFFSET_SOFTEN: f64 = 1.0;
+/// Pieces the corner rounding trims are kept when larger than this many
+/// squared softening radii, since those are bands rather than corners.
+const OFFSET_SOFTEN_KEEP: f64 = 2.0;
 /// Area in mm² a committed offset pass must remove.
 const OFFSET_MIN_REMOVAL: f64 = 0.01;
 /// Longest cleared gap, in tool radii, that an offset pass crosses on the ring.
@@ -1747,6 +1752,18 @@ fn trim_head(path: &Path64, length: f64) -> Path64 {
 /// a wall is thinner than `depth`, so thin skins and junctions join the ring.
 fn offset_rings(live: &Paths64, walled: &Paths64, radius: f64, depth: f64, smooth: f64) -> Paths64 {
     let biting = offset(live, radius - depth, EndType::Polygon);
+    // Round the ring's convex corners to at least the softening radius, so
+    // rings cut across convex stock corners instead of wrapping them at a
+    // fixed offset. Long thin bands that the opening would erase are kept;
+    // only the small corner pieces it trims are given up.
+    let soften = OFFSET_SOFTEN * radius;
+    let opened = offset(&offset(&biting, -soften, EndType::Polygon), soften, EndType::Polygon);
+    let trimmed = difference_64(&biting, &opened, FillRule::NonZero);
+    let keep: Paths64 = trimmed
+        .into_iter()
+        .filter(|piece| area(piece).abs() > OFFSET_SOFTEN_KEEP * soften * soften * GRID * GRID)
+        .collect();
+    let biting = if keep.is_empty() { opened } else { union_64(&opened, &keep, FillRule::NonZero) };
     let mut region = union_64(&biting, &walled, FillRule::NonZero);
     if smooth > 0.0 {
         region = offset(&offset(&region, -smooth, EndType::Polygon), smooth, EndType::Polygon);
