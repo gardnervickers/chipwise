@@ -210,6 +210,49 @@ impl Core<'_> {
         if area_paths(&intersect_64(&self.live, &reach, FillRule::NonZero)) <= significant {
             return Ok(());
         }
+        // Centres in regions or necks narrower than the minimum clearing
+        // width are not planned; the stock only they reach is reported.
+        let narrow = if self.offset_mode {
+            let clearing = OFFSET_MIN_CLEARING * radius;
+            let opened = intersect_64(
+                &offset(&offset(legal, -clearing, EndType::Polygon), clearing, EndType::Polygon),
+                legal,
+                FillRule::NonZero,
+            );
+            let pinched = difference_64(legal, &opened, FillRule::NonZero);
+            (area_paths(&pinched) > significant).then(|| (opened, pinched))
+        } else {
+            None
+        };
+        if let Some((opened, pinched)) = narrow {
+            let wide_reach = offset(&opened, radius, EndType::Polygon);
+            if area_paths(&opened) > significant {
+                self.component_within(&opened, blocked)?;
+            }
+            let remaining = intersect_64(&self.live, &reach, FillRule::NonZero);
+            let only_narrow = difference_64(
+                &intersect_64(&remaining, &offset(&pinched, radius, EndType::Polygon), FillRule::NonZero),
+                &wide_reach,
+                FillRule::NonZero,
+            );
+            self.gaps.extend(
+                pocket::components(&only_narrow)
+                    .iter()
+                    .filter(|part| area_paths(part) > significant)
+                    .map(|part| Gap::new(AdaptiveGapReason::NarrowerThanMinimumClearingWidth, part)),
+            );
+            return Ok(());
+        }
+        self.component_within(legal, blocked)
+    }
+
+    fn component_within(&mut self, legal: &Paths64, blocked: &Paths64) -> Result<(), String> {
+        let radius = self.level.tool_radius;
+        let reach = offset(legal, radius, EndType::Polygon);
+        let significant = radius * SAG * GRID.powi(2);
+        if area_paths(&intersect_64(&self.live, &reach, FillRule::NonZero)) <= significant {
+            return Ok(());
+        }
 
         let touching = self.touching(legal);
         let has_source =
@@ -1718,6 +1761,9 @@ fn bridged_stretches(
 const OFFSET_SMOOTHING: f64 = 0.5;
 const OFFSET_SKIM: f64 = 0.05;
 const OFFSET_TRIM: f64 = 0.75;
+/// Half the minimum clearing width of the tool-centre domain, in tool radii
+/// (0.3 D): narrower regions and necks are left and reported.
+const OFFSET_MIN_CLEARING: f64 = 0.3;
 /// Smallest radius, in tool radii, of a ring's convex corners.
 const OFFSET_SOFTEN: f64 = 1.0;
 /// Pieces the corner rounding trims are kept when larger than this many
