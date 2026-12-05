@@ -486,7 +486,6 @@ impl Core<'_> {
             |edge: &[Point64]| interior.is_none_or(|region| region.contains(midpoint(edge)));
         let mut offers = Vec::new();
         let mut deferred = None;
-        let mut productive = None;
         let warm = previous_gap.filter(|gap| *gap < high - low);
         let budget = if warm.is_some() {
             WARM_PROBES
@@ -527,7 +526,6 @@ impl Core<'_> {
             let p95 = percentile95(&mut loads);
             let limit = if p95 <= aim { self.limit() } else { aim };
             let mut paths = Vec::new();
-            let mut loaded_paths = Vec::new();
             let mut removal = 0.0;
             for (path, middles) in pieces {
                 let probes =
@@ -548,11 +546,6 @@ impl Core<'_> {
                     self.minimum_load(),
                     |edge, probe| probe.climb(limit) && in_band(edge),
                 ));
-                if arrival == Arrival::Adapter {
-                    loaded_paths.extend(stretches(&path, &probes, 0.75 * aim, |edge, probe| {
-                        probe.climb(limit) && in_band(edge)
-                    }));
-                }
             }
             if arrival == Arrival::ClosedRing {
                 paths.retain(|path| path.first() == path.last());
@@ -560,15 +553,6 @@ impl Core<'_> {
                 self.defer_joinable(&mut paths);
             }
             let has_paths = !paths.is_empty();
-            self.defer_joinable(&mut loaded_paths);
-            let loaded_length: f64 = loaded_paths.iter().map(pocket::length).sum();
-            if loaded_length >= 2.0 * radius
-                && productive
-                    .as_ref()
-                    .is_none_or(|&(_, _, best)| loaded_length > best)
-            {
-                productive = Some((iso, loaded_paths, loaded_length));
-            }
             if p95 <= aim {
                 low = iso;
                 if has_paths {
@@ -596,29 +580,6 @@ impl Core<'_> {
         }
         self.timing.extraction += extraction;
         self.timing.bisection += started.elapsed().saturating_sub(extraction);
-        // A small fast-moving sector can set the spacing for an entire
-        // front. When a substantial stretch can cut close to aim, clear it
-        // first and let the rest of the front build a useful radial band.
-        if let Some((iso, paths, length)) = productive {
-            let full_length: f64 = offers
-                .last()
-                .iter()
-                .flat_map(|(_, paths, _)| paths)
-                .map(pocket::length)
-                .sum();
-            if length >= 0.45 * full_length
-                && length < 0.95 * full_length
-                && self.commit(paths, false, arrival)
-            {
-                if let Some(metrics) = &mut self.metrics {
-                    metrics.bands += 1;
-                }
-                return Ok(Some(Advance {
-                    level: range.start,
-                    gap: iso - range.start,
-                }));
-            }
-        }
         for (iso, paths) in offers
             .into_iter()
             .rev()
