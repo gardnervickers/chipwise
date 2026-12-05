@@ -115,7 +115,14 @@ fn plan(
     let keep_in = polylines(&keep);
     let cleared_in = polylines(&union_subjects_64(&already_cleared, FillRule::NonZero));
     if let Some(dir) = std::env::var_os("CHIPWISE_CAM_CLASSIC_DUMP") {
-        dump_input(&classic, level, &stock_in, &keep_in, &cleared_in, dir.as_ref());
+        dump_input(
+            &classic,
+            level,
+            &stock_in,
+            &keep_in,
+            &cleared_in,
+            dir.as_ref(),
+        );
         // The level's centre domain, for comparison (not a Classic input).
         let centre = polylines(&union_subjects_64(&open_domain, FillRule::NonZero));
         let live_in = polylines(&union_subjects_64(&live, FillRule::NonZero));
