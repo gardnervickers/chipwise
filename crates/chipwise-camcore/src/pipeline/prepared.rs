@@ -81,7 +81,19 @@ pub(super) fn finish(
     let (path, stream, run) = std::thread::scope(|threads| {
         let (sender, receiver) = mpsc::channel::<(Unit3, Vec<PreparedLeg>)>();
         let (shared, stopped) = (&scope, &abort);
-        let auditor = threads.spawn(move || shared.run(receiver, stopped));
+        // The audit thread is outside the caller's Rayon pool. Give it a pool
+        // of the caller's size when that differs from the global one.
+        let workers = rayon::current_num_threads();
+        let auditor = threads.spawn(move || {
+            let audit = || shared.run(receiver, stopped);
+            if workers == rayon::current_num_threads() {
+                return audit();
+            }
+            match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
+                Ok(pool) => pool.install(audit),
+                Err(_) => audit(),
+            }
+        });
         let stop = |sender: mpsc::Sender<_>, auditor: std::thread::ScopedJoinHandle<'_, _>| {
             abort.store(true, Ordering::Relaxed);
             drop(sender);
@@ -200,6 +212,7 @@ fn same_leg(a: &PreparedLeg, b: &PreparedLeg) -> bool {
         && a.kind == b.kind
         && a.feed == b.feed
         && a.intent == b.intent
+        && a.turn == b.turn
         && (a.source.level, a.source.pass, a.source.chord)
             == (b.source.level, b.source.pass, b.source.chord)
 }
@@ -361,15 +374,7 @@ impl Walk<'_> {
         run: &mut AuditRun,
         abort: &AtomicBool,
     ) -> Result<(), PlanError> {
-        let curve = |leg: &PreparedLeg| {
-            FixedAxisCurve::new(
-                chipwise_geom::Curve3::Line {
-                    from: leg.from,
-                    to: leg.to,
-                },
-                axis,
-            )
-        };
+        let curve = |leg: &PreparedLeg| FixedAxisCurve::new(leg.curve(), axis);
         let (checker, sweep) = (&self.checker, self.sweep);
         // The fixed scene and machine bodies do not depend on the evolving
         // stock. Certify each batch in parallel, then walk the stock in order
@@ -459,6 +464,13 @@ impl Walk<'_> {
             }
             let travel = leg.intent == PreparedIntent::Travel;
             if travel {
+                // Assembly refuses circular travel; the column audit is straight.
+                if leg.turn.is_some() {
+                    return Err(Witness::unknown(
+                        leg.from,
+                        "Dexel cutter audit needs straight travel",
+                    ));
+                }
                 let cutter = scope.assembly.cutter();
                 let CutterShape::Flat { diameter } = cutter.shape() else {
                     return Err(Witness::unknown(
