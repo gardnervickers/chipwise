@@ -566,3 +566,6 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 #right.adding:not(.fold){width:384px}
 #right.adding:not(.fold) .inner{width:382px}
 @media (max-width:900px){#right.adding:not(.fold){width:min(384px,calc(100% - 32px))}#right.adding:not(.fold) .inner{width:100%}}
+/* An experimental toolpath keeps its mark in the tree. */
+.op.exp{box-shadow:inset 2px 0 0 var(--lab)}
+.op small .labmark{margin:0 6px 0 0}

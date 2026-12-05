@@ -12,7 +12,7 @@ import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
-import { adderHtml, adderModel, kindCardHtml } from './ui/adder.js';
+import { adderHtml, adderModel, kindCardHtml, opIsExperimental, pickerName } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
@@ -609,7 +609,7 @@ function renderTree() {
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
-    planning:planning(), focus:S.focus,
+    planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
     chips:(id) => setupChips({manifest:S.manifest, doc:S.doc, job:S.job, setupId:id})});
 }
 
@@ -702,7 +702,7 @@ function addToSetup(setup, kind, features = []) {
   const body = {kind:preset?.kind ?? kind, setup};
   if (preset?.params) body.params = {...preset.params};
   // It is named for the entry picked, so it reads as that in the list.
-  if (preset) body.name = freshName(S.manifest.kindLabel(kind));
+  if (preset) body.name = freshName(pickerName(S.manifest.kind(kind)));
   // A preset cuts where toolpaths of its kind cut: ahead of the setup's
   // first one planned the same way, so it meets the stock they would.
   if (preset) {

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { adderHtml, adderModel, fitWords, kindCardHtml } from '../ui/adder.js';
+import { adderHtml, adderModel, fitWords, kindCardHtml, opIsExperimental } from '../ui/adder.js';
 
 const targets = (featureKinds) => ({featureKinds, faces:[], edges:[]});
 const manifest = new Manifest({
@@ -65,4 +65,24 @@ test('a fit chip leads with the feature kind fewest toolpaths cut', () => {
   const fit = [features[2], {id:'h2', kind:'f2'}, {id:'h3', kind:'f2'}, features[0]];
   assert.equal(fitWords(manifest, fit, rank), '1 pocket +3');
   assert.equal(fitWords(manifest, fit), '3 holes +1');
+});
+
+test('a toolpath an experimental preset added is experimental in the job', () => {
+  const m = new Manifest({toolpathKinds:[
+    {id:'base', name:'Rough'},
+    {id:'preset', name:'Rough (new)', create:{kind:'base', params:{strategy:'new'}}, picker:{maturity:'experimental'}},
+  ]});
+  assert.equal(opIsExperimental(m, {kind:'base', params:{strategy:{value:'new', source:'override'}}}), true);
+  assert.equal(opIsExperimental(m, {kind:'base', params:{strategy:'new'}}), true);
+  assert.equal(opIsExperimental(m, {kind:'base', params:{strategy:{value:'old'}}}), false);
+  assert.equal(opIsExperimental(m, {kind:'preset'}), true);
+});
+
+test('the experimental setting chosen inside another kind counts too', () => {
+  const m = new Manifest({toolpathKinds:[
+    {id:'other', name:'Pocket'},
+    {id:'preset', name:'Rough (new)', create:{kind:'base', params:{strategy:'new'}}, picker:{maturity:'experimental'}},
+  ]});
+  assert.equal(opIsExperimental(m, {kind:'other', params:{strategy:{value:'new'}}}), true);
+  assert.equal(opIsExperimental(m, {kind:'other', params:{}}), false);
 });

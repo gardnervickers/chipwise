@@ -13,6 +13,21 @@ const EXPERIMENTAL = 'experimental';
 export const isExperimental = (kind) => kind?.picker?.maturity === EXPERIMENTAL;
 export const pickerName = (kind) => kind?.picker?.name ?? kind?.name ?? '';
 
+const valueOf = (raw) => (raw && typeof raw === 'object' && 'value' in raw ? raw.value : raw);
+
+// Whether a toolpath in the job is experimental: its own kind is, or it
+// holds the settings an experimental preset chooses (a strategy picked
+// inside another kind counts too).
+export function opIsExperimental(manifest, op) {
+  if (isExperimental(manifest.kind(op.kind))) return true;
+  for (const kind of manifest.kinds.values()) {
+    const create = kind.create;
+    if (!isExperimental(kind) || !Object.keys(create?.params ?? {}).length) continue;
+    if (Object.entries(create.params ?? {}).every(([key, value]) => valueOf(op.params?.[key]) === value)) return true;
+  }
+  return false;
+}
+
 // Features of the setup that no toolpath cuts yet, each with the kinds that
 // declare they cut it.
 export function openWork(manifest, job, features, setupId) {
