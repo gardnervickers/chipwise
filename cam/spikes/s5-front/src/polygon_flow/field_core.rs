@@ -84,7 +84,7 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
     );
     if core.timing.enabled {
         eprintln!(
-            "field-time level={} total_ms={:.3} solve_ms={:.3} resolve_ms={:.3} extraction_ms={:.3} bisection_ms={:.3} update_ms={:.3} probes={} wall_ms={:.3} topology_ms={:.3} cut_metrics_ms={:.3}",
+            "field-time level={} total_ms={:.3} solve_ms={:.3} resolve_ms={:.3} extraction_ms={:.3} bisection_ms={:.3} update_ms={:.3} probes={} wall_ms={:.3} topology_ms={:.3} cut_metrics_ms={:.3} commit_ms={:.3} leads_ms={:.3}",
             level.level,
             ms(started.elapsed()),
             ms(core.timing.solve),
@@ -96,6 +96,8 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
             ms(core.timing.wall),
             ms(core.timing.topology),
             ms(core.timing.cut_metrics),
+            ms(core.timing.commit),
+            ms(core.timing.leads),
         );
     }
     if let Some(metrics) = &mut core.metrics {
@@ -118,6 +120,8 @@ struct Timing {
     wall: Duration,
     topology: Duration,
     cut_metrics: Duration,
+    commit: Duration,
+    leads: Duration,
     probes: usize,
 }
 
@@ -133,6 +137,8 @@ impl Default for Timing {
             wall: Duration::ZERO,
             topology: Duration::ZERO,
             cut_metrics: Duration::ZERO,
+            commit: Duration::ZERO,
+            leads: Duration::ZERO,
             probes: 0,
         }
     }
@@ -493,8 +499,13 @@ impl Core<'_> {
         let inside = offset(legal, -WALL_MARGIN - 2.0 / GRID, EndType::Polygon);
         let live = self.live.clone();
         let smooth = OFFSET_SMOOTHING * self.step;
+        let walled = difference_64(
+            &offset(&live, radius - OFFSET_SKIM, EndType::Polygon),
+            &inside,
+            FillRule::NonZero,
+        );
         if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
-            let probe = offset_rings(&live, &inside, radius, 0.3 * radius, smooth);
+            let probe = offset_rings(&live, &walled, radius, 0.3 * radius, smooth);
             let bbox = |paths: &Paths64| {
                 let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
                 for p in paths.iter().flatten() {
@@ -541,7 +552,7 @@ impl Core<'_> {
             0.0..1.0,
             self.offset_gap,
             arrival,
-            |iso| offset_rings(&live, &inside, radius, iso * radius, smooth),
+            |iso| offset_rings(&live, &walled, radius, iso * radius, smooth),
         )? {
             self.offset_gap = Some(advance.gap);
         }
@@ -700,7 +711,10 @@ impl Core<'_> {
             .chain(deferred)
             .map(|(iso, paths, _)| (iso, paths))
         {
-            if self.commit(paths, false, arrival) {
+            let committing = Instant::now();
+            let committed = self.commit(paths, false, arrival);
+            self.timing.commit += committing.elapsed();
+            if committed {
                 if let Some(metrics) = &mut self.metrics {
                     metrics.bands += 1;
                 }
@@ -880,6 +894,7 @@ impl Core<'_> {
                 continue;
             }
             let open = path.first() != path.last();
+            let leading = Instant::now();
             let approach = if self.nearby_clear_start(mm(path[0]), position) {
                 0
             } else if self.offset_mode && self.starts_clear(&path) {
@@ -905,7 +920,7 @@ impl Core<'_> {
             let ends_clear = self.offset_mode && {
                 let end = vec![path[path.len() - 1]; 2];
                 intersect_64(
-                    &difference_64(&self.live, &sweep(&path, radius), FillRule::NonZero),
+                    &self.stock_near_end(&path),
                     &sweep(&end, radius + LINK_MARGIN),
                     FillRule::NonZero,
                 )
@@ -914,10 +929,11 @@ impl Core<'_> {
             if open
                 && !ends_clear
                 && !self.extend_air(&mut path, &gauge, false)
-                && !(self.offset_mode && self.normal_lead(&mut path, &gauge, false))
+                && !(self.offset_mode && self.normal_lead(&mut path, &gauge, false, None))
             {
                 self.depart_into_clear(&mut path);
             }
+            self.timing.leads += leading.elapsed();
             let Some(exit) = retreat_floor_exit(&mut path, self.posted, radius) else {
                 continue;
             };
@@ -980,7 +996,13 @@ impl Core<'_> {
     /// Enter or leave on an arc tangent to the pass from its cleared side
     /// (the left of a climb cut), so the bite builds up to the pass load
     /// instead of arriving across the band.
-    fn normal_lead(&self, path: &mut Path64, gauge: &Gauge, start: bool) -> bool {
+    fn normal_lead(
+        &self,
+        path: &mut Path64,
+        gauge: &Gauge,
+        start: bool,
+        entry_touching: Option<&Region>,
+    ) -> bool {
         let radius = self.level.tool_radius;
         if path.len() < 2 {
             return false;
@@ -993,13 +1015,21 @@ impl Core<'_> {
         };
         let normal = [-heading[1], heading[0]];
         let stock = if start {
-            self.live.clone()
+            Paths64::new()
         } else {
-            difference_64(&self.live, &sweep(path, radius), FillRule::NonZero)
+            self.stock_near_end(path)
         };
         // The adapter links to the lead's far end, so that end keeps the
         // link clearance from the stock.
-        let touching = Region::indexed(&offset(&stock, radius + LINK_MARGIN, EndType::Polygon));
+        let owned;
+        let touching = match entry_touching {
+            Some(touching) if start => touching,
+            _ => {
+                let stock = if start { &self.live } else { &stock };
+                owned = Region::indexed(&offset(stock, radius + LINK_MARGIN, EndType::Polygon));
+                &owned
+            }
+        };
         let exit_gauge;
         let gauge = if start {
             gauge
@@ -1095,9 +1125,11 @@ impl Core<'_> {
         let radius = self.level.tool_radius;
         let mut trimmed = path.clone();
         let mut skipped = 0.0;
+        let touching =
+            Region::indexed(&offset(&self.live, radius + LINK_MARGIN, EndType::Polygon));
         while skipped <= OFFSET_TRIM * radius && trimmed.len() >= 2 {
             let before = trimmed.len();
-            if self.normal_lead(&mut trimmed, gauge, true) {
+            if self.normal_lead(&mut trimmed, gauge, true, Some(&touching)) {
                 let chords = trimmed.len() - before;
                 *path = trimmed;
                 return Some(chords);
@@ -1119,6 +1151,36 @@ impl Core<'_> {
             FillRule::NonZero,
         )
         .is_empty()
+    }
+
+    /// Stock left around the end of `path` once it is cut, within the reach
+    /// of an exit lead. Clipping to that window keeps the booleans local.
+    fn stock_near_end(&self, path: &Path64) -> Paths64 {
+        let radius = self.level.tool_radius;
+        let end = mm(path[path.len() - 1]);
+        let window = |half: f64| -> Paths64 {
+            vec![
+                [end[0] - half, end[1] - half],
+                [end[0] + half, end[1] - half],
+                [end[0] + half, end[1] + half],
+                [end[0] - half, end[1] + half],
+            ]
+            .into_iter()
+            .map(scaled)
+            .collect::<Path64>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .chunks(4)
+            .map(|chunk| chunk.to_vec())
+            .collect()
+        };
+        let near = intersect_64(&self.live, &window(5.0 * radius), FillRule::NonZero);
+        if near.is_empty() {
+            return near;
+        }
+        let pieces = clip_open(path, &window(6.0 * radius)).unwrap_or_else(|_| vec![path.clone()]);
+        let swept: Paths64 = pieces.iter().flat_map(|piece| sweep(piece, radius)).collect();
+        difference_64(&near, &swept, FillRule::NonZero)
     }
 
     fn nearby_clear_start(&self, start: Point, previous: Option<Point>) -> bool {
@@ -1674,10 +1736,8 @@ fn trim_head(path: &Path64, length: f64) -> Path64 {
 /// centres the walls keep it out of while it still touches stock there. The
 /// boundary therefore follows the wall offset wherever the stock left against
 /// a wall is thinner than `depth`, so thin skins and junctions join the ring.
-fn offset_rings(live: &Paths64, inside: &Paths64, radius: f64, depth: f64, smooth: f64) -> Paths64 {
+fn offset_rings(live: &Paths64, walled: &Paths64, radius: f64, depth: f64, smooth: f64) -> Paths64 {
     let biting = offset(live, radius - depth, EndType::Polygon);
-    let touching = offset(live, radius - OFFSET_SKIM, EndType::Polygon);
-    let walled = difference_64(&touching, inside, FillRule::NonZero);
     let mut region = union_64(&biting, &walled, FillRule::NonZero);
     if smooth > 0.0 {
         region = offset(&offset(&region, -smooth, EndType::Polygon), smooth, EndType::Polygon);
