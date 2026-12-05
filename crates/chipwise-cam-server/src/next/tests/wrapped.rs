@@ -917,12 +917,15 @@ async fn shaft_heights_are_radii_about_the_rotary() {
     );
 }
 
-/// The bearing block opens like the shaft: 46 mm bar along X on the PM728
-/// with its zero on the bar's axis, and cuts its sides at indexes that
-/// turn inside the safe cylinder about the rotary.
+/// The bearing block opens like the shaft, on 46 mm bar along X on the
+/// PM728 with its zero on the bar's axis, and is cut square from the round
+/// bar in one setup: roughed from above down to the axis, then from each
+/// of the other three sides at its index, with the mounting holes beneath
+/// drilled with the bar turned over. It verifies and posts. Each cut the
+/// bar turns to shows the safe cylinder it turns inside.
 #[tokio::test]
 #[ignore = "STEP sample default plan"]
-async fn bearing_block_opens_on_the_rotary() {
+async fn bearing_block_is_cut_square_from_round_bar() {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let created = call(
@@ -946,15 +949,81 @@ async fn bearing_block_opens_on_the_rotary() {
     assert_eq!(draft["settings"]["stock"]["diameter"], 46.0);
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
     assert_eq!(snapshot["setups"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["readiness"]["blockers"], json!([]));
     let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
-    // Every cut the bar turns to after the first shows that cylinder.
+    let quarter = |op: &Value| {
+        op["readouts"]["rotaryIndex"]["A"]
+            .as_f64()
+            .map(|a| (a / 90.0).round().rem_euclid(4.0) as u8)
+    };
+    let roughed: std::collections::BTreeSet<_> = ops
+        .iter()
+        .filter(|op| op["name"] == "Rough stock" && op["status"] == "generated")
+        .filter_map(quarter)
+        .collect();
+    assert_eq!(roughed.len(), 4, "every side is roughed: {roughed:?}");
+    let drilled_over = ops
+        .iter()
+        .filter(|op| op["status"] == "generated" && quarter(op) == Some(2))
+        .filter(|op| op["name"].as_str().is_some_and(|name| name.contains("Ø5")))
+        .count();
+    assert_eq!(drilled_over, 2, "the mounting holes are drilled from below");
+    // The top face's finish waits on #59, the band roughing leaves along a
+    // face's edge; everything else generates.
+    for op in ops {
+        if op["name"] != "Finish top face Z18" {
+            assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
+        }
+    }
     let between: Vec<f64> = ops
         .iter()
-        .filter(|op| op["status"] == "generated")
         .filter_map(|op| op["readouts"]["heights"]["used"]["between"]["radius"].as_f64())
         .collect();
     assert!(
         !between.is_empty() && between.iter().all(|radius| *radius > 23.0),
         "{between:?}"
     );
+    call(
+        &app,
+        "POST",
+        &format!("{job}/verify"),
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let verification = timeout(Duration::from_secs(600), async {
+        loop {
+            let value = call(
+                &app,
+                "GET",
+                &format!("{job}/verify"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            if value["current"] == true {
+                break value;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        verification["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["severity"] != "error"),
+        "{verification}"
+    );
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({"programNumber":4042,"split":"single"}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
 }

@@ -2265,7 +2265,20 @@ fn normalize_operations(
             templates.retain(|op| {
                 op["kind"] != strategy_targets::PARALLEL_FINISH
                     && op["kind"] != strategy_targets::WATERLINE_FINISH
+                    && op["kind"] != strategy_targets::FACING
             });
+            // From above, the bar is roughed down to its axis; the indexes
+            // that turn the rest of it up reach what lies below.
+            if let Some(level) = rotary_plan::axis_level(document) {
+                for op in &mut templates {
+                    if op["kind"] == strategy_targets::ROUGHING && op["orientation"].is_null() {
+                        let floor = op["floor_z"].as_f64().map_or(level, |z| z.max(level));
+                        op["floor_z"] = json!(floor);
+                    }
+                }
+            }
+            let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
+                .map_err(|error| format!("setup rotation: {error}"))?;
             // Surfaces off the centreline are roughed and finished turning,
             // after the wrapped floors and before the indexed cuts.
             let mut surfaces = rotary_plan::turned_surfaces(job, part)?;
@@ -2273,10 +2286,22 @@ fn normalize_operations(
             let mut turned = surfaces;
             turned.extend(rotary_plan::wrapped_floors(job, part)?);
             turned.extend(finish);
-            let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
-                .map_err(|error| format!("setup rotation: {error}"))?;
             turned.extend(rotary_plan::indexed_flats(job, part, rows[2])?);
-            turned.extend(rotary_plan::indexed_holes(job, part, rows[2])?);
+            let holes = rotary_plan::indexed_holes(job, part, rows[2])?;
+            // Holes drilled at an index are not also cut from above.
+            let drilled: HashSet<&str> = holes
+                .iter()
+                .flat_map(|hole| hole["features"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .collect();
+            templates.retain(|op| {
+                !op["features"].as_array().is_some_and(|features| {
+                    features
+                        .iter()
+                        .any(|feature| feature.as_str().is_some_and(|id| drilled.contains(id)))
+                })
+            });
+            turned.extend(holes);
             let at = templates
                 .iter()
                 .position(|op| op["kind"] == strategy_targets::ROUGHING)

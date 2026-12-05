@@ -14,7 +14,7 @@ import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { adderHtml } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
-import { heightLevels, heightSurface, levelAt, levelText, radial } from './ui/planes.js';
+import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { elapsed, planText, publishedPlan, rowText } from './contracts/progress.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from './ui/snaps.js';
@@ -1029,9 +1029,19 @@ function heightsOf(op) {
 function syncPlanes() {
   const op = S.doc && S.selected && S.doc.ops.get(S.selected);
   const info = op && S.doc.opSetup.get(op.id) === viewport.active && heightsOf(withPending(op));
-  if (info && !inspector.stepOpen(info.field.step)) { viewport.setPlanes([]); return; }
+  if (info && !inspector.stepOpen(info.field.step)) { viewport.setPlanes([]); viewport.setTurn(null); return; }
   const chart = info?.readout?.chart;
-  if (!chart) { viewport.setPlanes([]); return; }
+  if (!chart) { viewport.setPlanes([]); viewport.setTurn(null); return; }
+  // A toolpath at a rotary index shows the part turned the way the rotary
+  // presents it, so its heights sit above the part as they do on the machine.
+  const setup = S.job.setups.find((x) => x.id === S.doc.opSetup.get(op.id));
+  const line = setup?.rotaryAxis;
+  const angle = line && indexTurn(chart, info.frame?.rotation, line.direction);
+  if (angle) {
+    const point = toWork(info.frame, line.point);
+    const tip = toWork(info.frame, line.point.map((v, i) => v + line.direction[i]));
+    viewport.setTurn({point, direction:tip.map((v, i) => v - point[i]), angle});
+  } else viewport.setTurn(null);
   const live = S.live?.op === op.id ? S.live.slot : null;
   const work = (points) => points.map((c) => toWork(info.frame, c));
   // A surface in the setup's work frame: planes, cylinders about the rotary

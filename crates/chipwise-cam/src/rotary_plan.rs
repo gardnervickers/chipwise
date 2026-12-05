@@ -346,6 +346,15 @@ pub(crate) fn height_line(
     })))
 }
 
+/// The level of a setup document's rotary line along its tool axis, in its
+/// chart. None without a line.
+pub(crate) fn axis_level(document: &Value) -> Option<f64> {
+    let point: [f64; 3] = serde_json::from_value(document["rotary_line"]["point"].clone()).ok()?;
+    let origin: [f64; 3] = serde_json::from_value(document["origin_model"].clone()).ok()?;
+    let up: [f64; 3] = serde_json::from_value(document["rotation"][2].clone()).ok()?;
+    Some((0..3).map(|i| (point[i] - origin[i]) * up[i]).sum())
+}
+
 /// Where a suggested rotary line comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -625,8 +634,8 @@ pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
 }
 
 /// A drilling template for each hole of a bar whose axis crosses the rotary
-/// and is not along the spindle, drilled at the index that turns its mouth
-/// to the spindle. Its geometry is placed in that index's chart when the
+/// and whose mouth does not face the spindle, drilled at the index that
+/// turns its mouth to the spindle. Its geometry is placed in that index's chart when the
 /// index is known (see [hole_in_chart]).
 pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
     let Some(bar) = bar_line(job, part)? else {
@@ -645,9 +654,10 @@ pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
             let record = &feature["record"];
             let axis: [f64; 3] = serde_json::from_value(record["axis"].clone()).ok()?;
             let id = feature["id"].as_str()?;
-            // The record's axis runs from the mouth into the part.
+            // The record's axis runs from the mouth into the part. A hole
+            // whose mouth faces the spindle is drilled without turning.
             (dot(axis, bar.direction).abs() <= AXIS_TOLERANCE
-                && dot(axis, up).abs() < 1.0 - AXIS_TOLERANCE)
+                && dot(axis, up) > -(1.0 - AXIS_TOLERANCE))
                 .then(|| {
                     json!({
                         "kind": crate::spec::targets::HOLES,

@@ -190,3 +190,16 @@ export function depthLine(op) {
   if (a != null && Math.abs(a) > 1e-6 && bottom != null) return `Down to Z ${num(bottom, 2)} at A${num(a, 1)}`;
   return op.zMin != null ? `Down to Z ${num(op.zMin, 2)}` : '';
 }
+
+// The angle in radians that turns the part about a rotary line from its
+// setup's pose to the pose an index chart cuts it in: the chart's tool axis
+// turned onto the setup's. Null when the chart is not at another index.
+export function indexTurn(chart, setupRotation, direction) {
+  if (!chart?.rotation || radial(chart) || !setupRotation || !direction) return null;
+  const d = unit(direction);
+  const flat = (v) => { const along = dot(v, d); return v.map((x, i) => x - along*d[i]); };
+  const from = flat(chart.rotation[2]), to = flat(setupRotation[2]);
+  if (Math.hypot(...from) < 1e-9 || Math.hypot(...to) < 1e-9) return null;
+  const angle = Math.atan2(dot(d, cross(from, to)), dot(from, to));
+  return Math.abs(angle) < 1e-6 ? null : angle;
+}

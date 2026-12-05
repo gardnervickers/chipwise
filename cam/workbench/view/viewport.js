@@ -429,6 +429,31 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
+  // Where the workpiece rests in the world: its setup pose, turned about
+  // the rotary when a toolpath at an index is being looked at.
+  restingWork(s) {
+    const m = this.worldFromWork(s);
+    return this.turn ? m.multiply(this.turn) : m;
+  }
+
+  // Turns the workpiece about a setup-frame rotary line by an angle in
+  // radians, the way the rotary presents it to the spindle at an index;
+  // null puts it back.
+  setTurn(turn = null) {
+    const key = turn ? `${turn.point}|${turn.direction}|${turn.angle.toFixed(6)}` : '';
+    if (key === (this.turnKey ?? '')) return;
+    this.turnKey = key;
+    this.turn = turn ? new THREE.Matrix4().makeTranslation(...turn.point)
+      .multiply(new THREE.Matrix4().makeRotationAxis(new V3(...turn.direction).normalize(), turn.angle))
+      .multiply(new THREE.Matrix4().makeTranslation(...turn.point.map((v) => -v))) : null;
+    const s = this.setups.get(this.active);
+    if (s && !this.transition) {
+      this.work.matrix.copy(this.restingWork(s));
+      this.work.matrixWorldNeedsUpdate = true;
+    }
+    this.dirty();
+  }
+
   // Draws the rotary axis as a dashed line between two setup-frame points;
   // null hides it.
   setAxis(ends = null) {
@@ -566,9 +591,9 @@ export class Viewport extends EventTarget {
     this.active = id;
     if (!animate || !from || !from.frame || !to.frame || from === to) {
       this.transition = null;
-      this.work.matrix.copy(this.worldFromWork(to));
+      this.work.matrix.copy(this.restingWork(to));
       this.work.matrixWorldNeedsUpdate = true;
-      this.fixtures.matrix.copy(this.work.matrix);
+      this.fixtures.matrix.copy(this.worldFromWork(to));
       this.syncVisibility();
       return;
     }
@@ -606,8 +631,8 @@ export class Viewport extends EventTarget {
     tr.to.fixtures.visible = k >= .5 && this.layers.fixtures;
     if (k >= 1) {
       this.transition = null;
-      this.work.matrix.copy(this.worldFromWork(tr.to));
-      this.fixtures.matrix.copy(this.work.matrix);
+      this.work.matrix.copy(this.restingWork(tr.to));
+      this.fixtures.matrix.copy(this.worldFromWork(tr.to));
       this.fixtureMaterial.opacity = 1-.78*this.dim;
       this.syncVisibility();
     }
