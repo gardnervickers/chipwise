@@ -22,13 +22,13 @@ struct PickedRegion {
     region: Region2,
 }
 
-pub(super) struct PickedLevels<'a> {
+pub struct PickedLevels<'a> {
     planar: &'a PlanarLevels<'a>,
     bores: Vec<PickedRegion>,
     pocket: Option<PickedRegion>,
 }
 
-pub(super) fn picked_levels<'a>(
+pub fn picked_levels<'a>(
     planar: &'a PlanarLevels<'a>,
     geometry: &Value,
     params: &RoughingParams,

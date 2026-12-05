@@ -32,6 +32,8 @@ use super::spec::params::{
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 mod bores;
+
+pub use bores::{PickedLevels, picked_levels};
 mod keep_outs;
 
 #[derive(Default)]
@@ -161,7 +163,7 @@ impl NextPlanner for Planner {
             }
         };
         let approach_region = if !pocket
-            && input.chain.stock.is_some()
+            && input.has_prior_cuts()
             && input.geometry["generated_rest"] != true
             && input.geometry["roughing_bores"].is_null()
         {

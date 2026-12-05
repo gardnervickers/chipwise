@@ -1,6 +1,7 @@
 //! Production bridge from live roughing inputs to the prepared connector audit.
 mod inputs;
 mod prepared;
+mod region;
 
 use std::sync::Mutex;
 
@@ -189,16 +190,20 @@ impl Pattern for LivePattern<'_> {
         settled: &mut dyn FnMut(&PreparedStream),
     ) -> Result<PreparedStream, PlanError> {
         self.prepare(ctx, settled).map_err(|message| {
-            PlanError::new(
-                ctx.op,
-                Stage::Pattern,
-                None,
-                PlanErrorKind::InvalidInput,
-                message,
-            )
+            let kind = if message == NO_MATERIAL {
+                PlanErrorKind::NoMaterialRemaining
+            } else {
+                PlanErrorKind::InvalidInput
+            };
+            PlanError::new(ctx.op, Stage::Pattern, None, kind, message)
         })
     }
 }
+
+const NO_MATERIAL: &str = "Nothing left to rough in this region.";
+/// Area, in mm², below which a leftover piece is a fragment that no pass
+/// needs to remove.
+const FRAGMENT_REMOVAL_MM2: f64 = 0.5;
 
 impl LivePattern<'_> {
     fn prepare(
@@ -209,6 +214,9 @@ impl LivePattern<'_> {
         let mut prepared =
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
         let schedule = self.recipe.schedule(ctx)?;
+        let removable = schedule
+            .iter()
+            .any(|scheduled| !scheduled.section.removable.components().is_empty());
         let mut pass_count = 0;
         let mut incoming = None;
         let model = self.recipe.stock_model(ctx)?;
@@ -274,6 +282,23 @@ impl LivePattern<'_> {
             pass_count += certified.pass_ends.len();
             // Later levels only append, after their own bridge.
             settled(&prepared.stream);
+        }
+        // Stock left only in fragments too small to be worth a cut, or only
+        // where no pass may go by design, is nothing left to rough, not a
+        // planning failure.
+        if pass_count == 0
+            && (!removable
+                || prepared.gaps.iter().all(|gap| {
+                    gap.area_mm2 < FRAGMENT_REMOVAL_MM2
+                        || matches!(
+                            gap.reason,
+                            AdaptiveGapReason::NarrowerThanMinimumClearingWidth
+                                | AdaptiveGapReason::OutsideToolReach
+                                | AdaptiveGapReason::CentreClearanceMargin
+                        )
+                }))
+        {
+            return Err(NO_MATERIAL.into());
         }
         if pass_count == 0 {
             *self.gaps.lock().expect("prepared gap collection") =
