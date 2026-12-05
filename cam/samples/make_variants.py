@@ -160,7 +160,9 @@ def generate_part(args, staging, name, part_seed):
     folder.mkdir(parents=True, exist_ok=True)
     work = staging / f"scratch-{name}"
     work.mkdir()
-    diameters = [6, 10, 12]
+    # Keep the small cutter in the shallower blanks, where there is more
+    # reach margin for whole-stock top roughing.
+    diameters = [10, 12] if name == "manifold" else [6, 10, 12]
     rng.shuffle(diameters)
     for attempt in range(args.count * 12):
         parameters = geometry_parameters(name, rng)

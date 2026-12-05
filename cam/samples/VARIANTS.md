@@ -25,7 +25,8 @@ across review rounds.
 Generation publishes the pool after the requested count per part qualifies.
 The app analyzes the STEP and must produce a default-adaptive top roughing
 toolpath with the emitted settings and with a 12 mm cutter. Candidates that
-refuse or otherwise fail qualification are dropped and counted. Each STEP
+refuse or otherwise fail qualification are dropped and counted. The smallest
+cutter is sampled on the shallower blanks. Each STEP
 has a `.params.json` record and a native `.job.json` with the stock and
 top roughing overrides. Load the job with
 `chipwise-cam plan PART.step --job PART.job.json --out PLAN.json`.
