@@ -974,9 +974,10 @@ async fn bearing_blocks_are_cut_from_round_bar() {
         (1, 1),
         "the bores are cut from both sides"
     );
-    // The flat finishes wait on #59; everything else generates.
+    // The finishes of its flat floors wait on #59; everything else
+    // generates.
     for op in ops {
-        if op["kind"] != "flatFinish" {
+        if !op["name"].as_str().unwrap().starts_with("Finish") {
             assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
         }
     }

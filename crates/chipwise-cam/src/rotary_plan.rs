@@ -610,21 +610,51 @@ pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
     let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
     let positions: Vec<f64> =
         serde_json::from_value(part.mesh["positions"].clone()).unwrap_or_default();
-    // How far the part reaches from the axis along a direction.
-    let reach = |normal: [f64; 3]| {
-        positions
-            .chunks_exact(3)
-            .map(|v| {
-                dot(
-                    [
-                        v[0] - bar.point[0],
-                        v[1] - bar.point[1],
-                        v[2] - bar.point[2],
-                    ],
-                    normal,
-                )
-            })
-            .fold(f64::NEG_INFINITY, f64::max)
+    let indices: Vec<usize> =
+        serde_json::from_value(part.mesh["indices"].clone()).unwrap_or_default();
+    let vertex = |i: usize| -> [f64; 3] {
+        std::array::from_fn(|k| positions.get(3 * i + k).copied().unwrap_or(0.0) - bar.point[k])
+    };
+    // How far the part reaches from the axis along a face's normal over
+    // the face's own footprint: a seat or step sunk into a flat has the
+    // flat standing above it there.
+    let reach = |id: u64, normal: [f64; 3]| -> Option<f64> {
+        let range = part.mesh["faces"].get(usize::try_from(id).ok()?)?;
+        let (start, count) = (range[0].as_u64()? as usize, range[1].as_u64()? as usize);
+        let across: [f64; 3] = std::array::from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            normal[j] * bar.direction[k] - normal[k] * bar.direction[j]
+        });
+        let plane = |p: [f64; 3]| (dot(p, bar.direction), dot(p, across));
+        let mut bounds = [
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for &i in indices.get(3 * start..3 * (start + count))? {
+            let (u, v) = plane(vertex(i));
+            bounds = [
+                bounds[0].min(u),
+                bounds[1].max(u),
+                bounds[2].min(v),
+                bounds[3].max(v),
+            ];
+        }
+        let inside = |p: [f64; 3]| {
+            let (u, v) = plane(p);
+            u > bounds[0] + FLAT_DEPTH_MM
+                && u < bounds[1] - FLAT_DEPTH_MM
+                && v > bounds[2] + FLAT_DEPTH_MM
+                && v < bounds[3] - FLAT_DEPTH_MM
+        };
+        Some(
+            (0..positions.len() / 3)
+                .map(vertex)
+                .filter(|&p| inside(p))
+                .map(|p| dot(p, normal))
+                .fold(f64::NEG_INFINITY, f64::max),
+        )
     };
     Ok(part.analysis["faces"]
         .as_array()
@@ -648,7 +678,7 @@ pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
             let out = dot(std::array::from_fn(|i| centroid[i] - bar.point[i]), normal);
             (dot(normal, bar.direction).abs() <= AXIS_TOLERANCE
                 && dot(normal, outward) >= FLAT_FACING
-                && out >= reach(normal) - FLAT_DEPTH_MM
+                && reach(id, normal).is_none_or(|reach| out >= reach - FLAT_DEPTH_MM)
                 && dot(normal, up) < 1.0 - AXIS_TOLERANCE)
                 .then(|| {
                     json!({
