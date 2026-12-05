@@ -14,7 +14,7 @@ import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { adderHtml } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
-import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
+import { heightLevels, heightSurface, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { elapsed, planText, publishedPlan, rowText } from './contracts/progress.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from './ui/snaps.js';
@@ -27,7 +27,7 @@ import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
 
-const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)']];
+const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
 
 const S = {
@@ -1034,15 +1034,21 @@ function syncPlanes() {
   const chart = info?.readout?.chart;
   if (!chart) { viewport.setPlanes([]); return; }
   const live = S.live?.op === op.id ? S.live.slot : null;
-  const work = (corners) => corners.map((c) => toWork(info.frame, c));
+  const work = (points) => points.map((c) => toWork(info.frame, c));
+  // A surface in the setup's work frame: planes, cylinders about the rotary
+  // or a sphere about the pivot.
+  const surface = (row, z) => {
+    const s = heightSurface(chart, row, z, info.readout.levels);
+    return {corners:work(s.corners), triangles:work(s.triangles), loops:s.loops.map(work), lines:s.lines.map(work)};
+  };
   const rows = heightLevels(info.block, info.value, info.readout);
   const planes = rows.filter((row) => row.z != null).map((row) => ({
-    corners:work(planeCorners(chart, row.z)), color:row.color, label:row.label, text:levelText(row),
+    ...surface(row, row.z), color:row.color, label:row.label, text:levelText(row),
     strong:S.heightHover === row.key || live === row.key,
   }));
   const ghost = S.heightGhost?.op === op.id && rows.find((row) => row.key === S.heightGhost.key);
-  if (ghost) planes.push({corners:work(planeCorners(chart, S.heightGhost.z)), color:ghost.color, ghost:true, strong:true,
-    label:ghost.label, text:levelText({z:S.heightGhost.z})});
+  if (ghost) planes.push({...surface({...ghost, surface:null}, S.heightGhost.z), color:ghost.color, ghost:true, strong:true,
+    label:ghost.label, text:levelText({z:S.heightGhost.z, radial:radial(chart)})});
   viewport.setPlanes(planes);
   S.planeTags = planes;
   placeTags();
@@ -1094,7 +1100,8 @@ function heightHover(op, hit, detail) {
   S.heightGhost = {op:op.id, key, z:at + offset};
   syncPlanes();
   const row = heightLevels(info.block, info.value, info.readout).find((r) => r.key === key);
-  return `${row?.label ?? 'Height'} · ${what} · Z ${levelText({z:at})}${offset ? ` ${offset > 0 ? '+' : '−'} ${levelText({z:Math.abs(offset)})} → ${levelText({z:at + offset})}` : ''} · Click to use`;
+  const name = radial(info.readout.chart) ? 'R' : 'Z';
+  return `${row?.label ?? 'Height'} · ${what} · ${name} ${levelText({z:at})}${offset ? ` ${offset > 0 ? '+' : '−'} ${levelText({z:Math.abs(offset)})} → ${levelText({z:at + offset})}` : ''} · Click to use`;
 }
 
 // While a height is being picked, the corners, top and bottom centres and

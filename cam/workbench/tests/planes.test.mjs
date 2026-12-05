@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chartToModel, heightLevels, levelAt, levelText, planeCorners } from '../ui/planes.js';
+import { chartToModel, depthLine, heightLevels, heightSurface, levelAt, levelText, planeCorners } from '../ui/planes.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'stockTop', label:'Stock top'}]},
@@ -39,4 +39,46 @@ test('levels and planes follow the chart axis, so a flipped setup measures down 
 test('a bottom the cuts do not reach says where they stop', () => {
   const rows = heightLevels(block, {bottom:{from:'modelBottom', offset:-1}}, {bottom:{z:-24.5}, used:{bottom:{z:-22.95, how:'deepest cut'}}});
   assert.match(rows.at(-1).source, /cuts stop at -22\.95$/);
+});
+
+// A cut that turns the part: levels are radii from the rotary axis along model x.
+const around = {surface:'cylinder', point:[-1, 0, 0], axis:[1, 0, 0], along:[0, 62]};
+
+test('heights of a cut that turns the part are radii, drawn as cylinders about the rotary', () => {
+  const turning = {heights:block.heights.map((slot) => ({...slot, supported:slot.key === 'clearance'}))};
+  const readout = {chart:around, used:{clearance:{z:24.5, how:'highest rapid'}, top:{z:11.5, how:'highest cut'}, bottom:{z:10, how:'deepest cut'}}};
+  const rows = heightLevels(turning, {}, readout);
+  assert.deepEqual(rows.map((r) => r.key), ['clearance', 'top', 'bottom'], 'the plan\'s other radii show read-only');
+  assert.equal(levelText(rows[2]), 'R 10');
+  assert.equal(levelAt(around, [30, 3, 4]), 5);
+  const surface = heightSurface(around, rows[2]);
+  for (const p of surface.corners) assert.ok(Math.abs(levelAt(around, p) - 10) < 1e-9);
+  assert.equal(surface.loops.length, 2);
+  assert.ok(surface.corners.every((p) => p[0] < 0 || p[0] > 62), 'the cylinder reaches past the stock ends');
+});
+
+test('a fixed-axis cut on the rotary shows the safe cylinder it turns inside', () => {
+  const between = {surface:'cylinder', radius:18.971, point:[0, 0, 0], axis:[1, 0, 0], how:'safe cylinder'};
+  const readout = {chart:flipped, levels:{stockTop:5, stockBottom:-27}, used:{clearance:{z:22, how:'highest rapid'}, between}};
+  const rows = heightLevels(block, {}, readout);
+  const row = rows.at(-1);
+  assert.equal(row.key, 'between');
+  assert.equal(levelText(row), 'R 18.971');
+  assert.equal(levelText(rows[0]), '22', 'the cut\'s own heights stay planes along its axis');
+  const surface = heightSurface(flipped, row, row.z, readout.levels);
+  for (const p of surface.corners) assert.ok(Math.abs(Math.hypot(p[1], p[2]) - 18.971) < 1e-9);
+  assert.ok(Math.min(...surface.corners.map((p) => p[0])) < -50 && Math.max(...surface.corners.map((p) => p[0])) > 50);
+});
+
+test('three-axis heights draw the same plane as before', () => {
+  const rows = heightLevels(block, {}, {chart:flipped, used:{clearance:{z:22, how:'highest rapid'}}});
+  assert.equal(rows.some((r) => r.key === 'between' || r.radial), false);
+  assert.deepEqual(heightSurface(flipped, rows[0]).corners, planeCorners(flipped, 22));
+});
+
+test('the depth a toolpath cuts to is a radius when it turns the part, along its axis at an index', () => {
+  assert.equal(depthLine({zMin:9.93, readouts:{heights:{chart:around, used:{bottom:{z:10}}}}}), 'Down to R 10');
+  assert.equal(depthLine({zMin:-22.1, readouts:{rotaryIndex:{A:180}, heights:{chart:flipped, used:{bottom:{z:10.7}}}}}), 'Down to Z 10.7 at A180');
+  assert.equal(depthLine({zMin:-3.5, readouts:{rotaryIndex:{A:0}, heights:{chart:flipped, used:{bottom:{z:-3.5}}}}}), 'Down to Z -3.5');
+  assert.equal(depthLine({zMin:null, readouts:{}}), '');
 });

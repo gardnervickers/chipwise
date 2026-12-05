@@ -269,6 +269,83 @@ fn bar_line(job: &Job, part: &Part) -> Result<Option<crate::RotaryLine>, String>
     })
 }
 
+/// The line a setup's part turns about, for heights measured as radii from
+/// it: the line in the model frame, the stock's and the part's extent along
+/// it, the stock's outer radius and the part's nearest and farthest
+/// vertices. None unless a table rotary carries the setup's part about a
+/// set line or a bar's own axis.
+pub(crate) fn height_line(
+    job: &Job,
+    part: &Part,
+    setup: &crate::Setup,
+) -> Result<Option<Value>, String> {
+    let carried = catalogs::rotary_machine_model(&job.machine)
+        .ok()
+        .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
+        .is_some_and(|side| side == RotarySide::Table);
+    if !carried {
+        return Ok(None);
+    }
+    let Some(line) = setup.rotary_axis.or(bar_line(job, part)?) else {
+        return Ok(None);
+    };
+    let measure = |point: [f64; 3]| {
+        let along: f64 = (0..3)
+            .map(|i| (point[i] - line.point[i]) * line.direction[i])
+            .sum();
+        let on = line.nearest(point);
+        let radius = (0..3)
+            .map(|i| (point[i] - on[i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        (along, radius)
+    };
+    let stock = job.stock.bounds(part.bbox)?;
+    let (mut along, mut outer) = ([f64::INFINITY, f64::NEG_INFINITY], 0.0_f64);
+    match job.stock.bar(part.bbox)? {
+        Some(bar) => {
+            for end in [bar.start, bar.end] {
+                let (at, _) = measure(end);
+                along = [along[0].min(at), along[1].max(at)];
+            }
+            outer = bar.radius;
+        }
+        None => {
+            for corner in 0..8 {
+                let point = std::array::from_fn(|axis| {
+                    if corner >> axis & 1 == 0 {
+                        stock.min[axis]
+                    } else {
+                        stock.max[axis]
+                    }
+                });
+                let (at, radius) = measure(point);
+                along = [along[0].min(at), along[1].max(at)];
+                outer = outer.max(radius);
+            }
+        }
+    }
+    let positions: Vec<f64> =
+        serde_json::from_value(part.mesh["positions"].clone()).unwrap_or_default();
+    let (mut near, mut far) = (f64::INFINITY, 0.0_f64);
+    for vertex in positions.chunks_exact(3) {
+        let (_, radius) = measure([vertex[0], vertex[1], vertex[2]]);
+        near = near.min(radius);
+        far = far.max(radius);
+    }
+    if !near.is_finite() {
+        near = 0.0;
+    }
+    Ok(Some(json!({
+        "point": line.point,
+        "direction": line.direction,
+        "along": along,
+        "stock_radius": outer,
+        "model_min_radius": near,
+        "model_max_radius": far,
+    })))
+}
+
 /// Where a suggested rotary line comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

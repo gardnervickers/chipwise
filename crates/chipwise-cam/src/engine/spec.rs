@@ -1210,6 +1210,8 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::WRAPPED_POCKET,
         naming: naming::NamingSpec::Fixed("Wrapped pocket"),
         client_kinds: client_aliases!(targets::WRAPPED_POCKET => ClientDisplay::named("Wrapped pocket")),
+        // Heights are radii about the rotary axis.
+        heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
         template: Some(TemplateSpec::new(&[
             "region",
@@ -1222,7 +1224,7 @@ static SPECS: &[StrategySpec] = &[
         ])),
         ..StrategySpec::new(
             ui_kinds!("Wrapped pocket", Other, targets::WRAPPED_POCKET),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER]),
+            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER, &HEIGHTS]),
             capabilities::UNMAPPED,
             || Box::new(wrapped_pocket::Planner),
         )
@@ -1232,6 +1234,8 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::TRACE,
         naming: naming::NamingSpec::Fixed("Wrapped engraving"),
         client_kinds: client_aliases!(targets::WRAPPED_TRACE => ClientDisplay::named("Wrapped engraving")),
+        // Heights are radii about the rotary axis.
+        heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
         template: Some(TemplateSpec::new(&[
             "points",
@@ -1241,7 +1245,7 @@ static SPECS: &[StrategySpec] = &[
         ])),
         ..StrategySpec::new(
             ui_kinds!("Wrapped engraving", Other, targets::WRAPPED_TRACE),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN]),
+            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &HEIGHTS]),
             capabilities::UNMAPPED,
             || Box::new(wrapped_trace::Planner),
         )
@@ -1251,10 +1255,16 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::ROTARY_ROUGH,
         naming: naming::NamingSpec::Fixed("Rotary rough"),
         client_kinds: client_aliases!(targets::ROTARY_ROUGH => ClientDisplay::named("Rotary rough")),
+        // Heights are radii about the rotary axis.
+        heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
         ..StrategySpec::new(
             ui_kinds!("Rotary rough", Other, targets::ROTARY_ROUGH),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER, &LEAVE]),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[&STEPDOWN, &STEPOVER, &LEAVE, &HEIGHTS]
+            ),
             capabilities::UNMAPPED,
             || Box::new(rotary_rough::Planner),
         )
@@ -1264,10 +1274,12 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::ROTARY_FINISH,
         naming: naming::NamingSpec::Fixed("Rotary finish"),
         client_kinds: client_aliases!(targets::ROTARY_FINISH => ClientDisplay::named("Rotary finish")),
+        // Heights are radii about the rotary axis.
+        heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
         ..StrategySpec::new(
             ui_kinds!("Rotary finish", Other, targets::ROTARY_FINISH),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPOVER]),
+            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPOVER, &HEIGHTS]),
             capabilities::UNMAPPED,
             || Box::new(rotary_finish::Planner),
         )

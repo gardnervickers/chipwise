@@ -4053,6 +4053,10 @@
           "feed_mm_min",
           "FFFFFF"
         ],
+        "heights": [
+          "heights",
+          "FFFFFF"
+        ],
         "plunge": [
           "plunge_mm_min",
           "FFFFFF"
@@ -4098,6 +4102,10 @@
         ],
         "feed_mm_min": [
           "feed_mm_min",
+          "FFFFFF"
+        ],
+        "heights": [
+          "heights",
           "FFFFFF"
         ],
         "plunge": [
@@ -5114,6 +5122,10 @@
           "feed_mm_min",
           "FFFFFF"
         ],
+        "heights": [
+          "heights",
+          "FFFFFF"
+        ],
         "plunge": [
           "plunge_mm_min",
           "FFFFFF"
@@ -5167,6 +5179,10 @@
         ],
         "feed_mm_min": [
           "feed_mm_min",
+          "FFFFFF"
+        ],
+        "heights": [
+          "heights",
           "FFFFFF"
         ],
         "plunge": [
@@ -5831,7 +5847,8 @@
         "toolId",
         "plunge",
         "stepdown",
-        "stepover"
+        "stepover",
+        "heights"
       ]
     },
     {
@@ -5844,7 +5861,8 @@
         "stickout",
         "toolId",
         "plunge",
-        "stepdown"
+        "stepdown",
+        "heights"
       ]
     },
     {
@@ -5859,7 +5877,8 @@
         "plunge",
         "stepdown",
         "stepover",
-        "leave"
+        "leave",
+        "heights"
       ]
     },
     {
@@ -5872,7 +5891,8 @@
         "stickout",
         "toolId",
         "plunge",
-        "stepover"
+        "stepover",
+        "heights"
       ]
     }
   ]

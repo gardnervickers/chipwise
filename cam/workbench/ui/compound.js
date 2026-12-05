@@ -7,7 +7,7 @@
 // value: {value}, {reset:true} to go back to the calculated value, {same:true}
 // when nothing changed, or {draft, error?} while the entry is incomplete.
 import { h, num } from '../format.js';
-import { heightLevels, levelText } from './planes.js';
+import { heightLevels, levelText, radial } from './planes.js';
 
 const SOURCES = [['whole','Whole part'],['silhouette','Silhouette of the part'],['rectangle','Rectangle'],['edgeLoop','Edge loop']];
 const CUTTER = [['center','Centre stays inside'],['inside','Cutter stays inside'],['on','Centre follows the line'],['outside','Cutter stays outside']];
@@ -212,6 +212,10 @@ const heights = {
     const live = ctx.live === field.key;
     const rows = heightLevels(block, state.value, now).map((row) => {
       const slot = slots.find((s) => s.key === row.key);
+      // A level the plan used that this toolpath does not let you set, such
+      // as the safe cylinder the part turns inside between orientations.
+      if (!slot) return `<details class="hrow" data-id="h-${h(row.key)}" data-height="${h(row.key)}" style="--hc:${row.color}">
+        <summary><i class="sw"></i><b>${h(row.label)}</b><span class="num">${h(levelText(row))}</span><small>${h(row.source)}</small></summary></details>`;
       const from = p[`${slot.key}.from`];
       const refs = [['', 'Automatic'], ...slot.references.map((r) => [r.value, r.label])];
       const point = state.value?.[slot.key]?.point;
@@ -234,7 +238,10 @@ const heights = {
       body += `<label class="check"><input type="checkbox" data-part="tip" ${p.tip ? 'checked' : ''} ${editable ? '' : 'disabled'}> Drill tip through bottom</label>`;
       if (p.tip) body += `<div class="fields">${input('breakThrough', 'Break-through depth', p.breakThrough, {disabled:!editable, placeholder:0})}</div>`;
     }
-    body += '<p class="note">Levels are along this toolpath\'s own axis, up from its work zero. A positive offset moves away from the part.</p>';
+    body += radial(now.chart)
+      ? '<p class="note">This toolpath turns the part while it cuts, so its levels are radii from the rotary axis. A positive offset moves away from the part.</p>'
+      : '<p class="note">Levels are along this toolpath\'s own axis, up from its work zero. A positive offset moves away from the part.</p>';
+    if (now.used?.between) body += '<p class="note">Turn clearance is where the tool waits while the part turns to this toolpath\'s orientation.</p>';
     return `<div class="${live ? 'live' : ''}">${wrap(field.key, body, error)}</div>`;
   },
   read(changed, state, ctx) {

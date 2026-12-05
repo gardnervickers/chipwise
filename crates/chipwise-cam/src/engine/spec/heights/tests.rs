@@ -280,3 +280,47 @@ fn support_is_published_per_strategy() {
             .any(|r| r["value"] == "chamferDiameter")
     );
 }
+
+/// A bar of radius 12 on a rotary along model x, around a part reaching
+/// from radius 10 to 12.
+fn on_the_rotary() -> Value {
+    let mut setup = upright();
+    setup["rotary_line"] = json!({
+        "point": [-1.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0], "along": [0.0, 62.0],
+        "stock_radius": 12.0, "model_min_radius": 10.0, "model_max_radius": 12.0,
+    });
+    setup
+}
+
+#[test]
+fn heights_of_a_cut_that_turns_the_part_are_radii_about_the_rotary() {
+    use crate::engine::spec::targets::WRAPPED_POCKET;
+    let frame = HeightFrame::for_operation(WRAPPED_POCKET, &on_the_rotary()).unwrap();
+    assert_eq!(frame.surface, HeightSurface::Cylinder);
+    assert_eq!(frame.level_of([30.0, 3.0, -4.0]), 5.0);
+    let resolved = resolve(
+        WRAPPED_POCKET,
+        &on_the_rotary(),
+        json!({"clearance": {"from": "stockTop", "offset": 20}}),
+    )
+    .unwrap();
+    assert_eq!(resolved.at(Slot::Clearance), Some(32.0));
+    assert_eq!(resolved.surface, HeightSurface::Cylinder);
+    // The radius is applied when the cut links, not as a planar clearance.
+    let mut map = overrides(json!({"clearance": {"from": "stockTop", "offset": 20}}));
+    apply(WRAPPED_POCKET, &mut map, &on_the_rotary()).unwrap();
+    assert!(!map.contains_key(settings::CLEARANCE.native));
+    // Only the clearance radius is honoured by a turning cut.
+    let refused = resolve(
+        WRAPPED_POCKET,
+        &on_the_rotary(),
+        json!({"retract": {"from": "stockTop", "offset": 2}}),
+    );
+    assert!(refused.is_err());
+}
+
+#[test]
+fn a_fixed_axis_cut_on_the_rotary_keeps_planes_along_its_axis() {
+    let frame = HeightFrame::for_operation(ROUGHING, &on_the_rotary()).unwrap();
+    assert_eq!(frame, HeightFrame::from_setup(&upright()).unwrap());
+}

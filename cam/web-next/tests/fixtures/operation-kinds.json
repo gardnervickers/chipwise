@@ -18351,7 +18351,8 @@
       "toolId",
       "plunge",
       "stepdown",
-      "stepover"
+      "stepover",
+      "heights"
     ],
     "schema": {
       "fields": [
@@ -18443,7 +18444,7 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": false,
+          "editable": true,
           "family": "heights",
           "widget": "heights"
         },
@@ -18573,7 +18574,7 @@
           {
             "key": "clearance",
             "label": "Clearance height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "retract",
@@ -18825,7 +18826,8 @@
       "stickout",
       "toolId",
       "plunge",
-      "stepdown"
+      "stepdown",
+      "heights"
     ],
     "schema": {
       "fields": [
@@ -18917,7 +18919,7 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": false,
+          "editable": true,
           "family": "heights",
           "widget": "heights"
         },
@@ -19035,7 +19037,7 @@
           {
             "key": "clearance",
             "label": "Clearance height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "retract",
@@ -19289,7 +19291,8 @@
       "plunge",
       "stepdown",
       "stepover",
-      "leave"
+      "leave",
+      "heights"
     ],
     "schema": {
       "fields": [
@@ -19381,7 +19384,7 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": false,
+          "editable": true,
           "family": "heights",
           "widget": "heights"
         },
@@ -19524,7 +19527,7 @@
           {
             "key": "clearance",
             "label": "Clearance height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "retract",
@@ -19776,7 +19779,8 @@
       "stickout",
       "toolId",
       "plunge",
-      "stepover"
+      "stepover",
+      "heights"
     ],
     "schema": {
       "fields": [
@@ -19868,7 +19872,7 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": false,
+          "editable": true,
           "family": "heights",
           "widget": "heights"
         },
@@ -19985,7 +19989,7 @@
           {
             "key": "clearance",
             "label": "Clearance height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "retract",

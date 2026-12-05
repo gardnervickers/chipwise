@@ -481,7 +481,8 @@
       "tool",
       "plunge_mm_min",
       "stepdown_mm",
-      "stepover_mm"
+      "stepover_mm",
+      "heights"
     ]
   },
   {
@@ -493,7 +494,8 @@
       "stickout_mm",
       "tool",
       "plunge_mm_min",
-      "stepdown_mm"
+      "stepdown_mm",
+      "heights"
     ]
   },
   {
@@ -507,7 +509,8 @@
       "plunge_mm_min",
       "stepdown_mm",
       "stepover_mm",
-      "leave"
+      "leave",
+      "heights"
     ]
   },
   {
@@ -519,7 +522,8 @@
       "stickout_mm",
       "tool",
       "plunge_mm_min",
-      "stepover_mm"
+      "stepover_mm",
+      "heights"
     ]
   }
 ]

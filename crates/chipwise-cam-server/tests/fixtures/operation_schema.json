@@ -17895,7 +17895,7 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": false,
+          "editable": true,
           "family": "heights",
           "widget": "heights"
         },
@@ -18025,7 +18025,7 @@
           {
             "key": "clearance",
             "label": "Clearance height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "retract",
@@ -18359,7 +18359,7 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": false,
+          "editable": true,
           "family": "heights",
           "widget": "heights"
         },
@@ -18477,7 +18477,7 @@
           {
             "key": "clearance",
             "label": "Clearance height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "retract",
@@ -18811,7 +18811,7 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": false,
+          "editable": true,
           "family": "heights",
           "widget": "heights"
         },
@@ -18954,7 +18954,7 @@
           {
             "key": "clearance",
             "label": "Clearance height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "retract",
@@ -19288,7 +19288,7 @@
           "choices": null,
           "default": null,
           "tier": "panel",
-          "editable": false,
+          "editable": true,
           "family": "heights",
           "widget": "heights"
         },
@@ -19405,7 +19405,7 @@
           {
             "key": "clearance",
             "label": "Clearance height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "retract",
