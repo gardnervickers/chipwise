@@ -37,10 +37,33 @@ const CONTACT_OFF: usize = 0;
 
 pub struct PolygonFlow;
 
+impl PolygonFlow {
+    /// Process-wide setting for the prepared-native closed-pocket planner.
+    pub const POCKET_MORPH_ENV: &str = "CHIPWISE_CAM_POCKET_MORPH";
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PocketMorph {
+    H2,
+    Blend,
+    Harmonic,
+}
+
+impl PocketMorph {
+    fn configured() -> Result<Self, String> {
+        match std::env::var(PolygonFlow::POCKET_MORPH_ENV).as_deref() {
+            Ok("h2") => Ok(Self::H2),
+            Ok("blend") => Ok(Self::Blend),
+            Ok("harmonic") | Err(std::env::VarError::NotPresent) => Ok(Self::Harmonic),
+            _ => Err("CHIPWISE_CAM_POCKET_MORPH must be h2, blend or harmonic".into()),
+        }
+    }
+}
+
 impl LevelPlanner for PolygonFlow {
     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
         level.validate(&[])?;
-        let plan = plan(level, incoming.model)?;
+        let plan = plan(level, incoming.model, PocketMorph::configured()?)?;
         let at = |[x, y]: Point, z_chart_depth, kind| PathPoint {
             x,
             y,
@@ -1224,7 +1247,7 @@ fn initial_stock(section: &Section, protected: &Paths64) -> Paths64 {
     union_subjects_64(&live, FillRule::NonZero)
 }
 
-fn plan(level: &Level, posted: PostedModel) -> Result<Plan, String> {
+fn plan(level: &Level, posted: PostedModel, morph: PocketMorph) -> Result<Plan, String> {
     let radius = level.tool_radius;
     let aim = level.max_engagement_rad;
     let step = level.stepover.min(radius * (1.0 - aim.cos()));
@@ -1278,7 +1301,7 @@ fn plan(level: &Level, posted: PostedModel) -> Result<Plan, String> {
         if area_paths(&intersect_64(&flow.live, &reach, FillRule::NonZero)) < (SAG * GRID).powi(2) {
             continue;
         }
-        closed::plan(&mut flow, &reach, step, &mut entries, &mut gaps)?;
+        closed::plan(&mut flow, &reach, step, morph, &mut entries, &mut gaps)?;
     }
     gaps.extend(pocket::clearance_margin(
         section, &flow.live, &reach, radius,

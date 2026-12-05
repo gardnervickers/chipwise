@@ -203,10 +203,10 @@ struct Stretch<'a> {
     gap: f64,
 }
 
-fn choose(
+pub(super) fn choose(
     trial: &Trial<'_>,
     stock: &Paths64,
-    rails: &Paths64,
+    rails: &[Path64],
     advance: f64,
     finishing: Option<&Region>,
     min_length: f64,
@@ -345,7 +345,7 @@ fn stretches(path: &Path64, counts: &[usize], (on, off): (f64, f64)) -> Paths64 
     result
 }
 
-fn certified(trial: &Trial<'_>, path: &Path64) -> bool {
+pub(super) fn certified(trial: &Trial<'_>, path: &Path64) -> bool {
     if path.len() < 2 || path.windows(2).any(|edge| edge[0] == edge[1]) {
         return false;
     }
