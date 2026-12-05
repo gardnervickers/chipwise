@@ -67,6 +67,8 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
         resolves: 0,
         timing: Timing::default(),
         metrics: std::env::var_os("CHIPWISE_CAM_FIELD_CUT_METRICS").map(|_| CutMetrics::default()),
+        offset_mode: std::env::var(PolygonFlow::FLOW_CORE_ENV).as_deref() == Ok("offset"),
+        offset_gap: None,
     };
     let reach = offset(&domain, radius, EndType::Polygon);
     for legal in pocket::components(&domain) {
@@ -154,6 +156,9 @@ struct Core<'a> {
     resolves: usize,
     timing: Timing,
     metrics: Option<CutMetrics>,
+    /// Advance by offsets of the cleared region instead of field level sets.
+    offset_mode: bool,
+    offset_gap: Option<f64>,
 }
 
 #[derive(Default)]
@@ -261,7 +266,10 @@ impl Core<'_> {
         let reach = offset(legal, self.level.tool_radius, EndType::Polygon);
         let mut touching = self.touching(legal);
         let mut topology = Topology::new(&touching, &self.live, &reach);
-        let mut fronts = if let Some(entry) = entry {
+        self.offset_gap = None;
+        let mut fronts = if self.offset_mode {
+            Vec::new()
+        } else if let Some(entry) = entry {
             let started = Instant::now();
             let field = Field::new(legal, entry, PITCH);
             self.record_solve(&field, false, started.elapsed());
@@ -364,6 +372,9 @@ impl Core<'_> {
         blocked: &Paths64,
         refresh: bool,
     ) -> Vec<Front> {
+        if self.offset_mode {
+            return Vec::new();
+        }
         let clear = difference_64(legal, touching, FillRule::NonZero);
         pocket::components(touching)
             .into_iter()
@@ -446,6 +457,9 @@ impl Core<'_> {
         interior: Option<&Region>,
         arrival: Arrival,
     ) -> Result<(), String> {
+        if self.offset_mode {
+            return self.advance_offsets(legal, rails, interior, arrival);
+        }
         for front in fronts {
             if let Some(advance) = self.advance(
                 legal,
@@ -459,6 +473,76 @@ impl Core<'_> {
                 front.gap = Some(advance.gap);
                 front.level = advance.level;
             }
+        }
+        Ok(())
+    }
+
+    /// The next pass is the boundary of the centres whose cutter still bites
+    /// the stock at a radial depth, clipped to the wall rails so the same
+    /// loop continues along the wall wherever the front reaches it. Air
+    /// outside the blank and every cut already made count as cleared.
+    fn advance_offsets(
+        &mut self,
+        legal: &Paths64,
+        rails: &Paths64,
+        interior: Option<&Region>,
+        arrival: Arrival,
+    ) -> Result<(), String> {
+        let radius = self.level.tool_radius;
+        let inside = offset(legal, -WALL_MARGIN - 2.0 / GRID, EndType::Polygon);
+        let live = self.live.clone();
+        let smooth = OFFSET_SMOOTHING * self.step;
+        if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+            let probe = offset_rings(&live, &inside, radius, 0.3 * radius, smooth);
+            let bbox = |paths: &Paths64| {
+                let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+                for p in paths.iter().flatten() {
+                    let q = mm(*p);
+                    b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
+                }
+                b
+            };
+            eprintln!(
+                "offset-state level={} live_mm2={:.1} live_bbox={:?} legal_mm2={:.1} legal_bbox={:?} inside_mm2={:.1} rings={} ring_bbox={:?} passes={}",
+                self.level.level,
+                area_paths(&live) / GRID / GRID,
+                bbox(&live),
+                area_paths(legal) / GRID / GRID,
+                bbox(legal),
+                area_paths(&inside) / GRID / GRID,
+                probe.len(),
+                bbox(&probe),
+                self.passes.len(),
+            );
+            if let Some(dump) = std::env::var_os("CHIPWISE_CAM_OFFSET_DUMP") {
+                use std::io::Write;
+                let mm_paths = |paths: &Paths64| -> Vec<Vec<[f64; 2]>> {
+                    paths.iter().map(|p| p.iter().map(|q| mm(*q)).collect()).collect()
+                };
+                let line = format!(
+                    "{{\"level\":{},\"passes\":{},\"live\":{:?},\"legal\":{:?},\"inside\":{:?},\"rings\":{:?}}}\n",
+                    self.level.level,
+                    self.passes.len(),
+                    mm_paths(&live),
+                    mm_paths(legal),
+                    mm_paths(&inside),
+                    mm_paths(&probe),
+                );
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dump) {
+                    let _ = file.write_all(line.as_bytes());
+                }
+            }
+        }
+        if let Some(advance) = self.advance(
+            legal,
+            rails,
+            interior,
+            0.0..1.0,
+            self.offset_gap,
+            arrival,
+            |iso| offset_rings(&live, &inside, radius, iso * radius, smooth),
+        )? {
+            self.offset_gap = Some(advance.gap);
         }
         Ok(())
     }
@@ -551,6 +635,16 @@ impl Core<'_> {
                 self.defer_joinable(&mut paths);
             }
             let has_paths = !paths.is_empty();
+            if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+                eprintln!(
+                    "offset-probe level={} iso={iso:.4} p95_deg={:.2} aim_deg={:.2} loads={} paths={} removal={removal:.3}",
+                    self.level.level,
+                    p95.to_degrees(),
+                    aim.to_degrees(),
+                    loads.len(),
+                    paths.len(),
+                );
+            }
             if p95 <= aim {
                 low = iso;
                 if has_paths {
@@ -616,7 +710,9 @@ impl Core<'_> {
     }
 
     fn minimum_load(&self) -> f64 {
-        self.level.max_engagement_rad * 0.25
+        // Offset rings keep their light stretches so a ring stays one pass.
+        let fraction = if self.offset_mode { 0.05 } else { 0.25 };
+        self.level.max_engagement_rad * fraction
     }
 
     fn limit(&self) -> f64 {
@@ -732,6 +828,10 @@ impl Core<'_> {
             let open = path.first() != path.last();
             let approach = if self.nearby_clear_start(mm(path[0]), position) {
                 0
+            } else if self.offset_mode
+                && let Some(chords) = self.trimmed_lead(&mut path, &gauge)
+            {
+                chords
             } else if open && self.extend_air(&mut path, &gauge, true) {
                 1
             } else {
@@ -742,7 +842,10 @@ impl Core<'_> {
                 }
             };
             let cut_end = path.len();
-            if open && !self.extend_air(&mut path, &gauge, false) {
+            if open
+                && !self.extend_air(&mut path, &gauge, false)
+                && !(self.offset_mode && self.normal_lead(&mut path, &gauge, false))
+            {
                 self.depart_into_clear(&mut path);
             }
             let Some(exit) = retreat_floor_exit(&mut path, self.posted, radius) else {
@@ -767,6 +870,29 @@ impl Core<'_> {
                 metrics.rings += usize::from(!wall);
                 self.timing.cut_metrics += started.elapsed();
             }
+            if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+                let length: f64 = points.windows(2).map(|w| distance(w[0], w[1])).sum();
+                eprintln!(
+                    "offset-pass level={} n={} wall={wall} approach={approach} departure={departure} points={} length={length:.2} from={:?} to={:?}",
+                    self.level.level,
+                    self.passes.len(),
+                    points.len(),
+                    points[0],
+                    points[points.len() - 1],
+                );
+                if let Some(dump) = std::env::var_os("CHIPWISE_CAM_OFFSET_DUMP") {
+                    use std::io::Write;
+                    let line = format!(
+                        "{{\"pass\":{},\"level\":{},\"approach\":{approach},\"departure\":{departure},\"points\":{:?}}}\n",
+                        self.passes.len(),
+                        self.level.level,
+                        points,
+                    );
+                    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dump) {
+                        let _ = file.write_all(line.as_bytes());
+                    }
+                }
+            }
             self.clear(&path);
             self.passes.push(Pass {
                 points,
@@ -779,6 +905,137 @@ impl Core<'_> {
             });
         }
         self.passes.len() != before
+    }
+
+    /// Enter or leave on an arc tangent to the pass from its cleared side
+    /// (the left of a climb cut), so the bite builds up to the pass load
+    /// instead of arriving across the band.
+    fn normal_lead(&self, path: &mut Path64, gauge: &Gauge, start: bool) -> bool {
+        let radius = self.level.tool_radius;
+        if path.len() < 2 {
+            return false;
+        }
+        let (station, heading) = if start {
+            (mm(path[0]), direction(mm(path[0]), mm(path[1])))
+        } else {
+            let n = path.len();
+            (mm(path[n - 1]), direction(mm(path[n - 2]), mm(path[n - 1])))
+        };
+        let normal = [-heading[1], heading[0]];
+        let stock = if start {
+            self.live.clone()
+        } else {
+            difference_64(&self.live, &sweep(path, radius), FillRule::NonZero)
+        };
+        // The adapter links to the lead's far end, so that end keeps the
+        // link clearance from the stock.
+        let touching = Region::indexed(&offset(&stock, radius + LINK_MARGIN, EndType::Polygon));
+        let exit_gauge;
+        let gauge = if start {
+            gauge
+        } else {
+            exit_gauge = Gauge::new(&stock, radius);
+            &exit_gauge
+        };
+        // Along the pass: backwards for an entry, forwards for an exit.
+        let along = if start { -1.0 } else { 1.0 };
+        let mut why = String::new();
+        for scale in [2.0, 1.5, 3.0, 1.0, 0.75, 0.6, 0.5, 0.4, 0.3] {
+            let bend = scale * radius;
+            let arc = |angle: f64| -> Point {
+                let (sin, cos) = angle.sin_cos();
+                std::array::from_fn(|i| {
+                    station[i] + bend * (1.0 - cos) * normal[i] + along * bend * sin * heading[i]
+                })
+            };
+            let steps = ((bend * std::f64::consts::FRAC_PI_2) / SAMPLE).ceil().max(8.0) as usize;
+            let mut lead = vec![station];
+            let mut clear = false;
+            for k in 1..=steps {
+                let p = arc(std::f64::consts::FRAC_PI_2 * k as f64 / steps as f64);
+                if !self.domain.legal(*lead.last().unwrap(), p) {
+                    why += &format!(" {scale}:illegal@{k}/{steps}");
+                    break;
+                }
+                lead.push(p);
+                if !touching.contains(p) {
+                    clear = true;
+                    break;
+                }
+            }
+            if !clear && lead.len() == steps + 1 {
+                // Past a quarter turn, continue square out of the cut.
+                let end = *lead.last().unwrap();
+                let mut d = SAMPLE;
+                while d <= 2.0 * radius {
+                    let p = std::array::from_fn(|i| end[i] + d * normal[i]);
+                    if !self.domain.legal(*lead.last().unwrap(), p) {
+                        why += &format!(" {scale}:illegal-out");
+                        break;
+                    }
+                    lead.push(p);
+                    if !touching.contains(p) {
+                        clear = true;
+                        break;
+                    }
+                    d += SAMPLE;
+                }
+            }
+            if !clear {
+                why += &format!(" {scale}:touching");
+                continue;
+            }
+            let mut lead: Path64 = lead.into_iter().map(scaled).collect();
+            if start {
+                lead.reverse();
+            }
+            remove_short_chords(&mut lead);
+            if lead.len() < 2 {
+                continue;
+            }
+            if !gauge.fits(&lead, self.limit()) {
+                let probes = gauge.probes(&lead);
+                let worst = probes
+                    .iter()
+                    .map(|probe| probe.middle.angle().to_degrees())
+                    .fold(0.0, f64::max);
+                why += &format!(" {scale}:fits(max{worst:.0})");
+                continue;
+            }
+            if start {
+                let chords = lead.len() - 1;
+                lead.pop();
+                path.splice(..0, lead);
+                return chords > 0;
+            }
+            path.extend(lead.into_iter().skip(1));
+            return true;
+        }
+        if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
+            eprintln!("normal-lead start={start} station={station:?} fail{why}");
+        }
+        false
+    }
+
+    /// Find an arc entry, moving the start forward along the pass where the
+    /// walls leave no room for one. Stock skipped at the head is thin and
+    /// lies against the wall; the wall offset of a later ring takes it with
+    /// the wall on the climb side.
+    fn trimmed_lead(&self, path: &mut Path64, gauge: &Gauge) -> Option<usize> {
+        let radius = self.level.tool_radius;
+        let mut trimmed = path.clone();
+        let mut skipped = 0.0;
+        while skipped <= OFFSET_TRIM * radius && trimmed.len() >= 2 {
+            let before = trimmed.len();
+            if self.normal_lead(&mut trimmed, gauge, true) {
+                let chords = trimmed.len() - before;
+                *path = trimmed;
+                return Some(chords);
+            }
+            trimmed = trim_head(&trimmed, SAMPLE);
+            skipped += SAMPLE;
+        }
+        None
     }
 
     fn nearby_clear_start(&self, start: Point, previous: Option<Point>) -> bool {
@@ -1212,6 +1469,53 @@ fn stretches(
         result.last_mut().unwrap().extend(head.into_iter().skip(1));
     }
     result
+}
+
+/// Opening radius, as a fraction of the stepover, that rounds the corners
+/// of each offset ring.
+const OFFSET_SMOOTHING: f64 = 0.5;
+const OFFSET_SKIM: f64 = 0.05;
+const OFFSET_TRIM: f64 = 0.75;
+
+/// Drop `length` from the start of an open path.
+fn trim_head(path: &Path64, length: f64) -> Path64 {
+    let mut left = length;
+    for i in 1..path.len() {
+        let [a, b] = [mm(path[i - 1]), mm(path[i])];
+        let span = distance(a, b);
+        if span > left {
+            let mut rest = vec![scaled(mix(a, b, left / span))];
+            rest.extend_from_slice(&path[i..]);
+            return rest;
+        }
+        left -= span;
+    }
+    Vec::new()
+}
+
+/// Boundaries of the tool-centre region whose cutter reaches the stock to
+/// `depth`, inside the wall rails, oriented with the stock on the right.
+/// Centres where the cutter bites `depth` into the stock, joined with the
+/// centres the walls keep it out of while it still touches stock there. The
+/// boundary therefore follows the wall offset wherever the stock left against
+/// a wall is thinner than `depth`, so thin skins and junctions join the ring.
+fn offset_rings(live: &Paths64, inside: &Paths64, radius: f64, depth: f64, smooth: f64) -> Paths64 {
+    let biting = offset(live, radius - depth, EndType::Polygon);
+    let touching = offset(live, radius - OFFSET_SKIM, EndType::Polygon);
+    let walled = difference_64(&touching, inside, FillRule::NonZero);
+    let mut region = union_64(&biting, &walled, FillRule::NonZero);
+    if smooth > 0.0 {
+        region = offset(&offset(&region, -smooth, EndType::Polygon), smooth, EndType::Polygon);
+    }
+    region
+        .into_iter()
+        .filter(|path| path.len() > 2)
+        .map(|mut path| {
+            path.reverse();
+            path.push(path[0]);
+            path
+        })
+        .collect()
 }
 
 #[cfg(test)]
