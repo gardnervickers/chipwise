@@ -1,6 +1,7 @@
 // The left pane: job-level rows (stock, machine), then each setup with its
 // own workholding row and its toolpaths. Setups collapse.
 import { $, clock, h } from '../format.js';
+import { elapsed, rowText } from '../contracts/progress.js';
 
 export class Tree {
   constructor(pane, {onSelect, onSetup, onReorder, onAdd, onFocus}) {
@@ -79,7 +80,7 @@ export class Tree {
         <span class="num fade">${clock(setup.time)}</span>
         <span class="lock fade" role="button" data-focus="${h(setup.id)}" title="${lock}" aria-label="${lock}" aria-pressed="${focus === setup.id}">${LOCK}</span>
         <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
-        <div class="kids${shut ? ' shut' : ''}"><div><div class="schips">${chips(setup.id)}</div>${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
+        <div class="kids${shut ? ' shut' : ''}"><div><div class="schips">${chips(setup.id)}</div>${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id), took:elapsed(planning)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
     }
     this.list.innerHTML = out;
     $('#total').textContent = total ? clock(total) : '';
@@ -96,9 +97,9 @@ export class Tree {
 
 const LOCK = '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="3.6"/><path d="M6 .8v2M6 9.2v2M.8 6h2M9.2 6h2"/></svg>';
 
-function opRow(op, {selected, current, done, plan}) {
+function opRow(op, {selected, current, done, plan, took}) {
   const off = op.enabled === false;
-  if (plan && !off) return planRow(op, plan, selected === op.id);
+  if (plan && !off) return planRow(op, plan, selected === op.id, took);
   const refused = !off && (op.refusal || op.status === 'refused' || op.status === 'unavailable');
   const cls = ['op', current === op.id || selected === op.id ? 'on' : '', done.has(op.id) ? 'done' : '', off ? 'off' : '', refused ? 'warn' : ''];
   const time = op.playbackTime ?? (op.time > 0 ? op.time : null);
@@ -117,8 +118,8 @@ function addRow(setup, on) {
 
 // A toolpath while the plan is being made: a spinning ring on the one being
 // calculated, a check on the ones finished, the rest waiting their turn.
-function planRow(op, plan, on) {
-  const label = {calc:'Calculating…', built:'Calculated', queued:'Waiting'}[plan];
+function planRow(op, plan, on, took) {
+  const label = rowText(plan, plan === 'calc' ? took : '');
   return `<button class="op plan-${plan}${on ? ' on' : ''}" data-select="${h(op.id)}" data-type="toolpath" draggable="true">
     <span class="n">${plan === 'built' ? '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.4 5 8.8l4.5-5.3"/></svg>' : h(op.n)}</span>
     <span class="fade" style="min-width:0"><b>${h(op.name)}</b><small>${label}</small></span><span class="num fade"></span></button>`;
