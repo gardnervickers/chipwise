@@ -105,7 +105,7 @@ pub(super) fn finish(
                 );
             }
         }
-        eprintln!("prepared audit: end");
+        eprintln!("prepared audit: end {:.3} ms", report.audit_ms);
     }
     report.failure = verdict.as_ref().err().map(ToString::to_string);
     job.pattern.record_prepared_audit(&report)?;

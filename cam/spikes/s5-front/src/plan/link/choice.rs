@@ -175,7 +175,7 @@ pub(super) fn choose(
     query: Request<'_>,
     router: &mut Router,
     pocket_shortcut: bool,
-    air_loops: bool,
+    field_links: bool,
 ) -> Option<Vec<PathPoint>> {
     let Request {
         from,
@@ -190,15 +190,26 @@ pub(super) fn choose(
     let [a, b] = [from.xy(), to.xy()];
     let max_fed_mm = MAX_FED_AIR_DIAMETERS * 2.0 * radius;
     let at_floor = from.z_chart_depth == depth && to.z_chart_depth == depth && a != b;
-    if air_loops
+    let floor_budget = 4.0 * radius;
+    let nearby = distance(a, b) <= floor_budget;
+    let within_floor_budget = |route: &Choice| {
+        std::iter::once(from)
+            .chain(route.points.iter().copied())
+            .zip(route.points.iter())
+            .map(|(a, b)| distance(a.xy(), b.xy()))
+            .sum::<f64>()
+            <= floor_budget
+    };
+    if field_links
+        && nearby
         && at_floor
         && stock.outside_blank(a, a)
         && stock.outside_blank(b, b)
-        && let Some(route) = query.air_loop()
+        && let Some(route) = query.air_loop().filter(within_floor_budget)
     {
         return Some(route.points);
     }
-    let prefer_floor = pocket_shortcut && at_floor && distance(a, b) <= 4.0 * radius;
+    let prefer_floor = (pocket_shortcut || field_links) && at_floor && nearby;
     if prefer_floor && query.fed_air(a, b) {
         return Some(vec![at(b, depth, MoveKind::Link)]);
     }
@@ -215,17 +226,18 @@ pub(super) fn choose(
     };
     let mut shortcut = None;
     let mut floor_offer = |choice: Option<Choice>| {
+        let choice = choice.filter(|route| !field_links || within_floor_budget(route));
         if prefer_floor
-            && choice
-                .as_ref()
-                .is_some_and(|route| short_floor_link(from, &route.points, depth, radius))
+            && choice.as_ref().is_some_and(|route| {
+                field_links || short_floor_link(from, &route.points, depth, radius)
+            })
         {
             offer(&mut shortcut, choice);
         } else {
             offer(&mut best, choice);
         }
     };
-    if at_floor && domain.legal(a, a) && domain.legal(b, b) {
+    if at_floor && (!field_links || nearby) && domain.legal(a, a) && domain.legal(b, b) {
         let near = distance(a, b) <= max_fed_mm;
         let exterior = stock.outside_blank(a, b);
         let direct = (near || exterior) && query.fed_air(a, b);
@@ -271,6 +283,15 @@ pub(super) fn choose(
         };
         let minimum = (stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN).max(minimum_lift);
         let lift = |height, route| lifted_path(from, to, stock, height, rapid_floor, route);
+        if field_links {
+            let height = if nearby {
+                minimum
+            } else {
+                minimum.max(stock.model.blank_max[2] + LINK_MARGIN)
+            };
+            return Some(lift(height, vec![b]));
+        }
+
         offer(&mut best, Some(query.price(lift(minimum, vec![b]), false)));
         let shelf = (stock
             .clear_height(a, a, LINK_MARGIN)

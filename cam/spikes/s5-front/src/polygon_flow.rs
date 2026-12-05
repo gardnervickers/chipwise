@@ -157,7 +157,7 @@ fn submit(
     Ok(Planned::from_path(points, passes, leads)
         .with_entries(plan.entries)
         .with_pocket_shortcuts(pocket_shortcuts)
-        .with_air_loops(field)
+        .with_field_links(field)
         .with_gaps(gaps))
 }
 
