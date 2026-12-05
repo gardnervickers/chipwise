@@ -295,7 +295,14 @@ pub(super) fn choose(
             } else {
                 minimum.max(stock.model.blank_max[2] + LINK_MARGIN)
             };
-            return Some(lift(height, vec![b]));
+            let low = lift(height, vec![b]);
+            if !nearby && rapid_floor > height {
+                let rapid = lift(rapid_floor, vec![b]);
+                if path_seconds(from, &rapid, stock) < path_seconds(from, &low, stock) {
+                    return Some(rapid);
+                }
+            }
+            return Some(low);
         }
 
         offer(&mut best, Some(query.price(lift(minimum, vec![b]), false)));

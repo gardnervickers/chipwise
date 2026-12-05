@@ -60,7 +60,7 @@ impl SectionTravelStock {
     }
 
     pub(crate) fn stamp(&mut self, from: PathPoint, to: PathPoint) {
-        if !to.kind.is_cut_pass() && !to.kind.is_entry() {
+        if !to.kind.is_cut_pass() && !to.kind.is_entry() && to.kind != MoveKind::Lead {
             return;
         }
         let from = self.frame.local_path_point(from, self.depth);
