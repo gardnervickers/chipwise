@@ -90,12 +90,27 @@ impl Planned {
         self.points.first().copied()
     }
 
+    pub(super) fn uses_field_links(&self) -> bool {
+        self.field_links
+    }
+
     pub(super) fn certify(
         self,
         level: &Level,
         stock: &mut ClearedColumns,
         rapid_floor: f64,
     ) -> Result<Certified, String> {
+        self.certify_from(level, stock, rapid_floor, None)
+    }
+
+    pub(super) fn certify_from(
+        self,
+        level: &Level,
+        stock: &mut ClearedColumns,
+        rapid_floor: f64,
+        incoming_pose: Option<PathPoint>,
+    ) -> Result<Certified, String> {
+        let started = std::time::Instant::now();
         let mut link_time = std::time::Duration::ZERO;
         level.validate(&self.points)?;
         if self.lead_tags.iter().any(|tag| {
@@ -108,9 +123,9 @@ impl Planned {
         let domain = TravelDomain::new(&level.section, level.tool_radius);
         let mut connections =
             link::Connections::new(level, &domain, rapid_floor)?.with_field_links(self.field_links);
-        let mut path: Path = self.anchor().into_iter().collect();
-        if path
-            .first()
+        let anchor = self.anchor();
+        let mut path: Path = incoming_pose.or(anchor).into_iter().collect();
+        if anchor
             .is_some_and(|anchor| anchor.z_chart_depth < stock.model.blank_max[2] + LINK_MARGIN)
         {
             return Err("Level anchor is below blank clearance".into());
@@ -163,7 +178,21 @@ impl Planned {
             let active = trial.as_mut().unwrap_or(&mut *stock);
             let pocket_shortcut = self.pocket_shortcuts.binary_search(&index).is_ok();
             let link_started = std::time::Instant::now();
-            let connected = connections.connect_pass(&mut path, start, active, pocket_shortcut)
+            let interlevel = incoming_pose.is_some() && pass_ends.is_empty();
+            let connected = (interlevel
+                && (connections.stay_down_to_level(&mut path, start, active)
+                    || arrival::recover_ramp(&mut path, start, next, active, level, &connections)
+                    || arrival::recover_helix(
+                        &mut path,
+                        start,
+                        next,
+                        active,
+                        level,
+                        &domain,
+                        rapid_floor,
+                    )
+                    || arrival::recover_plunge(&mut path, start, active, &connections)))
+                || connections.connect_pass(&mut path, start, active, pocket_shortcut)
                 || arrival::recover_open_lead(
                     &mut path,
                     start,
@@ -180,8 +209,15 @@ impl Planned {
                     level,
                     &mut connections,
                 )
-                || arrival::recover_ramp(&mut path, start, next, active, level, &connections)
-                || arrival::recover_plunge(&mut path, start, active, &connections);
+                || (!interlevel
+                    && (arrival::recover_ramp(
+                        &mut path,
+                        start,
+                        next,
+                        active,
+                        level,
+                        &connections,
+                    ) || arrival::recover_plunge(&mut path, start, active, &connections)));
             link_time += link_started.elapsed();
             if !connected {
                 skipped.push(cut.iter().map(|point| point.xy()).collect());
@@ -229,17 +265,21 @@ impl Planned {
         if pass_ends.is_empty() {
             path.clear();
         }
+        let gaps_started = std::time::Instant::now();
+        let skipped = crate::polygon_flow::missed_arrival_gaps(level, stock, &skipped);
         if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
             eprintln!(
-                "adaptive-link level={} ms={:.3}",
+                "adaptive-link level={} ms={:.3} certify_ms={:.3} gap_ms={:.3}",
                 level.level,
-                link_time.as_secs_f64() * 1_000.0
+                link_time.as_secs_f64() * 1_000.0,
+                started.elapsed().as_secs_f64() * 1_000.0,
+                gaps_started.elapsed().as_secs_f64() * 1_000.0,
             );
         }
         Ok(Certified {
             path,
             pass_ends,
-            skipped: crate::polygon_flow::missed_arrival_gaps(level, stock, &skipped),
+            skipped,
         })
     }
 }

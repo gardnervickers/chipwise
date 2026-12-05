@@ -163,6 +163,33 @@ impl<'a> Connections<'a> {
         true
     }
 
+    /// The destination floor is the deepest point of the diagonal. Its
+    /// inflated, cleared corridor bounds the complete interlevel sweep.
+    pub(super) fn stay_down_to_level(
+        &self,
+        output: &mut Vec<PathPoint>,
+        target: PathPoint,
+        stock: &ClearedColumns,
+    ) -> bool {
+        let from = *output.last().expect("level has a previous pose");
+        if same_pose(from, target) {
+            return true;
+        }
+        let [a, b] = [from.xy(), target.xy()];
+        let depth = from.z_chart_depth.min(target.z_chart_depth);
+        if (a[0] - b[0]).hypot(a[1] - b[1]) > (4.0 * self.level.tool_radius).min(30.0)
+            || !self.domain.legal(a, b)
+            || !stock.clear_link(a, b, depth)
+        {
+            return false;
+        }
+        output.push(PathPoint {
+            kind: MoveKind::Link,
+            ..target
+        });
+        true
+    }
+
     pub(super) fn rewind(&mut self) {
         *self = Self::new(self.level, self.domain, self.rapid_floor)
             .expect("level already supports clearance tracking")

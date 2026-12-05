@@ -623,17 +623,25 @@ impl ClearedColumns {
         let mut capsules = Vec::new();
         for i in indices {
             let [a, b] = self.sweeps[i];
-            if b.kind.is_cut_pass() && a.xy() != b.xy() {
+            if (b.kind.is_cut_pass() || b.kind == MoveKind::Lead) && a.xy() != b.xy() {
                 let retained = self.retained_cut_ends(i);
                 let [qa, qb] = [a, b].map(posted_pose);
                 if retained == [true; 2] {
                     if let Some(line) = clip_sweep(qa, qb, top, z) {
+                        if line.contains(&p) {
+                            cache.posted.insert(key, true);
+                            return true;
+                        }
                         capsules.push((line, self.radius));
                     }
                     continue;
                 }
                 for (known, end) in retained.into_iter().zip([qa, qb]) {
                     if known && (top..=z).contains(&end.z_chart_depth) {
+                        if end.xy() == p {
+                            cache.posted.insert(key, true);
+                            return true;
+                        }
                         capsules.push(([end.xy(); 2], self.radius));
                     }
                 }
@@ -994,7 +1002,7 @@ fn posted_pose(p: PathPoint) -> PathPoint {
 /// Use a wider test than the post's collinear merge so an ambiguous interior
 /// vertex never supplies an exact posted cap.
 fn may_merge_cuts([a, b]: [PathPoint; 2], [c, d]: [PathPoint; 2]) -> bool {
-    b.kind.is_cut_pass()
+    (b.kind.is_cut_pass() || b.kind == MoveKind::Lead)
         && b.kind == d.kind
         && (b.z_chart_depth - c.z_chart_depth).abs() <= POSTED_TOLERANCE_MM
         && segment_distance_sq(b.xy(), c.xy(), c.xy()) <= POSTED_TOLERANCE_MM.powi(2)
@@ -1050,6 +1058,29 @@ mod tests {
 
         stock.stamp(cut(from), cut([2.3, 0.25]));
         assert!(stock.posted_strip_caps_stable(from, to, depth));
+    }
+
+    #[test]
+    fn posted_cleared_column_can_reuse_the_end_of_a_planar_removing_lead() {
+        let model = PostedModel {
+            cut_feed_mm_min: 1_200.0,
+            entry_feed_mm_min: 300.0,
+            flute_length_mm: 12.0,
+            blank_min: [-20.0, -20.0, -8.0],
+            blank_max: [20.0, 20.0, 0.0],
+        };
+        let mut stock = ClearedColumns::from_radius(1.0, model).unwrap();
+        let at = |[x, y]: Point| PathPoint {
+            x,
+            y,
+            z_chart_depth: -2.0,
+            kind: MoveKind::Lead,
+        };
+        let exit = [3.0, 2.0];
+        assert!(!stock.clear_posted_axial(exit, -2.0));
+        stock.stamp(at([0.0, 0.0]), at(exit));
+        assert!(stock.clear_posted_axial(exit, -2.0));
+        assert!(!stock.clear_posted_axial(exit, -2.5));
     }
 }
 

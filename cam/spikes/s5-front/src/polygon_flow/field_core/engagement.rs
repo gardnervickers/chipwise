@@ -37,9 +37,20 @@ impl Probe {
 pub(super) struct Gauge {
     region: Region,
     radius: f64,
-    bottom: f64,
-    edges: Vec<[Point; 2]>,
-    rows: Vec<Vec<usize>>,
+    low: Point,
+    high: Point,
+    pitch: Point,
+    dimensions: [usize; 2],
+    edges: Vec<Edge>,
+    bins: Vec<Vec<usize>>,
+}
+
+struct Edge {
+    a: Point,
+    delta: Point,
+    inverse_length_squared: f64,
+    low: Point,
+    high: Point,
 }
 
 impl Gauge {
@@ -48,62 +59,88 @@ impl Gauge {
             .iter()
             .flat_map(|path| path.iter().zip(path.iter().cycle().skip(1)))
             .filter(|(a, b)| a != b)
-            .map(|(&a, &b)| [mm(a), mm(b)])
+            .map(|(&a, &b)| {
+                let [a, b] = [mm(a), mm(b)];
+                let delta = sub(b, a);
+                Edge {
+                    a,
+                    delta,
+                    inverse_length_squared: dot(delta, delta).recip(),
+                    low: std::array::from_fn(|i| a[i].min(b[i]) - radius),
+                    high: std::array::from_fn(|i| a[i].max(b[i]) + radius),
+                }
+            })
             .collect();
-        let ys = edges.iter().flatten().map(|p| p[1]);
-        let bottom = ys.clone().reduce(f64::min).unwrap_or(0.0) - radius;
-        let top = ys.reduce(f64::max).unwrap_or(0.0) + radius;
-        let row = |y| ((y - bottom) / radius) as usize;
-        let mut rows = vec![Vec::new(); row(top) + 1];
-        for (i, &[a, b]) in edges.iter().enumerate() {
-            for bin in &mut rows[row(a[1].min(b[1]) - radius)..=row(a[1].max(b[1]) + radius)] {
-                bin.push(i);
+        let low = std::array::from_fn(|i| {
+            edges
+                .iter()
+                .map(|e| e.low[i])
+                .reduce(f64::min)
+                .unwrap_or(0.0)
+        });
+        let high = std::array::from_fn(|i| {
+            edges
+                .iter()
+                .map(|e| e.high[i])
+                .reduce(f64::max)
+                .unwrap_or(0.0)
+        });
+        let pitch = std::array::from_fn(|i| radius.max((high[i] - low[i]) / 128.0));
+        let index = |p: Point| -> [usize; 2] {
+            std::array::from_fn(|i| ((p[i] - low[i]) / pitch[i]) as usize)
+        };
+        let dimensions = index(high).map(|n| n + 1);
+        let mut bins = vec![Vec::new(); dimensions[0] * dimensions[1]];
+        for (i, edge) in edges.iter().enumerate() {
+            let [x0, y0] = index(edge.low);
+            let [x1, y1] = index(edge.high);
+            for y in y0..=y1 {
+                for bin in &mut bins[y * dimensions[0] + x0..=y * dimensions[0] + x1] {
+                    bin.push(i);
+                }
             }
         }
         Self {
             region: Region::indexed(stock),
             radius,
-            bottom,
+            low,
+            high,
+            pitch,
+            dimensions,
             edges,
-            rows,
+            bins,
         }
     }
 
     fn at(&self, centre: Point, tangent: Point, crossings: &mut Vec<f64>) -> Load {
-        if centre[1] < self.bottom {
+        if (0..2).any(|i| centre[i] < self.low[i] || centre[i] > self.high[i]) {
             return Load::default();
         }
-        let Some(row) = self
-            .rows
-            .get(((centre[1] - self.bottom) / self.radius) as usize)
-        else {
-            return Load::default();
-        };
+        let [x, y] = std::array::from_fn(|i| ((centre[i] - self.low[i]) / self.pitch[i]) as usize);
+        let bin = &self.bins[y * self.dimensions[0] + x];
         let normal = [-tangent[1], tangent[0]];
         crossings.clear();
         crossings.extend([-FRAC_PI_2, 0.0, FRAC_PI_2]);
-        for &i in row {
-            let [a, b] = self.edges[i];
-            if centre[0] < a[0].min(b[0]) - self.radius
-                || centre[0] > a[0].max(b[0]) + self.radius
-                || centre[1] < a[1].min(b[1]) - self.radius
-                || centre[1] > a[1].max(b[1]) + self.radius
+        for &i in bin {
+            let edge = &self.edges[i];
+            if centre[0] < edge.low[0]
+                || centre[0] > edge.high[0]
+                || centre[1] < edge.low[1]
+                || centre[1] > edge.high[1]
             {
                 continue;
             }
-            let edge = sub(b, a);
-            let start = sub(a, centre);
-            let len2 = dot(edge, edge);
-            let closest = -dot(start, edge) / len2;
-            let cross = start[0] * edge[1] - start[1] * edge[0];
-            let discriminant = self.radius.powi(2) - cross * cross / len2;
+            let start = sub(edge.a, centre);
+            let closest = -dot(start, edge.delta) * edge.inverse_length_squared;
+            let cross = start[0] * edge.delta[1] - start[1] * edge.delta[0];
+            let discriminant = self.radius.powi(2) - cross * cross * edge.inverse_length_squared;
             if discriminant <= 0.0 {
                 continue;
             }
-            let delta = (discriminant / len2).sqrt();
+            let delta = (discriminant * edge.inverse_length_squared).sqrt();
             for t in [closest - delta, closest + delta] {
                 if (0.0..=1.0).contains(&t) {
-                    let hit = mix(start, sub(b, centre), t);
+                    let hit = std::array::from_fn(|i| start[i] + t * edge.delta[i]);
                     let forward = dot(hit, tangent);
                     if forward > 0.0 {
                         crossings.push(dot(hit, normal).atan2(forward));
@@ -144,6 +181,46 @@ impl Gauge {
                     middle: self.at(mix(a, b, 0.5), tangent, &mut crossings),
                     ends: [a, b].map(|p| self.at(p, tangent, &mut crossings)),
                 }
+            })
+            .collect()
+    }
+
+    pub(super) fn midpoint_load(&self, edge: &[Point64]) -> Load {
+        let [a, b] = [mm(edge[0]), mm(edge[1])];
+        self.at(mix(a, b, 0.5), direction(a, b), &mut Vec::new())
+    }
+
+    pub(super) fn midpoints(&self, path: &Path64) -> Vec<Load> {
+        let mut crossings = Vec::new();
+        path.windows(2)
+            .map(|edge| {
+                let [a, b] = [mm(edge[0]), mm(edge[1])];
+                self.at(mix(a, b, 0.5), direction(a, b), &mut crossings)
+            })
+            .collect()
+    }
+
+    /// Reuse the spacing probes. A chord excluded by its midpoint cannot
+    /// contribute to a stretch, so its endpoints need no circle intersection.
+    pub(super) fn probes_with_midpoints(
+        &self,
+        path: &Path64,
+        middles: &[Load],
+        minimum: f64,
+        limit: f64,
+    ) -> Vec<Probe> {
+        let mut crossings = Vec::new();
+        path.windows(2)
+            .zip(middles)
+            .map(|(edge, &middle)| {
+                let ends = if middle.angle() > 0.85 * minimum && middle.climb(limit) {
+                    let [a, b] = [mm(edge[0]), mm(edge[1])];
+                    let tangent = direction(a, b);
+                    [a, b].map(|p| self.at(p, tangent, &mut crossings))
+                } else {
+                    [middle; 2]
+                };
+                Probe { middle, ends }
             })
             .collect()
     }

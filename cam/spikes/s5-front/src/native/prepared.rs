@@ -32,6 +32,10 @@ impl Schedule {
         }
     }
 
+    pub(super) fn tail(&self) -> Option<PathPoint> {
+        self.tail.map(|(point, _)| point)
+    }
+
     pub(super) fn bridge(
         &mut self,
         level: usize,
