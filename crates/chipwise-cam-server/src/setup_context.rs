@@ -180,7 +180,11 @@ impl SetupContext {
             return touch_off.clone();
         }
         let at = self.touch_off_point();
-        match self.origin.offset.filter(|offset| offset.iter().any(|v| *v != 0.)) {
+        match self
+            .origin
+            .offset
+            .filter(|offset| offset.iter().any(|v| *v != 0.))
+        {
             Some(offset) => {
                 let shift = offset
                     .iter()
