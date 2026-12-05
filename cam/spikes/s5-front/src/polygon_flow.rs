@@ -20,6 +20,7 @@ use crate::{
 mod arrival_gap;
 mod closed;
 mod field_core;
+mod guided;
 mod open_bay;
 mod open_exit;
 mod pocket;
@@ -70,8 +71,13 @@ impl LevelPlanner for PolygonFlow {
             Ok("field" | "offset") | Err(std::env::VarError::NotPresent) => {
                 return field_core::FieldPlanner.plan(level, incoming)
             }
+            Ok("guided") => return guided::GuidedPlanner.plan(level, incoming),
             Ok("polygon") => {}
-            _ => return Err("CHIPWISE_CAM_FLOW_CORE must be polygon, field or offset".into()),
+            _ => {
+                return Err(
+                    "CHIPWISE_CAM_FLOW_CORE must be polygon, field, offset or guided".into(),
+                );
+            }
         }
         let plan = plan(level, incoming.model, PocketMorph::configured()?)?;
         submit(plan, level, incoming, false)

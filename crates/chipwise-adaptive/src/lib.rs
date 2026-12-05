@@ -33,6 +33,9 @@ const OVER: f64 = 1.25;
 const MIN_PASS_AREA: f64 = 0.5;
 const MIN_PASS_LENGTH: f64 = 3.0;
 const MAX_PASSES: usize = 20_000;
+/// Output chords stay this close (mm) to the marched path.
+const CUT_TOLERANCE: f64 = 0.004;
+const LINK_TOLERANCE: f64 = 0.02;
 /// Link resampling, mm.
 const LINK_SPACING: f64 = 0.5;
 /// Material the tool can cut less than this many coarse cells into is out of
@@ -126,6 +129,47 @@ fn unit(v: P) -> P {
     if l > 0.0 { [v[0] / l, v[1] / l] } else { [0.0, 0.0] }
 }
 
+/// Drops points that lie within `tolerance` of the line through their kept
+/// neighbours (Ramer, Douglas and Peucker).
+fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[points.len() - 1] = true;
+    let mut stack = vec![(0usize, points.len() - 1)];
+    while let Some((a, b)) = stack.pop() {
+        let (pa, pb) = (points[a], points[b]);
+        let e = sub(pb, pa);
+        let len2 = e[0] * e[0] + e[1] * e[1];
+        let mut worst = (0.0f64, a);
+        for (k, p) in points.iter().enumerate().take(b).skip(a + 1) {
+            let d = sub(*p, pa);
+            let t = if len2 > 0.0 {
+                ((d[0] * e[0] + d[1] * e[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let off = (d[0] - t * e[0]).hypot(d[1] - t * e[1]);
+            if off > worst.0 {
+                worst = (off, k);
+            }
+        }
+        if worst.0 > tolerance {
+            keep[worst.1] = true;
+            stack.push((a, worst.1));
+            stack.push((worst.1, b));
+        }
+    }
+    points
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(p, _)| *p)
+        .collect()
+}
+
 pub fn plan(input: &Input) -> Output {
     let r = input.radius;
     let c = input.cell.unwrap_or(r / 128.0);
@@ -200,6 +244,14 @@ pub fn plan(input: &Input) -> Output {
         whole.disc_clear(f[0], f[1], reach / c);
     }
     planner.out.left_area = whole.count() as f64 * c * c;
+    for motion in &mut planner.out.motions {
+        let tolerance = match motion.kind {
+            Kind::Cut => CUT_TOLERANCE,
+            Kind::Link | Kind::Lift => LINK_TOLERANCE,
+            Kind::Helix => continue,
+        };
+        motion.points = simplify(&motion.points, tolerance);
+    }
     planner.out
 }
 

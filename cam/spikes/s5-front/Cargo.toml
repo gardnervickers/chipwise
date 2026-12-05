@@ -13,6 +13,7 @@ prepared-native = [
 
 [dependencies]
 clipper2-rust = "=1.2.0"
+chipwise-adaptive = { path = "../../../crates/chipwise-adaptive" }
 rayon = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
