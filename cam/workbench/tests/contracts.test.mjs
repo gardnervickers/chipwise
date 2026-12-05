@@ -106,6 +106,26 @@ test('job clock prefers simulation timing and measures removal', () => {
   assert.equal(clock.stillToGo(46), 0);
 });
 
+test('job clock waits through tool changes so its total is the machine time', () => {
+  const changes = job();
+  changes.setups[0].time = 46;
+  changes.setups[0].ops[0].timeBreakdown = {toolChange:8};
+  changes.setups[0].ops[2].timeBreakdown = {toolChange:8};
+  const doc = buildDocument(manifest, changes);
+  assert.equal(doc.setups[0].time, 46, 'the server time, tool changes included');
+  const sims = new Map([['s1', {timeline:{total:30, ops:[{id:'a', t0:0, t1:10}, {id:'c', t0:10, t1:30}]}}]]);
+  for (const clock of [Timeline.fromDocument(doc), Timeline.fromDocument(doc, sims)]) {
+    assert.deepEqual(clock.spans.map((s) => [s.op, s.t0, s.t1]), [['a', 8, 18], ['c', 26, 46], ['d', 46, 52]]);
+    assert.equal(clock.setups[0].t1 - clock.setups[0].t0, doc.setups[0].time);
+    // Waiting for the first tool, then cutting, then waiting for the next.
+    assert.equal(clock.at(4).local, 0);
+    assert.equal(clock.at(12).local, 4);
+    assert.equal(clock.at(22).local, 10);
+    assert.equal(clock.at(30).local, 14);
+    assert.equal(clock.at(47).local, 1);
+  }
+});
+
 test('status pill shows the worst open issue without gating on verification', () => {
   assert.equal(pill(job()).text, 'Ready to post');
   assert.equal(pill(job({planRevision:3, readiness:{blockers:[]}})).tone, 'busy');  // a server without readiness.state
