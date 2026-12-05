@@ -21,6 +21,7 @@ mod closed;
 mod open_bay;
 mod open_exit;
 mod pocket;
+mod region_index;
 
 pub(crate) use arrival_gap::missed_arrival_gaps;
 use pocket::Gap;
@@ -60,6 +61,7 @@ impl LevelPlanner for PolygonFlow {
         let mut points: Vec<_> = anchor.into_iter().collect();
         let mut passes = Vec::with_capacity(plan.passes.len());
         let mut leads = Vec::new();
+        let mut pocket_shortcuts = Vec::new();
         for pass in plan.passes {
             let (kind, family) = if pass.wall {
                 (MoveKind::WallContour, PassFamily::WallOffset)
@@ -76,6 +78,9 @@ impl LevelPlanner for PolygonFlow {
                     .map(|&point| at(point, level.depth, kind)),
             );
             let last_chord = points.len() - 1;
+            if pass.pocket_shortcut {
+                pocket_shortcuts.push(passes.len());
+            }
             passes.push(PassTag {
                 first_chord,
                 last_chord,
@@ -106,6 +111,7 @@ impl LevelPlanner for PolygonFlow {
             .collect();
         Ok(Planned::from_path(points, passes, leads)
             .with_entries(plan.entries)
+            .with_pocket_shortcuts(pocket_shortcuts)
             .with_gaps(gaps))
     }
 }
@@ -117,6 +123,7 @@ struct Pass {
     approach_chords: usize,
     departure_chords: usize,
     air_exit: Option<usize>,
+    pocket_shortcut: bool,
 }
 
 struct Plan {
@@ -255,7 +262,10 @@ fn cuttable_contours(rings: Paths64, domain: &Paths64) -> Result<Paths64, String
     Ok(cuts)
 }
 
-struct Region(Vec<(Path64, [i64; 4], f64)>);
+struct Region(
+    Vec<(Path64, [i64; 4], f64)>,
+    Option<Vec<region_index::RingIndex>>,
+);
 
 impl Region {
     fn new(paths: &Paths64) -> Self {
@@ -275,17 +285,34 @@ impl Region {
                     (path.clone(), bounds, area(path).signum())
                 })
                 .collect(),
+            None,
         )
+    }
+
+    fn indexed(paths: &Paths64) -> Self {
+        let mut region = Self::new(paths);
+        region.1 = Some(
+            region
+                .0
+                .iter()
+                .map(|(ring, bounds, _)| region_index::RingIndex::new(ring, bounds[1], bounds[3]))
+                .collect(),
+        );
+        region
     }
 
     fn contains(&self, point: Point) -> bool {
         let point = scaled(point);
         let mut winding = 0.0;
-        for (path, [x0, y0, x1, y1], sign) in &self.0 {
+        for (i, (path, [x0, y0, x1, y1], sign)) in self.0.iter().enumerate() {
             if point.x < *x0 || point.x > *x1 || point.y < *y0 || point.y > *y1 {
                 continue;
             }
-            match point_in_polygon(point, path) {
+            let hit = self.1.as_ref().map_or_else(
+                || point_in_polygon(point, path),
+                |indices| indices[i].locate(point),
+            );
+            match hit {
                 PointInPolygonResult::IsOn => return true,
                 PointInPolygonResult::IsInside => winding += sign,
                 PointInPolygonResult::IsOutside => {}
@@ -869,6 +896,18 @@ impl Flow<'_> {
     ) -> bool {
         let mut path = ramer_douglas_peucker(&source, MIN_CHORD * GRID / 20.0);
         remove_short_chords(&mut path);
+        self.commit_polyline(path, &source, wall, cleanup, approach_len, departure_len)
+    }
+
+    fn commit_polyline(
+        &mut self,
+        path: Path64,
+        source: &[Point64],
+        wall: bool,
+        cleanup: bool,
+        approach_len: usize,
+        departure_len: usize,
+    ) -> bool {
         if path.len() < 2 {
             return false;
         }
@@ -896,6 +935,7 @@ impl Flow<'_> {
             approach_chords,
             departure_chords,
             air_exit: None,
+            pocket_shortcut: false,
         });
         self.live = remaining;
         true

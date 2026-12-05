@@ -11,7 +11,7 @@ use super::{
     super::{
         EPS, LINK_MARGIN,
         geometry::{add, distance, left, scale, sub, unit},
-        link::{at, lifted_path, path_seconds},
+        link::{at, lifted_path, path_seconds, short_floor_link},
     },
     stock_route::{Router, Search},
 };
@@ -135,7 +135,11 @@ impl Request<'_> {
 
 /// Pick the fastest certified transfer using the feed each block will emit.
 /// At equal cost, keep the earlier candidate: floor, minimum lift, full retract.
-pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<PathPoint>> {
+pub(super) fn choose(
+    query: Request<'_>,
+    router: &mut Router,
+    pocket_shortcut: bool,
+) -> Option<Vec<PathPoint>> {
     let Request {
         from,
         to,
@@ -148,30 +152,46 @@ pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<Path
     } = query;
     let [a, b] = [from.xy(), to.xy()];
     let max_fed_mm = MAX_FED_AIR_DIAMETERS * 2.0 * radius;
+    let at_floor = from.z_chart_depth == depth && to.z_chart_depth == depth && a != b;
+    let prefer_floor = pocket_shortcut && at_floor && distance(a, b) <= 4.0 * radius;
+    if prefer_floor && query.fed_air(a, b) {
+        return Some(vec![at(b, depth, MoveKind::Link)]);
+    }
     let mut best: Option<Choice> = None;
-    let mut offer = |choice: Option<Choice>| {
+    let offer = |best: &mut Option<Choice>, choice: Option<Choice>| {
         if let Some(choice) = choice
             && choice.fed_air_mm <= max_fed_mm
             && best
                 .as_ref()
                 .is_none_or(|best| choice.seconds + EPS < best.seconds)
         {
-            best = Some(choice);
+            *best = Some(choice);
         }
     };
-    let at_floor = from.z_chart_depth == depth && to.z_chart_depth == depth && a != b;
+    let mut shortcut = None;
+    let mut floor_offer = |choice: Option<Choice>| {
+        if prefer_floor
+            && choice
+                .as_ref()
+                .is_some_and(|route| short_floor_link(from, &route.points, depth, radius))
+        {
+            offer(&mut shortcut, choice);
+        } else {
+            offer(&mut best, choice);
+        }
+    };
     if at_floor && domain.legal(a, a) && domain.legal(b, b) {
         let near = distance(a, b) <= max_fed_mm;
         let exterior = stock.outside_blank(a, b);
         let direct = (near || exterior) && query.fed_air(a, b);
         if direct {
-            offer(query.floor_route(&[b]));
+            floor_offer(query.floor_route(&[b]));
         } else {
             if let Search::Found(route) = router.with_retrace(stock, domain, a, b, depth, radius) {
-                offer(query.floor_route(&route));
+                floor_offer(query.floor_route(&route));
             }
             for route in router.around_blank(stock, domain, a, b, depth, radius) {
-                offer(query.floor_route(&route));
+                floor_offer(query.floor_route(&route));
             }
             if near {
                 let first = query.portals(a, b);
@@ -187,12 +207,15 @@ pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<Path
                             let mut points = vec![start];
                             points.extend(middle);
                             points.push(b);
-                            offer(query.floor_route(&points));
+                            floor_offer(query.floor_route(&points));
                         }
                     }
                 }
             }
         }
+    }
+    if let Some(shortcut) = shortcut {
+        return Some(shortcut.points);
     }
     if stock.clear_arrival(b, to.z_chart_depth) {
         let end_height = from.z_chart_depth.max(to.z_chart_depth);
@@ -203,7 +226,7 @@ pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<Path
         };
         let minimum = (stock.clear_height(a, b, LINK_MARGIN) + LINK_MARGIN).max(minimum_lift);
         let lift = |height, route| lifted_path(from, to, stock, height, rapid_floor, route);
-        offer(Some(query.price(lift(minimum, vec![b]), false)));
+        offer(&mut best, Some(query.price(lift(minimum, vec![b]), false)));
         let shelf = (stock
             .clear_height(a, a, LINK_MARGIN)
             .max(stock.clear_height(b, b, LINK_MARGIN))
@@ -213,11 +236,14 @@ pub(super) fn choose(query: Request<'_>, router: &mut Router) -> Option<Vec<Path
             && let Search::Found(route) =
                 router.search(stock, domain, a, b, shelf - LINK_MARGIN, radius)
         {
-            offer(Some(query.price(lift(shelf, route), false)));
+            offer(&mut best, Some(query.price(lift(shelf, route), false)));
         }
         let full_height = rapid_floor.max(stock.model.blank_max[2] + LINK_MARGIN);
         if a != b && full_height > minimum + EPS {
-            offer(Some(query.price(lift(full_height, vec![b]), false)));
+            offer(
+                &mut best,
+                Some(query.price(lift(full_height, vec![b]), false)),
+            );
         }
     }
     best.map(|choice| choice.points)

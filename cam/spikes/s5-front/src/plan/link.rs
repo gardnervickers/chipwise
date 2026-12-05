@@ -14,6 +14,24 @@ use crate::{
 use super::{EPS, LINK_MARGIN};
 use stock_route::Router;
 
+pub(super) fn short_floor_link(
+    from: PathPoint,
+    path: &[PathPoint],
+    depth: f64,
+    radius: f64,
+) -> bool {
+    from.z_chart_depth == depth
+        && path
+            .iter()
+            .all(|p| p.kind == MoveKind::Link && p.z_chart_depth == depth)
+        && std::iter::once(from)
+            .chain(path.iter().copied())
+            .zip(path)
+            .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
+            .sum::<f64>()
+            <= 4.0 * radius
+}
+
 pub(super) fn at([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
     PathPoint {
         x,
@@ -104,6 +122,16 @@ impl<'a> Connections<'a> {
         target: PathPoint,
         stock: &ClearedColumns,
     ) -> bool {
+        self.connect_pass(output, target, stock, false)
+    }
+
+    pub(super) fn connect_pass(
+        &mut self,
+        output: &mut Vec<PathPoint>,
+        target: PathPoint,
+        stock: &ClearedColumns,
+        pocket_shortcut: bool,
+    ) -> bool {
         for chord in output[self.cursor..].windows(2) {
             self.section.stamp(chord[0], chord[1]);
         }
@@ -123,7 +151,7 @@ impl<'a> Connections<'a> {
             section: &self.section,
             domain: self.domain,
         };
-        let Some(path) = choice::choose(request, &mut self.router) else {
+        let Some(path) = choice::choose(request, &mut self.router, pocket_shortcut) else {
             return false;
         };
         output.extend(path);

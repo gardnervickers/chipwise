@@ -25,6 +25,7 @@ pub struct Planned {
     lead_tags: Vec<LeadTag>,
     gaps: Option<Vec<LevelGap>>,
     entries: Vec<HelixEntry>,
+    pocket_shortcuts: Vec<usize>,
 }
 
 pub(crate) struct LevelGap {
@@ -37,8 +38,8 @@ pub(crate) struct LevelGap {
 
 pub(super) struct Certified {
     pub(super) path: Path,
-    // One inclusive end chord per source pass. Its ID also covers the
-    // certified travel and recovery leads on the way to that pass.
+    // Inclusive end chords of the certified passes. A pocket pass can
+    // contain several contact stretches joined by certified floor travel.
     pub(super) pass_ends: Vec<usize>,
     pub(super) skipped: Vec<LevelGap>,
 }
@@ -55,6 +56,7 @@ impl Planned {
             lead_tags,
             gaps: None,
             entries: Vec::new(),
+            pocket_shortcuts: Vec::new(),
         }
     }
 
@@ -65,6 +67,11 @@ impl Planned {
 
     pub(crate) fn with_gaps(mut self, gaps: Vec<LevelGap>) -> Self {
         self.gaps = (!gaps.is_empty()).then_some(gaps);
+        self
+    }
+
+    pub(crate) fn with_pocket_shortcuts(mut self, passes: Vec<usize>) -> Self {
+        self.pocket_shortcuts = passes;
         self
     }
 
@@ -103,9 +110,11 @@ impl Planned {
         let mut skipped = Vec::new();
         let mut cursor = 1;
         let mut entries = self.entries.into_iter().peekable();
+        let mut previous_pocket = None;
 
         for index in 0..=self.pass_tags.len() {
             while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
+                previous_pocket = None;
                 if entry.append(&mut path, level, stock, &domain, rapid_floor)? {
                     pass_ends.push(path.len() - 1);
                 } else {
@@ -143,7 +152,8 @@ impl Planned {
             let checkpoint = path.len();
             let mut trial = recheck_load.then(|| stock.clone());
             let active = trial.as_mut().unwrap_or(&mut *stock);
-            if !connections.connect(&mut path, start, active)
+            let pocket_shortcut = self.pocket_shortcuts.binary_search(&index).is_ok();
+            if !connections.connect_pass(&mut path, start, active, pocket_shortcut)
                 && !arrival::recover_open_lead(
                     &mut path,
                     start,
@@ -183,8 +193,21 @@ impl Planned {
             if let Some(trial) = trial {
                 *stock = trial;
             }
+            let joined = pocket_shortcut
+                && previous_pocket.is_some_and(|previous| previous + 1 == index)
+                && link::short_floor_link(
+                    path[checkpoint - 1],
+                    &path[checkpoint..],
+                    level.depth,
+                    level.tool_radius,
+                );
             path.extend_from_slice(&cut[1..]);
-            pass_ends.push(path.len() - 1);
+            if joined {
+                *pass_ends.last_mut().unwrap() = path.len() - 1;
+            } else {
+                pass_ends.push(path.len() - 1);
+            }
+            previous_pocket = pocket_shortcut.then_some(index);
         }
         if entries.next().is_some() {
             return Err("Level helix order does not match its planar passes".into());
