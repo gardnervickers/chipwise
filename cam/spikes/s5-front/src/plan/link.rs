@@ -20,16 +20,12 @@ pub(super) fn short_floor_link(
     depth: f64,
     radius: f64,
 ) -> bool {
+    let to = path.last().copied().unwrap_or(from);
     from.z_chart_depth == depth
+        && (to.x - from.x).hypot(to.y - from.y) <= 4.0 * radius
         && path
             .iter()
             .all(|p| p.kind == MoveKind::Link && p.z_chart_depth == depth)
-        && std::iter::once(from)
-            .chain(path.iter().copied())
-            .zip(path)
-            .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
-            .sum::<f64>()
-            <= 4.0 * radius
 }
 
 pub(super) fn at([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {

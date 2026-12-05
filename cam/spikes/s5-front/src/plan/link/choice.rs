@@ -133,7 +133,8 @@ impl Request<'_> {
     }
 }
 
-/// Pick the fastest certified transfer using the feed each block will emit.
+/// Prefer a certified floor transfer for nearby pocket stretches, using the
+/// same floor-route budget as the ordinary motion-time choice.
 /// At equal cost, keep the earlier candidate: floor, minimum lift, full retract.
 pub(super) fn choose(
     query: Request<'_>,
