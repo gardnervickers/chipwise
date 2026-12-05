@@ -334,7 +334,6 @@ impl Planner {
         let level = (self.r / self.cg + 0.5 + STANDOFF_CELLS) as f32 + 0.013_7;
         let free_level = (self.r / self.cg + 0.5 + LINK_CLEAR_CELLS) as f32;
         let mut pos: Option<P> = None;
-        let mut last_start: Option<P> = None;
         let mut dm = Field {
             width: self.cw,
             height: self.ch,
@@ -372,8 +371,10 @@ impl Planner {
                     None => break,
                 }
             }
-            // Pick the guide: carry on round a closed front, else stay on the
-            // front just cut, else the nearest start.
+            // Pick the guide: carry on round a closed front, else the nearest
+            // start. Round a part with several bays this circulates, so the
+            // link is the short hop to the next bay, not a return along the
+            // pass just cut.
             let mut best: Option<(f64, usize, usize, bool)> = None;
             for (n, g) in guides.iter().enumerate() {
                 let (cost, start, carry) = match pos {
@@ -391,13 +392,7 @@ impl Planner {
                             let carry = d <= self.w + standoff + 2.0 * self.cg;
                             (if carry { -1.0 } else { d }, start, carry)
                         } else {
-                            let mut d = dist(g.points[0], at) * self.cg;
-                            if let Some(s) = last_start
-                                && dist(self.world(g.points[0]), s) <= 3.0 * self.w + standoff
-                            {
-                                d *= 0.3;
-                            }
-                            (d, 0, false)
+                            (dist(g.points[0], at) * self.cg, 0, false)
                         }
                     }
                 };
@@ -475,9 +470,6 @@ impl Planner {
                 continue;
             }
             self.out.passes += 1;
-            if !carry && !chosen.closed {
-                last_start = Some(samples[0].g);
-            }
             self.touch(&mut dirty, &marched.points, self.r);
             pos = self.emit(&marched, &engaged, pos, carry, dm, free_level, &keep);
             tick(3, &mut lap);
