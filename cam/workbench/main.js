@@ -7,12 +7,12 @@ import { buildDocument, findEntity, valueOf } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, featureTargets, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
-import { adderHtml } from './ui/adder.js';
+import { adderHtml, adderModel, kindCardHtml } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
@@ -620,6 +620,7 @@ function leaveAdding() {
   S.adding = null;
   S.selected = null;
   viewport.setHighlight([]);
+  hideKindCard();
   renderTree();
   renderInspector();
   // The filter it was typed in is closed away; keys go back to the view.
@@ -648,9 +649,42 @@ function renderAdder() {
   const index = S.job.setups.indexOf(setup);
   inspector.target = {type:'adder', id:S.selected};
   inspector.title(`Add a toolpath · Setup ${index + 1}`);
-  inspector.render(adderHtml({manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter}));
+  hideKindCard();
+  inspector.render(adderHtml(adderArgs(setup)));
   inspector.open();
 }
+
+// The picker's view (all or only what fits this part) and whether it lists
+// experimental toolpaths stay as last chosen.
+const ADD_KEY = 'chipwise.wb.adder';
+try { Object.assign(S, {addView:'all', addLab:true}, JSON.parse(localStorage.getItem(ADD_KEY) ?? '{}')); } catch { S.addView = 'all'; S.addLab = true; }
+function saveAddView() {
+  try { localStorage.setItem(ADD_KEY, JSON.stringify({addView:S.addView, addLab:S.addLab})); } catch { /* storage unavailable */ }
+}
+
+function adderArgs(setup) {
+  return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab};
+}
+
+// The card beside the pane for the toolpath row under the pointer or focus.
+function showKindCard(row) {
+  const card = $('#kindcard');
+  const kind = row && S.adding ? S.manifest.kind(row.dataset.kindCard) : null;
+  if (!kind) { hideKindCard(); return; }
+  const setup = S.job.setups.find((x) => x.id === S.adding);
+  const {fits, rank} = adderModel(adderArgs(setup));
+  card.innerHTML = kindCardHtml(S.manifest, kind, fits.get(kind.id) ?? [], rank);
+  card.hidden = false;
+  const pane = $('#right').getBoundingClientRect();
+  const at = row.getBoundingClientRect();
+  const app = $('#app').getBoundingClientRect();
+  card.style.right = `${app.right - pane.left + 12}px`;
+  // It stays clear of the timeline along the bottom.
+  const floor = ($('#bar')?.getBoundingClientRect().top ?? app.bottom) - app.top - 12;
+  const top = Math.min(at.top - app.top - 8, floor - card.offsetHeight);
+  card.style.top = `${Math.max(16, top)}px`;
+}
+function hideKindCard() { const card = $('#kindcard'); if (card) card.hidden = true; }
 
 // Adds a toolpath to the setup: aimed at a feature, or empty, in which case
 // it opens and clicks on the part add what it should cut.
@@ -661,7 +695,7 @@ function freshName(label) {
   for (let n = 2; ; n++) if (!taken.has(`${label} ${n}`)) return `${label} ${n}`;
 }
 
-function addToSetup(setup, kind, feature) {
+function addToSetup(setup, kind, features = []) {
   S.adding = null;
   // A preset adds its kind with its settings already chosen.
   const preset = S.manifest.kind(kind)?.create;
@@ -677,7 +711,8 @@ function addToSetup(setup, kind, feature) {
     const at = ops.findIndex((op) => planner(op.kind) === planner(preset.kind));
     if (at > 0) body.after = ops[at - 1].id;
   }
-  if (feature) body.targets = featureTargets(S.manifest, feature);
+  // Features it was added for: it starts out cutting them.
+  if (features.length) body.targets = features.reduce((t, f) => withTarget(S.manifest, t, f), {});
   enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
     const result = await api.commands(id, [{action:'add', body}]);
     const added = result?.op?.id;
@@ -738,11 +773,29 @@ function setFocus(id) {
 $('#unscope').addEventListener('click', () => setFocus(null));
 
 $('#rbody').addEventListener('click', (e) => {
+  if (!S.adding) return;
+  const view = e.target.closest('[data-add-view]');
+  if (view) { S.addView = view.dataset.addView; saveAddView(); renderAdder(); return; }
+  if (e.target.closest('[data-add-lab]')) { S.addLab = !S.addLab; saveAddView(); renderAdder(); return; }
   const b = e.target.closest('[data-add-kind]');
-  if (!b || !S.adding || b.disabled) return;
-  const feature = b.dataset.addFeature ? featureById(b.dataset.addFeature) : null;
-  addToSetup(S.adding, b.dataset.addKind, feature);
+  if (!b || b.disabled) return;
+  hideKindCard();
+  const fits = (b.dataset.addFits ?? '').split(' ').filter(Boolean).map(featureById).filter(Boolean);
+  addToSetup(S.adding, b.dataset.addKind, fits);
 });
+$('#rbody').addEventListener('pointerover', (e) => {
+  if (!S.adding) return;
+  const row = e.target.closest('[data-kind-card]');
+  if (row) showKindCard(row);
+  const chip = e.target.closest('[data-add-fits]');
+  viewport.setHighlight(chip ? chip.dataset.addFits.split(' ').flatMap((id) => featureById(id)?.faces ?? []) : []);
+});
+$('#rbody').addEventListener('focusin', (e) => {
+  const row = S.adding && e.target.closest('[data-kind-card]');
+  if (row) showKindCard(row);
+});
+$('#right').addEventListener('pointerleave', hideKindCard);
+$('#rbody').addEventListener('scroll', hideKindCard, {passive:true});
 $('#rbody').addEventListener('input', (e) => {
   if (e.target.id !== 'kindfilter' || !S.adding) return;
   S.addFilter = e.target.value;
@@ -754,14 +807,17 @@ $('#rbody').addEventListener('input', (e) => {
 });
 $('#rbody').addEventListener('keydown', (e) => {
   if (e.target.id !== 'kindfilter') return;
-  if (e.key === 'Enter') $('#rbody .kinds [data-add-kind]:not(:disabled)')?.click();
+  if (e.key === 'Enter') $('#rbody .kindpick:not(:disabled)')?.click();
+  if (e.key === 'ArrowDown') { e.preventDefault(); $('#rbody .kindpick:not(:disabled)')?.focus(); }
   if (e.key === 'Escape') leaveAdding();
 });
-// Pointing at a feature row shows that feature on the part.
-$('#rbody').addEventListener('pointerover', (e) => {
-  if (!S.adding) return;
-  const row = e.target.closest('[data-add-feature]');
-  viewport.setHighlight(row ? featureById(row.dataset.addFeature)?.faces ?? [] : []);
+// Arrow keys walk the toolpath rows; Up from the first goes back to the filter.
+$('#rbody').addEventListener('keydown', (e) => {
+  if (!S.adding || !e.target.classList?.contains('kindpick') || !['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  const rows = [...$('#rbody').querySelectorAll('.kindpick:not(:disabled)')];
+  const at = rows.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
+  if (at < 0) $('#kindfilter')?.focus(); else rows[Math.min(at, rows.length - 1)]?.focus();
 });
 
 // The op as the pane shows it: with clicks on the part that are not planned yet.
@@ -776,6 +832,10 @@ function withPending(op) {
 }
 
 function renderInspector() {
+  $('#right').classList.toggle('adding', !!S.adding);
+  // The layer switches sit under the pane; the picker uses their room.
+  $('#layers').classList.toggle('under', !!S.adding);
+  if (!S.adding) hideKindCard();
   renderPane();
   syncPlanes();
   syncSnaps();
@@ -1865,7 +1925,7 @@ window.addEventListener('keydown', (e) => {
     else if (S.focus) setFocus(null);
     return;
   }
-  if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
+  if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (e.target.closest('button')) return;
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'f') viewport.fit();

@@ -17,6 +17,7 @@ mod display;
 pub mod heights;
 pub(crate) mod naming;
 pub mod params;
+pub mod picker;
 pub mod settings;
 pub mod targets;
 
