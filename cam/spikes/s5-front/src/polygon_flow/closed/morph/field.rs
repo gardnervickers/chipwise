@@ -29,7 +29,11 @@ pub(in crate::polygon_flow) struct Field {
 }
 
 impl Field {
-    pub(super) fn new(wall: &Paths64, clear: &Paths64, pitch: f64) -> Option<Self> {
+    pub(in crate::polygon_flow) fn new(
+        wall: &Paths64,
+        clear: &Paths64,
+        pitch: f64,
+    ) -> Option<Self> {
         Self::build(wall, clear, None, pitch, |_| true)
     }
 
