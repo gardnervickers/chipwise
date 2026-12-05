@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use chipwise_camcore::{
     link::{
         DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource,
-        PreparedStream,
+        PreparedStream, PreparedTurn,
     },
     pipeline::{DirectRetractLinker, Projection, plan},
 };
@@ -60,6 +60,7 @@ fn leg(
     PreparedLeg {
         from,
         to,
+        turn: None,
         kind,
         intent,
         source: PreparedSource {
@@ -359,4 +360,117 @@ fn prepared_sparse_audit_reports_the_same_contact_across_thread_counts() {
         single.0
     );
     assert_eq!(single, measure(4));
+}
+
+fn helix_ramp() -> PreparedLeg {
+    // One descending turn of radius 0.3 about the lane's centre, entering
+    // from above the blank and finishing 0.1 mm into it.
+    PreparedLeg {
+        turn: Some(PreparedTurn {
+            center: Point3::new(0.0, 0.0, 0.4),
+            normal: Unit3::Z,
+            turns: 0,
+        }),
+        ..leg(
+            Point3::new(0.3, 0.0, 0.4),
+            Point3::new(0.3, 0.0, 0.2),
+            MoveKind::Ramp,
+            PreparedIntent::Remove,
+            1,
+        )
+    }
+}
+
+#[test]
+fn prepared_helix_ramp_is_audited_and_assembled_as_one_helix() {
+    let (stock, _, _) = lane();
+    let ramp = helix_ramp();
+    let before = stock.remaining_mm3();
+    let pattern = pattern(vec![ramp]);
+    let path = run(&pattern, &stock, &flat(1.0, 4.0), None).unwrap();
+    let Span::ConstantAxis { moves, .. } = &path.spans[0] else {
+        panic!("fixed-axis span")
+    };
+    assert!(matches!(moves[0].curve, Curve3::Helix { turns: 0, .. }));
+    let receipt = pattern.report.lock().unwrap();
+    assert_eq!(receipt.as_ref().unwrap().levels[&0].clear, 1);
+
+    // The audited helix removes stock when committed from the same blank.
+    let mut tools = ToolTable::new();
+    tools.insert(path.tool.clone(), flat(1.0, 4.0));
+    let budget = BUDGET.scaled_to(STEP).unwrap();
+    let options = CommitOptions {
+        budget,
+        ..CommitOptions::default()
+    };
+    assert!(
+        stock
+            .commit(&path, &tools, options)
+            .unwrap()
+            .remaining_mm3()
+            < before
+    );
+
+    let decoded: Vec<_> = ramp
+        .curve()
+        .flatten(STEP / 4.0)
+        .windows(2)
+        .map(|pair| DecodedPreparedLeg {
+            span: 0,
+            from: pair[0],
+            to: pair[1],
+        })
+        .collect();
+    pattern
+        .stream
+        .verify_decoded_coverage(&decoded, STEP)
+        .unwrap();
+    // A straight plunge between the helix endpoints skips the whole turn.
+    let shortcut = DecodedPreparedLeg {
+        span: 0,
+        from: ramp.from,
+        to: ramp.to,
+    };
+    let error = pattern
+        .stream
+        .verify_decoded_coverage(&[shortcut], STEP)
+        .unwrap_err();
+    assert!(error.message.contains("source chord 1"), "{error}");
+    let reversed: Vec<_> = decoded
+        .iter()
+        .rev()
+        .map(|piece| DecodedPreparedLeg {
+            span: 0,
+            from: piece.to,
+            to: piece.from,
+        })
+        .collect();
+    assert!(
+        pattern
+            .stream
+            .verify_decoded_coverage(&reversed, STEP)
+            .is_err()
+    );
+}
+
+#[test]
+fn prepared_assembly_refuses_circular_travel_and_tilted_turns() {
+    let (stock, _, _) = lane();
+    let travel = PreparedLeg {
+        kind: MoveKind::Link,
+        intent: PreparedIntent::Travel,
+        ..helix_ramp()
+    };
+    let error = run(&pattern(vec![travel]), &stock, &flat(1.0, 4.0), None).unwrap_err();
+    assert!(
+        error.message.contains("Circular prepared motion"),
+        "{error}"
+    );
+    let mut tilted = helix_ramp();
+    tilted.turn.as_mut().unwrap().normal = Unit3::X;
+    let error = run(&pattern(vec![tilted]), &stock, &flat(1.0, 4.0), None).unwrap_err();
+    assert!(
+        error.message.contains("Circular prepared motion"),
+        "{error}"
+    );
 }

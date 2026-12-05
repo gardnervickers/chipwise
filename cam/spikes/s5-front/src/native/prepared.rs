@@ -209,6 +209,7 @@ impl Schedule {
         self.stream.legs.push(PreparedLeg {
             from: a,
             to: b,
+            turn: None,
             kind,
             feed,
             intent,

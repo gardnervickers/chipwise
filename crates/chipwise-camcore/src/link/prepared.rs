@@ -28,13 +28,29 @@ pub enum PreparedIntent {
     Travel,
 }
 
-/// One straight tip chord at the stream's constant tool axis.
+/// Circular or helical sweep of a cutting leg about an axis parallel to the
+/// stream's tool axis, as posted with G2/G3.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub struct PreparedTurn {
+    /// Axis point in the plane of the leg's start, part-frame millimetres.
+    pub center: Point3,
+    /// Positive sweep axis. It must be parallel to the stream axis.
+    pub normal: Unit3,
+    /// Full turns added to the planar sweep in `(0, 2π]`.
+    pub turns: u32,
+}
+
+/// One tip move at the stream's constant tool axis: a straight chord, or a
+/// circular or helical cut when `turn` is set.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 pub struct PreparedLeg {
     /// Start point in part-frame millimetres.
     pub from: Point3,
     /// End point in part-frame millimetres.
     pub to: Point3,
+    /// Circular sweep for an arc or helix. `None` is a straight chord.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<PreparedTurn>,
     /// Planner's move label.
     pub kind: MoveKind,
     /// Programmed feed.
@@ -95,6 +111,77 @@ pub struct DecodedPreparedLeg {
 }
 
 impl PreparedLeg {
+    /// The leg's tip path: a line, or an arc or helix about its turn.
+    pub fn curve(&self) -> Curve3 {
+        let (from, to) = (self.from, self.to);
+        match self.turn {
+            None => Curve3::Line { from, to },
+            Some(PreparedTurn {
+                center,
+                normal,
+                turns,
+            }) if turns == 0 && (to - from).dot(normal.get()) == 0.0 => Curve3::Arc {
+                from,
+                to,
+                center,
+                normal,
+            },
+            Some(PreparedTurn {
+                center,
+                normal,
+                turns,
+            }) => Curve3::Helix {
+                from,
+                to,
+                center,
+                normal,
+                turns,
+            },
+        }
+    }
+
+    /// The nominal sweep parameter of the leg nearest `p`, increasing from the
+    /// start, and the distance from `p` to the leg there.
+    fn locate(&self, p: Point3) -> (f64, f64) {
+        let Some(PreparedTurn {
+            center,
+            normal,
+            turns,
+        }) = self.turn
+        else {
+            let delta = self.to - self.from;
+            let length = delta.length();
+            let direction = delta / length;
+            let t = (p - self.from).dot(direction).clamp(0.0, length);
+            return (t, p.distance(self.from + direction * t));
+        };
+        let (curve, normal) = (self.curve(), normal.get());
+        let planar = |q: Point3| {
+            let q = q - center;
+            q - normal * q.dot(normal)
+        };
+        let start = planar(self.from);
+        let angle = |q: Point3| {
+            let q = planar(q);
+            start.cross(q).dot(normal).atan2(start.dot(q))
+        };
+        let tau = std::f64::consts::TAU;
+        let mut sweep = angle(self.to).rem_euclid(tau);
+        if sweep <= f64::EPSILON * tau {
+            sweep = tau;
+        }
+        let sweep = sweep + tau * f64::from(turns);
+        let length = curve.length();
+        let phi = angle(p);
+        (-1..=i64::from(turns) + 1)
+            .map(|winding| {
+                let theta = (phi + tau * winding as f64).clamp(0.0, sweep);
+                (theta, p.distance(curve.point_at(length * theta / sweep)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("windings")
+    }
+
     pub(crate) fn error(
         &self,
         op: &OpId,
@@ -125,6 +212,9 @@ impl PreparedLeg {
     }
 }
 
+/// Largest cross product of unit axes accepted as parallel.
+const AXIS_PARALLEL: f64 = 1e-9;
+
 impl PreparedStream {
     /// Assemble supplied moves exactly, retaining a one-to-one span/source mapping.
     pub(crate) fn assemble(&self, op: &OpId, tool: &ToolId) -> Result<Toolpath, PlanError> {
@@ -143,6 +233,18 @@ impl PreparedStream {
         for (index, leg) in self.legs.iter().enumerate() {
             let label = (leg.source.level, leg.source.pass, leg.source.chord);
             let kind = leg.canonical_kind();
+            if leg.turn.is_some_and(|turn| {
+                leg.intent != PreparedIntent::Remove
+                    || turn.normal.get().cross(self.axis.get()).length() > AXIS_PARALLEL
+            }) {
+                return Err(leg.error(
+                    op,
+                    index,
+                    leg.from,
+                    PlanErrorKind::InvalidInput,
+                    "Circular prepared motion must cut about the stream axis.",
+                ));
+            }
             if kind.is_cutting() != (leg.intent == PreparedIntent::Remove)
                 || (leg.feed == Feed::Rapid && kind != MoveKind::Rapid)
                 || !sources.insert(label)
@@ -159,10 +261,7 @@ impl PreparedStream {
             spans.push(Span::ConstantAxis {
                 axis: self.axis,
                 moves: vec![Move {
-                    curve: Curve3::Line {
-                        from: leg.from,
-                        to: leg.to,
-                    },
+                    curve: leg.curve(),
                     kind,
                     feed: leg.feed,
                     tag: MoveTag {
@@ -199,24 +298,27 @@ impl PreparedStream {
                     "Decoded NC does not cover the supplied source chord.",
                 )
             };
-            let delta = leg.to - leg.from;
-            let length = delta.length();
+            let length = leg.curve().length();
             if !(posted_step.is_finite() && posted_step > 0.0 && length.is_finite() && length > 0.0)
             {
                 return Err(fail());
             }
-            let direction = delta / length;
-            let near_chord = |p: Point3| {
-                let t = (p - leg.from).dot(direction).clamp(0.0, length);
-                p.distance(leg.from + direction * t) <= posted_step
-            };
             let mut end = leg.from;
             let mut found = false;
             while let Some(piece) = decoded.next_if(|piece| piece.span == index) {
+                let (from, to) = (leg.locate(piece.from), leg.locate(piece.to));
+                // A chord between two points of an arc departs from it most
+                // at its middle, so circular legs also check the midpoint.
+                let forward = match leg.turn {
+                    None => (piece.to - piece.from).dot(leg.to - leg.from) > 0.0,
+                    Some(_) => {
+                        to.0 > from.0 && leg.locate((piece.from + piece.to) * 0.5).1 <= posted_step
+                    }
+                };
                 if !(piece.from.distance(end) <= posted_step
-                    && near_chord(piece.from)
-                    && near_chord(piece.to)
-                    && (piece.to - piece.from).dot(direction) > 0.0)
+                    && from.1 <= posted_step
+                    && to.1 <= posted_step
+                    && forward)
                 {
                     return Err(fail());
                 }
