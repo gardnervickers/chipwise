@@ -559,3 +559,10 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .kindpick small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kindpick{padding-block:4px}
 #layers.under{opacity:0;pointer-events:none}
+.kindpick>span{min-width:0;overflow:hidden}
+.kindpick b{display:inline}
+.kindrow .fitchip{align-self:flex-start;margin-top:7px}
+/* The picker needs room for a name, its mark and a fit chip on one line. */
+#right.adding:not(.fold){width:384px}
+#right.adding:not(.fold) .inner{width:382px}
+@media (max-width:900px){#right.adding:not(.fold){width:min(384px,calc(100% - 32px))}#right.adding:not(.fold) .inner{width:100%}}

@@ -6,7 +6,6 @@
 // carry their own mark and can be hidden. Pointing at a row shows its card.
 import { h } from '../format.js';
 import { machinedBy, machineFeature } from '../contracts/proposals.js';
-import { featureLabel } from './inspector.js';
 import { FLASK, glyphSvg } from './glyphs.js';
 
 const EXPERIMENTAL = 'experimental';
@@ -37,15 +36,40 @@ export function fitsByKind(open) {
   return fits;
 }
 
-// "2 pockets", or "4 holes +2" when it fits more than one kind of feature.
-export function fitWords(manifest, features) {
+// How many toolpath kinds cut each feature kind among the open work: the
+// fewer, the more a feature kind says about what a toolpath is for.
+export function specificity(open) {
+  const kinds = new Map();
+  for (const {feature, kinds:ks} of open) {
+    if (!kinds.has(feature.kind)) kinds.set(feature.kind, new Set());
+    for (const k of ks) kinds.get(feature.kind).add(k);
+  }
+  return new Map([...kinds].map(([fk, set]) => [fk, set.size]));
+}
+
+const counted = (manifest, n, kind) => {
+  const fk = manifest.feature(kind);
+  return `${n} ${n === 1 ? fk.label.toLowerCase() : (fk.plural ?? `${fk.label.toLowerCase()}s`)}`;
+};
+
+// Feature kinds a toolpath fits, the most telling first: [[featureKind, n]].
+function fitGroups(features, rank = new Map()) {
   const byKind = new Map();
   for (const f of features) byKind.set(f.kind, (byKind.get(f.kind) ?? 0) + 1);
-  const [[kind, n], ...rest] = [...byKind].sort((a, b) => b[1] - a[1]);
-  const fk = manifest.feature(kind);
-  const word = n === 1 ? fk.label.toLowerCase() : (fk.plural ?? `${fk.label.toLowerCase()}s`);
+  return [...byKind].sort((a, b) => ((rank.get(a[0]) ?? 0) - (rank.get(b[0]) ?? 0)) || (b[1] - a[1]));
+}
+
+// "2 pockets", or "2 pockets +8" when it fits other kinds of feature too.
+export function fitWords(manifest, features, rank) {
+  const [[kind, n], ...rest] = fitGroups(features, rank);
   const more = rest.reduce((sum, [, m]) => sum + m, 0);
-  return `${n} ${word}${more ? ` +${more}` : ''}`;
+  return `${counted(manifest, n, kind)}${more ? ` +${more}` : ''}`;
+}
+
+// "2 pockets and 8 holes".
+export function fitSentence(manifest, features, rank) {
+  const parts = fitGroups(features, rank).map(([kind, n]) => counted(manifest, n, kind));
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] ?? '';
 }
 
 function matches(kind, stage, words) {
@@ -56,7 +80,9 @@ function matches(kind, stage, words) {
 }
 
 export function adderModel({manifest, job, setup, features, filter = '', view = 'all', lab = true}) {
-  const fits = fitsByKind(openWork(manifest, job, features, setup.id));
+  const open = openWork(manifest, job, features, setup.id);
+  const fits = fitsByKind(open);
+  const rank = specificity(open);
   const stages = [...(manifest.data?.toolpathStages ?? []), {id:'', label:'Other', note:''}];
   const known = new Set(stages.map((s) => s.id));
   const words = filter.trim().toLowerCase();
@@ -69,17 +95,17 @@ export function adderModel({manifest, job, setup, features, filter = '', view = 
     const fit = fits.get(kind.id) ?? [];
     if (view === 'fits' && !fit.length) continue;
     if (!lab && isExperimental(kind)) { hiddenLab++; continue; }
-    group.rows.push({kind, fit, ...manifest.availability(kind.id)});
+    group.rows.push({kind, fit, rank, ...manifest.availability(kind.id)});
   }
-  return {groups:groups.filter((g) => g.rows.length), fits, hiddenLab};
+  return {groups:groups.filter((g) => g.rows.length), fits, rank, hiddenLab};
 }
 
 export const badgeHtml = () => `<span class="labmark">${FLASK}Experimental</span>`;
 
-function rowHtml(manifest, {kind, fit, available, why}) {
+function rowHtml(manifest, {kind, fit, rank, available, why}) {
   const exp = isExperimental(kind);
-  const words = fit.length ? fitWords(manifest, fit) : '';
-  const names = fit.map((f) => featureLabel(manifest, f).name).join(', ');
+  const words = fit.length ? fitWords(manifest, fit, rank) : '';
+  const names = fitSentence(manifest, fit, rank);
   return `<div class="kindrow${exp ? ' exp' : ''}" data-kind-card="${h(kind.id)}">
     <button class="kindpick" data-add-kind="${h(kind.id)}" ${available ? '' : `disabled title="${h(why)}"`}>
       ${glyphSvg(kind.picker?.glyph)}
@@ -104,11 +130,11 @@ export function adderHtml({manifest, job, setup, features, filter = '', view = '
 }
 
 // The card beside the pane for the row under the pointer or focus.
-export function kindCardHtml(manifest, kind, fit = []) {
+export function kindCardHtml(manifest, kind, fit = [], rank) {
   const p = kind.picker ?? {};
   const exp = isExperimental(kind);
-  const here = fit.length ? fit.map((f) => featureLabel(manifest, f).name).join(', ') : '';
-  const rows = [['Good for', p.goodFor], ['Avoid', p.avoid], ['Here', here ? `${fitWords(manifest, fit)} not cut yet` : '']]
+  const here = fit.length ? `${fitSentence(manifest, fit, rank)} not cut yet` : '';
+  const rows = [['Good for', p.goodFor], ['Avoid', p.avoid], ['Here', here]]
     .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${h(v)}</dd>`).join('');
   return `<h3>${h(pickerName(kind))}${exp ? badgeHtml() : ''}</h3>
     <div class="big">${glyphSvg(p.glyph)}</div>

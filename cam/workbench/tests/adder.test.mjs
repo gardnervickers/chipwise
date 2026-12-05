@@ -59,3 +59,10 @@ test('experimental toolpaths carry the mark in the list and on their card', () =
   assert.match(kindCardHtml(manifest, manifest.kind('k2')), /posting is blocked/);
   assert.doesNotMatch(kindCardHtml(manifest, manifest.kind('k3'), [features[2]]), /posting is blocked/);
 });
+
+test('a fit chip leads with the feature kind fewest toolpaths cut', () => {
+  const rank = new Map([['f1', 2], ['f2', 9]]);
+  const fit = [features[2], {id:'h2', kind:'f2'}, {id:'h3', kind:'f2'}, features[0]];
+  assert.equal(fitWords(manifest, fit, rank), '1 pocket +3');
+  assert.equal(fitWords(manifest, fit), '3 holes +1');
+});

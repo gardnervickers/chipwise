@@ -672,8 +672,8 @@ function showKindCard(row) {
   const kind = row && S.adding ? S.manifest.kind(row.dataset.kindCard) : null;
   if (!kind) { hideKindCard(); return; }
   const setup = S.job.setups.find((x) => x.id === S.adding);
-  const {fits} = adderModel(adderArgs(setup));
-  card.innerHTML = kindCardHtml(S.manifest, kind, fits.get(kind.id) ?? []);
+  const {fits, rank} = adderModel(adderArgs(setup));
+  card.innerHTML = kindCardHtml(S.manifest, kind, fits.get(kind.id) ?? [], rank);
   card.hidden = false;
   const pane = $('#right').getBoundingClientRect();
   const at = row.getBoundingClientRect();
