@@ -343,21 +343,23 @@ fn entity_kinds() -> Value {
 /// feature id, by its faces, or as an edge); `generic` kinds lose to a
 /// specific feature when both own the picked face.
 fn feature_kinds() -> Value {
-    let kind = |name: &str, label: &str, plural: &str, dimensions: &str| {
+    // `plural` is only given when adding "s" to the label is wrong.
+    let kind = |name: &str, label: &str, plural: Option<&str>, dimensions: &str| {
         let id = crate::geometry::feature_kind(name).unwrap_or(name);
+        let plural = plural.map_or_else(|| format!("{}s", label.to_lowercase()), str::to_owned);
         json!({"id":id,"label":label,"plural":plural,"dimensions":dimensions,"address":"features","generic":false})
     };
     let generic = |id: &str, label: &str, dimensions: &str, address: &str| json!({"id":id,"label":label,"dimensions":dimensions,"address":address,"generic":true});
     json!([
-        kind("hole", "Hole", "holes", "Ø{dia} · {depth} deep"),
-        kind("open_pockets", "Pocket", "pockets", "{depth} deep"),
-        kind("slots", "Slot", "slots", "{size} wide · {depth} deep"),
-        kind("bosses", "Boss", "bosses", "{size}"),
-        kind("step_level", "Step", "steps", "floor at Z{z}"),
-        kind("through_step", "Through step", "through steps", "floor at Z{z}"),
-        kind("riser", "Riser", "risers", "top at Z{z}"),
-        kind("oriented_chamfers", "Chamfer", "chamfers", "at Z{z}"),
-        kind("fillet", "Fillet", "fillets", "at Z{z}"),
+        kind("hole", "Hole", None, "Ø{dia} · {depth} deep"),
+        kind("open_pockets", "Pocket", None, "{depth} deep"),
+        kind("slots", "Slot", None, "{size} wide · {depth} deep"),
+        kind("bosses", "Boss", Some("bosses"), "{size}"),
+        kind("step_level", "Step", None, "floor at Z{z}"),
+        kind("through_step", "Through step", None, "floor at Z{z}"),
+        kind("riser", "Riser", None, "top at Z{z}"),
+        kind("oriented_chamfers", "Chamfer", None, "at Z{z}"),
+        kind("fillet", "Fillet", None, "at Z{z}"),
         generic(crate::geometry::FACE, "Face", "at Z{z}", "faces"),
         generic(crate::geometry::EDGE, "Edge", "", "edges"),
     ])
