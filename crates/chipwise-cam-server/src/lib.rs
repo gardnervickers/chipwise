@@ -26,6 +26,7 @@ mod lab; // WP-07 Lab
 mod output;
 mod part_cache;
 mod plan_cache;
+mod plan_queue;
 mod presentation;
 mod program;
 mod sessions;

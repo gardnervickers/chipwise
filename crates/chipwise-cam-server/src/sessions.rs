@@ -31,6 +31,7 @@ use crate::{
     event_log::EventLog,
     output, part_cache,
     plan_cache::{OperationPaths, PlanCache, PlanKeys},
+    plan_queue::{PlanQueue, Turn},
     presentation,
     simulation::Simulations,
     write_atomic,
@@ -61,7 +62,7 @@ pub(crate) struct App {
     jobs: Mutex<HashMap<String, Arc<Session>>>,
     parts: Mutex<VecDeque<(String, Analyzed)>>,
     analyzers: Arc<Semaphore>,
-    planners: Arc<Semaphore>,
+    planners: Arc<PlanQueue>,
     verifiers: Arc<Semaphore>,
     simulations: Mutex<SimulationCache>,
     pub(crate) event_log: Option<Arc<EventLog>>,
@@ -244,7 +245,7 @@ impl App {
             jobs: Mutex::default(),
             parts: Mutex::default(),
             analyzers: Arc::new(Semaphore::new(1)),
-            planners: Arc::new(Semaphore::new(1)),
+            planners: Arc::default(),
             verifiers: Arc::new(Semaphore::new(1)),
             simulations: Mutex::default(),
             event_log,
@@ -500,6 +501,10 @@ impl App {
         let app = self.clone();
         let job = job.clone();
         let queued_at = Instant::now();
+        // A saved job resumed by a request (often a tab left open across a
+        // restart) plans in the background: after, and never ahead of, a job
+        // someone is opening or editing.
+        let foreground = (cause != "resume").then(|| self.planners.foreground());
         tokio::spawn(async move {
             let editing = upload.is_none();
             // Analysis does not wait for other jobs' toolpaths, so a new part
@@ -529,13 +534,8 @@ impl App {
                 return;
             }
             let result = match result {
-                Ok(Ok(())) => {
-                    let permit = app
-                        .planners
-                        .clone()
-                        .acquire_owned()
-                        .await
-                        .expect("planner open");
+                Ok(Ok(())) if foreground.is_some() => {
+                    let permit = app.planners.permit().await;
                     log_timing(rev, "planner queue", queued_at);
                     let worker = job.clone();
                     let work_app = app.clone();
@@ -545,6 +545,41 @@ impl App {
                     })
                     .await
                 }
+                Ok(Ok(())) => loop {
+                    let Ok(token) = job.lock().map(|state| state.cancellation.clone()) else {
+                        break Ok(Err("job state unavailable".into()));
+                    };
+                    let turn = app.planners.background(token).await;
+                    log_timing(rev, "planner queue", queued_at);
+                    let worker = job.clone();
+                    let work_app = app.clone();
+                    let (result, turn) = match tokio::task::spawn_blocking(move || {
+                        let result = work_app.plan(&worker, rev, editing);
+                        (result, turn)
+                    })
+                    .await
+                    {
+                        Ok((result, turn)) => (Ok(result), Some(turn)),
+                        Err(error) => (Err(error), None),
+                    };
+                    // Stopped for a foreground plan: plan this revision again
+                    // later, with a fresh token, unless an edit replaced it.
+                    if turn.as_ref().is_some_and(Turn::preempted) {
+                        drop(turn);
+                        let retry = job.lock().is_ok_and(|mut state| {
+                            let current = state.rev == rev && state.cancellation.is_cancelled();
+                            if current {
+                                state.cancellation = CancellationToken::default();
+                            }
+                            current
+                        });
+                        if retry {
+                            job.record(rev, "plan_deferred", || json!({"cause":cause}));
+                            continue;
+                        }
+                    }
+                    break result;
+                },
                 Ok(Err(error)) => Ok(Err(error)),
                 Err(error) => Err(error),
             };
@@ -553,6 +588,7 @@ impl App {
                 Ok(Err(error)) => job.fail_plan(rev, &error, "planner_error", editing),
                 Err(error) => job.fail_plan(rev, &error.to_string(), "worker_join_error", editing),
             };
+            drop(foreground);
             let _ = done.send(published);
             app.start_verification(&job, rev);
         });
@@ -1573,7 +1609,7 @@ mod tests {
         use tower::ServiceExt;
 
         let app = App::open(None, None, None).unwrap();
-        let permit = app.planners.acquire().await.unwrap();
+        let permit = app.planners.permit().await;
         let _verification_permit = app.verifiers.acquire().await.unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let job = app.create("cube.step", cube.to_vec()).unwrap();
@@ -1777,11 +1813,72 @@ mod tests {
             .collect()
     }
 
+    /// After a restart, a saved job resumed by some other request (a tab
+    /// left open) waits for the job being opened now, which plans first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resumed_saved_job_plans_after_the_job_being_opened() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let saved = {
+            let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
+            app.create("saved.step", cube.to_vec()).unwrap().id.clone()
+        };
+        let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
+        let held = app.planners.permit().await;
+        let resumed = app.find(&saved).unwrap();
+        let opened = app.create("cube.step", cube.to_vec()).unwrap();
+        drop(held);
+        let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !planned(&opened) {
+            assert!(!planned(&resumed), "the resumed job planned before the opened one");
+            assert!(Instant::now() < deadline, "the opened job never planned");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while !planned(&resumed) {
+            assert!(Instant::now() < deadline, "the resumed job never planned after it");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A job being opened stops a resumed job's plan that is already
+    /// running; the resumed job plans again once the opened one is done.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_opened_job_takes_the_planner_from_a_running_resumed_plan() {
+        let workspace = tempfile::tempdir().unwrap();
+        let bracket = include_bytes!("../../../cam/samples/bracket.step");
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let saved = {
+            let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
+            app.create("bracket.step", bracket.to_vec()).unwrap().id.clone()
+        };
+        let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
+        let resumed = app.find(&saved).unwrap();
+        let (past, mut live) = resumed.subscribe().unwrap();
+        let mut events = Vec::from(past);
+        while !events.iter().any(|event| event["op"].is_string()) {
+            events.push(live.recv().await.unwrap());
+        }
+        let opened = app.create("cube.step", cube.to_vec()).unwrap();
+        let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while !planned(&opened) {
+            assert!(!planned(&resumed), "the resumed plan kept the planner");
+            assert!(Instant::now() < deadline, "the opened job never planned");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while !planned(&resumed) {
+            assert!(Instant::now() < deadline, "the resumed job never planned again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(resumed.lock().unwrap().error.is_none());
+    }
+
     #[tokio::test]
     async fn event_log_records_cancellation_of_a_superseded_queued_plan() {
         let root = tempfile::tempdir().unwrap();
         let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
-        let permit = app.planners.acquire().await.unwrap();
+        let permit = app.planners.permit().await;
         let job = Arc::new(Session::new(
             Uuid::new_v4().to_string(),
             1,
