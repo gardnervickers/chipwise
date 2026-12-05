@@ -2,6 +2,8 @@
 """Build and qualify a deterministic held-out pool with the Chipwise CAM CLI."""
 
 import argparse
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
 import math
@@ -134,80 +136,101 @@ def qualify(cam, step, stock, settings, work):
     rough = rough_ops[0]
     rough["enabled"] = True
     tool = settings["tool"]
+    rough["overrides"] = settings
+    status = roughing_status(cam_plan(cam, step, job, work), rough, tool)
+    if status != "accepted":
+        return status, None
     if tool != "em12":
         rough["overrides"] = {"strategy": "adaptive", "tool": "em12"}
         status = roughing_status(cam_plan(cam, step, job, work), rough, "em12")
         if status != "accepted":
             return status, None
-    rough["overrides"] = settings
-    status = roughing_status(cam_plan(cam, step, job, work), rough, tool)
-    return status, job
+        rough["overrides"] = settings
+    return "accepted", job
 
 
-def generate(args, staging, counts):
+def generate_part(args, staging, name, part_seed):
     from build123d import Axis, export_step
     from make_samples import bracket, manifold, mold
 
-    rng = random.Random(seed(args.round, args.commit))
-    pool = staging / POOL_DIR
-    work = staging / "scratch"
+    counts = Counter()
+    rng = random.Random(part_seed)
+    build = dict(zip(PARTS, (bracket, manifold, mold)))[name]
+    folder = staging / POOL_DIR / name
+    folder.mkdir(parents=True, exist_ok=True)
+    work = staging / f"scratch-{name}"
     work.mkdir()
-    for name, build in zip(PARTS, (bracket, manifold, mold)):
-        folder = pool / name
-        folder.mkdir(parents=True)
-        diameters = [6, 10, 12]
-        rng.shuffle(diameters)
-        kept = 0
-        for _ in range(args.count * 12):
-            parameters = geometry_parameters(name, rng)
-            angle = round(rng.uniform(4, 25), 2) + rng.randrange(4) * 90
-            try:
-                # Bake the rotation into the solid. A placed instance produces
-                # an assembly with multiple STEP unit contexts.
-                part = build(**parameters).rotate(Axis.Z, angle, transform=True)
-                if len(part.solids()) != 1 or not part.is_valid or part.volume <= 0:
-                    raise ValueError("expected one valid solid")
-            except (ValueError, RuntimeError):
-                counts["cad"] += 1
-                continue
+    diameters = [6, 10, 12]
+    rng.shuffle(diameters)
+    for attempt in range(args.count * 12):
+        parameters = geometry_parameters(name, rng)
+        angle = rng.choice((90, 180, 270))
+        if rng.randrange(2):
+            angle += round(rng.uniform(-18, 18), 2)
+        try:
+            # Bake the rotation into the solid. A placed instance produces
+            # an assembly with multiple STEP unit contexts.
+            part = build(**parameters).rotate(Axis.Z, angle, transform=True)
+            if len(part.solids()) != 1 or not part.is_valid or part.volume <= 0:
+                raise ValueError("expected one valid solid")
+        except (ValueError, RuntimeError):
+            counts["cad"] += 1
+            continue
 
-            diameter = diameters[kept % len(diameters)]
-            engagement = rng.choice((45.6, 50.0, 55.0, 60.0))
-            engagement_pct = 100 * math.sin(math.radians(engagement) / 2) ** 2
-            radial_limit = min(diameter * engagement_pct / 100, MAX_STEPOVER_MM[diameter])
-            settings = {
-                "strategy": "adaptive",
-                "tool": f"em{diameter}",
-                "max_engagement_pct": round(engagement_pct, 6),
-                "stepover_mm": round(radial_limit * rng.uniform(0.8, 0.95), 2),
-                "stepdown_mm": round(rng.uniform(*STEPDOWN_MM[diameter]), 2),
-            }
-            stock = {
-                "kind": "offsets",
-                "min": [round(rng.uniform(1.5, 3.5), 2) for _ in range(2)] + [0.0],
-                "max": [round(rng.uniform(1.5, 3.5), 2) for _ in range(2)]
-                + [round(rng.uniform(0.8, 2.2), 2)],
-            }
-            step = folder / f"{name}-{kept + 1:03}.step"
-            export_step(part, step, timestamp="2000-01-01T00:00:00")
-            status, job = qualify(args.cam, step, stock, settings, work)
-            counts[status] += 1
-            if status != "accepted":
-                step.unlink()
-                continue
-            write_json(step.with_suffix(".job.json"), job)
-            write_json(step.with_suffix(".params.json"), {
-                "part": name, "round": args.round, "commit": args.commit,
-                "rotation_deg": angle, "geometry": parameters, "stock": stock,
-                "tool_diameter_mm": diameter, "engagement_deg": engagement,
-                "stepover_mm": settings["stepover_mm"], "stepdown_mm": settings["stepdown_mm"],
-            })
-            kept += 1
-            if kept == args.count:
-                break
-        else:
-            raise RuntimeError(f"Candidate limit reached for {name}")
-    pool.rename(args.out / POOL_DIR)
+        # Advance through tool sizes even after a refusal so a difficult
+        # tool/geometry combination does not pin the remaining candidates.
+        diameter = diameters[attempt % len(diameters)]
+        engagement = rng.choice((45.6, 50.0, 55.0, 60.0))
+        engagement_pct = 100 * math.sin(math.radians(engagement) / 2) ** 2
+        radial_limit = min(diameter * engagement_pct / 100, MAX_STEPOVER_MM[diameter])
+        settings = {
+            "strategy": "adaptive",
+            "tool": f"em{diameter}",
+            "max_engagement_pct": round(engagement_pct, 6),
+            "stepover_mm": round(radial_limit * rng.uniform(0.8, 0.95), 2),
+            "stepdown_mm": round(rng.uniform(*STEPDOWN_MM[diameter]), 2),
+        }
+        stock = {
+            "kind": "offsets",
+            "min": [round(rng.uniform(1.5, 3.5), 2) for _ in range(2)] + [0.0],
+            "max": [round(rng.uniform(1.5, 3.5), 2) for _ in range(2)]
+            + [round(rng.uniform(0.8, 2.2), 2)],
+        }
+        step = folder / f"{name}-{counts['accepted'] + 1:03}.step"
+        export_step(part, step, timestamp="2000-01-01T00:00:00")
+        status, job = qualify(args.cam, step, stock, settings, work)
+        counts[status] += 1
+        if status != "accepted":
+            step.unlink()
+            continue
+        write_json(step.with_suffix(".job.json"), job)
+        write_json(step.with_suffix(".params.json"), {
+            "part": name, "round": args.round, "commit": args.commit,
+            "rotation_deg": angle, "geometry": parameters, "stock": stock,
+            "tool_diameter_mm": diameter, "engagement_deg": engagement,
+            "stepover_mm": settings["stepover_mm"], "stepdown_mm": settings["stepdown_mm"],
+        })
+        if counts["accepted"] == args.count:
+            break
+    return counts
+
+
+def generate(args, staging, counts):
+    rng = random.Random(seed(args.round, args.commit))
+    with ProcessPoolExecutor(max_workers=len(PARTS)) as executor:
+        parts = {
+            name: executor.submit(generate_part, args, staging, name, rng.getrandbits(256))
+            for name in PARTS
+        }
+        incomplete = []
+        for name, result in parts.items():
+            part_counts = result.result()
+            counts.update(part_counts)
+            if part_counts["accepted"] < args.count:
+                incomplete.append(name)
+    if incomplete:
+        raise RuntimeError(f"Candidate limit reached for {', '.join(incomplete)}")
+    (staging / POOL_DIR).rename(args.out / POOL_DIR)
 
 
 def main():
@@ -226,7 +249,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     if (args.out / POOL_DIR).exists():
         parser.error("output already contains a pool")
-    counts = dict.fromkeys(COUNT_LABELS, 0)
+    counts = Counter()
     with tempfile.TemporaryDirectory(prefix=".pool-", dir=args.out) as temp:
         try:
             generate(args, Path(temp), counts)

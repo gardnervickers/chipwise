@@ -16,9 +16,11 @@ python cam/samples/make_variants.py --round 0 --commit "$(git rev-parse origin/m
 
 The seed is the unsigned big-endian integer formed from the SHA-256 digest of
 the ASCII string `<decimal round>:<lowercase full Git SHA>`. Both commands use
-that integer to initialize Python's `random.Random`. Generation also depends on
-the CAD and baseline app versions. The picker samples the sorted eligible paths
-per part, so keep the qualified pool fixed across review rounds.
+that integer to initialize Python's `random.Random`. The generator draws a
+`getrandbits(256)` sub-seed for each part in Bracket, Manifold, Mold order.
+Generation also depends on the CAD and baseline app versions. The picker
+samples the sorted eligible paths per part, so keep the qualified pool fixed
+across review rounds.
 
 Generation publishes the pool after the requested count per part qualifies.
 The app analyzes the STEP and must produce a default-adaptive top roughing
