@@ -26,6 +26,8 @@ use std::{
 };
 
 const TILE: usize = 16;
+/// Sparse continuations with at least this many active tiles sweep them in parallel.
+const SPARSE_PARALLEL_TILES: usize = 4;
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
 
 fn profile_phase(label: &str, started: std::time::Instant) {
@@ -1870,7 +1872,9 @@ fn sweep_tiles(
         }
         Ok::<(), String>(())
     };
-    if sparse_bins {
+    // A short continuation touches only a few tiles. Spawning costs more
+    // than sweeping them in place.
+    if sparse_bins && tiles.len() < SPARSE_PARALLEL_TILES {
         tiles.iter_mut().try_for_each(sweep_one_tile)?;
     } else {
         tiles.par_iter_mut().try_for_each(sweep_one_tile)?;
