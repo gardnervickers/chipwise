@@ -497,14 +497,7 @@ impl Core<'_> {
     ) -> Result<(), String> {
         let radius = self.level.tool_radius;
         let inside = offset(legal, -WALL_MARGIN - 2.0 / GRID, EndType::Polygon);
-        // Ring extraction works on a lightly simplified copy of the stock; the
-        // gauge still measures every pass against the exact stock.
-        let live: Paths64 = self
-            .live
-            .iter()
-            .map(|path| simplify_path(path, SAG * GRID / 2.0, false))
-            .filter(|path| path.len() > 2)
-            .collect();
+        let live = self.live.clone();
         let smooth = OFFSET_SMOOTHING * self.step;
         let walled = difference_64(
             &offset(&live, radius - OFFSET_SKIM, EndType::Polygon),
