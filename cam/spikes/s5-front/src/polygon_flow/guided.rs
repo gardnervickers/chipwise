@@ -7,7 +7,8 @@ pub(super) struct GuidedPlanner;
 
 impl LevelPlanner for GuidedPlanner {
     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
-        submit(plan(level, incoming)?, level, incoming, true)
+        let (plan, links) = plan(level, incoming)?;
+        Ok(submit(plan, level, incoming, true)?.with_proposed_links(links))
     }
 }
 
@@ -18,7 +19,10 @@ fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
         .collect()
 }
 
-fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
+fn plan(
+    level: &Level,
+    incoming: &ClearedColumns,
+) -> Result<(Plan, Vec<Option<Vec<Point>>>), String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
     let step = level
@@ -47,6 +51,8 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
         min_clearing_width: None,
     });
     let mut passes = Vec::new();
+    let mut links = Vec::new();
+    let mut pending = None;
     let mut entries = Vec::new();
     let mut cleared = Paths64::new();
     for motion in &out.motions {
@@ -54,6 +60,7 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
             chipwise_adaptive::Kind::Cut => {
                 let path: Path64 = motion.points.iter().copied().map(scaled).collect();
                 cleared.extend(sweep(&path, radius));
+                links.push(pending.take());
                 passes.push(Pass {
                     points: motion.points.clone(),
                     wall: false,
@@ -68,13 +75,16 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
                 let orbit: Path64 = motion.points.iter().copied().map(scaled).collect();
                 cleared.extend(sweep(&orbit, radius));
                 cleared.push(orbit);
+                pending = None;
                 entries.push(HelixEntry {
                     before_pass: passes.len(),
                     orbit: motion.points.clone(),
                 });
             }
-            // The certificate plans its own travel between passes.
-            chipwise_adaptive::Kind::Link | chipwise_adaptive::Kind::Lift => {}
+            // Offered to the certificate, which checks it and falls back to
+            // its own travel.
+            chipwise_adaptive::Kind::Link => pending = Some(motion.points[1..].to_vec()),
+            chipwise_adaptive::Kind::Lift => pending = None,
         }
     }
     let mut gaps = pocket::unreachable(section, radius, &domain);
@@ -102,9 +112,12 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
             started.elapsed().as_secs_f64() * 1_000.0,
         );
     }
-    Ok(Plan {
-        passes,
-        entries,
-        gaps,
-    })
+    Ok((
+        Plan {
+            passes,
+            entries,
+            gaps,
+        },
+        links,
+    ))
 }

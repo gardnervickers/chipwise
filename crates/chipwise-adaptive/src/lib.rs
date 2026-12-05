@@ -36,6 +36,8 @@ const MAX_PASSES: usize = 20_000;
 /// Output chords stay this close (mm) to the marched path.
 const CUT_TOLERANCE: f64 = 0.004;
 const LINK_TOLERANCE: f64 = 0.02;
+/// Length (mm) over which a pass rolls in from, and out to, its guide.
+const ROLL_LENGTH: f64 = 2.0;
 /// Link resampling, mm.
 const LINK_SPACING: f64 = 0.5;
 /// Material the tool can cut less than this many coarse cells into is out of
@@ -95,6 +97,7 @@ struct Sample {
 
 struct Marched {
     points: Vec<P>,
+    lambdas: Vec<f64>,
     removed: Vec<f64>,
     advance: Vec<f64>,
 }
@@ -113,6 +116,8 @@ struct Planner {
     ch: usize,
     helix_discs: Vec<(P, f64)>,
     scratch: link::Scratch,
+    /// Roll-out of the last closed pass, held until the next pass is known.
+    rollout: Option<Vec<P>>,
     out: Output,
 }
 
@@ -218,6 +223,7 @@ pub fn plan(input: &Input) -> Output {
         ch,
         helix_discs: Vec::new(),
         scratch: link::Scratch::default(),
+        rollout: None,
         out: Output {
             cell: c,
             ..Output::default()
@@ -413,6 +419,7 @@ impl Planner {
             .map(|g| guide::smooth(&g, GUIDE_SPACING / self.cg))
             .collect();
             if guides.is_empty() {
+                pos = self.flush_rollout().or(pos);
                 match self.helix(dm, free_level, pos) {
                     Some(at) => {
                         let (centre, reach) = *self.helix_discs.last().expect("a helix");
@@ -523,9 +530,20 @@ impl Planner {
             }
             self.out.passes += 1;
             self.touch(&mut dirty, &marched.points, self.r);
-            pos = self.emit(&marched, &engaged, pos, carry, dm, free_level, &keep);
+            pos = self.emit(
+                &samples,
+                chosen.closed,
+                &marched,
+                &engaged,
+                pos,
+                carry,
+                dm,
+                free_level,
+                &keep,
+            );
             tick(3, &mut lap);
         }
+        self.flush_rollout();
         if std::env::var_os("ADAPTIVE_DEBUG").is_some() {
             eprintln!(
                 "time ms: distance {:.0} guides {:.0} march {:.0} emit+links {:.0} other {:.0}",
@@ -613,6 +631,7 @@ impl Planner {
         let cell_area = self.c * self.c;
         let mut out = Marched {
             points: Vec::with_capacity(samples.len()),
+            lambdas: Vec::with_capacity(samples.len()),
             removed: Vec::with_capacity(samples.len()),
             advance: Vec::with_capacity(samples.len()),
         };
@@ -691,6 +710,7 @@ impl Planner {
             } as f64
                 * cell_area;
             out.points.push(p);
+            out.lambdas.push(lambda);
             out.removed.push(removed);
             out.advance.push(prev.map_or(0.0, |q| dist(p, q)));
             prev = Some(p);
@@ -698,10 +718,30 @@ impl Planner {
         out
     }
 
+    /// Emits a held roll-out, returning where it leaves the tool.
+    fn flush_rollout(&mut self) -> Option<P> {
+        let tail = self.rollout.take()?;
+        let end = tail.last().copied();
+        if let Some(Motion {
+            kind: Kind::Cut,
+            points,
+        }) = self.out.motions.last_mut()
+        {
+            points.extend(tail);
+        }
+        end
+    }
+
     /// Appends the pass to the output and returns where the tool ends up.
+    ///
+    /// Each engaged run is emitted with a roll-in from the guide and a
+    /// roll-out back to it, so every link starts and ends standing clear of
+    /// the stock.
     #[allow(clippy::too_many_arguments)]
     fn emit(
         &mut self,
+        samples: &[Sample],
+        closed: bool,
         marched: &Marched,
         engaged: &[bool],
         pos: Option<P>,
@@ -710,7 +750,7 @@ impl Planner {
         free_level: f32,
         before: &Bitmap,
     ) -> Option<P> {
-        let lead = (1.0 / STEP) as usize;
+        let roll = (ROLL_LENGTH / STEP) as usize;
         let air_gap = 3.0 * self.r;
         // Engaged runs, merged across short stretches of air.
         let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -735,49 +775,118 @@ impl Planner {
             }
         }
         let mut pos = pos;
+        // A closed pass keeps its roll-out back until it is known whether the
+        // next pass carries straight on.
+        match self.rollout.take() {
+            Some(tail) if !carry => {
+                pos = tail.last().copied();
+                if let Some(Motion {
+                    kind: Kind::Cut,
+                    points,
+                }) = self.out.motions.last_mut()
+                {
+                    points.extend(tail);
+                }
+            }
+            _ => {}
+        }
+        let at = |i: usize, l: f64| {
+            let s = &samples[i];
+            [s.g[0] + l * s.n[0], s.g[1] + l * s.n[1]]
+        };
+        let count = samples.len();
+        let mut resume = pos;
+        let mut previous_tail = 0usize;
         for (n, &(first, last)) in runs.iter().enumerate() {
-            let first = if n == 0 && carry {
-                0
-            } else if n == 0 {
-                first.saturating_sub(lead)
-            } else {
-                first
-            };
-            let points = &marched.points[first..=last];
             for (i, &a) in engaged[first..=last].iter().enumerate() {
                 if a && marched.advance[first + i] > 0.0 {
                     let load = marched.removed[first + i] / marched.advance[first + i] / self.w;
                     self.out.load.push(load as f32);
                 }
             }
-            if n == 0 && carry {
-                if let Some(Motion {
-                    kind: Kind::Cut,
-                    points: tail,
-                }) = self.out.motions.last_mut()
-                {
-                    tail.extend_from_slice(points);
-                    pos = points.last().copied();
-                    continue;
+            let carried = n == 0 && carry;
+            let mut points = Vec::with_capacity(last - first + 2 * roll + 2);
+            let head = if carried { 0 } else { first.saturating_sub(roll) };
+            if carried {
+                points.extend_from_slice(&marched.points[..first]);
+            } else {
+                for j in 0..roll {
+                    let i = first.saturating_sub(roll - j);
+                    let depth = marched.lambdas[first] * j as f64 / roll as f64;
+                    points.push(at(i, depth.min(marched.lambdas[i])));
                 }
-            } else if n > 0 {
-                // Air between two engaged runs of one pass: the marched
-                // points already run clear along the guide.
-                self.out.motions.push(Motion {
-                    kind: Kind::Link,
-                    points: marched.points[runs[n - 1].1..=first].to_vec(),
-                });
-            } else if let Some(at) = pos {
-                let link = self.link(at, points[0], dm, free_level, before);
-                self.out.motions.push(link);
             }
-            self.out.motions.push(Motion {
-                kind: Kind::Cut,
-                points: points.to_vec(),
-            });
-            pos = points.last().copied();
+            points.extend_from_slice(&marched.points[first..=last]);
+            let tail: Vec<P> = (1..=roll)
+                .map(|j| {
+                    let i = if closed {
+                        (last + j) % (count - 1)
+                    } else {
+                        (last + j).min(count - 1)
+                    };
+                    let depth = marched.lambdas[last] * (1.0 - j as f64 / roll as f64);
+                    at(i, depth.min(marched.lambdas[i]))
+                })
+                .collect();
+            if carried
+                && let Some(Motion {
+                    kind: Kind::Cut,
+                    points: cut,
+                }) = self.out.motions.last_mut()
+            {
+                cut.append(&mut points);
+            } else {
+                if n > 0 {
+                    // Air between two engaged runs of one pass: travel along
+                    // the guide, which stands clear by construction.
+                    let mut travel = vec![resume.expect("a previous run")];
+                    if previous_tail < head {
+                        travel.extend((previous_tail..=head).map(|i| at(i, 0.0)));
+                    }
+                    travel.push(points[0]);
+                    if guide::length(&travel, false) < MIN_PASS_LENGTH {
+                        travel.pop();
+                        travel.append(&mut points);
+                        points = travel;
+                    } else {
+                        self.out.motions.push(Motion {
+                            kind: Kind::Link,
+                            points: travel,
+                        });
+                    }
+                } else if let Some(from) = pos {
+                    let link = self.link(from, points[0], dm, free_level, before);
+                    if link.kind == Kind::Link
+                        && guide::length(&link.points, false) < MIN_PASS_LENGTH
+                    {
+                        // A hop this short reads as a stray move. Fold it
+                        // into the pass as its approach.
+                        let mut approach = link.points;
+                        approach.pop();
+                        approach.append(&mut points);
+                        points = approach;
+                    } else {
+                        self.out.motions.push(link);
+                    }
+                }
+                self.out.motions.push(Motion {
+                    kind: Kind::Cut,
+                    points,
+                });
+            }
+            let ends_loop = closed && n + 1 == runs.len() && last + 1 == count;
+            if ends_loop {
+                resume = Some(marched.points[last]);
+                self.rollout = Some(tail);
+            } else {
+                resume = tail.last().copied();
+                previous_tail = (last + roll).min(count - 1);
+                if let Some(Motion { points, .. }) = self.out.motions.last_mut() {
+                    points.extend(tail);
+                }
+            }
         }
-        pos
+        resume
     }
 
     fn link(&mut self, from: P, to: P, dm: &Field, free_level: f32, stock: &Bitmap) -> Motion {

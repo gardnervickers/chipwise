@@ -13,7 +13,7 @@ pub(super) use link::{lifted_path, path_seconds};
 use crate::{
     certification::TravelDomain,
     clearance::ClearedColumns,
-    section::{LeadTag, Level, MoveKind, PassTag, Path, PathPoint},
+    section::{LeadTag, Level, MoveKind, PassTag, Path, PathPoint, Point},
 };
 
 pub(super) const LINK_MARGIN: f64 = 0.05;
@@ -27,6 +27,9 @@ pub struct Planned {
     entries: Vec<HelixEntry>,
     pocket_shortcuts: Vec<usize>,
     field_links: bool,
+    /// Per pass, a floor route from the previous pass end to this pass
+    /// start that the planner believes is clear. The certificate checks it.
+    proposed_links: Vec<Option<Vec<Point>>>,
 }
 
 pub(crate) struct LevelGap {
@@ -88,7 +91,13 @@ impl Planned {
             entries: Vec::new(),
             pocket_shortcuts: Vec::new(),
             field_links: false,
+            proposed_links: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_proposed_links(mut self, links: Vec<Option<Vec<Point>>>) -> Self {
+        self.proposed_links = links;
+        self
     }
 
     pub(crate) fn with_entries(mut self, entries: Vec<HelixEntry>) -> Self {
@@ -221,7 +230,13 @@ impl Planned {
                         rapid_floor,
                     )
                     || arrival::recover_plunge(&mut path, start, active, &connections)))
-                || connections.connect_pass(&mut path, start, active, pocket_shortcut)
+                || connections.connect_pass_proposed(
+                    &mut path,
+                    start,
+                    active,
+                    pocket_shortcut,
+                    self.proposed_links.get(index).and_then(|link| link.as_deref()),
+                )
                 || arrival::recover_open_lead(
                     &mut path,
                     start,
