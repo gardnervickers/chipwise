@@ -569,3 +569,8 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 /* An experimental toolpath keeps its mark in the tree. */
 .op.exp{box-shadow:inset 2px 0 0 var(--lab)}
 .op small .labmark{margin:0 6px 0 0}
+/* How many axes a toolpath works with: small ruled tags after its name. */
+.axes{display:inline-flex;margin-left:6px;vertical-align:1px;border:1px solid var(--hair);border-radius:5px;overflow:hidden}
+.axes i{font:500 10px var(--f-num);font-style:normal;color:var(--ink-2);padding:0 4px;line-height:15px}
+.axes i+i{border-left:1px solid var(--hair)}
+.kindpick:disabled small{color:var(--ink-2)}

@@ -86,3 +86,15 @@ test('the experimental setting chosen inside another kind counts too', () => {
   assert.equal(opIsExperimental(m, {kind:'other', params:{strategy:{value:'new'}}}), true);
   assert.equal(opIsExperimental(m, {kind:'other', params:{}}), false);
 });
+
+test('axis tags come from the cells the app plans, and the machine gates them', async () => {
+  const { axisModes, machineNeed } = await import('../ui/adder.js');
+  const flat = {schema:{app_supported:[{chart:'plane', axis:'fixed', machine:'xyz'}, {chart:'tilted', axis:'fixed', machine:'xyza-table'}]}};
+  const wrap = {schema:{app_supported:[{chart:'cylinder', axis:'fixed', machine:'xyza-table'}, {chart:'cylinder', axis:'fixed', machine:'xyzac-table-table'}]}};
+  assert.deepEqual(axisModes(flat).map((m) => m.tag), ['3', '3+2']);
+  assert.deepEqual(axisModes(wrap).map((m) => m.tag), ['4']);
+  assert.equal(machineNeed(flat, []), null);
+  assert.equal(machineNeed(wrap, []), 'Needs a 4-axis machine.');
+  assert.equal(machineNeed(wrap, ['A']), null);
+  assert.equal(machineNeed(wrap, ['A', 'C']), null);
+});
