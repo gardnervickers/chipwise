@@ -975,12 +975,12 @@ impl Flow<'_> {
                 path
             })
             .collect();
-        let domain = Region::new(&self.domain);
+        let domain = Region::indexed(&self.domain);
 
         // Relieve a tight turn from a cleared approach. The rail on both
         // sides of peak load sets the tangent and the direction of advance.
         for _ in 0..24 {
-            let live = Region::new(&self.live);
+            let live = Region::indexed(&self.live);
             let worst = samples
                 .iter()
                 .filter_map(|path| {
@@ -1020,7 +1020,8 @@ impl Flow<'_> {
                 .map(mm)
                 .max_by(|&a, &b| dot(a, right).total_cmp(&dot(b, right)))
                 .unwrap();
-            let blocked = Region::new(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
+            let blocked =
+                Region::indexed(&offset(&self.live, radius + WALL_MARGIN, EndType::Polygon));
             let mut best = None;
             let mut best_removal = 0.0;
             for scale in [0.05, 0.10, 0.18, 0.30, 0.45, 0.68, 1.0] {
