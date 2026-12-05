@@ -67,7 +67,8 @@ fn plan(level: &Level, incoming: &ClearedColumns) -> Result<Plan, String> {
         resolves: 0,
         timing: Timing::default(),
         metrics: std::env::var_os("CHIPWISE_CAM_FIELD_CUT_METRICS").map(|_| CutMetrics::default()),
-        offset_mode: std::env::var(PolygonFlow::FLOW_CORE_ENV).as_deref() == Ok("offset"),
+        // The offset core is the default; "field" selects the solved field.
+        offset_mode: std::env::var(PolygonFlow::FLOW_CORE_ENV).as_deref() != Ok("field"),
         offset_gap: None,
     };
     let reach = offset(&domain, radius, EndType::Polygon);
