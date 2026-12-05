@@ -259,6 +259,9 @@ impl AuditScope<'_> {
             run.verdict = walk.audit(self, axis, &batch, &mut run, abort);
             elapsed += start.elapsed().as_secs_f64() * 1_000.0;
         }
+        if let Some(walk) = walk {
+            walk.retire();
+        }
         run.report.audit_ms = elapsed;
         run
     }
@@ -294,8 +297,47 @@ impl AuditScope<'_> {
             tools,
             commit,
             successor: None,
+            retired: Retired::spawn(),
             index: 0,
         })
+    }
+}
+
+/// Frees replaced stock snapshots off the walk's thread. Each holds every
+/// ray history the next move rewrote, so freeing them is a serial cost.
+struct Retired {
+    sender: Option<mpsc::Sender<Arc<dyn StockView>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Retired {
+    fn spawn() -> Self {
+        let (sender, receiver) = mpsc::channel::<Arc<dyn StockView>>();
+        let thread = std::thread::Builder::new()
+            .name("prepared-audit-retire".into())
+            .spawn(move || receiver.into_iter().for_each(drop))
+            .ok();
+        Self {
+            sender: thread.is_some().then_some(sender),
+            thread,
+        }
+    }
+
+    fn drop_later(&self, stock: Arc<dyn StockView>) {
+        if let Some(sender) = &self.sender {
+            // A closed channel hands the snapshot back; drop it here instead.
+            let _ = sender.send(stock);
+        }
+    }
+}
+
+impl Walk<'_> {
+    fn retire(mut self) {
+        self.successor = None;
+        self.retired.sender = None;
+        if let Some(thread) = self.retired.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -306,6 +348,7 @@ struct Walk<'a> {
     tools: ToolTable,
     commit: CommitOptions,
     successor: Option<Arc<dyn StockView>>,
+    retired: Retired,
     index: usize,
 }
 
@@ -378,7 +421,9 @@ impl Walk<'_> {
                         error
                     })?;
                 if next.is_some() {
-                    self.successor = next;
+                    if let Some(old) = std::mem::replace(&mut self.successor, next) {
+                        self.retired.drop_later(old);
+                    }
                 }
             }
         }
