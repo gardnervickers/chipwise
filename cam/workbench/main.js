@@ -148,7 +148,14 @@ async function refresh() {
   }
 }
 
+// A tab brought to the front fetches its job, which also moves the job's
+// plan ahead of saved jobs that only background tabs resumed.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshSoon(0);
+});
+
 function onEvent(event) {
+  if (event.type === 'open') { refreshSoon(0); return; }
   if (event.type === 'phase') { S.phase = event; track(event); renderStatus(); }
   // The part, its setups and the toolpaths to come are published once the
   // features are found, long before the toolpaths are made.

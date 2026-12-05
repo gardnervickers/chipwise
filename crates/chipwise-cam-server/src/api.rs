@@ -426,8 +426,22 @@ async fn create(
     ))
 }
 
-async fn job(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+#[derive(Deserialize)]
+struct JobQuery {
+    /// Set by a page that has the job on screen.
+    #[serde(default)]
+    view: Option<u8>,
+}
+
+async fn job(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(query): Query<JobQuery>,
+) -> Result<Json<Value>, ApiError> {
     let job = app.find(&id)?;
+    if query.view == Some(1) {
+        job.view();
+    }
     let mut state = job.lock()?;
     Ok(Json(job.client_snapshot(&mut state, "poll")))
 }

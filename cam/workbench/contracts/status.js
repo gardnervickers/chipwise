@@ -58,6 +58,9 @@ export const rechecking = (job) => Boolean(job && !job.programEmpty && job.planR
   !job.verification?.error && !(job.verification?.current && job.verification?.pct >= 100));
 
 export function subscribe(source, onEvent) {
+  // After the server restarts, the stream reconnects: say so, so the page
+  // fetches the job again.
+  source.onopen = () => onEvent({type:'open'});
   source.onmessage = (event) => {
     try { onEvent(JSON.parse(event.data)); } catch { /* ignore malformed */ }
   };
