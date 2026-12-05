@@ -14,8 +14,17 @@ pub(super) fn cut(
     // Allow for integer rounding on the sampled wall chord. The planner's
     // normal centre clearance is already included in flow.domain.
     let wall = offset(&flow.domain, -2.0 / GRID, EndType::Polygon);
-    let inner_rail = offset(&wall, -(step / 2.0).min(radius / 4.0), EndType::Polygon);
-    let rails: Paths64 = rounded_ring_paths(&wall, 0.0).collect();
+    let inner_rail = offset(&wall, -radius / 4.0, EndType::Polygon);
+    let rails: Paths64 = wall
+        .iter()
+        .filter_map(|ring| {
+            let mut path = ring.clone();
+            path.push(path[0]);
+            let mut path = sampled(&path);
+            path.dedup();
+            (path.len() >= 4 && path.first() == path.last()).then_some(path)
+        })
+        .collect();
     let mut corner_rails = rails.clone();
     let inside = offset(&wall, -SAG, EndType::Polygon);
     for blend in [radius / 32.0, radius / 16.0, radius / 8.0] {
@@ -93,6 +102,11 @@ fn next(
     {
         return Ok(Some((path, true)));
     }
+    if last_band
+        && let Some(path) = choose(trial, stock, rails, step, Some(&finishing), MIN_CHORD, true)
+    {
+        return Ok(Some((path, true)));
+    }
 
     // A rounded wall turn can be reachable in the order it cuts, even
     // when erosion of the cleared footprint misses the acute vertex.
@@ -104,7 +118,7 @@ fn next(
     }
 
     let mut advance = if !last_band && step >= radius / 4.0 {
-        let mut low = (1.25 * step).max(radius / 2.0);
+        let mut low = 1.25 * step;
         let mut high = 2.0 * step;
         let within = |region: &Region| rails.iter().flatten().all(|&p| region.contains(mm(p)));
         if high > low && within(&near_wall(high)) {
@@ -116,7 +130,8 @@ fn next(
                     low = middle;
                 }
             }
-            high / 2.0
+            let half = high / 2.0;
+            if half >= radius / 4.0 { half } else { step }
         } else {
             step
         }
@@ -174,7 +189,9 @@ fn next(
 
     // The skin can taper beneath the regular contact threshold. Its local
     // continuation still needs measurable removal and the full load proof.
-    Ok(choose(trial, stock, corner_rails, step, None, MIN_CHORD, true).map(|path| (path, true)))
+    Ok(choose(trial, stock, rails, step, None, MIN_CHORD, true)
+        .or_else(|| choose(trial, stock, corner_rails, step, None, MIN_CHORD, true))
+        .map(|path| (path, true)))
 }
 
 struct Stretch<'a> {
@@ -200,6 +217,8 @@ fn choose(
     } else {
         (0.25 * aim, 0.18 * aim)
     };
+    let skin_centres =
+        skin.then(|| Region::indexed(&offset(stock, radius + SAG, EndType::Polygon)));
     let mut pieces = Vec::new();
     for rail in rails {
         let counts: Vec<_> = rail
@@ -210,7 +229,12 @@ fn choose(
                 {
                     return 0;
                 }
-                edge_contact(&trial.live, &flow.directions, edge, radius).total()
+                let load = edge_contact(&trial.live, &flow.directions, edge, radius).total();
+                if let Some(near_skin) = &skin_centres {
+                    let middle = mix(mm(edge[0]), mm(edge[1]), 0.5);
+                    return load.max(usize::from(near_skin.contains(middle)));
+                }
+                load
             })
             .collect();
         for path in stretches(rail, &counts, thresholds) {
@@ -265,7 +289,12 @@ fn approach(
     } else {
         trial.pass().approach(path)
     }?;
-    let compact = ramer_douglas_peucker(&path, SAG * GRID);
+    let tolerance = if ring.first() == ring.last() {
+        MIN_CHORD / 20.0
+    } else {
+        SAG
+    };
+    let compact = ramer_douglas_peucker(&path, tolerance * GRID);
     let minimum = if skin { 2.0 * SAG * SAG } else { radius * SAG };
     [compact, path].into_iter().find(|p| {
         certified(trial, p)
