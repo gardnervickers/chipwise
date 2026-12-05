@@ -917,15 +917,16 @@ async fn shaft_heights_are_radii_about_the_rotary() {
     );
 }
 
-/// The bearing block opens like the shaft, on 46 mm bar along X on the
-/// PM728 with its zero on the bar's axis, and is cut square from the round
-/// bar in one setup: roughed from above down to the axis, then from each
-/// of the other three sides at its index, with the mounting holes beneath
-/// drilled with the bar turned over. It verifies and posts. Each cut the
-/// bar turns to shows the safe cylinder it turns inside.
+/// The bearing block sample, two bearing blocks across a slot with their
+/// bores on one axis, opens on 46 mm bar along X on the PM728 with its
+/// zero on the bar's axis and is cut from the round bar in one setup:
+/// roughed from above down to the axis, then from each of its other three
+/// sides at its index, and the bearing bores cut halfway from each side. It
+/// verifies and posts. Each cut the bar turns to shows the safe cylinder
+/// it turns inside.
 #[tokio::test]
 #[ignore = "STEP sample default plan"]
-async fn bearing_block_is_cut_square_from_round_bar() {
+async fn bearing_blocks_are_cut_from_round_bar() {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let created = call(
@@ -962,16 +963,21 @@ async fn bearing_block_is_cut_square_from_round_bar() {
         .filter_map(quarter)
         .collect();
     assert_eq!(roughed.len(), 4, "every side is roughed: {roughed:?}");
-    let drilled_over = ops
-        .iter()
-        .filter(|op| op["status"] == "generated" && quarter(op) == Some(2))
-        .filter(|op| op["name"].as_str().is_some_and(|name| name.contains("Ø5")))
-        .count();
-    assert_eq!(drilled_over, 2, "the mounting holes are drilled from below");
-    // The top face's finish waits on #59, the band roughing leaves along a
-    // face's edge; everything else generates.
+    let named = |part: &str, side: u8| {
+        ops.iter()
+            .filter(|op| op["status"] == "generated" && quarter(op) == Some(side))
+            .filter(|op| op["name"].as_str().is_some_and(|name| name.contains(part)))
+            .count()
+    };
+    assert_eq!(
+        (named("Ø22", 1), named("Ø22", 3)),
+        (1, 1),
+        "the bores are cut from both sides"
+    );
+    // The finishes of its flat floors wait on #59; everything else
+    // generates.
     for op in ops {
-        if op["name"] != "Finish top face Z18" {
+        if !op["name"].as_str().unwrap().starts_with("Finish") {
             assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
         }
     }
