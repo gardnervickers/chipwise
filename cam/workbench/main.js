@@ -16,6 +16,7 @@ import { adderHtml } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, levelAt, levelText, planeCorners } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
+import { elapsed, planText, publishedPlan, rowText } from './contracts/progress.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from './ui/snaps.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml } from './ui/options.js';
@@ -120,7 +121,7 @@ async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, published:null, anchor:null, focus:null, progress:null, sel:null, items:null, stage:null, step:null, routeSetup:null});
+    gen:null, published:null, anchor:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null});
   S.prints.clear();
   S.pending.clear();
   S.features.clear(); S.sims.clear(); S.volumes.clear();
@@ -151,10 +152,12 @@ async function refresh() {
 
 function onEvent(event) {
   if (event.type === 'phase') { S.phase = event; track(event); renderStatus(); }
+  // The plan is published: fetch it now, and say it is loading meanwhile.
+  if (event.type === 'rev' && event.state === 'ready') { S.ready = Math.max(S.ready ?? 0, event.rev); renderTree(); renderStatus(); refreshSoon(0); }
   // The part, its setups and the toolpaths to come are published once the
   // features are found, long before the toolpaths are made.
   if (event.type === 'phase' && event.pct >= 100 && event.phase !== 'planning') refreshSoon();
-  if (event.type === 'built') void built(event);
+  if (event.type === 'built') { finished(event); void built(event); }
   if (event.type === 'verify' && event.pct >= 100) S.issues = null;
   if (event.type === 'rev' || event.type === 'verify' && event.pct >= 100) refreshSoon();
   if (event.type === 'verify') renderStatus();
@@ -172,9 +175,33 @@ function track(event) {
   if (!p || p.rev !== event.rev || p.pass !== event.pass) p = S.progress = {rev:event.rev, pass:event.pass, done:new Set()};
   beginGen(event.rev);
   if (p.current && p.current !== event.op) p.done.add(p.current);
+  if (p.current !== event.op) p.since = Date.now();
   Object.assign(p, {current:event.op, index:event.done, total:event.total});
   renderTree();
   showWorking();
+  tickPlanning();
+}
+
+// A toolpath the planner has just made is done, before the next one starts.
+function finished(event) {
+  const p = S.progress;
+  if (p?.rev !== event.rev || p.pass !== (event.pass ?? p.pass)) return;
+  p.done.add(event.op);
+  renderTree();
+}
+
+// While a toolpath is being made, the pill and its row count the time it
+// has taken, so a long one reads as working, not stuck.
+let planTicker = null;
+function tickPlanning() {
+  if (planTicker) return;
+  planTicker = setInterval(() => {
+    const plan = planning();
+    if (!plan?.current) { clearInterval(planTicker); planTicker = null; return; }
+    renderStatus();
+    const row = $(`#tree .op.plan-calc[data-select="${CSS.escape(plan.current)}"] small`);
+    if (row) row.textContent = rowText('calc', elapsed(plan));
+  }, 1000);
 }
 
 // Where each toolpath is while the plan is being made: done, current or queued.
@@ -185,10 +212,14 @@ function planning() {
   const p = S.progress?.rev >= job.rev ? S.progress : null;
   if (!p && job.planRevision === job.rev && !job.planning) return null;
   const order = [...S.doc.ops.keys()];
-  const at = p?.current ? order.indexOf(p.current) : -1;
+  // Published but not in hand yet: whatever is not made yet is loading.
+  const loading = publishedPlan(S.phase, S.ready, job.rev) && !(p?.rev > job.rev);
+  const current = loading ? null : p?.current ?? null;
+  const at = current ? order.indexOf(current) : -1;
+  const made = (id, i) => p?.done.has(id) || S.gen?.paths.has(id) || (at >= 0 && i < at);
   const state = new Map();
-  order.forEach((id, i) => state.set(id, p?.done.has(id) || (at >= 0 && i < at) ? 'built' : id === p?.current ? 'calc' : 'queued'));
-  return {state, current:p?.current ?? null, index:p?.index ?? 0, total:p?.total ?? order.length};
+  order.forEach((id, i) => state.set(id, made(id, i) ? 'built' : loading ? 'loading' : id === current ? 'calc' : 'queued'));
+  return {state, current, index:p?.index ?? 0, total:p?.total ?? order.length, since:p?.since ?? null, loading};
 }
 
 // ---------- toolpaths as they are made ----------
@@ -1117,8 +1148,7 @@ function renderStatus() {
   el.className = p.tone;
   let text = p.text;
   const plan = p.tone === 'busy' && planning();
-  if (plan?.current) text = `Planning ${Math.min(plan.index + 1, plan.total)} of ${plan.total} · ${S.doc.ops.get(plan.current)?.name ?? 'toolpath'}`;
-  else if (p.tone === 'busy' && S.phase?.rev === S.job?.rev && S.phase.pct != null) text += ` · ${Math.round(S.phase.pct)}%`;
+  if (plan) text = planText(plan, S.phase?.rev === S.job?.rev ? S.phase : null, (id) => S.doc.ops.get(id)?.name);
   el.lastElementChild.textContent = text;
   S.pill = p;
   $('#recheck').hidden = !rechecking(S.job);
