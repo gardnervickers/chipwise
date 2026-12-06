@@ -673,8 +673,12 @@ fn linking_rows(fields: &mut Vec<Value>) {
                 .iter()
                 .any(|setting| field["key"] == setting.client)
     });
+    // A control the toolpath keeps only so earlier jobs load, such as
+    // Adaptive Wavefront's ramp angle, stays hidden.
     for field in fields.iter_mut() {
-        if linking.contains(&field["family"].as_str().unwrap_or_default()) {
+        if linking.contains(&field["family"].as_str().unwrap_or_default())
+            && field["tier"] != "hidden"
+        {
             field["tier"] = json!("essential");
         }
     }
@@ -922,7 +926,7 @@ mod tests {
         let mut seen = 0;
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
             for field in kind["schema"]["fields"].as_array().unwrap() {
-                if field["step"] != "linking" {
+                if field["step"] != "linking" || field["tier"] == "hidden" {
                     continue;
                 }
                 assert!(
