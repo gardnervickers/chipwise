@@ -63,7 +63,8 @@ const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
   onAdd:openAdder,
   onFocus:(id) => setFocus(S.focus === id ? null : id)});
 const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => viewport.setHighlight(selectionFaces(), featureById(id)?.faces ?? [])});
-const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.undive(); seek(t); }, onPlay:togglePlay});
+const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.undive(); seek(t); }, onPlay:togglePlay,
+  onMark:(key) => { const stop = collisionStops().find((c) => c.key === key); if (stop) { S.playing = false; S.firstPlan = false; showCollision(stop); } }});
 setSheetUrl((job, params) => api.sheetUrl(job.jobId, 'html', params));
 
 // ---------- toast ----------
@@ -381,7 +382,7 @@ function apply(job) {
   // plan itself: it would start the sim waiting for a plan that is done.
   if (S.job?.jobId === job.jobId && S.published >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
-  syncLeft();
+  syncIssues();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
@@ -523,6 +524,7 @@ function rebuildTimeline() {
     layer?.setTimes(new Map(timeline.spans.filter((s) => s.setup === setup.id).map((s) => [s.op, {t0:s.local0, t1:s.local1}])));
   }
   scrubber.build(timeline, doc.ops);
+  renderErrors();
   if (S.firstPlan && timeline.total > 0 && sims.size) {
     // Open mid-job, so the first view shows stock, part and a toolpath at once.
     S.firstPlan = false;
@@ -622,31 +624,40 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
   // At the fence playback waits for the next toolpath, then carries on.
   if (S.timeline.fence != null) t = Math.min(t, S.timeline.limit);
   else if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
-  // Playback stops at each collision, on the move that makes it.
+  // Playback stops at each danger, on the move that makes it.
   const stop = stopBetween(collisionStops(), S.t, t);
   if (stop) { S.playing = false; showCollision(stop); return; }
   seek(t);
 });
 
-// The job's collisions on the current clock, worked out once per clock.
+// The job's dangers on the current clock, worked out once per clock: the
+// toolpaths' own collisions, then the gouges, holder hits and rapids into
+// stock the posted-program replay found.
 function collisionStops() {
-  if (S.stops?.timeline !== S.timeline || S.stops.doc !== S.doc) S.stops = {timeline:S.timeline, doc:S.doc, list:collisions(S.doc, S.timeline)};
+  if (S.stops?.timeline !== S.timeline || S.stops.doc !== S.doc) {
+    const own = collisions(S.doc, S.timeline).map((c) => ({...c, key:`${c.op}:${c.index}`}));
+    const list = [...own, ...S.timeline.dangers()].sort((a, b) => (a.t ?? Infinity) - (b.t ?? Infinity));
+    S.stops = {timeline:S.timeline, doc:S.doc, list};
+  }
   return S.stops.list;
 }
 
-// Red marks at every collision, the one being looked at larger.
+// Red marks at every danger, in the view and on the timeline, the one being
+// looked at larger.
 function renderErrors() {
   if (!S.doc) return;
   const marks = new Map((S.job?.setups ?? []).map((s) => [s.id, []]));
-  for (const c of collisionStops()) {
-    if (c.at?.xyz) marks.get(c.setup)?.push({xyz:c.at.xyz, hot:S.hotError === `${c.op}:${c.index}`});
+  const stops = collisionStops();
+  for (const c of stops) {
+    if (c.at?.xyz) marks.get(c.setup)?.push({xyz:c.at.xyz, hot:S.hotError === c.key});
   }
   for (const [id, list] of marks) viewport.setErrors(id, list);
+  scrubber.setMarks(stops, S.hotError);
 }
 
-// Puts the playhead on a collision, opens its toolpath and lights its mark.
+// Puts the playhead on a danger, opens its toolpath and lights its mark.
 function showCollision(stop) {
-  S.hotError = `${stop.op}:${stop.index}`;
+  S.hotError = stop.key;
   if (stop.setup && stop.setup !== viewport.active) viewport.activate(stop.setup, true);
   if (stop.t != null) seek(stop.t, false, false);
   if (S.selected !== stop.op) { S.selected = stop.op; renderTree(); }
@@ -1450,77 +1461,15 @@ async function loadIssues() {
     S.issues = {issues:[], error:error.message, asked:rev};
   }
   if (S.menu === 'issues') renderMenu();
-  syncLeft();
+  syncIssues();
 }
 
-// ---------- stock left ----------
+// ---------- issues ----------
 
-// Places a toolpath leaves material, from the issues once the check is
-// done: a solid amber mark at each. A click on one adds a rest toolpath
-// kept to that place, after the toolpath that left it.
-function leftPatches() {
-  if (!S.issues?.issues || S.issues.asked !== S.job?.rev) return [];
-  const out = [];
-  for (const issue of S.issues.issues) {
-    if (issue.kind !== 'left') continue;
-    for (const item of issue.items?.length ? issue.items : [issue]) {
-      const at = item.at ?? issue.at;
-      if (!at?.xyz || !at.setup) continue;
-      out.push({key:`${at.setup}:${at.xyz.join()}`, setup:at.setup, xyz:at.xyz, op:item.target?.op ?? issue.op?.id ?? null,
-        text:item.text ?? issue.title, title:issue.title});
-    }
-  }
-  return out;
-}
-
-function syncLeft() {
+// Loads the issues once the check of this revision is done.
+function syncIssues() {
   const v = S.job?.verification;
   if (v?.current && v.pct >= 100 && S.issues?.asked !== S.job.rev && !S.issues?.loading) void loadIssues();
-  S.patches = leftPatches();
-  for (const {id} of S.job?.setups ?? []) {
-    viewport.setLeft(id, S.patches.filter((p) => p.setup === id).map((p) => ({xyz:p.xyz, hot:S.hotLeft === p.key})));
-  }
-}
-
-// The stock-left mark under the cursor on the setup in view, if any.
-function patchAt(detail) {
-  const here = (S.patches ?? []).filter((p) => p.setup === viewport.active);
-  if (!here.length) return null;
-  const r = viewport.canvas.getBoundingClientRect();
-  const x = detail.x - r.left, y = detail.y - r.top;
-  let best = null;
-  viewport.projectAll(here.map((p) => p.xyz)).forEach((at, i) => {
-    const d = Math.hypot(at.x - x, at.y - y);
-    if (!at.behind && d <= 12 && (!best || d < best.d)) best = {d, patch:here[i]};
-  });
-  return best?.patch ?? null;
-}
-
-function hoverPatch(detail, patch) {
-  if (S.hotLeft !== patch?.key) { S.hotLeft = patch?.key ?? null; syncLeft(); }
-  if (!patch) return;
-  const lens = $('#lens');
-  const r = viewport.canvas.getBoundingClientRect();
-  lens.hidden = false;
-  lens.className = '';
-  lens.innerHTML = `<div class="left"><b>${h(patch.text)}</b></div><div class="what"><span class="rung">${h(patch.title)}</span></div>`;
-  lens.style.left = `${detail.x - r.left + 16}px`;
-  lens.style.top = `${detail.y - r.top + 14}px`;
-  viewport.setHighlight(selectionFaces());
-  viewport.setLines();
-  viewport.canvas.style.cursor = 'pointer';
-}
-
-function fixLeft(patch) {
-  enqueue('Add a rest toolpath', async (id) => {
-    const {proposals} = await api.proposals(id, {setup:patch.setup, left:{xyz:patch.xyz, op:patch.op}});
-    const pick = proposals.find((p) => p.available);
-    if (!pick) { toast(proposals[0]?.why ?? 'No toolpath can reach it.', true); return null; }
-    const result = await api.commands(id, pick.commands);
-    const added = result?.op?.id;
-    if (added) { S.selected = added; S.fresh = added; }
-    return result;
-  });
 }
 
 // Turns the view to a setup: the playhead moves to its first toolpath, so
@@ -1927,7 +1876,6 @@ function hover(detail) {
   if (!detail) {
     $('#lens').hidden = true;
     if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
-    if (S.hotLeft) { S.hotLeft = null; syncLeft(); }
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); viewport.setLines(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
@@ -1951,9 +1899,6 @@ function hover(detail) {
     viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
     return;
   }
-  const patch = patchAt(detail);
-  hoverPatch(detail, patch);
-  if (patch) { S.hover = null; return; }
   const aim = aimAtCursor(detail);
   const {feature} = aim;
   const tag = showTag(detail, aim);
@@ -1984,8 +1929,6 @@ function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
-  const patch = patchAt(detail);
-  if (patch) { fixLeft(patch); return; }
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
   const live = op && liveField(op);

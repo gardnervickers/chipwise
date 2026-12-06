@@ -4,6 +4,9 @@
 // so far are timed from their paths and the rest wait behind a fence.
 import { loadSimulationManifest, loadSimulationVolume } from '../sim.js';
 
+// Replay findings that are dangers to the machine or the part.
+const DANGERS = new Set(['gouge', 'collision', 'rapid_into_stock']);
+
 // The machine's tool change before a toolpath, in seconds: the clock waits
 // that long before the toolpath starts, so 1× stays real machine time and
 // the job's total is the server's cycle time.
@@ -125,6 +128,26 @@ export class Timeline {
   }
 
   span(op) { return this.spans.find((s) => s.op === op); }
+
+  // The dangerous findings of each setup's posted-program replay on the job
+  // clock: gouges into the part, holder and shank hits, rapids into stock.
+  // Warnings (an apparent gouge within the mesh deflection) and accepted
+  // findings stay off; stock left is not a danger.
+  dangers() {
+    const out = [];
+    for (const setup of this.setups) {
+      const spans = this.spans.filter((s) => s.setup === setup.id && !s.pending);
+      (setup.timeline?.problems ?? []).forEach((problem, index) => {
+        if (!DANGERS.has(problem.kind) || problem.severity !== 'error' || problem.accepted || !(problem.t >= 0)) return;
+        // A finding during a tool change sits at the start of the next toolpath.
+        const span = spans.find((s) => problem.t <= s.local1 + 1e-9);
+        if (!span) return;
+        out.push({key:`sim:${setup.id}:${index}`, setup:setup.id, op:problem.op ?? span.op, kind:problem.kind,
+          t:span.t0 + Math.max(0, problem.t - span.local0), at:problem.xyz ? {xyz:problem.xyz} : null, text:problem.text ?? ''});
+      });
+    }
+    return out.sort((a, b) => a.t - b.t);
+  }
 
   // Fraction of the job's removal still ahead of time t.
   stillToGo(t) {
