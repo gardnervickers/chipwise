@@ -1024,7 +1024,11 @@ impl Planner {
             }
         }
         let (clearance, n) = best?;
-        let orbit = (0.9 * self.r).min(f64::from(clearance) * self.cg - WALL_MARGIN - self.cg);
+        // Keep the orbit inside the wall by the caller's clearance, so its
+        // check of the descent sees the pocket the level above cut and not
+        // the uncut skin on the wall.
+        let inset = self.wall_clearance.max(WALL_MARGIN + self.cg);
+        let orbit = (0.9 * self.r).min(f64::from(clearance) * self.cg - inset);
         if orbit < 0.25 * self.r {
             // Too tight to enter. Block it so the level can finish.
             let component = self.components[n];
