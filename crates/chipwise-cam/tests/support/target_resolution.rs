@@ -88,9 +88,8 @@ impl<'a> SetupCases<'a> {
         kind: &str,
         case: &str,
         picks: Value,
-        mut overrides: Map<String, Value>,
+        overrides: Map<String, Value>,
     ) {
-        roughing_alias(kind, &mut overrides);
         let operation = Operation {
             kind: kind.into(),
             targets: Some(serde_json::from_value(picks.clone()).unwrap()),
@@ -294,8 +293,9 @@ fn aliases(capture: &mut Capture, kinds: &BTreeSet<&str>) {
                 Map::from_iter([("strategy".into(), json!("offset"))]),
             ),
         ] {
-            let mut overrides = original.clone();
-            roughing_alias(kind, &mut overrides);
+            // Roughing no longer has a strategy for a kind to choose, so
+            // every kind keeps the overrides it was given.
+            let overrides = original.clone();
             let added = job.add_operation(
                 kind,
                 "top",

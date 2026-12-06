@@ -29,7 +29,6 @@ impl DisplaySpec {
 pub enum CalculatedParams {
     None,
     Facing,
-    Roughing,
     Chamfer,
     Depth {
         top: &'static str,

@@ -211,9 +211,6 @@ fn post_job(
     draft: Option<&draft::Draft>,
 ) -> Result<PostResult, ApiError> {
     let job = prepare_job(part, filename, job).map_err(ApiError::invalid)?;
-    if let Some(reason) = chipwise_cam::spec::adaptive::export_blocker(&job) {
-        return Err(ApiError::invalid(reason));
-    }
     // Plan, replay and decide exactly as the workbench does before it posts.
     let planned = Planner::default()
         .plan_preview_with_registry(part, job, sessions::application_registry())

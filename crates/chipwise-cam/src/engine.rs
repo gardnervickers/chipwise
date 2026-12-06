@@ -44,6 +44,9 @@ pub(crate) mod next_wall;
 pub(crate) mod operation_cache;
 pub(crate) mod refusal;
 mod rest;
+// Only its picked-floor helpers are still used, by Adaptive Wavefront. Its
+// planner and the rest of its glue go with the old adaptive kernel.
+#[allow(dead_code)]
 mod roughing;
 // The declarations share access to the engine's private planner adapters.
 mod rotary_finish;
@@ -62,7 +65,17 @@ pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
 /// Picked floors and bores, shared by every roughing planner.
 pub mod roughing_picks {
     pub use super::roughing::{PickedLevels, picked_levels, picked_scope};
-    pub use crate::operation_targets::roughing::extend_open_mouth;
+    pub use crate::operation_targets::roughing::{extend_open_mouth, min_bore_diameter};
+
+    /// Whether the setup has an authored keep-out that applies to this
+    /// operation.
+    pub fn has_keep_outs(input: &super::NextPlanInput<'_>) -> bool {
+        input.resolved_setup["fixtures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| super::environment::is_keep_out(item, &input.operation.id))
+    }
 }
 
 use environment::{
@@ -70,6 +83,17 @@ use environment::{
     tool_definition,
 };
 use stock::{JobStock, Sweep};
+
+/// Heights set on an operation, in its chart. Unset ones are the planner's.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AuthoredHeights {
+    /// Transfers between passes run at or above this.
+    pub retract: Option<f64>,
+    /// No rapid descends below this.
+    pub feed: Option<f64>,
+    /// Every transfer goes up to the retract height.
+    pub full_retraction: bool,
+}
 
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
@@ -114,6 +138,25 @@ impl NextPlanInput<'_> {
     /// Whether earlier operations in the chain have already removed stock.
     pub fn has_prior_cuts(&self) -> bool {
         self.chain.stock.is_some()
+    }
+
+    /// The heights authored on this operation, as levels along its own
+    /// axis, for a planner that links its own motion.
+    pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {
+        use spec::heights::{HeightSurface, Retraction, Slot};
+        let resolved = spec::heights::resolve_for(
+            &self.operation.kind,
+            &self.operation.overrides,
+            self.operation_setup,
+        )?
+        .filter(|resolved| resolved.surface != HeightSurface::Cylinder);
+        Ok(
+            resolved.map_or_else(AuthoredHeights::default, |resolved| AuthoredHeights {
+                retract: resolved.at(Slot::Retract),
+                feed: resolved.at(Slot::Feed),
+                full_retraction: resolved.retraction == Some(Retraction::Full),
+            }),
+        )
     }
 
     /// Setup clearance for a fixed-axis roughing strategy, in work Z.
@@ -368,7 +411,6 @@ pub trait NextPlanner: Send + Sync {
 #[derive(Default)]
 pub struct NextRegistry {
     planners: BTreeMap<String, Box<dyn NextPlanner>>,
-    experimental_adaptive: Option<Box<dyn NextPlanner>>,
     production: bool,
     pub(crate) revision: u64,
 }
@@ -393,7 +435,6 @@ impl NextRegistry {
                 .iter()
                 .map(|strategy| (strategy.native_kind.into(), (strategy.planner)()))
                 .collect(),
-            experimental_adaptive: None,
             production: true,
             // The built-in registry is versioned by the server build.
             revision: 0,
@@ -410,27 +451,12 @@ impl NextRegistry {
         self.bump_revision();
     }
 
-    /// Fill the preview-only adaptive slot while retaining the roughing kind.
-    /// The application applies its export blocker independently of the planner.
-    pub fn register_experimental_adaptive(&mut self, planner: impl NextPlanner + 'static) {
-        self.experimental_adaptive = Some(Box::new(planner));
-        self.bump_revision();
-    }
-
     fn bump_revision(&mut self) {
         static REVISION: AtomicU64 = AtomicU64::new(1);
         self.revision = REVISION.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn planner_for(&self, op: &Operation) -> Result<&dyn NextPlanner, NextPlanError> {
-        if spec::adaptive::selected(op) {
-            return self.experimental_adaptive.as_deref().ok_or_else(|| {
-                input_error(
-                    op,
-                    "Experimental adaptive planner not available in this build.",
-                )
-            });
-        }
         self.planner(&op.kind)
     }
 

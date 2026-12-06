@@ -103,10 +103,7 @@ async fn authored_pins_survive_edits_history_and_reopen() {
     let planned = job.plan(rev(&rough)).await;
 
     let authored_drill = json!({"peck": 1.5, "dwell": 0});
-    // The Adaptive create alias still records its strategy as a pin; the
-    // add path belongs to the adaptive branch (see #65).
-    let authored_rough =
-        json!({"leaveFloors": 0, "leaveWalls": 0.0, "stepover": 1.2, "strategy": "adaptive"});
+    let authored_rough = json!({"leaveFloors": 0, "leaveWalls": 0.0, "stepover": 1.2});
     let file = get(&job.path("/file")).await;
     assert_eq!(pins(&file, &drill_id), &authored_drill);
     assert_eq!(pins(&file, &rough_id), &authored_rough);
@@ -166,7 +163,7 @@ async fn authored_pins_survive_edits_history_and_reopen() {
         assert_eq!(pins(file, &copy_id), &authored_drill);
         assert_eq!(
             pins(file, &rough_id),
-            &json!({"leaveFloors": 0, "leaveWalls": 0.0, "strategy": "adaptive"})
+            &json!({"leaveFloors": 0, "leaveWalls": 0.0})
         );
         assert_eq!(engine_op(file, &drill_id)["enabled"], false);
         assert_eq!(engine_op(file, &copy_id)["method"], "peck");

@@ -25,6 +25,22 @@ pub(super) struct Heights {
     pub(super) above_blank: f64,
     /// Rapids across are allowed at or above this.
     pub(super) rapid_floor: f64,
+    /// The operation's retract height: no transfer runs below it.
+    pub(super) retract: Option<f64>,
+    /// The operation's feed height: no rapid descends below it.
+    pub(super) feed: Option<f64>,
+    /// Every transfer lifts; none stays on the floor.
+    pub(super) full_retraction: bool,
+}
+
+impl Heights {
+    fn transfer(self, z: f64) -> f64 {
+        self.retract.map_or(z, |retract| z.max(retract))
+    }
+
+    fn approach(self, z: f64) -> f64 {
+        self.feed.map_or(z, |feed| z.max(feed))
+    }
 }
 
 pub(super) struct Driven {
@@ -70,7 +86,10 @@ fn lift(
     if let Some(from) = from {
         push(at(from.xy(), travel, MoveKind::Retract), &mut path);
     }
-    let across = if travel >= heights.rapid_floor {
+    // An authored retract height is a plane the user set for rapids.
+    let across = if travel >= heights.rapid_floor
+        || heights.retract.is_some_and(|retract| travel >= retract)
+    {
         MoveKind::Rapid
     } else {
         MoveKind::Link
@@ -110,17 +129,25 @@ fn arrivals(
     }
     for travel in travels {
         for approach in [just_above, heights.above_blank] {
-            lifts.push(lift(from, to, depth, travel, approach, heights));
+            lifts.push(lift(
+                from,
+                to,
+                depth,
+                heights.transfer(travel),
+                heights.approach(approach),
+                heights,
+            ));
         }
     }
     let retract = lifts
         .iter()
         .map(|path| seconds(path))
         .fold(f64::INFINITY, f64::min);
-    if from.is_some_and(|from| from.z_chart_depth <= just_above) {
+    if from.is_some_and(|from| from.z_chart_depth <= just_above) && !heights.full_retraction {
         // Across just above this level: clear wherever the levels above
         // have been cut away.
-        lifts.push(lift(from, to, depth, just_above, just_above, heights));
+        let hop = heights.transfer(just_above);
+        lifts.push(lift(from, to, depth, hop, heights.approach(hop), heights));
     }
     lifts.sort_by(|a, b| seconds(a).total_cmp(&seconds(b)));
     lifts.dedup_by(|a, b| {
@@ -133,6 +160,7 @@ fn arrivals(
     // just above the level: staying down is preferred to any lift it is
     // not much slower than.
     let floor = stay_down
+        .filter(|_| !heights.full_retraction)
         .zip(from)
         .filter(|(route, from)| from.z_chart_depth == depth && route.last() == Some(&to))
         .map(|(route, _)| {

@@ -71,9 +71,6 @@ pub fn post(
     confirmation_key: Option<&str>,
     replayed: &dyn Fn(&str) -> Option<Lowering>,
 ) -> Result<Posted, String> {
-    if let Some(reason) = planned.experimental_export_blocker() {
-        return Err(reason.into());
-    }
     if !planned.has_toolpaths() {
         return Err(NO_TOOLPATHS.into());
     }
@@ -380,9 +377,6 @@ fn post_setup_reusing(
     header: PostHeader<'_>,
     replayed: Option<&Lowering>,
 ) -> Result<tcp::Posted, String> {
-    if let Some(reason) = planned.experimental_export_blocker() {
-        return Err(reason.into());
-    }
     post_lowered_setup(
         part, planned, program, dialect, options, header, None, replayed,
     )
@@ -414,9 +408,6 @@ pub(crate) fn post_setup_with_lowering(
     options: &tcp::Options,
     header: PostHeader<'_>,
 ) -> Result<(tcp::Posted, Arc<LoweredSetup>), String> {
-    if let Some(reason) = planned.experimental_export_blocker() {
-        return Err(reason.into());
-    }
     post_lowered_setup(part, planned, program, dialect, options, header, None, None)
         .map(|(posted, lowering)| (posted, lowering.setup))
 }

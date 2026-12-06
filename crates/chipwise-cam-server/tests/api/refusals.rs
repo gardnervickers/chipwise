@@ -54,7 +54,7 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     let initial = job.plan(1).await;
     let mut revision = rev(&initial);
     if let Some(roughing) = ops(&initial)
-        .filter(|op| op["kind"] == "rough3d" && op["enabled"] == true)
+        .filter(|op| op["kind"] == "adaptive" && op["enabled"] == true)
         .filter_map(|op| op["id"].as_str())
         .find(|id| id.starts_with("top-"))
     {

@@ -32,6 +32,9 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 rayon.workspace = true
+# Adaptive Wavefront, which the application registers for roughing, so
+# whole-job tests plan roughing as the app does.
+chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", features = ["prepared-native"] }
 chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-report = { path = "../chipwise-report" }
 chipwise-sim = { path = "../chipwise-sim" }
