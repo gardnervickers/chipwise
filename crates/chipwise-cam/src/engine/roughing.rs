@@ -32,7 +32,44 @@ use super::spec::params::{
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
 mod bores;
+
+pub use bores::{PickedLevels, picked_levels};
 mod keep_outs;
+
+/// Refuse picks that did not resolve to a footprint the roughing can
+/// bound itself to, so it never falls back to the whole blank.
+pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Result<(), String> {
+    let op = input.operation;
+    if region.is_none()
+        && (op.targets.as_ref().is_some_and(|targets| {
+            !targets.faces.is_empty()
+                || !targets.edges.is_empty()
+                || !targets.features.is_empty()
+                || targets.filter.is_some()
+        }) || op.overrides.contains_key(WORKBENCH_TARGETS))
+    {
+        return Err("Selected roughing targets require a resolved floor footprint.".into());
+    }
+    if op
+        .overrides
+        .get(CONTAINMENT.key())
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err(
+            "Roughing containment requires selected pocket features or floor faces.".into(),
+        );
+    }
+    // An oriented operation's picks resolve in its own index frame.
+    if region.is_some()
+        && op.orientation.is_none()
+        && ["rotation", "origin_model"]
+            .iter()
+            .any(|key| input.operation_setup[*key] != input.resolved_setup[*key])
+    {
+        return Err("Selected roughing floors require the setup work frame.".into());
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 pub(super) struct Planner {
@@ -119,38 +156,7 @@ impl NextPlanner for Planner {
                     .map_err(|error| invalid(format!("Invalid roughing footprint: {error}")))
             })
             .transpose()?;
-        if region.is_none()
-            && (op.targets.as_ref().is_some_and(|targets| {
-                !targets.faces.is_empty()
-                    || !targets.edges.is_empty()
-                    || !targets.features.is_empty()
-                    || targets.filter.is_some()
-            }) || op.overrides.contains_key(WORKBENCH_TARGETS))
-        {
-            return Err(invalid(
-                "Selected roughing targets require a resolved floor footprint.".into(),
-            ));
-        }
-        if op
-            .overrides
-            .get(CONTAINMENT.key())
-            .is_some_and(|value| !value.is_null())
-        {
-            return Err(invalid(
-                "Roughing containment requires selected pocket features or floor faces.".into(),
-            ));
-        }
-        // An oriented operation's picks resolve in its own index frame.
-        if region.is_some()
-            && op.orientation.is_none()
-            && ["rotation", "origin_model"]
-                .iter()
-                .any(|key| input.operation_setup[*key] != input.resolved_setup[*key])
-        {
-            return Err(invalid(
-                "Selected roughing floors require the setup work frame.".into(),
-            ));
-        }
+        picked_scope(&input, region.as_ref()).map_err(invalid)?;
         let pocket = match STRATEGY.decode(parameter(op, &STRATEGY)) {
             Some("adaptive" | "automatic") => false,
             Some("offset" | "pocket") => true,
@@ -161,7 +167,7 @@ impl NextPlanner for Planner {
             }
         };
         let approach_region = if !pocket
-            && input.chain.stock.is_some()
+            && input.has_prior_cuts()
             && input.geometry["generated_rest"] != true
             && input.geometry["roughing_bores"].is_null()
         {

@@ -56,6 +56,12 @@ use spec::Chain;
 
 pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
 
+/// Picked floors and bores, shared by every roughing planner.
+pub mod roughing_picks {
+    pub use super::roughing::{PickedLevels, picked_levels, picked_scope};
+    pub use crate::operation_targets::roughing::extend_open_mouth;
+}
+
 use environment::{
     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
     tool_definition,
@@ -100,6 +106,11 @@ impl NextPlanInput<'_> {
     /// Validated, immutable part mesh shared with the planning chain.
     pub fn part_mesh(&self) -> Result<&chipwise_geom::TriMesh, String> {
         self.chain_geometry.mesh(self.part)
+    }
+
+    /// Whether earlier operations in the chain have already removed stock.
+    pub fn has_prior_cuts(&self) -> bool {
+        self.chain.stock.is_some()
     }
 
     /// Setup clearance for a fixed-axis roughing strategy, in work Z.

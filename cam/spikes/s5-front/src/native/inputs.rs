@@ -1,6 +1,10 @@
 use chipwise_cam::{
     Part,
-    engine::{NextPlanInput, OperationFrame},
+    engine::{
+        NextPlanInput, OperationFrame,
+        roughing_picks::{extend_open_mouth, picked_levels, picked_scope},
+    },
+    fixtures::lowest_side_depth,
 };
 use chipwise_camcore::pattern::PatternCtx;
 use chipwise_cutter::CutterShape;
@@ -14,6 +18,7 @@ use chipwise_ops_prismatic::{
 };
 use serde_json::Value;
 
+use super::region::RegionBound;
 use crate::{
     clearance::PostedModel,
     section::{Level, Polylines, Section},
@@ -32,6 +37,12 @@ pub(super) struct Recipe<'a> {
     part: &'a chipwise_geom::TriMesh,
     floors: Vec<PlanarFloor>,
     bores: Vec<PlanarBore>,
+    geometry: &'a Value,
+    side_floor: Option<f64>,
+    /// Picked floor footprint, in chart coordinates.
+    region: Option<Region2>,
+    /// The picked footprint joined to air through its open ends.
+    approach: Option<Region2>,
 }
 
 pub(super) struct Scheduled {
@@ -42,12 +53,21 @@ pub(super) struct Scheduled {
 
 impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
-        if input.operation.orientation.is_some()
-            || !input.geometry["roughing_region"].is_null()
-            || !input.geometry["roughing_bores"].is_null()
-        {
-            return Err("This adapter accepts whole-blank fixed-axis roughing".into());
+        if input.operation.orientation.is_some() {
+            return Err(
+                "Wavefront and Classic Adaptive do not rough an indexed tool orientation yet. \
+                 Clear the operation's orientation or select Adaptive."
+                    .into(),
+            );
         }
+        let region: Option<Region2> = input
+            .geometry
+            .get("roughing_region")
+            .filter(|region| !region.is_null())
+            .map(|region| serde_json::from_value(region.clone()))
+            .transpose()
+            .map_err(|error| format!("Invalid roughing footprint: {error}"))?;
+        picked_scope(input, region.as_ref())?;
         let frame = input.frame.clone()?;
         let part = input.part_mesh()?;
         let parameter = |key| super::resolved(input.operation, key);
@@ -84,14 +104,40 @@ impl<'a> Recipe<'a> {
             .as_f64()
             .filter(|feed| feed.is_finite() && *feed > 0.0)
             .unwrap_or(entry_feed);
-        let floors = input
-            .geometry
-            .get("flat_floor_levels")
-            .map(|floors| serde_json::from_value(floors.clone()))
-            .transpose()
-            .map_err(|error| format!("Resolving roughing floors: {error}"))?
-            .unwrap_or_default();
-        let bores = reserved_bores(input.part, frame);
+        // A picked floor bounds the levels itself, so feature floors and
+        // reserved bores apply to whole-blank roughing only.
+        let floors = if region.is_some() {
+            Vec::new()
+        } else {
+            input
+                .geometry
+                .get("flat_floor_levels")
+                .map(|floors| serde_json::from_value(floors.clone()))
+                .transpose()
+                .map_err(|error| format!("Resolving roughing floors: {error}"))?
+                .unwrap_or_default()
+        };
+        let bores = if region.is_some() {
+            Vec::new()
+        } else {
+            reserved_bores(input.part, frame)
+        };
+        // With prior cuts, a picked floor is approached through its open
+        // ends, like any cleared area. On the blank, and for picked bores,
+        // the footprint itself is the clearing region.
+        let approach = match &region {
+            Some(region)
+                if input.has_prior_cuts()
+                    && input.geometry["generated_rest"] != true
+                    && input.geometry["roughing_bores"].is_null() =>
+            {
+                Some(
+                    extend_open_mouth(region.clone(), input.operation_setup)
+                        .map_err(|error| format!("Extending the open floor approach: {error}"))?,
+                )
+            }
+            _ => None,
+        };
         Ok(Self {
             frame,
             params,
@@ -101,7 +147,16 @@ impl<'a> Recipe<'a> {
             part,
             floors,
             bores,
+            geometry: input.geometry,
+            side_floor: lowest_side_depth(input.operation_setup),
+            region,
+            approach,
         })
+    }
+
+    /// The region every level's section is clipped to, if any.
+    pub(super) fn clearing_region(&self) -> Option<&Region2> {
+        self.approach.as_ref().or(self.region.as_ref())
     }
 
     pub(super) fn schedule(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Scheduled>, String> {
@@ -112,11 +167,36 @@ impl<'a> Recipe<'a> {
             return Err("Native adapter requires a planar chart and a flat end mill".into());
         }
         let planar = PlanarLevels { part: self.part };
-        let family = planar.with_features(&self.bores, &self.floors, None);
+        let picked = picked_levels(&planar, self.geometry, &self.params, self.side_floor)?;
+        let picked_floor = self.approach.as_ref().and(self.region.as_ref());
+        let reserved = planar.with_features(&self.bores, &self.floors, picked_floor);
+        let unbounded: &dyn LevelFamily = match &picked {
+            Some(picked) => picked,
+            None => &reserved,
+        };
+        // Prepared motion is never clipped afterwards, so a picked region
+        // bounds the level sections instead of the operation input.
+        let bounded = self.clearing_region().map(|region| RegionBound {
+            inner: unbounded,
+            region,
+        });
+        let family: &dyn LevelFamily = match &bounded {
+            Some(bounded) => bounded,
+            None => unbounded,
+        };
         let stepped = family
             .levels(ctx, &self.params)
             .map_err(|e| e.to_string())?;
-        let base = self.levels_through_floors(ctx, &stepped);
+        // Every floor the part or a pick ends on is a level of its own.
+        let stops: Vec<f64> = match &picked {
+            Some(picked) => picked.floors().collect(),
+            None => self
+                .floors
+                .iter()
+                .map(|floor| floor.z + self.params.bottom_allowance)
+                .collect(),
+        };
+        let base = self.levels_through_floors(ctx, &stepped, &stops);
         let mut schedule = Vec::new();
         for level in base.iter().copied() {
             let section = family
@@ -132,7 +212,7 @@ impl<'a> Recipe<'a> {
             .iter()
             .map(|scheduled| &scheduled.section)
             .collect();
-        let refined = refined_sections(ctx, &family, &self.params, &base, &sections)
+        let refined = refined_sections(ctx, family, &self.params, &base, &sections)
             .map_err(|e| e.to_string())?;
         schedule.extend(refined.into_iter().map(|(level, section)| Scheduled {
             level,
@@ -149,8 +229,8 @@ impl<'a> Recipe<'a> {
         Ok(schedule)
     }
 
-    /// Axial levels that land on every flat floor, with even steps of at
-    /// most the stepdown between one floor and the next.
+    /// Axial levels that land on every floor depth in `floors`, with even
+    /// steps of at most the stepdown between one floor and the next.
     ///
     /// Stepping evenly from top to bottom and then adding a cut at each
     /// floor puts two levels a hair apart whenever a step happens to fall
@@ -160,6 +240,7 @@ impl<'a> Recipe<'a> {
         &self,
         ctx: &PatternCtx<'_>,
         stepped: &[RoughingLevel],
+        floors: &[f64],
     ) -> Vec<RoughingLevel> {
         let (Some(first), Some(last)) = (stepped.first(), stepped.last()) else {
             return Vec::new();
@@ -169,10 +250,9 @@ impl<'a> Recipe<'a> {
         let merge = (tolerance / 5.0)
             .min(self.params.bottom_allowance / 4.0)
             .max(1e-6);
-        let mut stops: Vec<f64> = self
-            .floors
+        let mut stops: Vec<f64> = floors
             .iter()
-            .map(|floor| floor.z + self.params.bottom_allowance)
+            .copied()
             .filter(|depth| *depth < top - merge && *depth > bottom + merge)
             .collect();
         stops.sort_by(|a, b| b.total_cmp(a));

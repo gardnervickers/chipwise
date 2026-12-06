@@ -291,7 +291,7 @@ fn floor_region(
     Ok((floor, region))
 }
 
-pub(crate) fn extend_open_mouth(
+pub fn extend_open_mouth(
     mut region: Region2,
     setup: &Value,
 ) -> Result<Region2, chipwise_geom::Plane2dError> {

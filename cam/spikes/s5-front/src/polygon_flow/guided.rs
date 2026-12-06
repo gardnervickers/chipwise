@@ -74,7 +74,7 @@ fn plan(
         domain: polylines(&union_subjects_64(&domain, FillRule::NonZero)),
         material: polylines(&union_subjects_64(&live, FillRule::NonZero)),
         cell: None,
-        min_clearing_width: None,
+        min_clearing_width: Some(min_clearing_width(radius)),
         // The certificate tests links on a grid of pitch radius / 24 with
         // the tool grown by a margin and half a cell diagonal, against stock
         // it stamped with the tool shrunk likewise.
@@ -124,6 +124,24 @@ fn plan(
     // Within reach but left: the kernel declined it. Out of reach only
     // because held stock stands in the way: a later level must open it.
     let declined = intersect_64(&uncut, &reach, FillRule::NonZero);
+    // The kernel does not enter centre regions or necks narrower than its
+    // minimum clearing width. What only they reach is left by design.
+    let half_width = 0.5 * min_clearing_width(radius);
+    let opened = intersect_64(
+        &offset(
+            &offset(&domain, -half_width, EndType::Polygon),
+            half_width,
+            EndType::Polygon,
+        ),
+        &domain,
+        FillRule::NonZero,
+    );
+    let narrow = difference_64(
+        &declined,
+        &offset(&opened, radius, EndType::Polygon),
+        FillRule::NonZero,
+    );
+    let declined = difference_64(&declined, &narrow, FillRule::NonZero);
     let walled_in = difference_64(
         &intersect_64(
             &uncut,
@@ -135,6 +153,7 @@ fn plan(
     );
     for (reason, region) in [
         (AdaptiveGapReason::EngagementLimitedSlot, declined),
+        (AdaptiveGapReason::NarrowerThanMinimumClearingWidth, narrow),
         (AdaptiveGapReason::BoundedPocketFront, walled_in),
     ] {
         gaps.extend(
@@ -163,4 +182,10 @@ fn plan(
         },
         links,
     ))
+}
+
+/// Free width of the centre domain below which the kernel does not enter,
+/// in mm: half the tool radius, and never under 3 mm.
+fn min_clearing_width(radius: f64) -> f64 {
+    (0.5 * radius).max(3.0)
 }

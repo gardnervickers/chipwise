@@ -1121,7 +1121,7 @@ pub(crate) fn limit_side_depth(
     Some(minimum)
 }
 
-pub(crate) fn lowest_side_depth(setup: &Value) -> Option<f64> {
+pub fn lowest_side_depth(setup: &Value) -> Option<f64> {
     setup["vise_lowest_side_z"]["value"].as_f64()
 }
 
