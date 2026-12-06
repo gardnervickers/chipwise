@@ -92,7 +92,8 @@ def rust_command(tests, nextest):
     # Without nextest: libtest takes several substring filters at once. They
     # may also pick up a few same-named tests elsewhere, which only adds time.
     names = sorted({name for _, name in tests})
-    return ["cargo", "test", "--locked", "--profile", "ci", "--workspace", "--tests", "--", *names]
+    return ["cargo", "test", "--locked", "--profile", "ci", "--workspace", "--tests", "--no-fail-fast",
+            "--", *names]
 
 
 class Run:
