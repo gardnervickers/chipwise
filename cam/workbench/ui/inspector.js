@@ -228,15 +228,14 @@ export class Inspector {
     const grow = !ctx.live && ctx.grow ? `<div class="acts"><button class="btn quiet" data-action="grow">${h(ctx.grow.text)}</button></div>` : '';
     let targets = `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}${grow}
       ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
-        : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away. Tab picks a bigger or smaller piece.`
-        : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
+        : cuts ? '' : `<p class="note${needs ? ' warn' : ''}">${needs ? `No ${what} picked` : 'Whatever the plan needs'}</p>`}</div>`;
     // Where the plan stopped short of what the settings ask for, and why.
     const stops = op.readouts?.limitNotes ?? [];
     if (stops.length) targets += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
     // On a machine that turns the part, what it cuts can be divided among
     // the fewest fixed rotary positions that reach it.
     if (cuts && job.rotaryAxes?.length && indexes(kind)) {
-      targets += `<div class="sec"><span class="label">Rotary</span><p class="note">Turn the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>
+      targets += `<div class="sec"><span class="label">Rotary</span>
         <div class="acts"><button class="btn quiet" data-action="auto-index">Choose rotary positions</button></div></div>`;
     }
     // The settings, as stacked steps.

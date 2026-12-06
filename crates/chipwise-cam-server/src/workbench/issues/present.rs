@@ -495,13 +495,11 @@ fn explain(
             "The flip has nothing to clamp on".into(),
             if seating {
                 format!(
-                    "After the flip the part sits on {face}, but no toolpath in the first setup cuts that face flat. \
-                     Fix the toolpath that faces it, or hold the part in soft jaws or on a screwed plate."
+                    "After the flip the part sits on {face}, but no toolpath in the first setup cuts that face flat."
                 )
             } else {
                 format!(
-                    "After the flip the vise grips {face}, but no toolpath in the first setup cuts that wall down to the grip depth{}. \
-                     Fix the toolpath that cuts it, or hold the part in soft jaws or on a screwed plate.",
+                    "After the flip the vise grips {face}, but no toolpath in the first setup cuts that wall down to the grip depth{}.",
                     depth.unwrap_or_default()
                 )
             },
@@ -556,8 +554,7 @@ fn explain(
         issue["cleanupDeleted"] = json!(true);
         return (
             "The flip's cleanup toolpath was deleted".into(),
-            "After the flip, the automatic setup needs a toolpath here to cut away what the first setup left. \
-             Undo the delete, or add an outside profile toolpath to this setup."
+            "After the flip, the automatic setup needs a toolpath here to cut away what the first setup left."
                 .into(),
         );
     }
@@ -570,9 +567,7 @@ fn explain(
             "commands":[{"action":"edit","target":op.id(),"body":{"enabled":true}}]}]);
         return (
             format!("“{}” is switched off, but the flip needs it", op.name()),
-            "After the flip, this setup needs it to cut away what the first setup left. \
-             Switch it back on."
-                .into(),
+            "After the flip, this setup needs it to cut away what the first setup left.".into(),
         );
     }
     if text.contains("in the automatic flip cleanup")
@@ -590,9 +585,7 @@ fn explain(
             .map(|(near, _)| near.to_lowercase());
         let amount = number_after(text, "up to ").map(trim_number);
         let detail = match (amount, near) {
-            (Some(amount), Some(near)) => format!(
-                "Up to {amount} mm is left near the {near}. Click to see where. Add a toolpath in this setup that reaches it, or accept it."
-            ),
+            (Some(amount), Some(near)) => format!("Up to {amount} mm is left near the {near}."),
             _ => sentence(text.split_once(". ").map_or("", |(_, d)| d)),
         };
         return (title.into(), detail);
@@ -617,7 +610,7 @@ fn explain(
         return (
             "The part is lightly held".into(),
             format!(
-                "In this setup {}, so it could shift{}. Take lighter cuts, or support it better: soft jaws, parallels under the overhang, or a plate.",
+                "In this setup {}, so it could shift{}.",
                 if why.is_empty() {
                     "the grip is weak".to_owned()
                 } else {
@@ -641,8 +634,7 @@ fn explain(
         return (
             format!("Inside corners stay round ({radius} mm radius)"),
             format!(
-                "The cutter can't reach into these corners and leaves up to {left} mm of material. \
-                 Add a smaller cutter for the corners, or accept them if a {radius} mm radius is fine."
+                "The cutter can't reach into these corners and leaves up to {left} mm of material."
             ),
         );
     }
@@ -666,8 +658,7 @@ fn explain(
         {
             return (
                 text.to_owned(),
-                "Roughing reaches them, but no finishing toolpath is aimed at each one, so their size and finish aren't checked. \
-                 Each is listed in this panel: select one to add a toolpath, or leave it if roughing is good enough."
+                "Roughing reaches them, but no finishing toolpath is aimed at each one, so their size and finish aren't checked."
                     .into(),
             );
         }
@@ -688,7 +679,7 @@ fn explain(
     if let Some(count) = text.strip_suffix(" places with material left") {
         return (
             format!("{count} places with material left"),
-            "The simulation shows them on the part; the ones it can point to are listed here. Add a toolpath that reaches them, or accept them if they're fine.".into(),
+            "The simulation shows them on the part.".into(),
         );
     }
     if text.contains("machine profile does not declare") {
@@ -730,7 +721,7 @@ fn explain(
                 );
             }
             format!(
-                "You set the feed to {} mm/min. Use the calculated feed, or increase the stepover.",
+                "You set the feed to {} mm/min.",
                 trim_number(&feed.to_string())
             )
         } else {
@@ -752,8 +743,7 @@ fn explain(
             .map_or("This feature", |(name, _)| name);
         return (
             format!("{feature} is only roughed"),
-            "Roughing reaches it, but no finishing toolpath is aimed at it, so its size and finish aren't checked. \
-             Select it to add a finishing toolpath, or leave it if roughing is good enough."
+            "Roughing reaches it, but no finishing toolpath is aimed at it, so its size and finish aren't checked."
                 .into(),
         );
     }
@@ -774,15 +764,14 @@ fn explain(
         if detail.contains("No verified operation explicitly targets") {
             return (
                 format!("{count} {things} are only roughed"),
-                "Roughing reaches them, but no finishing toolpath is aimed at them, so their size and finish aren't checked. \
-                 Select one to add a finishing toolpath, or leave them if roughing is good enough."
+                "Roughing reaches them, but no finishing toolpath is aimed at them, so their size and finish aren't checked."
                     .into(),
             );
         }
         if detail.is_empty() {
             return (
                 format!("{count} {things} need a look"),
-                "Each one says why below. Click one to see it on the part.".into(),
+                "Each one says why below.".into(),
             );
         }
         return (format!("{count} {things}"), explain_detail(&detail));
@@ -830,9 +819,7 @@ fn switched_off(row: &Value, op: Option<Op>, issue: &mut Value) -> (String, Stri
         issue["count"] = json!(count);
         (
             format!("{count} suggested toolpaths were switched off"),
-            "They couldn't be planned on this job, so the program leaves their cuts undone. \
-             Each one says why below. Fix the cause and switch it back on, or delete it if you don't need it."
-                .into(),
+            "They couldn't be planned on this job, so the program leaves their cuts undone.".into(),
         )
     } else {
         let reason = items
@@ -849,14 +836,7 @@ fn switched_off(row: &Value, op: Option<Op>, issue: &mut Value) -> (String, Stri
                 "commands":[{"action":"edit","target":id,"body":{"enabled":true}}]}]);
         }
         issue["items"] = json!([]);
-        (
-            "Switched off: it couldn't be planned".into(),
-            format!(
-                "{reason} Fix the cause and switch it back on, or delete it if you don't need it."
-            )
-            .trim_start()
-            .to_owned(),
-        )
+        ("Switched off: it couldn't be planned".into(), reason)
     }
 }
 

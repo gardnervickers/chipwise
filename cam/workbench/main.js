@@ -1730,7 +1730,7 @@ function click(detail) {
   if (op) {
     if (!feature) return;
     if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
-      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}. Press Esc to close it and see what does.`);
+      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}.`);
       return;
     }
     togglePick(op, feature);

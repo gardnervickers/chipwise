@@ -11,7 +11,7 @@ const block = (center, size = [10, 10], z = [-5, 5]) => ({id:'b', name:'Pad', ki
 
 test('the editor names the work coordinates its numbers are in', () => {
   const html = itemsHtml(setup, [block([50, 30])], true);
-  assert.match(html, /Positions are in G54 work coordinates, measured from this setup's origin, not the model's\./);
+  assert.match(html, /G54 work coordinates/);
 });
 
 test('a block on the stock or the workholding is fine; one clear of both is flagged', () => {
@@ -20,8 +20,8 @@ test('a block on the stock or the workholding is fine; one clear of both is flag
   // A datum pad typed in model coordinates lands well off the blank.
   const lost = block([-160, 90]);
   assert.equal(clearOfEverything(lost, setup, setup.fixtures.items), true);
-  assert.match(itemsHtml(setup, [lost], true), /touches neither the stock nor the workholding.*G54 work coordinates/);
-  assert.doesNotMatch(itemsHtml(setup, [block([50, 30])], true), /touches neither/);
+  assert.match(itemsHtml(setup, [lost], true), /Touches neither the stock nor the workholding/);
+  assert.doesNotMatch(itemsHtml(setup, [block([50, 30])], true), /Touches neither/);
 });
 
 test('two quick edits both stick when the second builds on the first', () => {

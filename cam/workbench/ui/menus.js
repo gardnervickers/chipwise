@@ -19,7 +19,7 @@ export function postMenu({manifest, job, result, busy, error}) {
     const files = downloads(job, posted);
     out += `<div class="stack">${files.map((f) => `<div class="kv"><span>${h(f.name)}</span>
       ${eligible ? `<span>${f.open ? `<a class="link" href="${h(f.open)}" target="_blank" rel="noopener">Open</a> · ` : ''}<a class="link" href="${h(f.url)}" download="${h(f.name)}">Download</a></span>` : '<span class="note">held</span>'}</div>`).join('')}</div>`;
-    if (eligible && posted.downloaded) out += `<p class="note">Downloaded ${files.length} files. The links download them again.</p>`;
+    if (eligible && posted.downloaded) out += `<p class="note">Downloaded ${files.length} files.</p>`;
   }
   return out;
 }
@@ -127,7 +127,7 @@ export function issuesMenu({issues, loading, state}) {
   const open = list.filter((i) => !i.accepted);
   const blocking = open.filter((i) => i.severity === 'blocks-post').length;
   const lead = blocking ? `${blocking} to fix before posting` : 'Nothing blocks posting';
-  const checking = state === 'checking' || state === 'working' ? '<p class="note">Still checking. The list updates as it goes.</p>' : '';
+  const checking = state === 'checking' || state === 'working' ? '<p class="note">Still checking…</p>' : '';
   return `<h3>${lead}</h3>${checking}${blocking ? '' : post}${SECTIONS.map((sec) =>
     section(sec, list.filter((i) => (SECTIONS.some((s) => s.severity === i.severity) ? i.severity : 'info') === sec.severity), list)).join('')}`;
 }
