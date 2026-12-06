@@ -13,6 +13,6 @@ mod tolerance;
 pub use clearance::{ClearedColumns, PostedModel};
 pub use native::{LevelPlanner, LoadControl, NativeAdapter, Settings};
 pub use plan::Planned;
-pub use polygon_flow::PolygonFlow;
+pub use polygon_flow::{ClassicFlow, PolygonFlow};
 pub use section::{LeadTag, Level, MoveKind, PassFamily, PassTag, PathPoint, Point, Section};
 pub use tolerance::POSTED_TOLERANCE_MM;

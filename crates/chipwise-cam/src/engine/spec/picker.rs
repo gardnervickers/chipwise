@@ -114,15 +114,28 @@ const fn info(
 }
 
 const EXPERIMENTAL_ADAPTIVE: PickerInfo = PickerInfo {
-    name: Some("Adaptive (new planner)"),
+    name: Some("Front Adaptive"),
     maturity: Maturity::Experimental,
     ..info(
         Stage::Clearing,
         "trochoid",
-        "Same jobs as Adaptive pocket, planned by the new adaptive planner.",
+        "Same jobs as Adaptive pocket. Follows the cut front at a steady tool load.",
         "Pockets, bosses and open sides",
         Some("Anything you need to post today: posting is blocked until it is proven"),
         "rough roughing clear hsm trochoidal pocket boss",
+    )
+};
+
+const CLASSIC_ADAPTIVE: PickerInfo = PickerInfo {
+    name: Some("Classic Adaptive"),
+    maturity: Maturity::Experimental,
+    ..info(
+        Stage::Clearing,
+        "trochoid",
+        "Same jobs as Adaptive pocket, planned by a port of FreeCAD's adaptive.",
+        "Comparing against Front Adaptive on the same part",
+        Some("Anything you need to post today: posting is blocked until it is proven"),
+        "rough roughing clear hsm trochoidal pocket boss classic freecad",
     )
 };
 
@@ -131,6 +144,7 @@ const TABLE: &[(&str, PickerInfo)] = &[
     ("facing", info(Stage::Clearing, "face-pass", "Flatten the stock top before anything else.", "Stock tops and big flat steps", None, "face top flatten skim")),
     ("adaptive", info(Stage::Clearing, "trochoid", "Pockets, bosses and open sides. Steady tool load at full flute depth.", "Pockets, bosses, open sides, hard metals", Some("Slots narrower than about 1.5 tool widths: they are left and reported"), "rough roughing clear hsm trochoidal pocket boss")),
     (adaptive::EXPERIMENTAL, EXPERIMENTAL_ADAPTIVE),
+    (adaptive::CLASSIC, CLASSIC_ADAPTIVE),
     ("rough3d", info(Stage::Clearing, "terraces", "Molds and curved parts. Steps down through sculpted shapes.", "Molds, dies and curved 3D parts", Some("Plain prismatic pockets: Adaptive pocket leaves a cleaner skin"), "rough roughing clear mold 3d sculpted z-level")),
     ("pocket", info(Stage::Clearing, "offset-rings", "Simple flat-floored pockets. Quick to plan, heavier in the corners.", "Shallow pockets in soft material", Some("Deep pockets or hard metals: tool load spikes in corners"), "rough clear offset zigzag")),
     ("restRough", info(Stage::Clearing, "corner", "Corners and steps a bigger roughing tool could not reach.", "Material left by an earlier, larger roughing tool", None, "rest leftover corners remaining")),

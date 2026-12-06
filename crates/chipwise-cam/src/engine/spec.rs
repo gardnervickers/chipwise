@@ -641,19 +641,31 @@ static SPECS: &[StrategySpec] = &[
                 client::ADAPTIVE_FIELDS,
                 client::ADAPTIVE_STRATEGY,
             ),
-            // The new adaptive is a strategy of 3D roughing and Adaptive
-            // pocket; it is listed on its own so it can be found where
-            // toolpaths are added. It adds 3D roughing, which cuts the whole
-            // stock until something is picked.
+            // The new adaptive planner is a toolpath of its own. It adds 3D
+            // roughing, which cuts the whole stock until something is
+            // picked, with its strategy fixed and not shown.
             ClientKind::choice(
                 adaptive::EXPERIMENTAL,
                 adaptive::EXPERIMENTAL_LABEL,
                 client::ROUGHING_FIELDS,
-                client::ROUGH3D_STRATEGY,
+                &[],
             )
             .creating(ClientCreate {
                 kind: "rough3d",
                 params: &[(&settings::STRATEGY, adaptive::EXPERIMENTAL)],
+            }),
+            // FreeCAD's adaptive, ported: the benchmark the new one is
+            // judged against, offered beside it so both can be tried on the
+            // same part.
+            ClientKind::choice(
+                adaptive::CLASSIC,
+                adaptive::CLASSIC_LABEL,
+                client::ROUGHING_FIELDS,
+                &[],
+            )
+            .creating(ClientCreate {
+                kind: "rough3d",
+                params: &[(&settings::STRATEGY, adaptive::CLASSIC)],
             }),
             ClientKind::choice("pocket", "Pocket", client::POCKET_FIELDS, &[]),
             ClientKind::alias("pocket_roughing"),

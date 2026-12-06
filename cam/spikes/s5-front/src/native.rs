@@ -46,6 +46,8 @@ pub struct Settings {
 
 pub struct NativeAdapter {
     planner: Box<dyn LevelPlanner>,
+    /// Plans operations whose strategy asks for Classic Adaptive.
+    classic: Option<Box<dyn LevelPlanner>>,
     settings: Settings,
 }
 
@@ -53,8 +55,14 @@ impl NativeAdapter {
     pub fn new(planner: impl LevelPlanner + 'static, settings: Settings) -> Self {
         Self {
             planner: Box::new(planner),
+            classic: None,
             settings,
         }
+    }
+
+    pub fn with_classic(mut self, planner: impl LevelPlanner + 'static) -> Self {
+        self.classic = Some(Box::new(planner));
+        self
     }
 }
 
@@ -98,7 +106,10 @@ impl NextPlanner for NativeAdapter {
         let clearance_margin = options.safe_distance + options.retract_distance;
         let pattern = LivePattern {
             recipe: &recipe,
-            planner: self.planner.as_ref(),
+            planner: match &self.classic {
+                Some(classic) if chipwise_cam::spec::adaptive::classic(op) => classic.as_ref(),
+                _ => self.planner.as_ref(),
+            },
             tool: ToolId(tool.into()),
             clearance_margin,
             rapid_floor,
@@ -224,11 +235,14 @@ impl LivePattern<'_> {
                 .as_mut()
                 .ok_or("Live stock enclosure exceeds adapter limits")?;
             // The enclosure starts as a full box. Open the columns the real
-            // stock leaves empty above this level: the corners round a bar,
-            // and what earlier operations cut away. Without the projection
-            // the box stands, which is safe.
-            if let Ok((above, error)) = self.recipe.stock_above(ctx, level.depth) {
-                stock.open_above(&above, level.depth, error);
+            // stock leaves empty above this level's top and floor: the
+            // corners round a bar, and what earlier operations cut away.
+            // Entries then start from the real stock, not the blank top.
+            // Without the projection the box stands, which is safe.
+            for plane in [level.top, level.depth] {
+                if let Ok((above, error)) = self.recipe.stock_above(ctx, plane) {
+                    stock.open_above(&above, plane, error);
+                }
             }
             let mut plan = self.planner.plan(&level, stock)?;
             let gaps = plan.take_gaps().filter(|gap| {

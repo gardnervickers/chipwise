@@ -274,27 +274,19 @@ pub(super) const ROUGH3D_STRATEGY: &[(&str, SettingOverride)] = &[(
     SettingOverride {
         choices: Some(&[
             super::SettingChoice::new("adaptive", "Adaptive"),
-            super::SettingChoice::new(
-                super::adaptive::EXPERIMENTAL,
-                super::adaptive::EXPERIMENTAL_LABEL,
-            ),
             super::SettingChoice::new("pocket", "Pocket"),
         ]),
         ..ESSENTIAL
     },
 )];
 
-// Adaptive pocket chooses between the adaptive it always had (the default)
-// and the new one, which is preview only.
+// The new adaptive planner and Classic Adaptive are toolpaths of their own,
+// not strategies offered inside Adaptive pocket or 3D roughing.
 pub(super) const ADAPTIVE_STRATEGY: &[(&str, SettingOverride)] = &[(
     "strategy",
     SettingOverride {
         choices: Some(&[
             super::SettingChoice::new("adaptive", "Adaptive"),
-            super::SettingChoice::new(
-                super::adaptive::EXPERIMENTAL,
-                super::adaptive::EXPERIMENTAL_LABEL,
-            ),
         ]),
         ..ESSENTIAL
     },

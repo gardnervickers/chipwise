@@ -3,18 +3,31 @@
 use crate::{Job, Operation};
 
 pub const EXPERIMENTAL: &str = "adaptive_experimental";
-pub const EXPERIMENTAL_LABEL: &str = "Adaptive (new, experimental)";
+pub const EXPERIMENTAL_LABEL: &str = "Front Adaptive";
+/// FreeCAD's adaptive, ported, kept beside the new planner for comparison.
+pub const CLASSIC: &str = "adaptive_classic";
+pub const CLASSIC_LABEL: &str = "Classic Adaptive";
 pub const EXPERIMENTAL_EXPORT_BLOCKER: &str =
     "Experimental adaptive is preview only. Select Adaptive or disable this operation to post.";
 
-pub(crate) fn selected(op: &Operation) -> bool {
+fn strategy(op: &Operation) -> Option<&str> {
     if !super::targets::is_roughing(&op.kind) {
-        return false;
+        return None;
     }
     let strategy = &super::params::STRATEGY;
     let resolved = strategy.decode(strategy.get_resolved(&op.params));
     let authored = strategy.decode(op.overrides.get(strategy.key()));
-    authored.or(resolved) == Some(EXPERIMENTAL)
+    authored.or(resolved)
+}
+
+/// Whether the operation uses either preview-only adaptive.
+pub(crate) fn selected(op: &Operation) -> bool {
+    matches!(strategy(op), Some(EXPERIMENTAL | CLASSIC))
+}
+
+/// Whether the operation asks for Classic Adaptive, not the new planner.
+pub fn classic(op: &Operation) -> bool {
+    strategy(op) == Some(CLASSIC)
 }
 
 /// Reject posting any application job that enables the preview-only setting.

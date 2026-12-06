@@ -65,14 +65,26 @@ impl PocketMorph {
     }
 }
 
+/// Classic Adaptive, the ported FreeCAD planner, whatever the process-wide
+/// core setting says.
+pub struct ClassicFlow;
+
+impl LevelPlanner for ClassicFlow {
+    fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
+        level.validate(&[])?;
+        classic::ClassicPlanner.plan(level, incoming)
+    }
+}
+
 impl LevelPlanner for PolygonFlow {
     fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
         level.validate(&[])?;
         match std::env::var(Self::FLOW_CORE_ENV).as_deref() {
-            Ok("field" | "offset") | Err(std::env::VarError::NotPresent) => {
-                return field_core::FieldPlanner.plan(level, incoming)
+            Ok("field" | "offset") => return field_core::FieldPlanner.plan(level, incoming),
+            // The guided-front kernel is the new planner.
+            Ok("guided") | Err(std::env::VarError::NotPresent) => {
+                return guided::GuidedPlanner.plan(level, incoming);
             }
-            Ok("guided") => return guided::GuidedPlanner.plan(level, incoming),
             Ok("classic") => return classic::ClassicPlanner.plan(level, incoming),
             Ok("polygon") => {}
             _ => {
