@@ -2334,6 +2334,8 @@ fn normalize_operations(
                 })
             });
             turned.extend(holes);
+            // A prismatic outside is finished turning, after its holes.
+            turned.extend(rotary_plan::outer_finish(job, part)?);
             let at = templates
                 .iter()
                 .position(|op| op["kind"] == strategy_targets::ROUGHING)

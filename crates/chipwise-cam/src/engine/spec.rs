@@ -1278,6 +1278,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::ROTARY_ROUGH,
         naming: naming::NamingSpec::Fixed("Rotary rough"),
         client_kinds: client_aliases!(targets::ROTARY_ROUGH => ClientDisplay::named("Rotary rough")),
+        chain: Chain::Custom(crate::chain::plan_rotary_rough),
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
