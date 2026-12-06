@@ -158,6 +158,7 @@
       "pass_angle_deg",
       "linking",
       "boundary_cleanup",
+      "cut_over_holes_mm",
       "cut_direction",
       "containment",
       "clearance_z_mm",
