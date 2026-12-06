@@ -104,7 +104,13 @@ fn bounds(case: &Case) -> Aabb3 {
 }
 
 fn index(machine: &MachineModel, setup: &Setup, axis: [f64; 3], near: Joints) -> Index {
-    resolve(machine, setup, Some(Orientation::ToolAxis { axis }), near).unwrap()
+    resolve(
+        machine,
+        setup,
+        Some(Orientation::ToolAxis { axis, from: None }),
+        near,
+    )
+    .unwrap()
 }
 
 fn a_axis(angle: f64) -> [f64; 3] {
