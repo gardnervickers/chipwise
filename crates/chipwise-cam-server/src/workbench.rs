@@ -171,6 +171,7 @@ workbench_assets!(
     "ui/tree.js",
     "ui/inspector.js",
     "ui/fields.js",
+    "ui/feedtable.js",
     "ui/compound.js",
     "ui/planes.js",
     "ui/adder.js",
@@ -594,7 +595,8 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             .flatten()
         {
             let name = field["family"].as_str().unwrap_or_default();
-            let key = field["key"].as_str().unwrap_or_default();
+            let key = field["key"].as_str().unwrap_or_default().to_owned();
+            let key = key.as_str();
             let family = FAMILIES
                 .into_iter()
                 .find(|family| family.as_str() == name)
@@ -607,6 +609,15 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
+            // Feeds read as one table under the cutter, always shown; next
+            // to the spindle, the plain feed is the cutting feed.
+            if family == SettingFamily::Feeds {
+                field["table"] = json!("feeds");
+                field["core"] = json!(true);
+                if key == "feed" && field["label"] == "Feed" {
+                    field["label"] = json!("Cutting");
+                }
+            }
         }
     }
     kinds
@@ -697,6 +708,37 @@ mod tests {
                     field["key"]
                 );
             }
+        }
+    }
+
+    /// Feeds are one table in the Tool step, always shown, and every
+    /// toolpath has its spindle and cutting feed there.
+    #[test]
+    fn feeds_are_a_table_in_the_tool_step() {
+        let manifest = manifest();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let rows: Vec<&Value> = kind["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["table"] == "feeds")
+                .collect();
+            for row in &rows {
+                assert_eq!(row["step"], "tool", "{} {}", kind["id"], row["key"]);
+                assert_eq!(row["core"], true, "{} {}", kind["id"], row["key"]);
+            }
+            let labels: Vec<&str> = rows
+                .iter()
+                .filter_map(|row| row["label"].as_str())
+                .collect();
+            assert!(labels.contains(&"Spindle"), "{}: {labels:?}", kind["id"]);
+            assert!(
+                labels
+                    .iter()
+                    .any(|label| *label == "Cutting" || label.ends_with("feed")),
+                "{}: {labels:?}",
+                kind["id"]
+            );
         }
     }
 
