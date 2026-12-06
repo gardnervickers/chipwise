@@ -26,11 +26,14 @@ import os
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ("--profile", "ci")
 SLOW_TESTS = ROOT / "scripts" / "slow-tests.txt"
+# Gate tests slower than this belong in the slow tier (docs/integration.md).
+GATE_TEST_LIMIT = float(os.environ.get("CHIPWISE_GATE_TEST_LIMIT", "60"))
 
 
 def slow_tests(path=SLOW_TESTS):
@@ -96,6 +99,30 @@ def commands(selection, tier, nextest, tests):
     return result
 
 
+def slow_gate_tests(junit, limit=GATE_TEST_LIMIT):
+    """(seconds, package, test) for gate tests over the limit in a nextest JUnit report."""
+    if not junit.exists():
+        return []
+    found = []
+    for case in ElementTree.parse(junit).iter("testcase"):
+        seconds = float(case.get("time") or 0)
+        if seconds > limit:
+            package = (case.get("classname") or "").split("::")[0]
+            found.append((seconds, package, case.get("name", "").rsplit("::", 1)[-1]))
+    return sorted(found, reverse=True)
+
+
+def report_slow_gate_tests(junit):
+    """Name gate tests that break the slow-tier rule, so the gate does not creep."""
+    slow = slow_gate_tests(junit)
+    if not slow:
+        return
+    print(f"\n{len(slow)} gate test(s) took over {GATE_TEST_LIMIT:.0f} s. Speed them up or move them to"
+          " scripts/slow-tests.txt (paste these lines):", flush=True)
+    for seconds, package, name in slow:
+        print(f"{package} {name}  # {seconds:.0f}", flush=True)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(usage=__doc__.splitlines()[2].removeprefix("usage: "))
     parser.add_argument("--tier", choices=("gate", "slow", "all"), default="gate")
@@ -109,6 +136,9 @@ def main(argv):
     for command in commands(selection, args.tier, has_nextest(), slow_tests()):
         print("+ " + " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT, env=env)
+        if command[:3] == ("cargo", "nextest", "run") and args.tier == "gate":
+            report_slow_gate_tests(Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+                                   / "nextest" / "ci" / "junit.xml")
         if result.returncode:
             return result.returncode
     return 0

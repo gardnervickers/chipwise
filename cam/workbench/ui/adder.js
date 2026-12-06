@@ -1,9 +1,9 @@
-// "Add a toolpath" in the settings pane, for one setup. Every toolpath kind,
-// grouped by the stage of the job it belongs to (as the manifest orders
-// them), each with a picture of its path and a line on what it is for. A
-// chip says how many features of this setup, not cut yet, it fits; clicking
-// the chip adds the toolpath already cutting them. Experimental toolpaths
-// carry their own mark and can be hidden. Pointing at a row shows its card.
+// "Add a toolpath" in the settings pane, for one setup: the nine commands
+// from the manifest, each opening to the methods that carry it out, with a
+// picture of the path and a line on what each is for. A chip says how many
+// features of this setup, not cut yet, it fits; clicking the chip adds the
+// toolpath already cutting them. Experimental methods carry their own mark
+// and can be hidden. Pointing at a row shows its card.
 import { h } from '../format.js';
 import { machinedBy, machineFeature } from '../contracts/proposals.js';
 import { FLASK, glyphSvg } from './glyphs.js';
@@ -122,62 +122,95 @@ export function fitSentence(manifest, features, rank) {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] ?? '';
 }
 
-function matches(kind, stage, words) {
-  if (!words) return true;
+const hasAll = (hay, words) => words.split(/\s+/).every((w) => hay.includes(w));
+
+// What a search for a command looks at, and for one of its methods.
+const commandText = (command) => [command.label, ...(command.search ?? [])].join(' ').toLowerCase();
+function methodText(command, method, kind) {
   const p = kind.picker ?? {};
-  const hay = [pickerName(kind), kind.name, p.summary, p.goodFor, p.keywords, stage?.label].join(' ').toLowerCase();
-  return words.split(/\s+/).every((w) => hay.includes(w));
+  return [command.label, method.label, ...(method.search ?? []), pickerName(kind), kind.name, p.summary, p.goodFor, p.keywords].join(' ').toLowerCase();
 }
 
-export function adderModel({manifest, job, setup, features, filter = '', view = 'all', lab = true}) {
-  const open = openWork(manifest, job, features, setup.id);
-  const fits = fitsByKind(open);
-  const rank = specificity(open);
-  const stages = [...(manifest.data?.toolpathStages ?? []), {id:'', label:'Other', note:''}];
-  const known = new Set(stages.map((s) => s.id));
+// The nine commands, each with the methods that carry it out. A command
+// adds its best method: the one that fits the most features nothing cuts
+// yet, else its first. A search that names a method (Waterline, Peck drill)
+// lists that method under its command, to add pinned.
+export function adderModel({manifest, job, setup, features, filter = '', view = 'all', lab = true, open = new Set(), current = null}) {
+  const work = openWork(manifest, job, features, setup.id);
+  const fits = fitsByKind(work);
+  const rank = specificity(work);
   const words = filter.trim().toLowerCase();
-  const groups = stages.map((stage) => ({stage, rows:[]}));
+  const now = current && manifest.kind(current)?.command;
   let hiddenLab = 0;
-  for (const kind of manifest.kinds.values()) {
-    const sid = known.has(kind.picker?.stage) ? kind.picker.stage : '';
-    const group = groups.find((g) => g.stage.id === sid);
-    if (!matches(kind, group.stage, words)) continue;
-    const fit = fits.get(kind.id) ?? [];
-    if (view === 'fits' && !fit.length) continue;
-    if (!lab && isExperimental(kind)) { hiddenLab++; continue; }
-    const avail = manifest.availability(kind.id);
-    const need = avail.available ? machineNeed(kind, job.rotaryAxes) : null;
-    group.rows.push({kind, fit, rank, ...(need ? {available:false, why:need} : avail)});
+  const commands = [];
+  for (const command of manifest.data?.commands ?? []) {
+    const rows = [];
+    for (const method of command.methods ?? []) {
+      const kind = method.available !== false && manifest.kind(method.kind);
+      if (!kind) continue;
+      if (!lab && isExperimental(kind)) { hiddenLab++; continue; }
+      const avail = manifest.availability(kind.id);
+      const need = avail.available ? machineNeed(kind, job.rotaryAxes) : null;
+      rows.push({method, kind, fit:fits.get(kind.id) ?? [], rank, ...(need ? {available:false, why:need} : avail),
+        named:Boolean(words) && hasAll([method.label, ...(method.search ?? [])].join(' ').toLowerCase(), words),
+        match:Boolean(words) && hasAll(methodText(command, method, kind), words)});
+    }
+    if (!rows.length) continue;
+    // A command this machine can't plan yet stays listed, off, saying why.
+    const usable = rows.filter((r) => r.available);
+    const best = usable.length ? usable.reduce((a, b) => (b.fit.length > a.fit.length ? b : a)) : rows[0];
+    if (view === 'fits' && !best.fit.length) continue;
+    // Words that name the command itself open only the methods they name.
+    const named = words && hasAll(commandText(command), words);
+    const picked = rows.filter((r) => (named ? r.named : r.match));
+    if (words && !named && !picked.length) continue;
+    const expanded = open.has(command.id) || command.id === now;
+    commands.push({command, best, rows, shown:expanded ? rows : picked, expanded});
   }
-  return {groups:groups.filter((g) => g.rows.length), fits, rank, hiddenLab};
+  return {commands, fits, rank, hiddenLab};
 }
 
 export const badgeHtml = () => `<span class="labmark">${FLASK}Experimental</span>`;
 
-function rowHtml(manifest, {kind, fit, rank, available, why}, current) {
+function methodHtml(manifest, {kind, method, fit, rank, available, why}, current) {
   const exp = isExperimental(kind);
-  // Switching a toolpath: no fit chips, and the kind it is now is marked.
+  // Switching a toolpath: no fit chips, and the method it is now is marked.
   const words = fit.length && current == null ? fitWords(manifest, fit, rank) : '';
   const names = fitSentence(manifest, fit, rank);
   const now = kind.id === current;
-  return `<div class="kindrow${exp ? ' exp' : ''}${now ? ' current' : ''}" data-kind-card="${h(kind.id)}">
+  return `<div class="kindrow method${exp ? ' exp' : ''}${now ? ' current' : ''}" data-kind-card="${h(kind.id)}">
     <button class="kindpick" data-add-kind="${h(kind.id)}" ${now ? 'aria-current="true"' : ''} ${available ? '' : `disabled title="${h(why)}"`}>
       ${glyphSvg(kind.picker?.glyph)}
-      <span><b>${h(pickerName(kind))}</b>${axesHtml(kind)}${exp ? badgeHtml() : ''}<small>${h(available ? kind.picker?.summary ?? '' : why)}</small></span>
+      <span><b>${h(method.label)}</b>${axesHtml(kind)}${exp ? badgeHtml() : ''}<small>${h(available ? kind.picker?.summary ?? '' : why)}</small></span>
     </button>
     ${words && available ? `<button class="fitchip" data-add-kind="${h(kind.id)}" data-add-fits="${h(fit.map((f) => f.id).join(' '))}" title="${h(`Add it cutting ${names}`)}">${h(words)}</button>` : ''}
   </div>`;
 }
 
-export function adderHtml({manifest, job, setup, features, filter = '', view = 'all', lab = true, current = null}) {
-  const {groups, hiddenLab} = adderModel({manifest, job, setup, features, filter, view, lab});
+function commandHtml(manifest, {command, best, rows, shown, expanded}, current) {
+  const words = best.available && best.fit.length && current == null ? fitWords(manifest, best.fit, best.rank) : '';
+  const names = fitSentence(manifest, best.fit, best.rank);
+  const methods = rows.filter((r) => r.available).map((r) => r.method.label).join(' · ');
+  const more = rows.length > 1;
+  return `<div class="sec addgroup cmd${expanded ? ' open' : ''}" data-command="${h(command.id)}">
+    <div class="kindrow cmdrow" data-kind-card="${h(best.kind.id)}">
+      <button class="kindpick" data-add-kind="${h(best.kind.id)}" ${best.available ? '' : `disabled title="${h(best.why)}"`}>${glyphSvg(best.kind.picker?.glyph)}
+        <span><b>${h(command.label)}</b><small>${h(best.available ? methods : best.why)}</small></span></button>
+      ${words ? `<button class="fitchip" data-add-kind="${h(best.kind.id)}" data-add-fits="${h(best.fit.map((f) => f.id).join(' '))}" title="${h(`Add it cutting ${names}`)}">${h(words)}</button>` : ''}
+      ${more ? `<button class="expand" data-add-expand="${h(command.id)}" aria-expanded="${expanded}" aria-label="Methods" title="Methods">${expanded ? '▴' : '▾'}</button>` : ''}
+    </div>
+    ${shown.length ? `<div class="methods">${shown.map((row) => methodHtml(manifest, row, current)).join('')}</div>` : ''}
+  </div>`;
+}
+
+export function adderHtml({manifest, job, setup, features, filter = '', view = 'all', lab = true, current = null, open = new Set()}) {
+  const {commands, hiddenLab} = adderModel({manifest, job, setup, features, filter, view, lab, open, current});
   const chip = (attr, on, label, cls = '') => `<button class="addchip${on ? ' on' : ''}${cls}" ${attr} aria-pressed="${on}">${label}</button>`;
   let out = `<div class="sec addhead">
-    <div class="fld wide"><div class="box"><input type="search" id="kindfilter" placeholder="Filter by name or what it's for" value="${h(filter)}" autocomplete="off"></div></div>
+    <div class="fld wide"><div class="box"><input type="search" id="kindfilter" placeholder="Search" value="${h(filter)}" autocomplete="off"></div></div>
     <div class="addchips">${chip('data-add-view="all"', view !== 'fits', 'All')}${chip('data-add-view="fits"', view === 'fits', 'Fits this part')}${chip('data-add-lab', lab, `${FLASK}Experimental`, ' lab')}</div></div>`;
-  out += groups.map(({stage, rows}) => `<div class="sec addgroup"><div class="grouphead"><span class="label">${h(stage.label)}</span>${stage.note ? `<small>${h(stage.note)}</small>` : ''}</div>
-    ${rows.map((row) => rowHtml(manifest, row, current)).join('')}</div>`).join('');
-  if (!groups.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No toolpath matches.'}</p></div>`;
+  out += commands.map((row) => commandHtml(manifest, row, current)).join('');
+  if (!commands.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No match.'}</p></div>`;
   if (hiddenLab) out += `<div class="sec"><p class="note">${hiddenLab} experimental hidden.</p></div>`;
   return out;
 }
