@@ -77,6 +77,7 @@ impl Shape {
             final_level: FINAL_LEVEL,
             stepdown: 0.19,
             cut_feed_mm_min: CUT_FEED,
+            plunge_entry_mm_min: None,
         }
     }
 
@@ -193,6 +194,7 @@ pub fn helix() -> (Case, CylinderChart, Trace) {
         final_level: BAR_FINAL_LEVEL,
         stepdown: 0.6,
         cut_feed_mm_min: CUT_FEED,
+        plunge_entry_mm_min: None,
     };
     (case, chart, trace)
 }

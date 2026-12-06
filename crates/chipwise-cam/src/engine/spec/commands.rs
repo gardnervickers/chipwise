@@ -238,18 +238,17 @@ static COMMANDS: &[Command] = &[
         search: &["trace", "engrave", "follow"],
         methods: &[
             method(
+                "planar",
+                "Trace",
+                super::targets::TRACE,
+                &["planar", "engrave", "line"],
+            ),
+            method(
                 "wrapped",
                 "Wrapped engraving",
                 super::targets::WRAPPED_TRACE,
                 &["wrapped", "engrave", "rotary"],
             ),
-            // Planar trace has a planner but no workbench kind yet.
-            Method {
-                id: "planar",
-                label: "Trace",
-                kind: None,
-                search: &["planar", "engrave", "line"],
-            },
         ],
     },
 ];
@@ -262,10 +261,7 @@ const CANONICAL: &[(&str, &str)] = &[
 ];
 
 /// Dispatch kinds with no workbench kind of their own.
-const UNLISTED: &[(&str, CommandId, &str)] = &[
-    (super::targets::TRACE, CommandId::Trace, "planar"),
-    ("bore", CommandId::MachineHoles, "bore"),
-];
+const UNLISTED: &[(&str, CommandId, &str)] = &[("bore", CommandId::MachineHoles, "bore")];
 
 pub fn commands() -> &'static [Command] {
     COMMANDS
@@ -469,9 +465,10 @@ mod tests {
     }
 
     #[test]
-    fn planar_trace_is_recorded_but_unavailable() {
+    fn planar_trace_is_the_default_trace_method() {
         let planar = find_method(CommandId::Trace, "planar").unwrap();
-        assert!(!planar.available());
+        assert!(planar.available());
+        assert!(std::ptr::eq(&command(CommandId::Trace).methods[0], planar));
         assert_eq!(kind_for(CommandId::Trace, "planar"), Some("trace"));
         let op = Operation {
             kind: "trace".into(),

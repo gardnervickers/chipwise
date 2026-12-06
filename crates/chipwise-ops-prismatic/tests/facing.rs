@@ -48,6 +48,7 @@ const PARAMS: FacingParams = FacingParams {
     overhang: 0.05,
     lead_off: 0.0,
     finish_depth: None,
+    finish_feed_mm_min: None,
 };
 
 fn face(case: &Case, params: FacingParams) -> Facing<'_> {

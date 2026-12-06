@@ -9,6 +9,7 @@
     "Choose one of computer, wear.",
     "Containment needs ordered X and Y bounds.",
     "Choose one of climb, conventional.",
+    "Choose one of edge, stock_top.",
     "The requested feed exceeds the machine's maximum feed.",
     "Enter a whole number.",
     "Choose one of automatic, parallel, waterline, scallop.",
@@ -295,6 +296,12 @@
       "finish": false,
       "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
     },
+    "depth_from": {
+      "client": "depthFrom",
+      "unit": "",
+      "finish": false,
+      "errors": "9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9"
+    },
     "depth_reference": {
       "client": "depthReference",
       "unit": "",
@@ -379,6 +386,12 @@
       "finish": false,
       "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
     },
+    "edge_overlap_mm": {
+      "client": "edgeOverlap",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
     "editableParams": {
       "client": "editableParams",
       "unit": "",
@@ -395,19 +408,19 @@
       "client": "feed",
       "unit": "mm/min",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
     },
     "feed_mm_min": {
       "client": "feed",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
     },
     "finishPasses": {
       "client": "finishPasses",
       "unit": "passes",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1"
     },
     "finishStepdown": {
       "client": "finishStepdown",
@@ -425,7 +438,19 @@
       "client": "finishStrategy",
       "unit": "",
       "finish": false,
-      "errors": "11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11"
+      "errors": "12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12"
+    },
+    "finish_skim_feed_mm_min": {
+      "client": "finishSkimFeed",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+    },
+    "finish_skim_mm": {
+      "client": "finishSkim",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
     },
     "finish_strategies": {
       "client": "finish_strategies",
@@ -437,7 +462,7 @@
       "client": "finishStrategy",
       "unit": "",
       "finish": false,
-      "errors": "11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11"
+      "errors": "12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12"
     },
     "floating": {
       "client": "floating",
@@ -497,13 +522,13 @@
       "client": "heights",
       "unit": "",
       "finish": false,
-      "errors": "0 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 0 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29"
+      "errors": "0 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 0 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30"
     },
     "holdingTabs": {
       "client": "holdingTabs",
       "unit": "",
       "finish": false,
-      "errors": "30 0 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 0 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30"
+      "errors": "31 0 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 0 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31"
     },
     "holeEntryZ": {
       "client": "holeEntryZ",
@@ -551,7 +576,7 @@
       "client": "leadInType",
       "unit": "",
       "finish": false,
-      "errors": "31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31"
+      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
     },
     "leadOutSize": {
       "client": "leadOutSize",
@@ -563,7 +588,7 @@
       "client": "leadOutType",
       "unit": "",
       "finish": false,
-      "errors": "31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31"
+      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
     },
     "lead_in_mm": {
       "client": "leadInSize",
@@ -575,7 +600,7 @@
       "client": "leadInType",
       "unit": "",
       "finish": false,
-      "errors": "31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31"
+      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
     },
     "lead_out_mm": {
       "client": "leadOutSize",
@@ -587,7 +612,7 @@
       "client": "leadOutType",
       "unit": "",
       "finish": false,
-      "errors": "31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31"
+      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
     },
     "leave": {
       "client": "leave",
@@ -623,7 +648,7 @@
       "client": "linking",
       "unit": "",
       "finish": false,
-      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
+      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
     },
     "machine": {
       "client": "machine",
@@ -677,7 +702,7 @@
       "client": "radialEngagementPct",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 33 33 33 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 33 33 33 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1"
     },
     "max_fanning_deg_per_mm": {
       "client": "maxFanning",
@@ -809,13 +834,13 @@
       "client": "offsetPasses",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1"
     },
     "offset_passes": {
       "client": "offsetPasses",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1"
     },
     "oneWay": {
       "client": "oneWay",
@@ -845,13 +870,13 @@
       "client": "passes",
       "unit": "passes",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1"
     },
     "pattern": {
       "client": "pattern",
       "unit": "",
       "finish": false,
-      "errors": "34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34"
+      "errors": "35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35"
     },
     "peck": {
       "client": "peck",
@@ -893,13 +918,13 @@
       "client": "plunge",
       "unit": "mm/min",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
     },
     "plunge_mm_min": {
       "client": "plunge",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
     },
     "pocket": {
       "client": "pocket",
@@ -923,7 +948,7 @@
       "client": "profileStart",
       "unit": "mm",
       "finish": false,
-      "errors": "35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 0 0 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 0 0 35"
+      "errors": "36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 0 0 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 0 0 36"
     },
     "ra": {
       "client": "ra",
@@ -935,13 +960,13 @@
       "client": "radialEngagementPct",
       "unit": "%",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 33 33 33 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 33 33 33 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1"
     },
     "radialPasses": {
       "client": "radialPasses",
       "unit": "passes",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1"
     },
     "radial_allowance_mm": {
       "client": "leaveWalls",
@@ -953,7 +978,7 @@
       "client": "radialPasses",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1"
     },
     "ramp_angle_deg": {
       "client": "rampAngle",
@@ -965,7 +990,7 @@
       "client": "ramp",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
     },
     "raster": {
       "client": "raster",
@@ -1037,13 +1062,13 @@
       "client": "restSlope",
       "unit": "",
       "finish": false,
-      "errors": "0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36 0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36"
+      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
     },
     "restSource": {
       "client": "restSource",
       "unit": "",
       "finish": false,
-      "errors": "37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37"
+      "errors": "38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38"
     },
     "restTolerance": {
       "client": "restTolerance",
@@ -1061,13 +1086,13 @@
       "client": "restSlope",
       "unit": "",
       "finish": false,
-      "errors": "0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36 0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36"
+      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
     },
     "rest_source": {
       "client": "restSource",
       "unit": "",
       "finish": false,
-      "errors": "37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37"
+      "errors": "38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38"
     },
     "rest_tolerance_mm": {
       "client": "restTolerance",
@@ -1115,7 +1140,7 @@
       "client": "roughingFeed",
       "unit": "mm/min",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
     },
     "roughingStepdown": {
       "client": "roughingStepdown",
@@ -1133,7 +1158,7 @@
       "client": "roughingFeed",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
     },
     "roughing_stepdown_mm": {
       "client": "roughingStepdown",
@@ -1151,7 +1176,7 @@
       "client": "rpm",
       "unit": "rpm",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 38 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 39 39 39 39 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 39 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 40 40 40 40 0 0 0 1 1 1 1"
     },
     "rpmMax": {
       "client": "rpmMax",
@@ -1164,6 +1189,12 @@
       "unit": "",
       "finish": false,
       "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "run_past_mm": {
+      "client": "runPast",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
     },
     "s": {
       "client": "s",
@@ -1187,31 +1218,31 @@
       "client": "slopeMax",
       "unit": "°",
       "finish": true,
-      "errors": "0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36 0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36"
+      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
     },
     "slopeMin": {
       "client": "slopeMin",
       "unit": "°",
       "finish": true,
-      "errors": "0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36 0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36"
+      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
     },
     "slope_from_deg": {
       "client": "slopeMin",
       "unit": "",
       "finish": false,
-      "errors": "0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36 0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36"
+      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
     },
     "slope_to_deg": {
       "client": "slopeMax",
       "unit": "",
       "finish": false,
-      "errors": "0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36 0 36 36 36 36 36 36 0 0 0 0 0 36 36 36 36 36 36 36"
+      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
     },
     "spindle_rpm": {
       "client": "rpm",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 38 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 39 39 39 39 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 39 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 40 40 40 40 0 0 0 1 1 1 1"
     },
     "spot_diameter_mm": {
       "client": "spot_diameter_mm",
@@ -1223,19 +1254,19 @@
       "client": "springPasses",
       "unit": "passes",
       "finish": false,
-      "errors": "1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1"
     },
     "spring_passes": {
       "client": "springPasses",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 10 0 10 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1"
     },
     "start_point": {
       "client": "profileStart",
       "unit": "",
       "finish": false,
-      "errors": "35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 0 0 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 0 0 35"
+      "errors": "36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 0 0 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 0 0 36"
     },
     "stepdown": {
       "client": "stepdown",
@@ -1259,7 +1290,7 @@
       "client": "stepoverPct",
       "unit": "%",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 33 33 33 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 33 33 33 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1"
     },
     "stepover_mm": {
       "client": "stepover",
@@ -1301,7 +1332,7 @@
       "client": "strategy",
       "unit": "",
       "finish": false,
-      "errors": "40 40 40 40 0 0 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 0 0 40 40 40 40 40 40 40 40 40 40 40 40 40"
+      "errors": "41 41 41 41 0 0 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 0 0 41 41 41 41 41 41 41 41 41 41 41 41 41"
     },
     "surface_finish_ra": {
       "client": "ra",
@@ -1313,7 +1344,7 @@
       "client": "tabCount",
       "unit": "tabs",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 10 0 10 0 0 41 41 1 1 1 1 1 1 1 1 1 1 2 2 10 0 10 0 0 41 41 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 42 42 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 42 42 1 1 1 1"
     },
     "tabHeight": {
       "client": "tabHeight",
@@ -1325,13 +1356,13 @@
       "client": "tabPlacement",
       "unit": "",
       "finish": false,
-      "errors": "42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42"
+      "errors": "43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43"
     },
     "tabPositions": {
       "client": "tabPositions",
       "unit": "",
       "finish": false,
-      "errors": "43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43"
+      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
     },
     "tabWidth": {
       "client": "tabWidth",
@@ -1349,7 +1380,7 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
+      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
     },
     "tap_drill_mm": {
       "client": "tap_drill_mm",
@@ -1367,19 +1398,19 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
+      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
     },
     "threadDirection": {
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
     },
     "threadHand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
+      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
     },
     "threadMill": {
       "client": "threadMill",
@@ -1391,13 +1422,13 @@
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
     },
     "thread_hand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
+      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
     },
     "tipOffset": {
       "client": "tipOffset",
@@ -1434,6 +1465,12 @@
       "unit": "",
       "finish": false,
       "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "trace_depth_mm": {
+      "client": "traceDepth",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
     },
     "typed": {
       "client": "typed",
@@ -1636,6 +1673,10 @@
           null,
           "TTTTTT"
         ],
+        "depth_from": [
+          null,
+          "TTTTTT"
+        ],
         "depth_reference": [
           null,
           "TTTTTT"
@@ -1692,6 +1733,10 @@
           null,
           "TTTTTT"
         ],
+        "edge_overlap_mm": [
+          null,
+          "TTTTTT"
+        ],
         "editableParams": [
           null,
           "TTTTTT"
@@ -1721,6 +1766,14 @@
           "TTTTTT"
         ],
         "finishStrategy": [
+          null,
+          "TTTTTT"
+        ],
+        "finish_skim_feed_mm_min": [
+          null,
+          "TTTTTT"
+        ],
+        "finish_skim_mm": [
           null,
           "TTTTTT"
         ],
@@ -2216,6 +2269,10 @@
           null,
           "TTTTTT"
         ],
+        "run_past_mm": [
+          null,
+          "TTTTTT"
+        ],
         "s": [
           null,
           "TTTTTT"
@@ -2393,6 +2450,10 @@
           "TTTTTT"
         ],
         "total_depth_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "trace_depth_mm": [
           null,
           "TTTTTT"
         ],
@@ -2746,12 +2807,24 @@
           "cut_direction",
           "FFFFFF"
         ],
+        "edge_overlap_mm": [
+          "edge_overlap_mm",
+          "FFFFFF"
+        ],
         "feed": [
           "feed_mm_min",
           "FFFFFF"
         ],
         "feed_mm_min": [
           "feed_mm_min",
+          "FFFFFF"
+        ],
+        "finish_skim_feed_mm_min": [
+          "finish_skim_feed_mm_min",
+          "FFFFFF"
+        ],
+        "finish_skim_mm": [
+          "finish_skim_mm",
           "FFFFFF"
         ],
         "floorZ": [
@@ -2800,6 +2873,10 @@
         ],
         "rpm": [
           "spindle_rpm",
+          "FFFFFF"
+        ],
+        "run_past_mm": [
+          "run_past_mm",
           "FFFFFF"
         ],
         "spindle_rpm": [
@@ -4956,8 +5033,65 @@
     "trace": {
       "native": "trace",
       "display": "trace",
-      "supported": false,
-      "params": {}
+      "supported": true,
+      "params": {
+        "depth_from": [
+          "depth_from",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "trace_depth_mm": [
+          "trace_depth_mm",
+          "FFFFFF"
+        ]
+      }
     },
     "wallFinish": {
       "native": "wall_finish",
@@ -5333,6 +5467,10 @@
         "passAngle",
         "linking",
         "cutDirection",
+        "finishSkim",
+        "finishSkimFeed",
+        "runPast",
+        "edgeOverlap",
         "clearance",
         "heights"
       ]
@@ -5961,6 +6099,22 @@
         "avoid",
         "height",
         "offsetPasses"
+      ]
+    },
+    {
+      "id": "trace",
+      "name": "Trace",
+      "nativeKind": "trace",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "floorZ",
+        "stepdown",
+        "depthFrom",
+        "traceDepth"
       ]
     },
     {

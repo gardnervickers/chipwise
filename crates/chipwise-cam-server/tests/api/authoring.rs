@@ -57,9 +57,9 @@ async fn manifest_lists_the_nine_commands_and_their_methods() {
         ]
     );
     let trace = &commands[8]["methods"];
-    assert!(trace.as_array().unwrap().iter().any(|method| {
-        method["id"] == "planar" && method["available"] == false && method["kind"].is_null()
-    }));
+    assert_eq!(trace[0]["id"], "planar");
+    assert_eq!(trace[0]["kind"], "trace");
+    assert_eq!(trace[0]["available"], true);
     let holes = commands[5]["methods"].as_array().unwrap();
     assert!(holes.iter().any(|method| method["id"] == "peck"
         && method["kind"] == "peck"

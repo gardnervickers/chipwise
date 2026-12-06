@@ -218,20 +218,41 @@ impl Pattern for Slotting {
                 "Slotting needs finite geometry, positive step sizes and nonnegative allowances.",
             ));
         }
+        // Later refusals are about this slot: locate them at its middle.
+        let middle = slot.a.midpoint(slot.b);
+        let at_slot = |detail: String| {
+            PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                Some(
+                    frame
+                        .apply_point(PointIn::new(Point3::new(middle.x, middle.y, slot.top)))
+                        .into_inner(),
+                ),
+                PlanErrorKind::InvalidInput,
+                detail,
+            )
+        };
         if finish < -tolerance / 2.0 {
-            return Err(invalid(
-                "The cutter cannot fit the slot with the programmed wall allowance.",
-            ));
+            return Err(at_slot(format!(
+                "The {:.3} mm cutter cannot fit the {:.3} mm slot with the programmed wall allowance.",
+                2.0 * radius,
+                slot.width
+            )));
         }
         if slot.top - floor > ctx.cutter.flute_length() + tolerance {
-            return Err(invalid(
-                "The slot is deeper than the cutter's exposed flute length.",
-            ));
+            return Err(at_slot(format!(
+                "The {:.3} mm deep slot is deeper than the cutter's {:.3} mm exposed flute length.",
+                slot.top - floor,
+                ctx.cutter.flute_length()
+            )));
         }
         let full_width = 2.0 * finish <= tolerance;
         let finish = if full_width { 0.0 } else { finish };
         let profile = Profile::new(slot, radius, radial_allowance, &stock_corners, tolerance)
-            .ok_or_else(|| invalid("The slot has no tool-centre travel between its ends."))?;
+            .ok_or_else(|| {
+                at_slot("The slot has no tool-centre travel between its ends.".into())
+            })?;
         let has_end_walls = slot
             .ends
             .iter()
@@ -271,8 +292,8 @@ impl Pattern for Slotting {
             );
             if !profile.open() {
                 if !path.ramp(start, end, depth, options.ramp_angle_deg) {
-                    return Err(invalid(
-                        "The slot is too short to fit a centreline ramp at this stepdown.",
+                    return Err(at_slot(
+                        "The slot is too short to fit a centreline ramp at this stepdown.".into(),
                     ));
                 }
                 path.line(start, depth, MoveKind::Cut);
