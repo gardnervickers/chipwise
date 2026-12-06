@@ -211,7 +211,7 @@ pub(crate) struct SetupSimulation {
     /// The replayed program's lowering, which an export with the same post
     /// options reuses.
     pub(crate) lowering: Option<output::Lowering>,
-    transferred: bool,
+    pub(crate) transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
     tools: Vec<Tool>,
