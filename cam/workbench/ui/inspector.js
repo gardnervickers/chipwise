@@ -7,8 +7,6 @@ import { feedTable, inFeedTable, readFeed } from './feedtable.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
 import { depthLine } from './planes.js';
-import { isExperimental, pickerName } from './adder.js';
-import { kindChoice } from '../contracts/proposals.js';
 import { changedFrom, firstOpen, groupSteps, nextNeeding, problemStep, remembered, stepHead, stepLine } from './opsteps.js';
 
 // The field that picks the cutter, drawn with the job's tool list.
@@ -27,7 +25,6 @@ export class Inspector {
     this.drafts = new Map();
     this.body.addEventListener('change', (e) => {
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
-      if (e.target.id === 'opkind') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
       const field = this.fields.get(key);
@@ -51,6 +48,12 @@ export class Inspector {
     });
     this.body.addEventListener('click', (e) => {
       const b = e.target.closest('button');
+      // A pick list takes the next clicks on the part.
+      const list = e.target.closest('[data-picklist]');
+      if (list && this.target && (!b || !Object.keys(b.dataset).length)) {
+        this.onAction(this.target, 'live-field', {key:list.dataset.picklist});
+        return;
+      }
       if (!b) return;
       if (b.dataset.ostepToggle) this.toggleStep(b.dataset.ostepToggle, e.shiftKey);
       else if (b.dataset.ostepNext) this.nextStep(b.dataset.ostepNext);
@@ -170,7 +173,8 @@ export class Inspector {
 
   close() { this.pane.classList.add('shut'); this.target = null; }
 
-  title(text, time) {
+  title(text, time, kind = false) {
+    $('#rkind').hidden = !kind;
     $('#rtitle').textContent = text;
     $('#rside').textContent = text;
     $('#rtime').textContent = time ? clock(time) : '';
@@ -193,7 +197,7 @@ export class Inspector {
     this.ctx = ctx;
     this.target = {type:'toolpath', id:op.id, op};
     this.routes = null;
-    this.title(op.name, op.playbackTime ?? op.time);
+    this.title(op.name, op.playbackTime ?? op.time, true);
     const kind = manifest.kind(op.kind);
     const fields = manifest.fields(op.kind);
     this.fields = new Map(fields.map((f) => [f.key, f]));
@@ -208,7 +212,7 @@ export class Inspector {
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
-    let out = kindPicker(manifest, op);
+    let out = '';
     const {available, why} = manifest.availability(op.kind);
     if (!available) out += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
     if (op.enabled === false) out += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
@@ -232,17 +236,28 @@ export class Inspector {
     }
     // What it cuts is the live field: clicks on the part add to it or take
     // away from it while this toolpath is open.
-    const cuts = cutChips(manifest, features, op);
+    const cuts = cutChips(manifest, features, op, ctx.geo);
     const t = kind?.schema?.targets;
     // A refused toolpath that cuts nothing picked points to what it cuts.
     const pickable = Boolean(t?.featureKinds?.length || t?.faces?.length || t?.edges?.length);
     const needs = !cuts && t && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable);
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
-    // At most one quiet way to grow it, from what recognition found.
-    const grow = !ctx.live && ctx.grow ? `<div class="acts"><button class="btn quiet" data-action="grow">${h(ctx.grow.text)}</button></div>` : '';
-    let targets = `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}${grow}
-      ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
-        : cuts ? '' : `<p class="note${needs ? ' warn' : ''}">${needs ? `No ${what} picked` : 'Whatever the plan needs'}</p>`}</div>`;
+    // Holes only: the other holes of the same size, or those at the same start height.
+    const grow = !ctx.live && ctx.grow?.length ? `<div class="acts">${ctx.grow.map((g, i) => `<button class="btn quiet" data-action="grow" data-index="${i}">${h(g.text)}</button>`).join('')}</div>` : '';
+    // The pick lists: what it cuts, and where it stays off or inside. The
+    // active one takes clicks on the part; a click on a list makes it active.
+    const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
+    // A rectangle to stay inside gives way to a boundary where the kind has one.
+    const yields = (f) => widgetOf(f) === 'containment' && hasBoundary;
+    const lists = fields.filter((f) => f.editable && compound[widgetOf(f)]?.chips && !yields(f));
+    const empty = needs ? `<span class="empty warn">No ${what} picked</span>` : `<span class="empty">${cuts ? '' : 'Auto'}</span>`;
+    let targets = `<div class="sec cuts pick${ctx.live ? '' : ' live'}" data-picklist=""><span class="label">Cuts</span><div class="chips">${cuts || empty}</div>${grow}</div>`;
+    for (const f of lists) {
+      const control = compound[widgetOf(f)];
+      const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
+      targets += `<div class="sec pick${ctx.live === f.key ? ' live' : ''}" data-picklist="${h(f.key)}"><span class="label">${h(control.title)}</span>
+        <div class="cmp" data-compound="${h(f.key)}"><div class="chips">${chips || '<span class="empty">None</span>'}</div></div></div>`;
+    }
     // Where the plan stopped short of what the settings ask for, and why.
     const stops = op.readouts?.limitNotes ?? [];
     if (stops.length) targets += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
@@ -252,15 +267,13 @@ export class Inspector {
     if (job.rotaryAxes?.length && indexes(kind)) {
       const picking = ctx.orientPick === op.id;
       targets += `<div class="sec"><span class="label">Tool orientation</span><p class="note">${h(orientationText(op))}</p>
-        ${picking ? '<p class="note">Click a face or an edge. Esc stops.</p>' : ''}
         <div class="acts"><button class="btn quiet" data-action="orientation-pick" aria-pressed="${picking}">${picking ? 'Stop picking' : 'Point along a face or edge'}</button>
         ${op.orientation ? '<button class="btn quiet" data-action="orientation-setup">Use setup Z</button>' : ''}
         ${cuts ? '<button class="btn quiet" data-action="auto-index">Choose rotary positions</button>' : ''}</div></div>`;
     }
     // The settings, as stacked steps.
-    const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
     const visible = fields.filter((f) => (f.editable || stateOf(values[f.key]).value != null) &&
-      !(widgetOf(f) === 'containment' && hasBoundary && stateOf(values[f.key]).value == null));
+      !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
     const groups = groupSteps(manifest.operationRoute, visible);
     const problem = problemStep(groups, op, {needsTargets:Boolean(needs)});
     this.stepState(op, groups, problem);
@@ -396,21 +409,6 @@ const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="1
 // The kind of toolpath, changeable in place from the same list "Add a
 // toolpath" offers, grouped by stage, with the kinds that can't be planned
 // here shown but off.
-function kindPicker(manifest, op) {
-  const current = kindChoice(manifest, op);
-  const stages = [...(manifest.data?.toolpathStages ?? []), {id:'', label:'Other'}];
-  const known = new Set(stages.map((s) => s.id));
-  const groups = new Map(stages.map((s) => [s.id, []]));
-  for (const k of manifest.kinds.values()) groups.get(known.has(k.picker?.stage) ? k.picker.stage : '').push(k);
-  const option = (k) => {
-    const {available, why} = manifest.availability(k.id);
-    const name = `${pickerName(k)}${isExperimental(k) ? ' · experimental' : ''}`;
-    return `<option value="${h(k.id)}"${k.id === current ? ' selected' : ''}${available || k.id === current ? '' : ` disabled title="${h(why)}"`}>${h(name)}</option>`;
-  };
-  const list = stages.filter((s) => groups.get(s.id).length)
-    .map((s) => `<optgroup label="${h(s.label)}">${groups.get(s.id).map(option).join('')}</optgroup>`).join('');
-  return `<div class="sec"><div class="fields"><div class="fld wide opkind"><label for="opkind">Toolpath</label><div class="box"><select id="opkind" title="Its tool, what it cuts, its heights and the settings both kinds share carry over">${list}</select></div></div></div></div>`;
-}
 
 // The toolpath's tool as one row; choosing another opens the tool library.
 function toolPick(job, state, {id, editable}) {
@@ -425,22 +423,32 @@ export function featureLabel(manifest, feature) {
   return {name:feature.name || kind.label, dims:template(kind.dimensions, feature)};
 }
 
-function cutChips(manifest, features, op) {
+function cutChips(manifest, features, op, geo) {
   if (!features) return '';
   const byId = new Map(features.map((f) => [f.id, f]));
   const faceOwner = new Map();
   for (const f of features) if (manifest.feature(f.kind).address === 'faces') for (const face of f.faces ?? []) faceOwner.set(String(face), f);
+  // Faces that make up a whole region read as that region.
+  const faces = new Set((op.targets?.faces ?? []).map(String));
+  const regions = [];
+  for (const face of faces) {
+    const region = geo?.region(face);
+    if (!region || regions.includes(region) || !region.faces.every((f) => faces.has(String(f)))) continue;
+    regions.push(region);
+  }
+  for (const region of regions) for (const f of region.faces) faces.delete(String(f));
   const picked = [
     ...(op.targets?.features ?? []).map((id) => byId.get(id)),
     ...(op.targets?.edges ?? []).map((id) => byId.get(id)),
-    ...(op.targets?.faces ?? []).map((face) => faceOwner.get(String(face))),
+    ...[...faces].map((face) => faceOwner.get(face)),
   ].filter(Boolean);
+  const regionChips = regions.map((r) => `<span class="chip" data-ids="${h(r.faces.join(' '))}"><button data-feature="${h(r.faces[0])}">${h(`Region ×${r.faces.length}`)}</button><button class="x" data-action="untarget" data-ids="${h(r.faces.join(' '))}" aria-label="Stop cutting this region" title="Stop cutting this region">×</button></span>`).join('');
   const seen = new Map();
   for (const f of new Set(picked)) {
     const {name} = featureLabel(manifest, f);
     if (!seen.has(name)) seen.set(name, []);
     seen.get(name).push(f.id);
   }
-  return [...seen].slice(0, 12).map(([name, ids]) =>
+  return regionChips + [...seen].slice(0, 12).map(([name, ids]) =>
     `<span class="chip" data-ids="${h(ids.join(' '))}"><button data-feature="${h(ids[0])}">${h(name)}${ids.length > 1 ? ` ×${ids.length}` : ''}</button><button class="x" data-action="untarget" data-ids="${h(ids.join(' '))}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`).join('');
 }

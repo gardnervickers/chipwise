@@ -93,15 +93,40 @@ test('a tangent chain runs on through edges in line and stops at a corner', () =
   assert.deepEqual(withoutTarget(manifest, both, chain), {});
 });
 
-test('a grow line offers more features the same size, or the rest of a tangent group', () => {
+test('only holes grow: more the same size, and those of them at the same start height', () => {
   const ladder = new Ladder(manifest, features);
   const bore = features.find((f) => f.id === 'bore:2');
-  const offer = ladder.grow('clear', {features:['bore:2']}, bore);
-  assert.deepEqual(offer.features.map((f) => f.id), ['bore:1', 'bore:3']);
-  assert.equal(offer.text, '+ 2 more Ø6 bores');
-  assert.equal(ladder.grow('clear', {features:['bore:1', 'bore:2', 'bore:3']}, bore), null);
-  const single = features.find((f) => f.id === 'face-1');
-  const faces = ladder.grow('surf', {faces:['face-1']}, single);
-  assert.equal(faces.text, '+ 1 tangent face');
-  assert.deepEqual(withTarget(manifest, {faces:['face-1']}, faces.features[0]), {faces:['face-1', 'face-2']});
+  const [all, level] = ladder.grow('clear', {features:['bore:2']}, bore);
+  assert.deepEqual(all.features.map((f) => f.id), ['bore:1', 'bore:3']);
+  assert.equal(all.text, '+ 2 more Ø6 bores');
+  assert.equal(level, undefined);
+  assert.deepEqual(ladder.grow('clear', {features:['bore:1', 'bore:2', 'bore:3']}, bore), []);
+  // Faces and recesses never grow by matching.
+  assert.deepEqual(ladder.grow('surf', {faces:['face-1']}, features.find((f) => f.id === 'face-1')), []);
+  assert.deepEqual(ladder.grow('clear', {features:['recess:1']}, features.find((f) => f.id === 'recess:1')), []);
+  const tiered = new Ladder(manifest, [
+    {id:'h1', kind:'f1', faces:['a'], dia:5, depth:4, z:0}, {id:'h2', kind:'f1', faces:['b'], dia:5, depth:4, z:0},
+    {id:'h3', kind:'f1', faces:['c'], dia:5, depth:4, z:-6},
+  ]);
+  const offers = tiered.grow('clear', {features:['h1']}, {id:'h1', kind:'f1', faces:['a'], dia:5, depth:4, z:0});
+  assert.deepEqual(offers.map((o) => [o.text, o.features.map((f) => f.id)]), [
+    ['+ 2 more Ø5 bores', ['h2', 'h3']], ['+ 1 at this start height', ['h2']],
+  ]);
+});
+
+test('a pick has an outline loop and a plan-view box for staying inside it', () => {
+  // A square floor (face-1) ringed by four edges, with a round hole edge
+  // (one edge closing on itself) inside it.
+  const sq = [[0, 0], [20, 0], [20, 10], [0, 10]];
+  const ring = sq.map((p, i) => ({id:`edge-${i + 1}`, kind:'f3', faces:['face-1', `face-${10 + i}`], vertices:[i, (i + 1) % 4],
+    points:[[...p, 0], [...sq[(i + 1) % 4], 0]]}));
+  const hole = {id:'edge-9', kind:'f3', faces:['face-1', 'face-20'], vertices:[7, 7], points:[[9, 5, 0], [11, 5, 0], [9, 5, 0]]};
+  const floor = face(1);
+  const ladder = new Ladder(manifest, [floor, face(20), ...ring, hole]);
+  assert.deepEqual(ladder.outline(floor), ['edge-1', 'edge-2', 'edge-3', 'edge-4']);
+  assert.deepEqual(ladder.box(floor), {minX:0, maxX:20, minY:0, maxY:10});
+  assert.equal(ladder.loopName(['edge-4', 'edge-3', 'edge-2', 'edge-1'])?.id, 'face-1');
+  // A closed edge picked on its own is its own loop; an open chain is none.
+  assert.deepEqual(ladder.outline(hole), ['edge-9']);
+  assert.equal(ladder.outline(ring[0]), null);
 });

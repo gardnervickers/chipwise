@@ -718,7 +718,9 @@ function renderTree() {
 function leaveAdding() {
   if (!S.adding) return false;
   S.adding = null;
-  S.selected = null;
+  // Switching a toolpath's kind and backing out goes back to that toolpath.
+  S.selected = S.switching && S.doc?.ops.has(S.switching) ? S.switching : null;
+  S.switching = null;
   viewport.setHighlight([]);
   hideKindCard();
   renderTree();
@@ -728,19 +730,23 @@ function leaveAdding() {
   return true;
 }
 
-// "Add a toolpath" takes over the settings pane for one setup.
-function openAdder(setupId) {
+// "Add a toolpath" takes over the settings pane for one setup. With a
+// toolpath to switch, the same picker changes that toolpath's kind.
+function openAdder(setupId, switching = null) {
   if (S.stage !== 'toolpaths') { S.stage = 'toolpaths'; renderRoute(); }
   if (S.focus && setupId !== S.focus) setFocus(setupId);
   S.sel?.abort.abort();
   S.sel = null;
   S.adding = setupId;
+  S.switching = switching;
   S.addFilter = '';
   S.selected = `add:${setupId}`;
   showSetup(setupId);
   renderTree();
   renderInspector();
   $('#kindfilter')?.focus({preventScroll:true});
+  // Switching starts at the kind it is now.
+  if (switching) $('#rbody .kindrow.current')?.scrollIntoView({block:'center'});
 }
 
 function renderAdder() {
@@ -748,7 +754,8 @@ function renderAdder() {
   if (!setup) { S.adding = null; inspector.close(); return; }
   const index = S.job.setups.indexOf(setup);
   inspector.target = {type:'adder', id:S.selected};
-  inspector.title(`Add a toolpath · Setup ${index + 1}`);
+  const switching = S.switching && S.doc.ops.get(S.switching);
+  inspector.title(switching ? `Change ${switching.name}` : `Add a toolpath · Setup ${index + 1}`);
   hideKindCard();
   inspector.render(adderHtml(adderArgs(setup)));
   inspector.open();
@@ -763,7 +770,9 @@ function saveAddView() {
 }
 
 function adderArgs(setup) {
-  return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab};
+  const switching = S.switching && S.doc.ops.get(S.switching);
+  return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab,
+    current:switching ? kindChoice(S.manifest, switching) : null};
 }
 
 // The card beside the pane for the toolpath row under the pointer or focus.
@@ -817,6 +826,10 @@ function addToSetup(setup, kind, features = []) {
     const result = await api.commands(id, [{action:'add', body}]);
     const added = result?.op?.id;
     if (added) { S.selected = added; S.fresh = added; }
+    // Which way the tool points carries over where the new kind can tilt.
+    if (added && op.orientation) {
+      try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
+    }
     return result;
   });
 }
@@ -842,6 +855,12 @@ $('#rbody').addEventListener('change', (e) => {
 $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item-op]');
   if (b) changeItems(null, {op:b.dataset.itemOp, id:b.closest('[data-item]')?.dataset.item});
+});
+
+// The pencil by a toolpath's name reopens the picker to change its kind.
+$('#rkind').addEventListener('click', () => {
+  const op = S.doc?.ops.get(S.selected);
+  if (op) openAdder(S.doc.opSetup.get(op.id), op.id);
 });
 
 $('#addbtn').addEventListener('click', () => {
@@ -900,6 +919,16 @@ $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-add-kind]');
   if (!b || b.disabled) return;
   hideKindCard();
+  const switching = S.switching && S.doc.ops.get(S.switching);
+  if (switching) {
+    S.adding = null;
+    S.switching = null;
+    S.selected = switching.id;
+    switchKind(switching, b.dataset.addKind);
+    renderTree();
+    renderInspector();
+    return;
+  }
   const fits = (b.dataset.addFits ?? '').split(' ').filter(Boolean).map(featureById).filter(Boolean);
   addToSetup(S.adding, b.dataset.addKind, fits);
 });
@@ -969,7 +998,7 @@ function renderPane() {
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
-    grow:op && growOffer(op), orientPick:S.orientPick};
+    grow:op && growOffer(op), orientPick:S.orientPick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -1503,6 +1532,35 @@ function edit(target, field, value, reset) {
   }
 }
 
+// A toolpath becomes another kind, carrying over its tool, what it cuts and
+// every setting the new kind takes.
+function switchKind(op, kind) {
+  if (!kind || kind === kindChoice(S.manifest, op)) return;
+  const setup = S.doc.opSetup.get(op.id);
+  const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, kind, S.features.get(setup));
+  const to = S.manifest.kindLabel(kind);
+  enqueue(`Change to ${to}`, async (id) => {
+    let result, carried = kept, lost = '';
+    try { result = await api.commands(id, commands); } catch (error) {
+      // The new kind cannot reach what the old one cut: it keeps the kind
+      // and cuts what it would by default, rather than the change failing.
+      const bare = error.status === 422 && withoutCarriedTargets(commands);
+      if (!bare) throw error;
+      result = await api.commands(id, bare);
+      carried = kept.filter((k) => !/^what it/.test(k));
+      lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
+    }
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; }
+    // Which way the tool points carries over where the new kind can tilt.
+    if (added && op.orientation) {
+      try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
+    }
+    toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
+    return result;
+  });
+}
+
 function action(target, name, data) {
   if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
@@ -1515,30 +1573,8 @@ function action(target, name, data) {
   }
   if (name === 'section') { syncPlanes(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
-  if (name === 'grow') { grow(op); return; }
-  if (name === 'change-kind') {
-    if (!data.kind || data.kind === kindChoice(S.manifest, op)) return;
-    const setup = S.doc.opSetup.get(op.id);
-    const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, data.kind, S.features.get(setup));
-    const to = S.manifest.kindLabel(data.kind);
-    enqueue(`Change to ${to}`, async (id) => {
-      let result, carried = kept, lost = '';
-      try { result = await api.commands(id, commands); } catch (error) {
-        // The new kind cannot reach what the old one cut: it keeps the kind
-        // and cuts what it would by default, rather than the change failing.
-        const bare = error.status === 422 && withoutCarriedTargets(commands);
-        if (!bare) throw error;
-        result = await api.commands(id, bare);
-        carried = kept.filter((k) => !/^what it/.test(k));
-        lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
-      }
-      const added = result?.op?.id;
-      if (added) { S.selected = added; S.fresh = added; }
-      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
-      return result;
-    });
-    return;
-  }
+  if (name === 'grow') { grow(op, Number(data.index ?? 0)); return; }
+  if (name === 'change-kind') { switchKind(op, data.kind); return; }
   if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') enqueue('Duplicate', async (id) => {
     const result = await api.duplicateOp(id, op.id);
@@ -1672,6 +1708,24 @@ function stepRung(back) {
   return true;
 }
 
+// What pick lists need from the part: a pick's outline loop and plan-view
+// box, the region a face belongs to, and names for them.
+function geoOf(setup) {
+  const ladder = setup && ladderOf(setup);
+  if (!ladder) return null;
+  // Feature points are already in the setup's frame.
+  return {
+    outline:(f) => ladder.outline(f), box:(f) => ladder.box(f), loopName:(ids) => ladder.loopName(ids),
+    region:(face) => ladder.group(face), label:(f) => pickName(f),
+  };
+}
+
+// A pick's name as the tag and chips show it.
+function pickName(feature) {
+  const {name, dims} = featureLabel(S.manifest, feature);
+  return feature.count ? `${name} ×${feature.count}` : dims ? `${name} ${dims}` : name;
+}
+
 function featureById(id) {
   if (S.made.has(id)) return S.made.get(id);
   for (const list of S.features.values()) {
@@ -1705,41 +1759,34 @@ function selectionFaces() {
   return S.sel ? S.sel.ids.flatMap((id) => featureById(id)?.faces ?? []) : [];
 }
 
-// The words at the cursor: what it is, and what a click will do.
-function tagFor(feature, shift) {
-  const {name, dims} = featureLabel(S.manifest, feature);
-  const what = feature.count ? `${name} ×${feature.count}` : dims ? `${name} ${dims}` : name;
+// The words at the cursor: what a click takes (its name and rung), and
+// whether the open toolpath can take it. State only, no instructions.
+function tagFor(feature, rung) {
   const op = openOp();
   const live = op && liveField(op);
-  if (live?.control.pick) return {text:`Click to set the ${live.field.label.toLowerCase()} here`, light:true};
-  if (live) {
-    const on = live.control.has(live.state, feature);
-    return {text:`${what} · ${on ? `Click to stop keeping ${op.name} away from it` : `Click to keep ${op.name} away from it`}`, light:true};
+  if (live?.control.pick) return {text:'', light:true};
+  const word = RUNG_WORDS[rung] ?? '';
+  if (op && !live && !accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
+    return {text:pickName(feature), word, no:`Not for ${S.manifest.kindLabel(op.kind)}`, light:false};
   }
-  if (op) {
-    if (cutsFeature(targetsOf(op), feature)) return {text:`${what} · Click to take it out of ${op.name}`, light:true};
-    if (!accepts(S.manifest, op.kind, feature)) return {text:`${what} · ${S.manifest.kindLabel(op.kind)} doesn't cut this`, light:false};
-    return {text:`${what} · Click to add to ${op.name}`, light:true};
-  }
-  const picked = S.sel?.ids.includes(feature.id);
-  if (shift) return {text:`${what} · ${picked ? 'Click to take it out' : 'Click to add to the selection'}`, light:true};
-  return {text:`${what} · ${S.sel ? 'Click to select · Shift-click to add' : 'Click for toolpaths that cut it'}`, light:true};
+  const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : cutsFeature(targetsOf(op), feature))
+    : S.sel?.ids.includes(feature.id);
+  return {text:pickName(feature), word, on, light:true};
 }
 
 function showTag(detail, aim) {
   const {feature, hit} = aim;
   const lens = $('#lens');
-  const tag = feature && tagFor(feature, detail.shift);
-  if (tag && aim.rungs?.length > 1) {
-    const next = aim.rungs[(aim.index + 1) % aim.rungs.length];
-    tag.next = `Tab: ${RUNG_WORDS[next.rung]}`;
-  }
+  const live = openOp() && liveField(openOp());
+  const tag = feature && !live?.control.pick ? tagFor(feature, aim.rung) : null;
+  // Where it sits on the ladder, when Tab has somewhere to go.
+  const step = aim.rungs?.length > 1 ? `${aim.index + 1}/${aim.rungs.length}` : '';
   const left = hit && viewport.layers.lens && viewport.layers.stock ? viewport.stockLeft(hit.point, hit.normal) : null;
-  if (!tag && left == null) { lens.hidden = true; return tag; }
+  if (!tag && left == null) { lens.hidden = true; return feature ? {light:true} : null; }
   const r = viewport.canvas.getBoundingClientRect();
   lens.hidden = false;
   lens.className = '';
-  lens.innerHTML = (tag ? `<div class="what${tag.light ? '' : ' no'}">${h(tag.text)}${tag.next ? ` <span class="rung">· ${h(tag.next)}</span>` : ''}</div>` : '') +
+  lens.innerHTML = (tag ? `<div class="what${tag.on ? ' on' : ''}"><b>${h(tag.text)}</b>${tag.word ? ` <span class="rung">${h(tag.word)}${step ? ` ${step}` : ''}</span>` : ''}${tag.no ? `<span class="no">${h(tag.no)}</span>` : ''}</div>` : '') +
     (left == null ? '' : left > .05 ? `<div class="left"><b>${left.toFixed(1)} mm</b> of stock left</div>` : '<div>Finished surface</div>');
   lens.style.left = `${detail.x - r.left + 16}px`;
   lens.style.top = `${detail.y - r.top + 14}px`;
@@ -1829,8 +1876,10 @@ function click(detail) {
   if (live && feature) { toggleLive(op, live, feature); return; }
   if (op) {
     if (!feature) return;
+    // What the open toolpath can't cut closes it and is selected on the part.
     if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
-      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}.`);
+      select(null);
+      pickFree(feature, false);
       return;
     }
     togglePick(op, feature);
@@ -1851,9 +1900,9 @@ function togglePick(op, feature) {
   setTargets(op, (removing ? withoutTarget : withTarget)(S.manifest, before, feature));
 }
 
-// Accept the grow line: everything it offers joins what the toolpath cuts.
-function grow(op) {
-  const offer = growOffer(op);
+// Accept a grow offer: everything it offers joins what the toolpath cuts.
+function grow(op, index = 0) {
+  const offer = growOffer(op)[index];
   if (!offer) return;
   let next = targetsOf(op);
   for (const f of offer.features) next = withTarget(S.manifest, next, f);
@@ -1862,8 +1911,8 @@ function grow(op) {
 }
 
 function growOffer(op) {
-  if (S.grown?.op !== op.id) return null;
-  return ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, targetsOf(op), S.grown.feature) ?? null;
+  if (S.grown?.op !== op.id) return [];
+  return ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, targetsOf(op), S.grown.feature) ?? [];
 }
 
 function setTargets(op, next) {
@@ -1923,7 +1972,9 @@ function pickFrom(op, live, from) {
 }
 
 function toggleLive(op, live, feature) {
-  const value = live.control.toggle(live.state, feature, featureLabel(S.manifest, feature).name);
+  const value = live.control.toggle(live.state, feature, pickName(feature), geoOf(S.doc.opSetup.get(op.id)));
+  // A pick the list can't use (a stay-inside pick with no closed outline).
+  if (value === undefined) return;
   const key = `${op.id}:${live.field.key}`;
   const entry = S.pending.get(key);
   if (entry && !entry.sent) { entry.value = value; renderInspector(); return; }
