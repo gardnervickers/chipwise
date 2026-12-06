@@ -59,6 +59,8 @@ const STOCK: u8 = 2;
 const GOUGE: u8 = 3;
 const COLLISION: u8 = 4;
 const COLLISION_GOUGE: u8 = 5;
+/// Playback volumes only: a voxel whose centre misses stock it holds.
+const THIN: u8 = 6;
 
 fn charge_archive(budget: Option<&AtomicUsize>, bytes: usize) -> Result<(), String> {
     if let Some(budget) = budget {
@@ -2419,7 +2421,183 @@ impl Simulation {
                 }
                 Some(())
             })?;
+        if let Some(part) = self.part.as_ref() {
+            self.keep_thin_stock(grid, &spec, part, &mut bytes, canceled)?;
+        }
         Some(Volume { spec, bytes })
+    }
+
+    /// Centre samples miss stock thinner than a voxel, such as a roughing
+    /// allowance on a floor or wall. Next to the part, take each voxel's time
+    /// from the last removal of any material it holds outside the finish
+    /// tolerance, read from the exact native dexels that cross it.
+    fn keep_thin_stock(
+        &self,
+        grid: Grid,
+        spec: &VolumeSpec,
+        part: &PartMesh,
+        bytes: &mut [u8],
+        canceled: &AtomicBool,
+    ) -> Option<()> {
+        let count = grid.count();
+        let [nx, ny, nz] = grid.dims;
+        let (times, tail) = bytes.split_at_mut(count * 2);
+        let (ops, classes) = tail.split_at_mut(count);
+        let shell = |index: usize| {
+            let class = classes[index];
+            if class == STOCK {
+                return true;
+            }
+            if class != AIR {
+                return false;
+            }
+            let [x, y, z] = grid.xyz(index);
+            [
+                (x > 0).then(|| index - 1),
+                (x + 1 < nx).then(|| index + 1),
+                (y > 0).then(|| index - nx),
+                (y + 1 < ny).then(|| index + nx),
+                (z > 0).then(|| index - nx * ny),
+                (z + 1 < nz).then(|| index + nx * ny),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|neighbor| classes[neighbor] == STOCK)
+        };
+        let candidates: Vec<_> = (0..count)
+            .filter(|&index| {
+                // Uncut and never-stock voxels need nothing.
+                let time = u16::from_le_bytes([times[2 * index], times[2 * index + 1]]);
+                (time != 0 || classes[index] == STOCK) && shell(index)
+            })
+            .collect();
+        let crossings: [Vec<std::sync::OnceLock<Option<Vec<f64>>>>; 3] =
+            std::array::from_fn(|axis| {
+                let (u, v) = axes(axis);
+                (0..self.grid.dims[u] * self.grid.dims[v])
+                    .map(|_| std::sync::OnceLock::new())
+                    .collect()
+            });
+        let updates: Vec<_> = candidates
+            .par_iter()
+            .map(|&index| {
+                check_canceled(canceled).ok()?;
+                let center = grid.point(grid.xyz(index));
+                let half = grid.pitch.map(|pitch| pitch / 2.0);
+                let found = self.thin_stock(center, half, part, &crossings, spec);
+                Some(found.map(|found| (index, found)))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        for (index, (time, op)) in updates.into_iter().flatten() {
+            let current = u16::from_le_bytes([times[2 * index], times[2 * index + 1]]);
+            if classes[index] != STOCK && time <= current {
+                continue;
+            }
+            times[2 * index..2 * index + 2].copy_from_slice(&time.to_le_bytes());
+            ops[index] = op;
+            classes[index] = THIN;
+        }
+        Some(())
+    }
+
+    /// Latest removal code, and its operation, of material in the box
+    /// `center ± half` that lies beyond the finish tolerance outside `part`.
+    fn thin_stock(
+        &self,
+        center: Point,
+        half: Point,
+        part: &PartMesh,
+        crossings: &[Vec<std::sync::OnceLock<Option<Vec<f64>>>>; 3],
+        spec: &VolumeSpec,
+    ) -> Option<(u16, u8)> {
+        let tolerance = self.finish_tolerance;
+        let grid = self.grid;
+        // Native rays whose centres fall inside the voxel, or the nearest one.
+        let rays = |axis: usize| {
+            let lo = ((center[axis] - half[axis] - grid.min[axis]) / grid.pitch[axis] - 0.5).ceil();
+            let hi = ((center[axis] + half[axis] - grid.min[axis]) / grid.pitch[axis] - 0.5).ceil();
+            let nearest = grid.coord_index(center)[axis];
+            let (lo, hi) = (
+                lo.max(0.0) as usize,
+                (hi.max(0.0) as usize).min(grid.dims[axis]),
+            );
+            if lo < hi {
+                lo..hi
+            } else {
+                nearest..nearest + 1
+            }
+        };
+        let mut best: Option<(u16, u8)> = None;
+        for axis in 0..3 {
+            let (u, v) = axes(axis);
+            let along = Range::new(center[axis] - half[axis], center[axis] + half[axis]);
+            for a in rays(u) {
+                for b in rays(v) {
+                    let slot = a + b * grid.dims[u];
+                    let Some(inside) = crossings[axis][slot]
+                        .get_or_init(|| {
+                            let point = ray_point(grid, axis, a, b);
+                            let hits = part.crossings_along(axis, [point[u], point[v]]);
+                            (hits.len() % 2 == 0).then_some(hits)
+                        })
+                        .as_ref()
+                    else {
+                        continue;
+                    };
+                    let ray = &self.rays[axis][slot];
+                    let first = ray.intervals.partition_upper(|high| high <= along.low);
+                    for interval in ray.intervals.from(first) {
+                        if interval.range.low >= along.high {
+                            break;
+                        }
+                        let Some(mut pieces) = interval.range.intersect(along).map(|r| vec![r])
+                        else {
+                            continue;
+                        };
+                        for solid in inside.chunks_exact(2) {
+                            let keep = Range::new(solid[0] - tolerance, solid[1] + tolerance);
+                            pieces = pieces
+                                .into_iter()
+                                .flat_map(|piece| {
+                                    [
+                                        Range::new(piece.low, piece.high.min(keep.low)),
+                                        Range::new(piece.low.max(keep.high), piece.high),
+                                    ]
+                                })
+                                .filter(|piece| piece.high - piece.low > 1e-6)
+                                .collect();
+                        }
+                        for piece in pieces {
+                            let mut point = ray_point(grid, axis, a, b);
+                            point[axis] = 0.5 * (piece.low + piece.high);
+                            if !part.beyond_tolerance(point, tolerance) {
+                                continue;
+                            }
+                            let found = if interval.source == UNCUT {
+                                (65535, 255)
+                            } else {
+                                let sweep = &self.sweeps[interval.source as usize];
+                                let motion = &self.moves[sweep.motion];
+                                let elapsed = contact_time(sweep, motion, point);
+                                let op =
+                                    motion.op.filter(|&op| op < 255).map_or(255, |op| op as u8);
+                                (
+                                    (elapsed / spec.time_scale).ceil().clamp(1.0, 65534.0) as u16,
+                                    op,
+                                )
+                            };
+                            if best.is_none_or(|(time, _)| found.0 > time) {
+                                best = Some(found);
+                            }
+                            if found.0 == 65535 {
+                                return best;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 
     fn volume_grid(&self, resolution: usize) -> Grid {

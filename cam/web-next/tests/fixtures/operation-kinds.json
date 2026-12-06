@@ -470,10 +470,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -517,10 +513,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -568,10 +560,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -615,10 +603,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -662,10 +646,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -1114,10 +1094,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1161,10 +1137,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1212,10 +1184,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1259,10 +1227,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1306,10 +1270,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -1793,10 +1753,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1840,10 +1796,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1891,10 +1843,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1938,10 +1886,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1985,10 +1929,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -2443,10 +2383,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2490,10 +2426,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2541,10 +2473,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2588,10 +2516,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2635,10 +2559,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -3113,10 +3033,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3160,10 +3076,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3211,10 +3123,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3258,10 +3166,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3305,10 +3209,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -3323,6 +3223,7 @@
     "name": "3D parallel finishing",
     "nativeKind": "parallel_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -3485,6 +3386,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepover",
@@ -3838,10 +3752,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3885,10 +3795,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3936,10 +3842,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3983,10 +3885,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4030,10 +3928,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -4048,6 +3942,7 @@
     "name": "3D waterline finishing",
     "nativeKind": "waterline_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -4210,6 +4105,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepover",
@@ -4563,10 +4471,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4610,10 +4514,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4661,10 +4561,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4708,10 +4604,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4755,10 +4647,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -5188,10 +5076,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5235,10 +5119,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5286,10 +5166,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5333,10 +5209,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5380,10 +5252,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -5398,6 +5266,7 @@
     "name": "3D scallop finishing",
     "nativeKind": "scallop_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -5560,6 +5429,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepover",
@@ -5898,10 +5780,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5945,10 +5823,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5996,10 +5870,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6043,10 +5913,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6090,10 +5956,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -6108,6 +5970,7 @@
     "name": "Finish flat faces",
     "nativeKind": "flat_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -6271,6 +6134,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "ra",
@@ -6601,10 +6477,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6648,10 +6520,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6699,10 +6567,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6746,10 +6610,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6793,10 +6653,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -6811,11 +6667,13 @@
     "name": "Outside profile",
     "nativeKind": "outside_profile",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "roughingStepdown",
@@ -6975,6 +6833,32 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "side",
@@ -7653,10 +7537,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -7700,10 +7580,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -7751,10 +7627,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -7798,10 +7670,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -7845,10 +7713,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -8363,10 +8227,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -8416,10 +8276,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -8477,10 +8333,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -8532,10 +8384,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -8585,10 +8433,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -9109,10 +8953,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9162,10 +9002,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -9223,10 +9059,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9278,10 +9110,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9331,10 +9159,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -9751,10 +9575,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9804,10 +9624,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -9865,10 +9681,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9920,10 +9732,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9973,10 +9781,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -10351,10 +10155,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -10404,10 +10204,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -10465,10 +10261,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -10520,10 +10312,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -10573,10 +10361,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -11199,10 +10983,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -11252,10 +11032,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -11313,10 +11089,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -11368,10 +11140,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -11421,10 +11189,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -12047,10 +11811,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12100,10 +11860,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -12161,10 +11917,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12216,10 +11968,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12269,10 +12017,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -12761,10 +12505,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12814,10 +12554,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -12875,10 +12611,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12930,10 +12662,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12983,10 +12711,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -13414,10 +13138,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -13467,10 +13187,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -13528,10 +13244,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -13581,10 +13293,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -13638,10 +13346,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -13670,11 +13374,13 @@
     "name": "Mill slot",
     "nativeKind": "slot",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "leaveWalls",
@@ -13829,6 +13535,32 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepdown",
@@ -14028,10 +13760,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -14075,10 +13803,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -14126,10 +13850,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -14173,10 +13893,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -14220,10 +13936,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -14667,10 +14379,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -14720,10 +14428,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -14781,10 +14485,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -14834,10 +14534,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -14891,10 +14587,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -14923,6 +14615,7 @@
     "name": "Finish walls",
     "nativeKind": "wall_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -15082,6 +14775,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "cutDirection",
@@ -15310,10 +15016,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15357,10 +15059,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15408,10 +15106,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15455,10 +15149,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15502,10 +15192,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -15870,10 +15556,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15917,10 +15599,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15968,10 +15646,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16015,10 +15689,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16062,10 +15732,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -16080,6 +15746,7 @@
     "name": "Rest finishing",
     "nativeKind": "rest",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -16329,6 +15996,19 @@
           "tier": "standard",
           "editable": true,
           "family": "rest"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "restSource",
@@ -16680,10 +16360,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16727,10 +16403,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16778,10 +16450,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16825,10 +16493,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16872,10 +16536,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -16890,6 +16550,7 @@
     "name": "Rest roughing",
     "nativeKind": "rest_rough",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -17084,6 +16745,19 @@
           "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "restSource",
@@ -17410,10 +17084,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17457,10 +17127,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17508,10 +17174,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17555,10 +17217,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17602,10 +17260,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -17620,6 +17274,7 @@
     "name": "Pencil finishing",
     "nativeKind": "pencil",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -17814,6 +17469,19 @@
           "tier": "standard",
           "editable": true,
           "family": "rest"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "restSource",
@@ -18135,10 +17803,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18182,10 +17846,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18233,10 +17893,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18280,10 +17936,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18327,10 +17979,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -18611,10 +18259,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18658,10 +18302,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18709,10 +18349,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18756,10 +18392,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18803,10 +18435,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -19074,10 +18702,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19121,10 +18745,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19172,10 +18792,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19219,10 +18835,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19266,10 +18878,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -19564,10 +19172,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19611,10 +19215,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19662,10 +19262,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19709,10 +19305,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19756,10 +19348,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -20026,10 +19614,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -20073,10 +19657,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -20124,10 +19704,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -20171,10 +19747,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -20218,10 +19790,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }

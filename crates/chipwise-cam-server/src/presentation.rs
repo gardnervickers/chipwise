@@ -1554,6 +1554,22 @@ fn operation_view(
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
     }
+    // Collisions on a path the planner still made: the path stays, each
+    // collision is one plain line with where and when it happens.
+    if op.enabled && !working {
+        let errors: Vec<Value> = rows(&outcome["errors"])
+            .map(|error| {
+                let mut error = error.clone();
+                if let Some(text) = error["text"].as_str() {
+                    error["text"] = json!(crate::api::round_numbers(&labels.text(text)));
+                }
+                error
+            })
+            .collect();
+        if !errors.is_empty() {
+            view["errors"] = json!(errors);
+        }
+    }
     if !working
         && !op.enabled
         && !edit.is_some_and(|edit| edit.enabled_edited)
@@ -1618,6 +1634,16 @@ fn calculated_params(
         ("stickout", "stickout_mm"),
     ] {
         add(key, &calculated[native], "calc");
+    }
+    // A toolpath that takes a ramp feed ramps at its plunge feed until one is
+    // set, so that is what its Ramp row shows.
+    if spec::native_spec(&op.kind).is_some_and(|strategy| {
+        strategy
+            .settings
+            .iter()
+            .any(|setting| setting.client == "ramp")
+    }) {
+        add("ramp", &calculated["plunge_mm_min"], "calc");
     }
     if calculated["stickout_mm"].is_null() {
         add("stickout", &tool["stickout"], "auto");

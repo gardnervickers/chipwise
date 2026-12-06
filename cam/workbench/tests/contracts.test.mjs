@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
-import { issues, pill, rechecking } from '../contracts/status.js';
-import { featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
+import { collisions, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
+import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
 import { clock, template } from '../format.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -106,6 +106,40 @@ test('job clock prefers simulation timing and measures removal', () => {
   assert.equal(clock.stillToGo(46), 0);
 });
 
+test('job clock waits through tool changes so its total is the machine time', () => {
+  const changes = job();
+  changes.setups[0].time = 46;
+  changes.setups[0].ops[0].timeBreakdown = {toolChange:8};
+  changes.setups[0].ops[2].timeBreakdown = {toolChange:8};
+  const doc = buildDocument(manifest, changes);
+  assert.equal(doc.setups[0].time, 46, 'the server time, tool changes included');
+  const sims = new Map([['s1', {timeline:{total:30, ops:[{id:'a', t0:0, t1:10}, {id:'c', t0:10, t1:30}]}}]]);
+  for (const clock of [Timeline.fromDocument(doc), Timeline.fromDocument(doc, sims)]) {
+    assert.deepEqual(clock.spans.map((s) => [s.op, s.t0, s.t1]), [['a', 8, 18], ['c', 26, 46], ['d', 46, 52]]);
+    assert.equal(clock.setups[0].t1 - clock.setups[0].t0, doc.setups[0].time);
+    // Waiting for the first tool, then cutting, then waiting for the next.
+    assert.equal(clock.at(4).local, 0);
+    assert.equal(clock.at(12).local, 4);
+    assert.equal(clock.at(22).local, 10);
+    assert.equal(clock.at(30).local, 14);
+    assert.equal(clock.at(47).local, 1);
+  }
+});
+
+test('a simulation of the toolpaths made so far leads its setup, the rest follow behind the fence', () => {
+  const doc = buildDocument(manifest, job());
+  const sims = new Map([['s1', {timeline:{total:12, partial:true, ops:[{id:'a', t0:0, t1:12}]}}]]);
+  const preview = {pending:new Set(['c', 'd']), seconds:() => 0, guess:(op) => op.playbackTime};
+  const clock = Timeline.fromDocument(doc, sims, {preview});
+  assert.deepEqual(clock.spans.map((s) => [s.op, s.t0, s.t1, Boolean(s.pending)]),
+    [['a', 0, 12, false], ['c', 12, 32, true], ['d', 32, 38, true]]);
+  assert.equal(clock.fence, 12);
+  assert.equal(clock.at(6).local, 6);
+  // Without a plan being made the simulation is the whole setup.
+  const whole = Timeline.fromDocument(doc, sims);
+  assert.deepEqual(whole.spans.map((s) => s.op), ['a', 'd']);
+});
+
 test('status pill shows the worst open issue without gating on verification', () => {
   assert.equal(pill(job()).text, 'Ready to post');
   assert.equal(pill(job({planRevision:3, readiness:{blockers:[]}})).tone, 'busy');  // a server without readiness.state
@@ -115,6 +149,22 @@ test('status pill shows the worst open issue without gating on verification', ()
   assert.equal(rechecking(job({verification:{pct:40, current:false}})), true);
   assert.equal(rechecking(job()), false);
   assert.deepEqual(issues(job()).map((i) => i.target), [{op:'d'}]);
+});
+
+test('collisions land on the job clock and playback stops at the first one it reaches', () => {
+  const doc = {ops:new Map([
+    ['a', {id:'a', errors:[{text:'A rapid move would touch stock', t:4, at:{frame:'setup', xyz:[1, 2, 3]}}, {text:'Later', t:99}]}],
+    ['b', {id:'b', enabled:false, errors:[{text:'Off', t:1}]}],
+    ['c', {id:'c', errors:[{text:'No time'}]}],
+  ]), opSetup:new Map([['a', 's1'], ['b', 's1'], ['c', 's2']])};
+  const clock = {span:(id) => ({a:{t0:10, t1:20}, c:{t0:30, t1:40}})[id]};
+  const list = collisions(doc, clock);
+  assert.deepEqual(list.map((c) => [c.op, c.index, c.t, c.setup]), [['a', 0, 14, 's1'], ['a', 1, 20, 's1'], ['c', 0, null, 's2']]);
+  assert.equal(stopBetween(list, 12, 15).index, 0);
+  assert.equal(stopBetween(list, 14, 15), null, 'resuming from a stop goes on past it');
+  assert.equal(stopBetween(list, 0, 13), null);
+  const job = {setups:[{id:'s1', ops:[{id:'a', name:'Rough', errors:[{text:'Hit', at:{xyz:[1, 2, 3]}}]}]}]};
+  assert.deepEqual(issues(job).map((i) => [i.severity, i.text, i.at.setup]), [['blocks-post', 'Rough: Hit', 's1']]);
 });
 
 test('status pill words the server readiness state and adds no rules of its own', () => {
@@ -139,6 +189,26 @@ test('proposals address features the way the manifest says', () => {
   assert.deepEqual(suggested[0].commands, [{action:'add', body:{kind:'k1', setup:'s1', targets:{features:['h2']}}}]);
   const off = others.find((p) => p.kind === 'k3');
   assert.equal(off.available, false);
+});
+
+test('a feature is offered the runs of toolpaths that machine its kind, same size first', () => {
+  const at = {setups:[{id:'s1', ops:[
+    {id:'a', kind:'k2', targets:{features:['h1', 'h2', 'h3']}},
+    {id:'b', kind:'k1', targets:{features:['h1', 'h2']}},
+    {id:'c', kind:'k3', targets:{features:['h3']}},
+    {id:'d', kind:'k1', enabled:false, targets:{features:['h3']}},
+    {id:'e', kind:'k1', targets:{features:['h5']}},
+    {id:'f', kind:'k2', targets:{features:['h5']}},
+  ]}]};
+  const features = [['h1', 5], ['h2', 5], ['h3', 9], ['h4', 9], ['h5', 9]].map(([id, dia]) => ({id, kind:'f1', faces:[], dia}));
+  const plans = featurePlans(manifest, at, features, features[3], 's1');
+  assert.deepEqual(plans.map((p) => [p.label, p.score]), [['Spiral + Contour', 1201], ['Contour + Spiral', 202]]);
+  assert.deepEqual(plans[1].commands, [
+    {action:'add', body:{kind:'k2', setup:'s1', targets:{features:['h4']}}},
+    {action:'add', body:{kind:'k1', setup:'s1', targets:{features:['h4']}}},
+  ]);
+  assert.deepEqual(featurePlans(manifest, at, features.slice(0, 1), features[0], 's1'), []);
+  assert.deepEqual(featurePlans(manifest, at, features, {id:'x', kind:'f2', faces:[1]}, 's1'), []);
 });
 
 // The hard rule: the workbench draws whatever the manifest describes and

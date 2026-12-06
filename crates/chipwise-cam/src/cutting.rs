@@ -1,11 +1,11 @@
 //! Resolve feeds and speeds for an operation and its engagement inputs.
 
 use chipwise_feeds::{
-    CalculationOptions, CalculationOutcome, CoolantMode, CutPoint, CutResult, ExplainRequest,
-    Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile, MaterialProfile,
-    ProfileSnapshot, ProfiledOptions, Range, RecommendationRequest, StrategyProfile,
-    TappingOptions, TappingResult, ThreadMillOptions, ToolFamilyProfile, ToolProfile,
-    calculate_profiled_with_cam_defaults, calculate_tapping, calculate_thread_milling,
+    CalculationOptions, CalculationOutcome, CoolantMode, CutIntent, CutPoint, CutResult,
+    ExplainRequest, Explanation, IntentOutcome, IntentRequest, LimitKind, MachineProfile,
+    MaterialProfile, ProfileSnapshot, ProfiledOptions, Range, RecommendationRequest,
+    StrategyProfile, TappingOptions, TappingResult, ThreadMillOptions, ToolFamilyProfile,
+    ToolProfile, calculate_profiled_with_cam_defaults, calculate_tapping, calculate_thread_milling,
     calculate_with_intent, coolant_effect, evaluate_cut, explain_cut,
     path_feed::{PlanarFeedInput, PlanarFeedReference, Side, planar_circular_feed},
 };
@@ -684,6 +684,7 @@ fn calculate_contour(
             "top_z_mm":operation["top_z_mm"],
             "floor_z_mm":operation["floor_z_mm"],
             "engagement_doc_mm":operation["engagement_doc_mm"],
+            "cut_intent":operation["cut_intent"],
         });
         match calculate_cut(
             material,
@@ -706,6 +707,12 @@ fn calculate_contour(
         }
     }
     Ok(finish)
+}
+
+/// The job's feeds feel for this cut, as the feeds engine's intent:
+/// "conservative" (Gentle), "aggressive" (Push), else Normal.
+fn cut_intent(operation: &Value) -> CutIntent {
+    serde_json::from_value(operation["cut_intent"].clone()).unwrap_or_default()
 }
 
 fn calculate_cut(
@@ -813,7 +820,7 @@ fn calculate_cut(
                     &options,
                     IntentRequest {
                         coolant,
-                        ..Default::default()
+                        intent: cut_intent(operation),
                     },
                 )
                 .map_err(|error| error.to_string())
@@ -968,6 +975,7 @@ fn calculate_cut(
         facing_limits: tool.get("facing_limits").cloned(),
         max_deflection_mm: long.then_some(snapshot.tool.max_deflection_mm),
         restarts: 8,
+        intent: cut_intent(operation),
         ..Default::default()
     };
     let recommend = |profiles: &ProfileSnapshot, preserve_doc| {

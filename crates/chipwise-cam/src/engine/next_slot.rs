@@ -107,6 +107,10 @@ impl NextPlanner for Planner {
         let chart = resolved.chart();
         let feed = positive(&params::FEED)?;
         let plunge = positive(&params::PLUNGE)?;
+        let ramp = match optional_number(&params::RAMP)? {
+            Some(_) => positive(&params::RAMP)?,
+            None => plunge,
+        };
         let rpm = positive(&params::SPINDLE_RPM)?;
         let mut planned = chain(
             &OpInput {
@@ -125,7 +129,7 @@ impl NextPlanner for Planner {
                     cut: feed,
                     lead: feed,
                     plunge,
-                    ramp: plunge,
+                    ramp,
                     link: feed,
                     retract: feed,
                     rapid: None,

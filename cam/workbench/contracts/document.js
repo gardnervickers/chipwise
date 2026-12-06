@@ -39,7 +39,8 @@ export function buildDocument(manifest, job) {
     doc.setups.push({
       id:setup.id, index, name:setup.name, record:setup, fixture,
       entity:entity(manifest, 'setup', `setup:${setup.id}`, setup),
-      ops, time:setup.playbackTime || setup.time || 0,
+      // The server's machine time, tool changes included, as the clock lays it out.
+      ops, time:setup.time || setup.playbackTime || 0,
     });
   });
   return doc;

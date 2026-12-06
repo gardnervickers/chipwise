@@ -176,6 +176,7 @@ impl Candidate {
         {
             let orientation = Orientation::ToolAxis {
                 axis: direction.get().to_array(),
+                from: None,
             };
             let index = match indexed::resolve(machine, setup, Some(orientation), ZERO) {
                 Ok(index) => index,
@@ -216,6 +217,7 @@ impl Candidate {
         let direction = Admissible::project_for_machine(machine, setup, direction).axis;
         let orientation = Orientation::ToolAxis {
             axis: direction.get().to_array(),
+            from: None,
         };
         match indexed::resolve(machine, setup, Some(orientation), ZERO) {
             Ok(index) => Ok(Some(Self {

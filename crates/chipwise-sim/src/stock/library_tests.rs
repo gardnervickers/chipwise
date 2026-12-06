@@ -1026,3 +1026,71 @@ fn hundred_millimeter_blank_at_five_hundredths() {
             .all(|&class| class == STOCK)
     );
 }
+
+#[test]
+fn playback_volume_keeps_stock_thinner_than_a_voxel() {
+    // Rough the top of a 24x4.5x4.5 blank to 0.2 mm above a part whose top
+    // is Z2. Volume voxels are 0.75 mm, so no voxel centre lies in that skin.
+    let mut positions = Vec::new();
+    positions.extend((0..8).map(|bits: u32| {
+        std::array::from_fn(|axis| {
+            let hi = [24.0, 4.5, 2.0][axis];
+            if bits & (1 << axis) == 0 { 0.0 } else { hi }
+        })
+    }));
+    let triangles = vec![
+        [0, 2, 1],
+        [1, 2, 3],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+    ];
+    let part = PartMesh::new(positions, triangles).unwrap();
+    let moves: Vec<_> = (0..10)
+        .map(|index| {
+            let y = f64::from(index as u32) * 0.5;
+            cut(
+                [0.0, 0.0, 1.0],
+                [-1.0, y, 2.2],
+                [25.0, y, 2.2],
+                0,
+                index as f64 * 2.0,
+            )
+        })
+        .collect();
+    let settings = Settings {
+        spacing: Some(0.1),
+        finish_tolerance: 0.05,
+    };
+    let stock = StockShape::Box {
+        min: [0.0; 3],
+        max: [24.0, 4.5, 4.5],
+    };
+    let sim = simulate_poses(&moves, stock, &tools(), Some(&part), settings).unwrap();
+    let volume = sim.volume(32, 20.0);
+    let [nx, ny, nz] = volume.spec.dims;
+    assert_eq!([nx, ny, nz], [32, 6, 6]);
+    let n = nx * ny * nz;
+    let class = |x: usize, y: usize, z: usize| volume.bytes[3 * n + x + nx * (y + ny * z)];
+    let time = |x: usize, y: usize, z: usize| {
+        let index = 2 * (x + nx * (y + ny * z));
+        u16::from_le_bytes([volume.bytes[index], volume.bytes[index + 1]])
+    };
+    // Layer 2 spans Z1.5 to Z2.25 and holds the skin. Layer 3 is cut clean
+    // by the end, so it may only stay until its last material is removed.
+    for x in 1..nx - 1 {
+        for y in 1..ny - 1 {
+            assert_eq!(class(x, y, 2), THIN, "{x} {y}");
+            assert_eq!(time(x, y, 2), 65535);
+            assert_eq!(class(x, y, 1), STOCK);
+            assert!(time(x, y, 3) < 65535);
+        }
+    }
+}

@@ -67,11 +67,11 @@ export function itemsHtml(setup, jobItems, editable) {
   const ids = new Set(mine.map((item) => item.id));
   const auto = (setup.fixtures?.items ?? []).filter((item) => !ids.has(item.id));
   const wcs = setup.wcs ?? 'work';
-  const frame = `<p class="note">Positions are in ${h(wcs)} work coordinates, measured from this setup's origin, not the model's.</p>`;
+  const frame = `<p class="note">${h(wcs)} work coordinates</p>`;
   const rows = mine.map((item) => {
     const p = parts(inWork(item, setup));
     const clear = clearOfEverything(item, setup, auto)
-      ? `<p class="note warn">This block touches neither the stock nor the workholding. That is fine for a clamp beside the part; if it should sit on the part, check its numbers are ${h(wcs)} work coordinates.</p>` : '';
+      ? `<p class="note warn">Touches neither the stock nor the workholding.</p>` : '';
     return `<div class="item" data-item="${h(item.id)}">
       <div class="itemhead"><input type="text" data-item-part="name" value="${h(item.name ?? '')}" aria-label="Name" ${editable ? '' : 'disabled'}>
         ${editable ? `<button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>

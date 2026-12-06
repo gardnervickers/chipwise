@@ -662,6 +662,16 @@ pub(crate) fn run(
         contact_backend: inputs.contact_backend,
     };
     let mut planned = planner.plan(input, &|op, mut link_options| {
+        // A set "Stay down within" replaces the planner's own distance; unset,
+        // the links are what they were.
+        if let Some(distance) = spec::params::STAY_DOWN.decode(
+            operation
+                .overrides
+                .get(spec::params::STAY_DOWN.key())
+                .filter(|value| !value.is_null()),
+        ) {
+            link_options.max_stay_down_distance = distance.max(0.0);
+        }
         if let Some(heights) = &milling_heights {
             heights
                 .link(&mut link_options)

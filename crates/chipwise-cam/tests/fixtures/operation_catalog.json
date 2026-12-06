@@ -48,6 +48,7 @@
     "id": "parallel_finish",
     "display_name": "3D parallel finishing",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
@@ -71,6 +72,7 @@
     "id": "waterline_finish",
     "display_name": "3D waterline finishing",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
@@ -116,6 +118,7 @@
     "id": "scallop_finish",
     "display_name": "3D scallop finishing",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
@@ -139,6 +142,7 @@
     "id": "flat_finish",
     "display_name": "Finish flat faces",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
@@ -163,11 +167,13 @@
     "id": "outside_profile",
     "display_name": "Outside profile",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
       "tool",
       "plunge_mm_min",
+      "ramp_mm_min",
       "stepdown_mm",
       "stepover_mm",
       "roughing_stepdown_mm",
@@ -312,11 +318,13 @@
     "id": "slot",
     "display_name": "Mill slot",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
       "tool",
       "plunge_mm_min",
+      "ramp_mm_min",
       "stepdown_mm",
       "stepover_mm",
       "radial_allowance_mm",
@@ -349,6 +357,7 @@
     "id": "wall_finish",
     "display_name": "Finish walls",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
@@ -385,6 +394,7 @@
     "id": "rest",
     "display_name": "Rest finishing",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
@@ -417,6 +427,7 @@
     "id": "rest_rough",
     "display_name": "Rest roughing",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",
@@ -446,6 +457,7 @@
     "id": "pencil",
     "display_name": "Pencil finishing",
     "editable_params": [
+      "max_stay_down_mm",
       "spindle_rpm",
       "feed_mm_min",
       "stickout_mm",

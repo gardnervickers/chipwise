@@ -3,9 +3,12 @@
 // use this one component.
 import { $, clock, get, h, num, sentence, template } from '../format.js';
 import { readField, renderFields, stateOf, widgetOf } from './fields.js';
+import { feedTable, inFeedTable, readFeed } from './feedtable.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
 import { depthLine } from './planes.js';
+import { isExperimental, pickerName } from './adder.js';
+import { kindChoice } from '../contracts/proposals.js';
 import { changedFrom, firstOpen, groupSteps, nextNeeding, problemStep, remembered, stepHead, stepLine } from './opsteps.js';
 
 // The field that picks the cutter, drawn with the job's tool list.
@@ -27,7 +30,9 @@ export class Inspector {
       if (e.target.id === 'opkind') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
-      this.onEdit(this.targetOf(key), this.fields.get(key), readField(this.fields.get(key), e.target));
+      const field = this.fields.get(key);
+      const params = this.target?.op?.params ?? {};
+      this.onEdit(this.targetOf(key), field, inFeedTable(field) ? readFeed(field, e.target, params) : readField(field, e.target));
     });
     // Opening or closing a section, and the height row under the pointer,
     // change what the viewport shows.
@@ -203,19 +208,28 @@ export class Inspector {
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
-    let out = '';
+    let out = kindPicker(manifest, op);
     const {available, why} = manifest.availability(op.kind);
     if (!available) out += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
     if (op.enabled === false) out += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
     if (op.refusal && op.enabled !== false) {
       const r = op.refusal;
-      out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b><br>${h(r.detail || op.reason || '')}</p>
-        ${r.actions?.length ? `<div class="acts">${r.actions.map((a, i) => a.patch
-          ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('')}</div>` : ''}</div>`;
+      // One plain line, where it happened on the part, and the planner's own
+      // words only behind Details.
+      const where = r.at?.xyz ? '<button class="btn" data-action="refusal-where">Show where</button>' : '';
+      const fixes = (r.actions ?? []).map((a, i) => a.patch ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('');
+      out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b>${r.detail ? `<br>${h(r.detail)}` : ''}</p>
+        ${where || fixes ? `<div class="acts">${where}${fixes}</div>` : ''}
+        ${r.technical ? `<details data-id="refusal-details"><summary>Details</summary><p class="note">${h(r.technical)}</p></details>` : ''}</div>`;
     } else if (op.reason && op.enabled !== false && op.status !== 'generated') {
       out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
     }
-    out += kindPicker(manifest, op);
+    // Collisions on a path it still made: one line each, which puts the
+    // playhead on that move and lights its mark.
+    if (op.errors?.length && op.enabled !== false) {
+      out += `<div class="sec errs"><div class="stack">${op.errors.map((e, i) => `<button class="opt err" data-action="collision" data-index="${i}">
+        <span class="n">!</span><span><b>${h(e.text)}</b></span></button>`).join('')}</div></div>`;
+    }
     // What it cuts is the live field: clicks on the part add to it or take
     // away from it while this toolpath is open.
     const cuts = cutChips(manifest, features, op);
@@ -228,16 +242,20 @@ export class Inspector {
     const grow = !ctx.live && ctx.grow ? `<div class="acts"><button class="btn quiet" data-action="grow">${h(ctx.grow.text)}</button></div>` : '';
     let targets = `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}${grow}
       ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
-        : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away. Tab picks a bigger or smaller piece.`
-        : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
+        : cuts ? '' : `<p class="note${needs ? ' warn' : ''}">${needs ? `No ${what} picked` : 'Whatever the plan needs'}</p>`}</div>`;
     // Where the plan stopped short of what the settings ask for, and why.
     const stops = op.readouts?.limitNotes ?? [];
     if (stops.length) targets += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
     // On a machine that turns the part, what it cuts can be divided among
     // the fewest fixed rotary positions that reach it.
-    if (cuts && job.rotaryAxes?.length && indexes(kind)) {
-      targets += `<div class="sec"><span class="label">Rotary</span><p class="note">Turn the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>
-        <div class="acts"><button class="btn quiet" data-action="auto-index">Choose rotary positions</button></div></div>`;
+    // Or it is pointed one way: setup Z, or the way a picked face or edge points.
+    if (job.rotaryAxes?.length && indexes(kind)) {
+      const picking = ctx.orientPick === op.id;
+      targets += `<div class="sec"><span class="label">Tool orientation</span><p class="note">${h(orientationText(op))}</p>
+        ${picking ? '<p class="note">Click a face or an edge. Esc stops.</p>' : ''}
+        <div class="acts"><button class="btn quiet" data-action="orientation-pick" aria-pressed="${picking}">${picking ? 'Stop picking' : 'Point along a face or edge'}</button>
+        ${op.orientation ? '<button class="btn quiet" data-action="orientation-setup">Use setup Z</button>' : ''}
+        ${cuts ? '<button class="btn quiet" data-action="auto-index">Choose rotary positions</button>' : ''}</div></div>`;
     }
     // The settings, as stacked steps.
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
@@ -251,7 +269,8 @@ export class Inspector {
     const cutCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
     const cutLine = cutCount ? `${cutCount} ${cutCount === 1 ? what.replace(/s$/, '') : what}` : '';
     groups.forEach((group, i) => {
-      const {step, core, more} = group;
+      const {step, core} = group;
+      let {more} = group;
       const open = this.ostep.open.has(step.id);
       const dot = [...core, ...more].some(changed) || core.some(isTool) && op.toolSource === 'override';
       const head = stepHead(group, i, {open, dot, warn:problem === step.id, line:stepLine(group, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) ? depthLine(op) : ''})});
@@ -260,8 +279,11 @@ export class Inspector {
       const lead = core.filter(isTool);
       if (lead.length) body += `<div class="sec"><div class="fields">${renderFields(lead, values, fctx)}</div>
         <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
-      const rest = core.filter((f) => !lead.includes(f));
+      const feeds = [...core, ...more].filter(inFeedTable);
+      if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}</div>`;
+      const rest = core.filter((f) => !lead.includes(f) && !feeds.includes(f));
       if (rest.length) body += `<div class="sec"><div class="fields">${renderFields(rest, values, fctx)}</div></div>`;
+      more = more.filter((f) => !feeds.includes(f));
       if (more.length) body += `<div class="sec"><details data-id="more-${h(step.id)}"><summary>More${more.some(changed) ? ' <i class="dot"></i>' : ''}</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
       const next = nextNeeding(groups, step.id, (id) => id === problem);
       const label = next ? `Next: ${groups.find((g) => g.step.id === next).step.label} ↓` : 'Done';
@@ -353,28 +375,41 @@ function setupActions({manifest, job}, entity) {
   return out;
 }
 
+// Which way the tool points while this toolpath cuts.
+function orientationText(op) {
+  const index = op.readouts?.rotaryIndex;
+  const angles = index ? Object.entries(index).map(([axis, v]) => `${axis} ${Math.round(v * 1000) / 1000}°`).join(', ') : '';
+  const o = op.orientation;
+  const vector = o?.axis?.map((v) => Math.round(v * 1000) / 1000 + 0).join(', ');
+  // A picked face or edge stays linked: the direction follows the part.
+  const [picked, id] = Object.entries(o?.from ?? {})[0] ?? [];
+  const how = !o ? 'Setup Z' : o.kind !== 'tool_axis' ? 'Set by rotary angles'
+    : picked ? `Along picked ${picked} ${id} [${vector}]` : `Along [${vector}]`;
+  return angles ? `${how} · ${angles}` : how;
+}
+
 // Whether the app plans this kind at a fixed rotary index away from the setup's axis.
 const indexes = (kind) => kind?.schema?.app_supported?.some((c) => c.chart === 'tilted' && c.axis === 'fixed');
 
 const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="11" width="18" height="13" rx="1.5" stroke-dasharray="3 3"/></svg>';
 
-// The kind of toolpath, changeable in place: by family where the manifest
-// gives one, with the kinds that can't be planned here shown but disabled.
+// The kind of toolpath, changeable in place from the same list "Add a
+// toolpath" offers, grouped by stage, with the kinds that can't be planned
+// here shown but off.
 function kindPicker(manifest, op) {
-  const groups = new Map();
-  for (const k of manifest.kinds.values()) {
-    // A preset is a setting of another kind, changed in that kind's steps.
-    if (k.create) continue;
-    const family = k.family ?? k.schema?.family ?? '';
-    if (!groups.has(family)) groups.set(family, []);
-    groups.get(family).push(k);
-  }
+  const current = kindChoice(manifest, op);
+  const stages = [...(manifest.data?.toolpathStages ?? []), {id:'', label:'Other'}];
+  const known = new Set(stages.map((s) => s.id));
+  const groups = new Map(stages.map((s) => [s.id, []]));
+  for (const k of manifest.kinds.values()) groups.get(known.has(k.picker?.stage) ? k.picker.stage : '').push(k);
   const option = (k) => {
     const {available, why} = manifest.availability(k.id);
-    return `<option value="${h(k.id)}"${k.id === op.kind ? ' selected' : ''}${available || k.id === op.kind ? '' : ` disabled title="${h(why)}"`}>${h(k.name)}</option>`;
+    const name = `${pickerName(k)}${isExperimental(k) ? ' · experimental' : ''}`;
+    return `<option value="${h(k.id)}"${k.id === current ? ' selected' : ''}${available || k.id === current ? '' : ` disabled title="${h(why)}"`}>${h(name)}</option>`;
   };
-  const list = [...groups].map(([family, kinds]) => family ? `<optgroup label="${h(family)}">${kinds.map(option).join('')}</optgroup>` : kinds.map(option).join('')).join('');
-  return `<div class="sec"><div class="fields"><div class="fld wide"><label for="opkind">Toolpath</label><div class="box"><select id="opkind" title="Change the kind of toolpath. What it cuts, its tool and matching settings carry over.">${list}</select></div></div></div></div>`;
+  const list = stages.filter((s) => groups.get(s.id).length)
+    .map((s) => `<optgroup label="${h(s.label)}">${groups.get(s.id).map(option).join('')}</optgroup>`).join('');
+  return `<div class="sec"><div class="fields"><div class="fld wide opkind"><label for="opkind">Toolpath</label><div class="box"><select id="opkind" title="Its tool, what it cuts, its heights and the settings both kinds share carry over">${list}</select></div></div></div></div>`;
 }
 
 // The toolpath's tool as one row; choosing another opens the tool library.

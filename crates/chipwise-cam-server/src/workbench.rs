@@ -13,13 +13,20 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use chipwise_cam::{Planned, spec::SettingFamily};
+use chipwise_cam::{
+    Planned,
+    spec::{
+        SettingFamily,
+        picker::{self, Stage},
+    },
+};
 use serde_json::{Value, json};
 
 use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
 
 #[path = "workbench/issues.rs"]
 mod issues;
+pub(crate) use issues::round_numbers;
 #[path = "workbench/proposals.rs"]
 mod proposals;
 #[path = "workbench/shop.rs"]
@@ -165,9 +172,12 @@ workbench_assets!(
     "ui/tree.js",
     "ui/inspector.js",
     "ui/fields.js",
+    "ui/feedtable.js",
+    "ui/jobsum.js",
     "ui/compound.js",
     "ui/planes.js",
     "ui/adder.js",
+    "ui/glyphs.js",
     "ui/items.js",
     "contracts/setup.js",
     "ui/options.js",
@@ -269,6 +279,16 @@ fn entity_kinds() -> Value {
                     "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59")])})),
             ],
         },
+        // The job as a whole: how hard its automatic feeds push.
+        "job": {
+            "label": "Job",
+            "summary": "Feeds {feedsFeel}",
+            "fields": [
+                with(field("feedsFeel","Feeds","choice","prefs.feedsFeel",settings("prefs.feedsFeel")), json!({"scope":"job",
+                    "default":"normal",
+                    "choices":choices(&[("gentle","Gentle"),("normal","Normal"),("push","Push")])})),
+            ],
+        },
         "fixture": {
             "label": "Workholding",
             "summary": "{kind} · grips {gripDepth} mm",
@@ -336,21 +356,23 @@ fn entity_kinds() -> Value {
 /// feature id, by its faces, or as an edge); `generic` kinds lose to a
 /// specific feature when both own the picked face.
 fn feature_kinds() -> Value {
-    let kind = |name: &str, label: &str, dimensions: &str| {
+    // `plural` is only given when adding "s" to the label is wrong.
+    let kind = |name: &str, label: &str, plural: Option<&str>, dimensions: &str| {
         let id = crate::geometry::feature_kind(name).unwrap_or(name);
-        json!({"id":id,"label":label,"dimensions":dimensions,"address":"features","generic":false})
+        let plural = plural.map_or_else(|| format!("{}s", label.to_lowercase()), str::to_owned);
+        json!({"id":id,"label":label,"plural":plural,"dimensions":dimensions,"address":"features","generic":false})
     };
     let generic = |id: &str, label: &str, dimensions: &str, address: &str| json!({"id":id,"label":label,"dimensions":dimensions,"address":address,"generic":true});
     json!([
-        kind("hole", "Hole", "Ø{dia} · {depth} deep"),
-        kind("open_pockets", "Pocket", "{depth} deep"),
-        kind("slots", "Slot", "{size} wide · {depth} deep"),
-        kind("bosses", "Boss", "{size}"),
-        kind("step_level", "Step", "floor at Z{z}"),
-        kind("through_step", "Through step", "floor at Z{z}"),
-        kind("riser", "Riser", "top at Z{z}"),
-        kind("oriented_chamfers", "Chamfer", "at Z{z}"),
-        kind("fillet", "Fillet", "at Z{z}"),
+        kind("hole", "Hole", None, "Ø{dia} · {depth} deep"),
+        kind("open_pockets", "Pocket", None, "{depth} deep"),
+        kind("slots", "Slot", None, "{size} wide · {depth} deep"),
+        kind("bosses", "Boss", Some("bosses"), "{size}"),
+        kind("step_level", "Step", None, "floor at Z{z}"),
+        kind("through_step", "Through step", None, "floor at Z{z}"),
+        kind("riser", "Riser", None, "top at Z{z}"),
+        kind("oriented_chamfers", "Chamfer", None, "at Z{z}"),
+        kind("fillet", "Fillet", None, "at Z{z}"),
         generic(crate::geometry::FACE, "Face", "at Z{z}", "faces"),
         generic(crate::geometry::EDGE, "Edge", "", "edges"),
     ])
@@ -579,13 +601,19 @@ const DEPTH_FIELDS: &[&str] = &[
 /// of the few always shown (the rest sit behind More in their step).
 fn with_operation_steps(mut kinds: Value) -> Value {
     for kind in kinds.as_array_mut().into_iter().flatten() {
+        let id = kind["id"].as_str().unwrap_or_default().to_owned();
+        if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
+            feed_rows(&id, fields);
+            linking_rows(fields);
+        }
         for field in kind["schema"]["fields"]
             .as_array_mut()
             .into_iter()
             .flatten()
         {
             let name = field["family"].as_str().unwrap_or_default();
-            let key = field["key"].as_str().unwrap_or_default();
+            let key = field["key"].as_str().unwrap_or_default().to_owned();
+            let key = key.as_str();
             let family = FAMILIES
                 .into_iter()
                 .find(|family| family.as_str() == name)
@@ -598,9 +626,119 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
+            // Feeds read as one table under the cutter, always shown; next
+            // to the spindle, the plain feed is the cutting feed.
+            if family == SettingFamily::Feeds {
+                field["table"] = json!("feeds");
+                field["core"] = json!(true);
+                if key == "feed" && field["label"] == "Feed" {
+                    field["label"] = json!("Cutting");
+                }
+            }
         }
     }
     kinds
+}
+
+/// Linking has three controls: stay down within, entry and ramp angle, each
+/// shown only where the toolpath has it. The rest of its leads and links
+/// are automatic, so they are left out rather than tucked away.
+fn linking_rows(fields: &mut Vec<Value>) {
+    use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
+    let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
+    fields.retain(|field| {
+        !linking.contains(&field["family"].as_str().unwrap_or_default())
+            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE]
+                .iter()
+                .any(|setting| field["key"] == setting.client)
+    });
+    for field in fields.iter_mut() {
+        if linking.contains(&field["family"].as_str().unwrap_or_default()) {
+            field["tier"] = json!("essential");
+        }
+    }
+}
+
+/// Keeps only the feeds a toolpath really uses. A feed the toolpath can't
+/// take is dropped rather than shown off. A drill cycle feeds straight down,
+/// so its feed is its plunge and it has no separate plunge or ramp.
+fn feed_rows(kind: &str, fields: &mut Vec<Value>) {
+    use chipwise_cam::spec::{HoleCycle, operation_report};
+    let cycle = matches!(
+        operation_report(kind).hole_cycle,
+        HoleCycle::Drill | HoleCycle::Peck | HoleCycle::Spot | HoleCycle::Ream
+    );
+    fields.retain(|field| {
+        field["family"] != SettingFamily::Feeds.as_str()
+            || field["editable"] == true && !(cycle && field["key"] == "plunge")
+    });
+    if cycle {
+        for field in fields.iter_mut().filter(|field| field["key"] == "feed") {
+            field["label"] = json!("Plunge");
+        }
+    }
+    // Next to a cutting feed, a typed share of a ramp or plunge row is a
+    // share of the cutting feed.
+    if !cycle && fields.iter().any(|field| field["key"] == "feed") {
+        for field in fields
+            .iter_mut()
+            .filter(|field| matches!(field["key"].as_str(), Some("ramp" | "plunge")))
+        {
+            field["shareOf"] = json!("feed");
+        }
+    }
+    // With its own Ramp row, the plunge feed is only the plunge, and the rows
+    // read spindle, the cutting feeds, then ramp and plunge.
+    if fields.iter().any(|field| field["key"] == "ramp") {
+        for field in fields.iter_mut().filter(|field| field["key"] == "plunge") {
+            field["label"] = json!("Plunge");
+        }
+        let mut entry = Vec::new();
+        for key in ["ramp", "plunge"] {
+            if let Some(at) = fields.iter().position(|field| field["key"] == key) {
+                entry.push(fields.remove(at));
+            }
+        }
+        let after = fields
+            .iter()
+            .rposition(|field| field["family"] == SettingFamily::Feeds.as_str())
+            .map_or(0, |at| at + 1);
+        fields.splice(after..after, entry);
+    }
+}
+
+/// Adds what the "Add a toolpath" picker shows for each kind: its stage,
+/// what it is for, a path picture and whether it is experimental. Kinds come
+/// out in picker order.
+fn with_picker(mut kinds: Value) -> Value {
+    for kind in kinds.as_array_mut().into_iter().flatten() {
+        let id = kind["id"].as_str().unwrap_or_default().to_owned();
+        let Some(info) = picker::picker_info(&id) else {
+            continue;
+        };
+        kind["picker"] = json!({
+            "stage": info.stage.as_str(),
+            "name": info.name,
+            "summary": info.summary,
+            "goodFor": info.good_for,
+            "avoid": info.avoid,
+            "glyph": info.glyph,
+            "maturity": info.maturity.as_str(),
+            "keywords": info.keywords,
+        });
+    }
+    if let Some(list) = kinds.as_array_mut() {
+        list.sort_by_key(|kind| picker::picker_order(kind["id"].as_str().unwrap_or_default()));
+    }
+    kinds
+}
+
+/// The picker's groups, in the order a job runs them.
+fn toolpath_stages() -> Value {
+    Stage::ALL
+        .iter()
+        .map(|stage| json!({"id":stage.as_str(),"label":stage.label(),"note":stage.note()}))
+        .collect()
 }
 
 pub(crate) fn manifest() -> &'static Value {
@@ -609,7 +747,8 @@ pub(crate) fn manifest() -> &'static Value {
         let libraries = presentation::libraries();
         json!({
             "version": 1,
-            "toolpathKinds": with_operation_steps(libraries["operationKinds"].clone()),
+            "toolpathKinds": with_picker(with_operation_steps(libraries["operationKinds"].clone())),
+            "toolpathStages": toolpath_stages(),
             "operationRoute": operation_route(),
             "entityKinds": with_steps(entity_kinds()),
             "setupRoute": setup_route(),
@@ -653,6 +792,120 @@ mod tests {
                     field["key"]
                 );
             }
+        }
+    }
+
+    /// Feeds are one table in the Tool step, always shown, and every
+    /// toolpath has its spindle and cutting feed there.
+    #[test]
+    fn feeds_are_a_table_in_the_tool_step() {
+        let manifest = manifest();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let rows: Vec<&Value> = kind["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["table"] == "feeds")
+                .collect();
+            for row in &rows {
+                assert_eq!(row["step"], "tool", "{} {}", kind["id"], row["key"]);
+                assert_eq!(row["core"], true, "{} {}", kind["id"], row["key"]);
+            }
+            let labels: Vec<&str> = rows
+                .iter()
+                .filter_map(|row| row["label"].as_str())
+                .collect();
+            assert_eq!(labels.first(), Some(&"Spindle"), "{}", kind["id"]);
+            for row in &rows {
+                assert_eq!(row["editable"], true, "{} {}", kind["id"], row["key"]);
+            }
+        }
+    }
+
+    /// A drill cycle shows its spindle and its plunge; a tap only its
+    /// spindle, since its feed follows the pitch; milling shows cutting and
+    /// plunge.
+    #[test]
+    fn each_toolpath_shows_only_the_feeds_it_uses() {
+        use chipwise_cam::spec::{HoleCycle, operation_report};
+        let manifest = manifest();
+        let mut seen = [false; 4];
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let id = kind["id"].as_str().unwrap();
+            let labels: Vec<&str> = kind["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["table"] == "feeds")
+                .filter_map(|field| field["label"].as_str())
+                .collect();
+            match operation_report(id).hole_cycle {
+                HoleCycle::Drill | HoleCycle::Peck | HoleCycle::Spot | HoleCycle::Ream => {
+                    assert_eq!(labels, ["Spindle", "Plunge"], "{id}");
+                    seen[0] = true;
+                }
+                HoleCycle::Tap => {
+                    assert_eq!(labels, ["Spindle"], "{id}");
+                    seen[1] = true;
+                }
+                HoleCycle::None if labels.contains(&"Ramp") => {
+                    assert_eq!(labels.first(), Some(&"Spindle"), "{id}");
+                    assert!(labels.ends_with(&["Ramp", "Plunge"]), "{id}: {labels:?}");
+                    seen[2] = true;
+                }
+                HoleCycle::None if labels.contains(&"Cutting") => {
+                    assert!(labels.contains(&"Plunge / ramp"), "{id}: {labels:?}");
+                    seen[3] = true;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen, [true; 4]);
+    }
+
+    /// Linking shows at most stay down within, entry and ramp angle, always
+    /// shown; the other
+    /// leads and links are automatic.
+    #[test]
+    fn linking_shows_only_stay_down_entry_and_ramp_angle() {
+        use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
+        let manifest = manifest();
+        let mut seen = 0;
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            for field in kind["schema"]["fields"].as_array().unwrap() {
+                if field["step"] != "linking" {
+                    continue;
+                }
+                assert!(
+                    [STAY_DOWN.client, ENTRY.client, RAMP_ANGLE.client]
+                        .contains(&field["key"].as_str().unwrap()),
+                    "{} {}",
+                    kind["id"],
+                    field["key"]
+                );
+                assert_eq!(field["core"], true, "{} {}", kind["id"], field["key"]);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+    }
+
+    /// Every toolpath the picker lists says what it is for, and its stage is
+    /// one the manifest lists.
+    #[test]
+    fn every_toolpath_kind_has_picker_info() {
+        let manifest = manifest();
+        let stages: Vec<&str> = manifest["toolpathStages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stage| stage["id"].as_str().unwrap())
+            .collect();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let picker = &kind["picker"];
+            assert!(picker.is_object(), "{} has no picker info", kind["id"]);
+            assert!(stages.contains(&picker["stage"].as_str().unwrap()));
+            assert!(!picker["summary"].as_str().unwrap().is_empty());
         }
     }
 

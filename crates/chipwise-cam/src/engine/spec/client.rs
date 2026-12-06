@@ -85,6 +85,8 @@ pub(super) const ADAPTIVE_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
+    &RAMP,
+    &STAY_DOWN,
     &STEPDOWN,
     &STEPOVER,
     &LEAVE_WALLS,
@@ -94,6 +96,7 @@ pub(super) const SLOT_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
     &STEPOVER,
     &STEPDOWN,
     &FLOOR_Z,
@@ -108,6 +111,7 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &HEIGHT,
 ];
 pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
     &RA,
     &STEPOVER,
     &STEPDOWN,
@@ -121,6 +125,8 @@ pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &CONTAINMENT,
 ];
 pub(super) const PROFILE_FIELDS: &[&Setting] = &[
+    &RAMP,
+    &STAY_DOWN,
     &SIDE,
     &CUT_DIRECTION,
     &STEPDOWN,
@@ -151,6 +157,7 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &TAB_POSITIONS,
 ];
 pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
     &CUT_DIRECTION,
     &STEPDOWN,
     &RA,
@@ -218,6 +225,7 @@ pub(super) const CHAMFER_FIELDS: &[&Setting] = &[
 ];
 
 const REST_INSPECTOR_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
     &REST_SOURCE,
     &REFERENCE_DIAMETER,
     &REFERENCE_CORNER_RADIUS,

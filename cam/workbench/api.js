@@ -97,6 +97,7 @@ export const api = {
   deleteOp: (id, opId) => request(op(id, opId), { method: 'DELETE' }),
   duplicateOp: (id, opId) => request(op(id, opId, '/duplicate'), { method: 'POST', body: {} }),
   suggestIndexes: (id, body) => request(job(id, '/setups/suggest-indexes'), { method: 'POST', body }),
+  axisPreview: (id, opId, body) => request(op(id, opId, '/axis-preview'), { method: 'POST', body }),
   splitIndexes: (id, opId, body) => request(op(id, opId, '/split-indexes'), { method: 'POST', body }),
   reorder: (id, body) => request(job(id, '/ops/reorder'), { method: 'POST', body }),
   suggest: (id, body) => request(job(id, '/suggest'), { method: 'POST', body }),

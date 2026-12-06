@@ -1215,6 +1215,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepover",
       "label": "Stepover",
       "unit": "mm",
@@ -1230,15 +1239,6 @@
       "type": "number",
       "value": "4",
       "disabled": true
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "ra",
-      "label": "Surface finish Ra",
-      "unit": "µm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -1265,6 +1265,15 @@
       "unit": "",
       "type": "text",
       "value": "parallel"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ra",
+      "label": "Surface finish Ra",
+      "unit": "µm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -1414,6 +1423,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "mm",
@@ -1429,24 +1447,6 @@
       "type": "number",
       "value": "",
       "placeholder": "Unset"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "cutDirection",
-      "label": "Cut direction",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "climb",
-          "label": "Climb"
-        },
-        {
-          "value": "conventional",
-          "label": "Conventional"
-        }
-      ],
-      "value": "climb"
     },
     {
       "section": "Feeds & speeds",
@@ -1473,6 +1473,24 @@
       "unit": "",
       "type": "text",
       "value": "waterline"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "cutDirection",
+      "label": "Cut direction",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "climb",
+          "label": "Climb"
+        },
+        {
+          "value": "conventional",
+          "label": "Conventional"
+        }
+      ],
+      "value": "climb"
     },
     {
       "section": "More parameters / Cutting data",
@@ -1764,6 +1782,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepover",
       "label": "Stepover",
       "unit": "mm",
@@ -1779,15 +1806,6 @@
       "type": "number",
       "value": "4",
       "disabled": true
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "ra",
-      "label": "Surface finish Ra",
-      "unit": "µm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -1814,6 +1832,15 @@
       "unit": "",
       "type": "text",
       "value": "scallop"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ra",
+      "label": "Surface finish Ra",
+      "unit": "µm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -2016,6 +2043,15 @@
       "unit": "",
       "type": "text",
       "value": "Pocket finish: slot walls"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -2308,6 +2344,24 @@
       "unit": "",
       "type": "checkbox",
       "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -4092,6 +4146,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "mm",
@@ -4103,15 +4166,6 @@
       "section": "Cutting parameters",
       "key": "stepover",
       "label": "Stepover",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "leaveWalls",
-      "label": "Leave on walls",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -4142,6 +4196,24 @@
       "unit": "",
       "type": "text",
       "value": "slot"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leaveWalls",
+      "label": "Leave on walls",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -4552,6 +4624,15 @@
       "unit": "",
       "type": "text",
       "value": "wall Finish"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -5006,6 +5087,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "restSource",
       "label": "Rest source",
       "unit": "",
@@ -5242,21 +5332,12 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "restSource",
-      "label": "Rest source",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "in_process",
-          "label": "In-process stock"
-        },
-        {
-          "value": "reference_tool",
-          "label": "Reference tool"
-        }
-      ],
-      "value": "in_process"
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -5283,6 +5364,24 @@
       "unit": "",
       "type": "text",
       "value": "rest Rough"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "restSource",
+      "label": "Rest source",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "in_process",
+          "label": "In-process stock"
+        },
+        {
+          "value": "reference_tool",
+          "label": "Reference tool"
+        }
+      ],
+      "value": "in_process"
     },
     {
       "section": "More parameters / Strategy",
@@ -5504,21 +5603,12 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "restSource",
-      "label": "Rest source",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "in_process",
-          "label": "In-process stock"
-        },
-        {
-          "value": "reference_tool",
-          "label": "Reference tool"
-        }
-      ],
-      "value": "in_process"
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -5545,6 +5635,24 @@
       "unit": "",
       "type": "text",
       "value": "pencil"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "restSource",
+      "label": "Rest source",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "in_process",
+          "label": "In-process stock"
+        },
+        {
+          "value": "reference_tool",
+          "label": "Reference tool"
+        }
+      ],
+      "value": "in_process"
     },
     {
       "section": "More parameters / Strategy",
@@ -6188,6 +6296,24 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "cutDirection",
       "label": "Cut direction",
       "unit": "",
@@ -6805,6 +6931,15 @@
       "unit": "",
       "type": "text",
       "value": "Pocket finish: slot walls"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -7642,6 +7777,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "mm",
@@ -7653,15 +7797,6 @@
       "section": "Cutting parameters",
       "key": "stepover",
       "label": "Stepover",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "leaveWalls",
-      "label": "Leave on walls",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -7692,6 +7827,24 @@
       "unit": "",
       "type": "text",
       "value": "slot"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leaveWalls",
+      "label": "Leave on walls",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -8028,6 +8181,24 @@
       "type": "number",
       "column": "Y (mm)",
       "value": "7.25"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -8403,6 +8574,24 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "cutDirection",
       "label": "Cut direction",
       "unit": "",
@@ -8720,6 +8909,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "stayDown",
+      "label": "Stay down within",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepover",
       "label": "Stepover",
       "unit": "mm",
@@ -8735,15 +8933,6 @@
       "type": "number",
       "value": "4",
       "disabled": true
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "ra",
-      "label": "Surface finish Ra",
-      "unit": "µm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -8770,6 +8959,15 @@
       "unit": "",
       "type": "text",
       "value": "parallel"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ra",
+      "label": "Surface finish Ra",
+      "unit": "µm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",

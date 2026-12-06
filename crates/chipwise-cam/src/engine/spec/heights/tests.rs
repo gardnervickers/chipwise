@@ -73,6 +73,21 @@ fn references_and_offsets_resolve_along_the_operation_axis() {
 }
 
 #[test]
+fn heights_offer_picks_and_offsets_but_no_absolute_level() {
+    let all = HeightSupport {
+        holes: true,
+        chamfer_depth: true,
+        ..HeightSupport::MILLING
+    };
+    for slot in Slot::ALL {
+        assert!(
+            !slot.references(all).contains(&Reference::Origin),
+            "{slot:?} offers an absolute level"
+        );
+    }
+}
+
+#[test]
 fn a_flipped_setup_measures_up_along_its_own_axis() {
     let heights = json!({
         "clearance": {"from": "stockTop", "offset": 15},

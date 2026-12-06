@@ -17,6 +17,7 @@ mod display;
 pub mod heights;
 pub(crate) mod naming;
 pub mod params;
+pub mod picker;
 pub mod settings;
 pub mod targets;
 
@@ -701,6 +702,7 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("3D parallel finishing", Finishing, targets::PARALLEL_FINISH),
             fields!(
+                &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[&STEPOVER],
@@ -728,6 +730,7 @@ static SPECS: &[StrategySpec] = &[
                 targets::WATERLINE_FINISH
             ),
             fields!(
+                &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[&STEPDOWN],
@@ -782,6 +785,7 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("3D scallop finishing", Finishing, "scallop_finish"),
             fields!(
+                &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[&STEPOVER],
@@ -808,6 +812,7 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("Finish flat faces", Finishing, targets::FLAT_FINISH),
             fields!(
+                &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[
@@ -848,8 +853,10 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("Outside profile", Profile, targets::OUTSIDE_PROFILE),
             fields!(
+                &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
+                &[&RAMP],
                 &[
                     &STEPDOWN,
                     &STEPOVER,
@@ -1050,8 +1057,10 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("Mill slot", Roughing, targets::SLOT),
             fields!(
+                &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
+                &[&RAMP],
                 &[
                     &STEPDOWN,
                     &STEPOVER,
@@ -1096,6 +1105,7 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("Finish walls", Finishing, targets::WALL_FINISH),
             fields!(
+                &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[
@@ -1149,6 +1159,7 @@ static SPECS: &[StrategySpec] = &[
         ..StrategySpec::new(
             ui_kinds!("Rest finishing", Rest, "rest"),
             fields!(
+                &[&STAY_DOWN],
                 COMMON_CUT,
                 REST_COMMON,
                 REST_FIELDS,
@@ -1171,7 +1182,13 @@ static SPECS: &[StrategySpec] = &[
         template: Some(TemplateSpec::FLOOR),
         ..StrategySpec::new(
             ui_kinds!("Rest roughing", Rest, "rest_rough"),
-            fields!(COMMON_CUT, REST_COMMON, REST_FIELDS, &[&STEPDOWN]),
+            fields!(
+                &[&STAY_DOWN],
+                COMMON_CUT,
+                REST_COMMON,
+                REST_FIELDS,
+                &[&STEPDOWN]
+            ),
             capabilities::REST_ROUGH,
             || Box::new(rest::RestPlanner),
         )
@@ -1188,7 +1205,13 @@ static SPECS: &[StrategySpec] = &[
         template: Some(TemplateSpec::FLOOR),
         ..StrategySpec::new(
             ui_kinds!("Pencil finishing", Rest, "pencil"),
-            fields!(COMMON_CUT, REST_COMMON, REST_FIELDS, &[&OFFSET_PASSES]),
+            fields!(
+                &[&STAY_DOWN],
+                COMMON_CUT,
+                REST_COMMON,
+                REST_FIELDS,
+                &[&OFFSET_PASSES]
+            ),
             capabilities::PENCIL,
             || Box::new(rest::RestPlanner),
         )

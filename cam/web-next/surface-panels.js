@@ -1,3 +1,4 @@
+import { axisPickMode } from './axis-panel.js';
 import { button, featureLabel, field, fmt, h, hint, link, section } from './ui.js';
 
 const sources = [['whole','Whole part'],['edgeLoop','Edge loop'],['silhouette','Silhouette'],['rectangle','Rectangle']];
@@ -100,7 +101,7 @@ export function boundaryControls(s, draft, editable, legacyEditable) {
 
 export function geometryPickMode(panel) {
   const draft = panel?.draft;
-  if (panel?.key === 'axis' && draft.mode === 'face') return 'Faces';
+  if (panel?.key === 'axis') return axisPickMode(draft);
   if (panel?.key === 'boundary' && draft.mode === 'edgeLoop') return 'Edges';
   return panel?.key === 'limits' && Array.isArray(draft.avoid?.[draft.zone]?.faces) ? 'Faces' : null;
 }
