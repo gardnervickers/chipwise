@@ -120,7 +120,21 @@ fn plan(
         &unreachable,
         FillRule::NonZero,
     );
-    let already_cleared = difference_64(&stock, &live, FillRule::NonZero);
+    // Stock this level does not cut is not cleared: Classic enters from
+    // cleared area, and kept stock, such as the stock around a picked
+    // region, is no way in. The opening drops the slivers left between the
+    // live and kept outlines, which Classic would otherwise try to engage
+    // from instead of ramping in.
+    let already_cleared = difference_64(
+        &difference_64(&stock, &live, FillRule::NonZero),
+        &keep,
+        FillRule::NonZero,
+    );
+    let already_cleared = offset(
+        &offset(&already_cleared, -HELD_SKIN, EndType::Polygon),
+        HELD_SKIN,
+        EndType::Polygon,
+    );
     let mut classic = Adaptive2d::new();
     classic.op_type = OperationType::ClearingOutside;
     classic.tool_diameter = 2.0 * radius;
