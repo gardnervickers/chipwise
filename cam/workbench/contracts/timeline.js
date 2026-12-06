@@ -47,7 +47,22 @@ export class Timeline {
           wait += changeBefore(doc.ops.get(span.id));
           clock.spans.push({setup:setup.id, op:span.id, t0:offset+wait+span.t0, t1:offset+wait+span.t1, local0:span.t0, local1:span.t1});
         }
-        offset += sim.total + wait;
+        // A simulation of the toolpaths made so far: the rest follow it,
+        // timed from their paths, behind the fence while still being made.
+        let local = sim.total;
+        if (preview && sim.partial) {
+          const simulated = new Set(sim.ops.map((span) => span.id));
+          for (const op of setup.ops) {
+            if (op.enabled === false || simulated.has(op.id)) continue;
+            const pending = preview.pending.has(op.id);
+            const d = pending ? preview.guess(op) : preview.seconds(op.id);
+            if (!(d > 0)) continue;
+            if (pending && clock.fence == null) clock.fence = offset+wait+local;
+            clock.spans.push({setup:setup.id, op:op.id, t0:offset+wait+local, t1:offset+wait+local+d, local0:local, local1:local+d, pending});
+            local += d;
+          }
+        }
+        offset += local + wait;
       } else {
         let local = 0, wait = 0;
         for (const op of setup.ops) {

@@ -811,6 +811,7 @@ impl App {
         job.record_outcomes(&state, &plan);
         state.plan = Some(plan);
         state.built = BuiltPaths::default();
+        state.stop_partial();
         state.outline = None;
         state.working = false;
         job.record(
@@ -1079,6 +1080,7 @@ pub(crate) struct JobState {
     last_poll: Option<ObservedPlan>,
     /// Toolpaths of the revision being planned, as each operation finishes.
     pub(crate) built: BuiltPaths,
+    partial: Option<PartialSimulation>,
 }
 
 /// Each operation's toolpath as soon as the planner has it, so a client can
@@ -1087,6 +1089,10 @@ pub(crate) struct JobState {
 pub(crate) struct BuiltPaths {
     pub rev: u64,
     pub ops: Vec<BuiltPath>,
+    /// Counts every change, so a preview simulation knows which paths it has.
+    pub version: u64,
+    /// Each operation's setup.
+    pub setups: HashMap<String, String>,
 }
 
 /// An operation id, its setup's work frame and its toolpath.
@@ -1096,7 +1102,65 @@ pub(crate) type BuiltPath = (
     Arc<chipwise_toolpath::Toolpath>,
 );
 
+/// The simulation of the toolpaths finished so far while a revision is
+/// being planned, so each one can be played, stock and all, as soon as it
+/// is made.
+pub(crate) struct PartialSimulation {
+    pub rev: u64,
+    pub version: u64,
+    pub planned: Arc<Planned>,
+    pub simulations: Arc<Simulations>,
+}
+
 impl JobState {
+    /// The simulation of the toolpaths made so far for the revision being
+    /// planned: the outline of the first plan (or the last plan) with those
+    /// toolpaths in its programs. Made again when another toolpath is done.
+    pub(crate) fn partial_simulation(&mut self) -> Result<&PartialSimulation, ApiError> {
+        let too_early = || ApiError::new(StatusCode::TOO_EARLY, "No toolpath is made yet");
+        if !self.working || self.built.rev != self.rev || self.built.ops.is_empty() {
+            return Err(too_early());
+        }
+        let current = self.partial.as_ref().is_some_and(|partial| {
+            partial.rev == self.rev && partial.version == self.built.version
+        });
+        if !current {
+            let base = self
+                .outline
+                .as_ref()
+                .map(|outline| outline.planned.clone())
+                .or_else(|| self.plan.clone())
+                .ok_or_else(too_early)?;
+            let mut toolpaths: BTreeMap<String, Vec<_>> = BTreeMap::new();
+            for (op, _, path) in &self.built.ops {
+                if let Some(setup) = self.built.setups.get(op) {
+                    toolpaths
+                        .entry(setup.clone())
+                        .or_default()
+                        .push((**path).clone());
+                }
+            }
+            self.stop_partial();
+            self.partial = Some(PartialSimulation {
+                rev: self.rev,
+                version: self.built.version,
+                planned: Arc::new(base.with_toolpaths(toolpaths)),
+                simulations: Arc::new(Simulations::default()),
+            });
+        }
+        Ok(self.partial.as_ref().expect("partial simulation"))
+    }
+
+    /// Drop the preview simulation, stopping any of its work still running.
+    fn stop_partial(&mut self) {
+        if let Some(partial) = self.partial.take() {
+            partial
+                .simulations
+                .canceled()
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn operation_preview_gates(
         &mut self,
         operation: &str,
@@ -1329,6 +1393,7 @@ impl Session {
                 events,
                 last_poll: None,
                 built: BuiltPaths::default(),
+                partial: None,
                 working: true,
                 settling: false,
                 cancellation: CancellationToken::default(),
@@ -1499,6 +1564,7 @@ impl Session {
         state.settling = state.working;
         state.verification_run.supersede();
         state.verification_run = VerificationRun::default();
+        state.stop_partial();
         state.rev = rev;
         // Until the first plan is published its outline stays on screen.
         match &mut state.outline {
@@ -1597,9 +1663,16 @@ impl Session {
         if state.built.rev != rev {
             state.built = BuiltPaths {
                 rev,
-                ops: Vec::new(),
+                ..BuiltPaths::default()
             };
         }
+        if let Some(setup) = built.setup["id"].as_str() {
+            state
+                .built
+                .setups
+                .insert(built.operation.to_owned(), setup.to_owned());
+        }
+        state.built.version += 1;
         let ops = &mut state.built.ops;
         match ops.iter_mut().find(|(id, ..)| id == built.operation) {
             Some(entry) => *entry = (built.operation.to_owned(), frame, path),
@@ -1922,6 +1995,67 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(resumed.lock().unwrap().error.is_none());
+    }
+
+    /// A toolpath can be simulated, stock and all, as soon as it is made,
+    /// while the rest of the job is still being planned.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn toolpaths_made_so_far_simulate_before_the_plan_is_done() {
+        let app = App::open(None, None, None).unwrap();
+        let bracket = include_bytes!("../../../cam/samples/bracket.step");
+        let job = app.create("bracket.step", bracket.to_vec()).unwrap();
+        let (_, mut live) = job.subscribe().unwrap();
+        loop {
+            let event = live.recv().await.unwrap();
+            if event["type"] == "built" {
+                break;
+            }
+        }
+        let (rev, planned, simulations, part, built) = {
+            let mut state = job.lock().unwrap();
+            assert!(state.working, "the plan is still being made");
+            let built: Vec<_> = state.built.ops.iter().map(|(op, ..)| op.clone()).collect();
+            let rev = state.rev;
+            let part = state.part.clone().unwrap();
+            let partial = state.partial_simulation().unwrap();
+            (
+                rev,
+                partial.planned.clone(),
+                partial.simulations.clone(),
+                part,
+                built,
+            )
+        };
+        let setup = planned
+            .programs
+            .iter()
+            .find(|p| !p.toolpaths.is_empty())
+            .unwrap()
+            .setup
+            .clone();
+        let simulation = tokio::task::spawn_blocking(move || {
+            simulations
+                .get(rev, &setup, &part, &planned)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let labels = presentation::DiagnosticLabels::new(None, None);
+        let manifest = simulation.manifest(rev, "s", String::new(), 64, &[], &labels);
+        let simulated: Vec<_> = manifest["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|op| op["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(!simulated.is_empty());
+        assert!(
+            simulated.iter().all(|op| built.contains(op)),
+            "{simulated:?} {built:?}"
+        );
+        assert!(manifest["total"].as_f64().unwrap() > 0.);
+        job.lock().unwrap().cancellation.cancel();
     }
 
     /// After a restart every open tab resumes its saved job the same way. The

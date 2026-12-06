@@ -252,6 +252,36 @@ fn experimental_preview(op: &Operation) -> bool {
 }
 
 impl Planned {
+    /// This plan's job, setups and settings with other toolpaths in each
+    /// setup's program: a preview of a plan still being made, from the
+    /// toolpaths finished so far. It has no outcomes of its own.
+    pub fn with_toolpaths(&self, mut toolpaths: BTreeMap<String, Vec<Toolpath>>) -> Self {
+        Self {
+            job: self.job.clone(),
+            plan: self.plan.clone(),
+            setup_geometry: Arc::clone(&self.setup_geometry),
+            programs: self
+                .programs
+                .iter()
+                .map(|program| SetupProgram {
+                    setup: program.setup.clone(),
+                    work_offset: program.work_offset.clone(),
+                    toolpaths: toolpaths.remove(&program.setup).unwrap_or_default(),
+                    allowances: program.allowances.clone(),
+                    authorized_removal: program.authorized_removal.clone(),
+                    rotary_indexes: program.rotary_indexes.clone(),
+                    incoming_stock: BTreeMap::new(),
+                })
+                .collect(),
+            operation_outcomes: Vec::new(),
+            warnings: Vec::new(),
+            export: self.export.clone(),
+            readiness: Value::Null,
+            effective_post_options: self.effective_post_options.clone(),
+            committed_stock: None,
+        }
+    }
+
     /// In-memory stock after the last accepted canonical toolpath, when
     /// requested with [Planner::plan_with_final_stock].
     pub fn committed_stock(&self) -> Option<&chipwise_stockview::DexelStock> {
