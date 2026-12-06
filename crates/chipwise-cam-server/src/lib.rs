@@ -73,9 +73,6 @@ impl ApiError {
                 "code": "unsupported_job_version", "found": found, "supported": supported,
             }),
             JobFileError::Malformed(_) => json!({"code": "malformed_job"}),
-            JobFileError::Invalid {
-                operation, field, ..
-            } => json!({"code": "invalid_job", "operation": operation, "field": field}),
         };
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,

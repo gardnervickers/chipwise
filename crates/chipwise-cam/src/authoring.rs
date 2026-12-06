@@ -100,7 +100,12 @@ static COMMANDS: &[Command] = &[
         label: "Clear material",
         search: &["rough", "roughing", "clear", "pocket", "adaptive"],
         methods: &[
-            method("adaptive", "Adaptive pocket", "adaptive", &["adaptive", "hsm"]),
+            method(
+                "adaptive",
+                "Adaptive pocket",
+                "adaptive",
+                &["adaptive", "hsm"],
+            ),
             method(
                 "wavefront",
                 spec::adaptive::EXPERIMENTAL_LABEL,
@@ -137,12 +142,37 @@ static COMMANDS: &[Command] = &[
         methods: &[
             method("flat", "Flat finish", "flatFinish", &["flat", "floor"]),
             method("wall", "Finish walls", "wallFinish", &["wall", "side"]),
-            method("parallel", "Parallel finish", "parallel", &["parallel", "raster", "3d"]),
-            method("waterline", "Waterline finish", "waterline", &["waterline", "steep"]),
-            method("scallop", "Scallop finish", "scallop", &["scallop", "constant"]),
-            method("pencil", "Pencil finishing", "pencil", &["pencil", "corner"]),
+            method(
+                "parallel",
+                "Parallel finish",
+                "parallel",
+                &["parallel", "raster", "3d"],
+            ),
+            method(
+                "waterline",
+                "Waterline finish",
+                "waterline",
+                &["waterline", "steep"],
+            ),
+            method(
+                "scallop",
+                "Scallop finish",
+                "scallop",
+                &["scallop", "constant"],
+            ),
+            method(
+                "pencil",
+                "Pencil finishing",
+                "pencil",
+                &["pencil", "corner"],
+            ),
             method("rest", "Rest finishing", "rest", &["rest", "leftover"]),
-            method("swarf", "Swarf flank finish", spec::SWARF_CLIENT, &["swarf", "flank"]),
+            method(
+                "swarf",
+                "Swarf flank finish",
+                spec::SWARF_CLIENT,
+                &["swarf", "flank"],
+            ),
             method(
                 "rotary_finish",
                 "Rotary finish",
@@ -155,7 +185,12 @@ static COMMANDS: &[Command] = &[
         id: CommandId::Profile,
         label: "Profile",
         search: &["profile", "contour", "outside", "cut out"],
-        methods: &[method("contour", "Contour", "contour", &["contour", "outline"])],
+        methods: &[method(
+            "contour",
+            "Contour",
+            "contour",
+            &["contour", "outline"],
+        )],
     },
     Command {
         id: CommandId::MillSlot,
@@ -173,7 +208,12 @@ static COMMANDS: &[Command] = &[
             method("peck", "Peck drill", "peck", &["peck", "deep"]),
             method("bore", "Helical bore", "bore", &["bore", "helical"]),
             method("ream", "Ream", "reaming", &["ream"]),
-            method("counterbore", "Counterbore", "counterbore", &["counterbore", "cbore"]),
+            method(
+                "counterbore",
+                "Counterbore",
+                "counterbore",
+                &["counterbore", "cbore"],
+            ),
         ],
     },
     Command {
@@ -182,14 +222,24 @@ static COMMANDS: &[Command] = &[
         search: &["thread", "tap", "threads"],
         methods: &[
             method("tap", "Tap", "tap", &["tap"]),
-            method("thread_mill", "Thread mill", "threadMill", &["thread mill", "helical"]),
+            method(
+                "thread_mill",
+                "Thread mill",
+                "threadMill",
+                &["thread mill", "helical"],
+            ),
         ],
     },
     Command {
         id: CommandId::Chamfer,
         label: "Chamfer",
         search: &["chamfer", "deburr", "edge"],
-        methods: &[method("chamfer", "Chamfer / deburr", "chamfer", &["chamfer", "deburr"])],
+        methods: &[method(
+            "chamfer",
+            "Chamfer / deburr",
+            "chamfer",
+            &["chamfer", "deburr"],
+        )],
     },
     Command {
         id: CommandId::Trace,
@@ -394,13 +444,6 @@ pub enum JobFileError {
     UnsupportedVersion { found: u64, supported: u32 },
     /// Not a job file this build can read.
     Malformed(String),
-    /// A readable file whose operation is inconsistent or carries an
-    /// invalid pinned option.
-    Invalid {
-        operation: String,
-        field: Option<String>,
-        reason: String,
-    },
 }
 
 impl fmt::Display for JobFileError {
@@ -411,16 +454,6 @@ impl fmt::Display for JobFileError {
                 "This job file uses format version {found}, but this Chipwise reads versions up to {supported}. Update Chipwise to open it."
             ),
             Self::Malformed(reason) => write!(f, "The job file could not be read: {reason}"),
-            Self::Invalid {
-                operation,
-                field: Some(field),
-                reason,
-            } => write!(f, "Operation {operation}, option {field}: {reason}"),
-            Self::Invalid {
-                operation,
-                field: None,
-                reason,
-            } => write!(f, "Operation {operation}: {reason}"),
         }
     }
 }
@@ -465,50 +498,60 @@ pub fn check_version(job: &Value) -> Result<u32, JobFileError> {
 
 /// Read a job file of any supported version.
 pub fn read_job(bytes: &[u8]) -> Result<Job, JobFileError> {
-    let value: Value =
-        serde_json::from_slice(bytes).map_err(|error| JobFileError::Malformed(error.to_string()))?;
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|error| JobFileError::Malformed(error.to_string()))?;
     read_job_value(value)
 }
 
 /// Read a parsed job object of any supported version.
 pub fn read_job_value(value: Value) -> Result<Job, JobFileError> {
     if !value.is_object() {
-        return Err(JobFileError::Malformed("a job must be a JSON object".into()));
+        return Err(JobFileError::Malformed(
+            "a job must be a JSON object".into(),
+        ));
     }
     check_version(&value)?;
-    let mut job: Job =
-        serde_json::from_value(value).map_err(|error| JobFileError::Malformed(error.to_string()))?;
+    let mut job: Job = serde_json::from_value(value)
+        .map_err(|error| JobFileError::Malformed(error.to_string()))?;
     upgrade(&mut job)?;
     Ok(job)
 }
 
 /// Bring a job read from any supported version to the current one: derive
-/// the missing half of each operation's kind or method, refuse a mismatch,
-/// and check its pinned options.
+/// the missing half of each operation's kind or method and refuse a
+/// mismatch. Invalid pinned options are kept as saved; the planner refuses
+/// only their operation (see [`option_problem`]).
 pub fn upgrade(job: &mut Job) -> Result<(), JobFileError> {
     for op in &mut job.operations {
         resolve_kind(op)?;
-        if let (Some(command), Some(method)) = (op.command, op.method.as_deref()) {
-            validate_options(command, method, &op.overrides).map_err(|mut errors| {
-                let first = errors.remove(0);
-                JobFileError::Invalid {
-                    operation: op.id.clone(),
-                    field: Some(first.field),
-                    reason: first.reason,
-                }
-            })?;
-        }
     }
     job.schema_version = SCHEMA_VERSION;
     Ok(())
 }
 
-fn resolve_kind(op: &mut Operation) -> Result<(), JobFileError> {
-    let invalid = |reason: String| JobFileError::Invalid {
-        operation: op.id.clone(),
-        field: None,
-        reason,
+/// One plain line naming the first pinned option the operation's method
+/// refuses, or `None` when its options are valid.
+pub fn option_problem(op: &Operation) -> Option<String> {
+    let (command, method) = match (op.command, op.method.as_deref()) {
+        (Some(command), Some(method)) if fits(&op.kind, command, method) => (command, method),
+        _ => derive_method(op).map(|(command, method)| (command, method.id))?,
     };
+    let error = value_problems(command, method, &op.overrides)
+        .err()?
+        .into_iter()
+        .next()?;
+    Some(format!("{}: {}", field_label(&error.field), error.reason))
+}
+
+fn field_label(key: &str) -> &str {
+    settings::by_client(key)
+        .or_else(|| settings::mapped().find(|setting| setting.native == key))
+        .map_or(key, |setting| setting.label)
+}
+
+fn resolve_kind(op: &mut Operation) -> Result<(), JobFileError> {
+    let id = op.id.clone();
+    let invalid = |reason: String| JobFileError::Malformed(format!("operation {id}: {reason}"));
     match (op.command, op.method.as_deref()) {
         (None, None) => {
             stamp(op, None);
@@ -522,9 +565,8 @@ fn resolve_kind(op: &mut Operation) -> Result<(), JobFileError> {
                 )));
             }
             if op.kind.is_empty() {
-                let kind = kind_for(command, method).ok_or_else(|| {
-                    invalid(format!("method {method} cannot be planned yet"))
-                })?;
+                let kind = kind_for(command, method)
+                    .ok_or_else(|| invalid(format!("method {method} cannot be planned yet")))?;
                 op.kind = kind.into();
                 return Ok(());
             }
@@ -557,9 +599,9 @@ pub fn owned_settings(command: CommandId, method: &str) -> Vec<&'static Setting>
     let Some(found) = find_method(command, method) else {
         return Vec::new();
     };
-    let strategy = found.strategy().or_else(|| {
-        kind_for(command, method).and_then(spec::spec)
-    });
+    let strategy = found
+        .strategy()
+        .or_else(|| kind_for(command, method).and_then(spec::spec));
     let Some(strategy) = strategy else {
         return Vec::new();
     };
@@ -574,14 +616,19 @@ pub fn owned_settings(command: CommandId, method: &str) -> Vec<&'static Setting>
         strategy.settings,
         strategy.inspector_common,
         strategy.inspector_fields,
-        client.and_then(|client| client.inspector_fields).unwrap_or(&[]),
+        client
+            .and_then(|client| client.inspector_fields)
+            .unwrap_or(&[]),
     ];
     for setting in lists.into_iter().flatten() {
         if !owned.iter().any(|known| std::ptr::eq(*known, *setting)) {
             owned.push(setting);
         }
     }
-    if owned.iter().any(|setting| std::ptr::eq(*setting, &settings::TABS)) {
+    if owned
+        .iter()
+        .any(|setting| std::ptr::eq(*setting, &settings::TABS))
+    {
         for setting in settings::HOLDING_TABS {
             if !owned.iter().any(|known| std::ptr::eq(*known, *setting)) {
                 owned.push(setting);
@@ -598,6 +645,26 @@ pub fn validate_options(
     method: &str,
     overrides: &Map<String, Value>,
 ) -> Result<(), Vec<OptionError>> {
+    check_options(command, method, overrides, true)
+}
+
+/// Check only the values of declared settings. Saved engine jobs pin keys
+/// a planner reads beyond its declared settings, so ownership is enforced
+/// where options are edited, not where a saved job is planned.
+pub fn value_problems(
+    command: CommandId,
+    method: &str,
+    overrides: &Map<String, Value>,
+) -> Result<(), Vec<OptionError>> {
+    check_options(command, method, overrides, false)
+}
+
+fn check_options(
+    command: CommandId,
+    method: &str,
+    overrides: &Map<String, Value>,
+    ownership: bool,
+) -> Result<(), Vec<OptionError>> {
     let owned = owned_settings(command, method);
     let mut errors = Vec::new();
     for (key, value) in overrides {
@@ -609,6 +676,9 @@ pub fn validate_options(
         }
         let reason = match owned.iter().find(|setting| names(setting, key)) {
             Some(setting) => value_error(setting, key, value),
+            None if !ownership => {
+                declared_setting(key).and_then(|setting| value_error(setting, key, value))
+            }
             None if declared(key) => Some(format!(
                 "not an option of {}",
                 method_label(command, method)
@@ -624,7 +694,11 @@ pub fn validate_options(
             });
         }
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 fn is_selection_limit(key: &str) -> bool {
@@ -636,10 +710,15 @@ fn is_selection_limit(key: &str) -> bool {
 
 /// Whether any declared setting spells this key.
 fn declared(key: &str) -> bool {
-    settings::mapped()
-        .chain(settings::HOLDING_TABS.iter().copied())
-        .any(|setting| names(setting, key))
-        || settings::by_client(key).is_some()
+    declared_setting(key).is_some()
+}
+
+fn declared_setting(key: &str) -> Option<&'static Setting> {
+    settings::by_client(key).or_else(|| {
+        settings::mapped()
+            .chain(settings::HOLDING_TABS.iter().copied())
+            .find(|setting| names(setting, key))
+    })
 }
 
 /// Whether a pinned key spells this setting. Holding tab members are
@@ -783,7 +862,9 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
         let (kept, unresolved) = split_targets(targets, accepts);
         op.targets = Some(kept);
         if let Some(unresolved) = unresolved {
-            let entry = op.unresolved_targets.get_or_insert_with(OperationTargets::default);
+            let entry = op
+                .unresolved_targets
+                .get_or_insert_with(OperationTargets::default);
             entry.faces.extend(unresolved.faces);
             entry.edges.extend(unresolved.edges);
             entry.features.extend(unresolved.features);

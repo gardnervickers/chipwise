@@ -248,7 +248,13 @@ fn invalid_overrides_are_preserved_without_reaching_native_cutting() {
     let native = draft.prepare(&part).unwrap();
     assert_eq!(native.operations[0].overrides["feed_mm_min"], 2500);
     assert_eq!(native.operations[0].overrides["floor_z_mm"], -1.);
-    assert!(!native.operations[0].overrides.contains_key("spindle_rpm"));
+    // The invalid speed travels with its operation only so the planner can
+    // refuse that operation by name; it never reaches a cut.
+    assert_eq!(native.operations[0].overrides["spindle_rpm"], -5);
+    assert_eq!(
+        authoring::option_problem(&native.operations[0]).as_deref(),
+        Some("Spindle: Enter a positive number.")
+    );
     draft
         .edit(
             "edit",

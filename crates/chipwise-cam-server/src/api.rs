@@ -916,18 +916,18 @@ async fn mutate(
                     .check_options(action, edit.target.as_deref(), &edit.body)
                     .map_err(ApiError::options)?;
                 draft
-                .edit(
-                    action,
-                    edit.target.as_deref(),
-                    &edit.body,
-                    state.current_plan(),
-                    &part,
-                )
-                .map_err(|error| {
-                    let labels =
-                        presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
-                    ApiError::invalid(labels.text(&error))
-                })?
+                    .edit(
+                        action,
+                        edit.target.as_deref(),
+                        &edit.body,
+                        state.current_plan(),
+                        &part,
+                    )
+                    .map_err(|error| {
+                        let labels =
+                            presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
+                        ApiError::invalid(labels.text(&error))
+                    })?
             }
         };
         draft.stamp_authoring();

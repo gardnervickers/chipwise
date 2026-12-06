@@ -987,7 +987,11 @@ async fn a_slot_ramps_at_its_own_ramp_feed() {
     let id = slot["id"].as_str().unwrap().to_owned();
     // Unset, it ramps at the plunge feed, and its Ramp row says so.
     let plunge = slot["params"]["plunge"]["value"].as_f64().unwrap();
-    assert_eq!(slot["params"]["ramp"]["value"].as_f64(), Some(plunge), "{slot}");
+    assert_eq!(
+        slot["params"]["ramp"]["value"].as_f64(),
+        Some(plunge),
+        "{slot}"
+    );
     assert_eq!(slot["params"]["ramp"]["source"], "calc");
     let ramps = |op: &Value| op["timeBreakdown"]["ramps"].as_f64().unwrap();
     let before = ramps(slot);
@@ -1006,7 +1010,11 @@ async fn a_slot_ramps_at_its_own_ramp_feed() {
     let snapshot = job.plan(rev(&edit)).await;
     let slot = op_by_id(&snapshot, &id);
     assert_eq!(slot["status"], "generated", "{slot}");
-    assert_eq!(slot["params"]["ramp"]["value"].as_f64(), Some(half), "{slot}");
+    assert_eq!(
+        slot["params"]["ramp"]["value"].as_f64(),
+        Some(half),
+        "{slot}"
+    );
     assert_eq!(slot["params"]["ramp"]["source"], "override");
     assert_eq!(slot["params"]["plunge"]["value"].as_f64(), Some(plunge));
     let after = ramps(slot);

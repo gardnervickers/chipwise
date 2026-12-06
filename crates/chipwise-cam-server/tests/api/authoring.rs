@@ -38,7 +38,10 @@ async fn reopen(file: Value) -> Job {
 async fn manifest_lists_the_nine_commands_and_their_methods() {
     let manifest = get("/api/manifest").await;
     let commands = manifest["commands"].as_array().unwrap();
-    let ids: Vec<_> = commands.iter().map(|command| command["id"].clone()).collect();
+    let ids: Vec<_> = commands
+        .iter()
+        .map(|command| command["id"].clone())
+        .collect();
     assert_eq!(
         ids,
         [
@@ -58,9 +61,9 @@ async fn manifest_lists_the_nine_commands_and_their_methods() {
         method["id"] == "planar" && method["available"] == false && method["kind"].is_null()
     }));
     let holes = commands[5]["methods"].as_array().unwrap();
-    assert!(holes
-        .iter()
-        .any(|method| method["id"] == "peck" && method["kind"] == "peck" && method["available"] == true));
+    assert!(holes.iter().any(|method| method["id"] == "peck"
+        && method["kind"] == "peck"
+        && method["available"] == true));
     assert!(manifest["toolpathKinds"].is_array());
 }
 
@@ -278,7 +281,13 @@ async fn unsupported_version_and_stale_revision_are_distinct_errors() {
     assert_eq!(refused["details"]["code"], "unsupported_job_version");
     assert_eq!(refused["details"]["found"], 99);
     assert_eq!(refused["details"]["supported"], 2);
-    assert!(refused["error"].as_str().unwrap().contains("Update Chipwise"), "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("Update Chipwise"),
+        "{refused}"
+    );
 
     let imported = json_request(
         "POST",
@@ -300,13 +309,50 @@ async fn unsupported_version_and_stale_revision_are_distinct_errors() {
         .await;
     let stale = json_request(
         "PATCH",
-        &job.path(&format!("/ops/{}", facing(&initial)["id"].as_str().unwrap())),
+        &job.path(&format!(
+            "/ops/{}",
+            facing(&initial)["id"].as_str().unwrap()
+        )),
         json!({"name": "A stale edit"}),
         Some(rev(&initial)),
         StatusCode::CONFLICT,
     )
     .await;
     assert_eq!(stale["details"]["rev"], rev(&renamed));
-    assert!(stale["error"].as_str().unwrap().contains("Refresh"), "{stale}");
+    assert!(
+        stale["error"].as_str().unwrap().contains("Refresh"),
+        "{stale}"
+    );
     assert_ne!(stale["details"]["code"], refused["details"]["code"]);
+}
+
+#[tokio::test]
+async fn an_invalid_saved_option_refuses_only_its_operation_on_reopen() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let face_id = facing(&initial)["id"].as_str().unwrap().to_owned();
+    let other_id = ops(&initial)
+        .find(|op| op["id"] != face_id.as_str() && op["status"] == "generated")
+        .expect("a second generated operation")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut file = get(&job.path("/file")).await;
+    // Saved before edits were checked: a negative feed on the facing pass.
+    file["ops"][&face_id]["params"] = json!({"feed": -5});
+    drop(job);
+
+    let reopened = reopen(file).await;
+    let snapshot = reopened.plan(1).await;
+    let face = op_by_id(&snapshot, &face_id);
+    // Blocked: it has no toolpath and cannot be posted.
+    assert_eq!(face["status"], "blocked", "{face}");
+    assert!(
+        face.to_string().contains("Feed: Enter a positive number."),
+        "{face}"
+    );
+    assert_eq!(op_by_id(&snapshot, &other_id)["status"], "generated");
+    // The saved value is kept as it was.
+    let saved = get(&reopened.path("/file")).await;
+    assert_eq!(pins(&saved, &face_id)["feed"], -5);
 }

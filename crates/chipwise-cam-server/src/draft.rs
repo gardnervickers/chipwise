@@ -12,8 +12,9 @@ mod tests;
 mod tool_library;
 
 use chipwise_cam::{
-    BarAxis, authoring, Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin,
-    OriginXY, OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
+    BarAxis, Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin,
+    OriginXY, OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter,
+    authoring, cutting,
     spec::{self, Unit, ValueKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
@@ -74,22 +75,6 @@ pub fn read_draft(mut file: Value) -> Result<Draft, authoring::JobFileError> {
     let mut draft: Draft = serde_json::from_value(file)
         .map_err(|error| authoring::JobFileError::Malformed(error.to_string()))?;
     draft.stamp_authoring();
-    for op in &draft.engine.operations {
-        let Some(edit) = draft.ops.get(&op.id) else {
-            continue;
-        };
-        let (Some(command), Some(method)) = (op.command, op.method.as_deref()) else {
-            continue;
-        };
-        if let Err(mut errors) = authoring::validate_options(command, method, &edit.params) {
-            let first = errors.remove(0);
-            return Err(authoring::JobFileError::Invalid {
-                operation: op.id.clone(),
-                field: Some(first.field),
-                reason: first.reason,
-            });
-        }
-    }
     Ok(draft)
 }
 
@@ -312,6 +297,7 @@ impl Draft {
             }
             if let Some(edit) = self.ops.get(&op.id) {
                 apply_op_edit(op, edit, settings)?;
+                carry_refused_options(op, edit);
             }
             chipwise_cam::finish_selection::normalize_slopes(&mut op.overrides);
         }
@@ -465,7 +451,11 @@ impl Draft {
                         && slopes.iter().any(|slope| touched.contains(*slope))
             })
             .collect();
-        if errors.is_empty() { Ok(()) } else { Err(errors) }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
     }
 
     pub fn edit(
@@ -1897,6 +1887,22 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         }
     }
     Ok(())
+}
+
+/// Pass saved options the operation's method refuses on to the planner,
+/// which refuses that operation alone and names the field.
+fn carry_refused_options(op: &mut Operation, edit: &OpEdit) {
+    let Some((command, method)) = authoring::derive_method_with(op, edit.kind.as_deref()) else {
+        return;
+    };
+    let Err(errors) = authoring::value_problems(command, method.id, &edit.params) else {
+        return;
+    };
+    for error in errors {
+        let key = native_param(&op.kind, &error.field).unwrap_or(&error.field);
+        op.overrides
+            .insert(key.to_owned(), edit.params[&error.field].clone());
+    }
 }
 
 pub(crate) fn awaiting_param(

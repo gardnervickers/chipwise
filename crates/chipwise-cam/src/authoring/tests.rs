@@ -13,8 +13,8 @@ fn listed_client_kinds() -> impl Iterator<Item = &'static str> {
 #[test]
 fn every_listed_kind_maps_to_one_method_and_back() {
     for kind in listed_client_kinds() {
-        let (command, method) = method_for_client(kind)
-            .unwrap_or_else(|| panic!("{kind} has no command and method"));
+        let (command, method) =
+            method_for_client(kind).unwrap_or_else(|| panic!("{kind} has no command and method"));
         // The method's own kind plans with the same native strategy.
         let canonical = method.kind.expect("a mapped method has a kind");
         // Drilling keeps its own planner; it is offered as the drill method.
@@ -58,14 +58,29 @@ fn every_listed_kind_maps_to_one_method_and_back() {
 fn aliases_resolve_through_their_canonical_kind() {
     let resolved = |kind| method_for_client(kind).map(|(command, method)| (command, method.id));
     assert_eq!(resolved("face"), Some((CommandId::FaceStock, "face")));
-    assert_eq!(resolved("pocket_roughing"), Some((CommandId::ClearMaterial, "pocket")));
+    assert_eq!(
+        resolved("pocket_roughing"),
+        Some((CommandId::ClearMaterial, "pocket"))
+    );
     assert_eq!(resolved("holes"), Some((CommandId::MachineHoles, "drill")));
-    assert_eq!(resolved("spot_drill"), Some((CommandId::MachineHoles, "spot")));
+    assert_eq!(
+        resolved("spot_drill"),
+        Some((CommandId::MachineHoles, "spot"))
+    );
     assert_eq!(resolved("tapping"), Some((CommandId::Thread, "tap")));
-    assert_eq!(resolved("thread_mill"), Some((CommandId::Thread, "thread_mill")));
+    assert_eq!(
+        resolved("thread_mill"),
+        Some((CommandId::Thread, "thread_mill"))
+    );
     assert_eq!(resolved("deburr"), Some((CommandId::Chamfer, "chamfer")));
-    assert_eq!(resolved("rest-rough"), Some((CommandId::ClearMaterial, "rest")));
-    assert_eq!(resolved("rest_pocket"), Some((CommandId::FinishFaces, "rest")));
+    assert_eq!(
+        resolved("rest-rough"),
+        Some((CommandId::ClearMaterial, "rest"))
+    );
+    assert_eq!(
+        resolved("rest_pocket"),
+        Some((CommandId::FinishFaces, "rest"))
+    );
 }
 
 #[test]
@@ -77,7 +92,10 @@ fn planar_trace_is_recorded_but_unavailable() {
         kind: "trace".into(),
         ..Operation::default()
     };
-    assert_eq!(derive_method(&op).map(|(_, method)| method.id), Some("planar"));
+    assert_eq!(
+        derive_method(&op).map(|(_, method)| method.id),
+        Some("planar")
+    );
 }
 
 #[test]
@@ -90,26 +108,44 @@ fn stored_kinds_derive_the_authored_choice() {
         };
         derive_method(&op).map(|(command, method)| (command.as_str(), method.id))
     };
-    assert_eq!(derive("roughing", json!({})), Some(("clear_material", "rough3d")));
+    assert_eq!(
+        derive("roughing", json!({})),
+        Some(("clear_material", "rough3d"))
+    );
     assert_eq!(
         derive("roughing", json!({"strategy": "adaptive"})),
         Some(("clear_material", "adaptive"))
     );
     assert_eq!(
-        derive("roughing", json!({"strategy": spec::adaptive::EXPERIMENTAL})),
+        derive(
+            "roughing",
+            json!({"strategy": spec::adaptive::EXPERIMENTAL})
+        ),
         Some(("clear_material", "wavefront"))
     );
     assert_eq!(derive("holes", json!({})), Some(("machine_holes", "drill")));
-    assert_eq!(derive("holes", json!({"peck_mm": 2})), Some(("machine_holes", "peck")));
+    assert_eq!(
+        derive("holes", json!({"peck_mm": 2})),
+        Some(("machine_holes", "peck"))
+    );
     assert_eq!(
         derive("holes", json!({"hole_method": "bore"})),
         Some(("machine_holes", "bore"))
     );
-    assert_eq!(derive("drilling", json!({})), Some(("machine_holes", "drill")));
+    assert_eq!(
+        derive("drilling", json!({})),
+        Some(("machine_holes", "drill"))
+    );
     assert_eq!(derive("tapping", json!({})), Some(("thread", "tap")));
-    assert_eq!(derive("rest_rough", json!({})), Some(("clear_material", "rest")));
+    assert_eq!(
+        derive("rest_rough", json!({})),
+        Some(("clear_material", "rest"))
+    );
     assert_eq!(derive("rest", json!({})), Some(("finish_faces", "rest")));
-    assert_eq!(derive("edge_chamfer", json!({})), Some(("chamfer", "chamfer")));
+    assert_eq!(
+        derive("edge_chamfer", json!({})),
+        Some(("chamfer", "chamfer"))
+    );
 }
 
 fn job_file(operation: Value) -> Vec<u8> {
@@ -122,7 +158,10 @@ fn job_file(operation: Value) -> Vec<u8> {
 
 #[test]
 fn a_missing_version_reads_as_version_one_and_writes_the_current_one() {
-    let job = read_job(&job_file(json!({"id": "a", "setup": "s1", "kind": "holes"}))).unwrap();
+    let job = read_job(&job_file(
+        json!({"id": "a", "setup": "s1", "kind": "holes"}),
+    ))
+    .unwrap();
     assert_eq!(job.schema_version, SCHEMA_VERSION);
     let op = &job.operations[0];
     assert_eq!(op.command, Some(CommandId::MachineHoles));
@@ -135,7 +174,8 @@ fn a_missing_version_reads_as_version_one_and_writes_the_current_one() {
 
 #[test]
 fn an_unsupported_version_is_its_own_error() {
-    let mut file: Value = serde_json::from_slice(&job_file(json!({"id": "a", "kind": "holes"}))).unwrap();
+    let mut file: Value =
+        serde_json::from_slice(&job_file(json!({"id": "a", "kind": "holes"}))).unwrap();
     file["schema_version"] = json!(SCHEMA_VERSION + 1);
     let error = read_job(&serde_json::to_vec(&file).unwrap()).unwrap_err();
     assert_eq!(
@@ -163,13 +203,13 @@ fn kind_is_derived_from_command_and_method_and_a_mismatch_is_refused() {
         "id": "b", "setup": "s1", "kind": "facing", "command": "machine_holes", "method": "drill",
     })))
     .unwrap_err();
-    assert!(matches!(error, JobFileError::Invalid { ref operation, .. } if operation == "b"));
+    assert!(matches!(error, JobFileError::Malformed(ref reason) if reason.contains("operation b")));
 
     let error = read_job(&job_file(json!({
         "id": "c", "setup": "s1", "kind": "holes", "command": "machine_holes",
     })))
     .unwrap_err();
-    assert!(matches!(error, JobFileError::Invalid { .. }));
+    assert!(matches!(error, JobFileError::Malformed(_)));
 }
 
 #[test]
@@ -189,24 +229,28 @@ fn pinned_options_round_trip_exactly_including_zero_and_false() {
 }
 
 #[test]
-fn invalid_options_name_the_operation_and_field() {
-    let error = read_job(&job_file(json!({
+fn invalid_options_are_kept_and_named_on_their_operation() {
+    // The file still reads; the saved value is kept for the planner to
+    // refuse that operation alone.
+    let job = read_job(&job_file(json!({
         "id": "rough", "setup": "s1", "kind": "roughing",
         "overrides": {"stepover_mm": 0},
     })))
-    .unwrap_err();
+    .unwrap();
+    let op = &job.operations[0];
+    assert_eq!(op.overrides["stepover_mm"], 0);
     assert_eq!(
-        error,
-        JobFileError::Invalid {
-            operation: "rough".into(),
-            field: Some("stepover_mm".into()),
-            reason: "Enter a positive number.".into(),
-        }
+        option_problem(op).as_deref(),
+        Some("Stepover: Enter a positive number.")
     );
     let options = |value: Value| value.as_object().cloned().unwrap();
     let check = |method, value| validate_options(CommandId::ClearMaterial, method, &options(value));
     assert!(check("adaptive", json!({"stepover": 1, "stepdown": "2"})).is_ok());
-    let errors = check("adaptive", json!({"stepover": "NaN", "peck": 1, "displayOnly": 2})).unwrap_err();
+    let errors = check(
+        "adaptive",
+        json!({"stepover": "NaN", "peck": 1, "displayOnly": 2}),
+    )
+    .unwrap_err();
     let mut fields: Vec<_> = errors.iter().map(|error| error.field.as_str()).collect();
     fields.sort();
     assert_eq!(fields, ["peck", "stepover"]);
@@ -284,7 +328,10 @@ fn drill_and_roughing_fixtures_round_trip_byte_stable() {
         {
             // Pins, including 0, 0.0 and false, come back exactly as authored.
             assert_eq!(op["overrides"], authored["overrides"], "{name}");
-            assert!(op["command"].is_string() && op["method"].is_string(), "{op}");
+            assert!(
+                op["command"].is_string() && op["method"].is_string(),
+                "{op}"
+            );
             for key in ["command", "method", "kind", "enabled"] {
                 if !authored[key].is_null() {
                     assert_eq!(op[key], authored[key], "{name}: {key}");
