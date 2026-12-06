@@ -132,6 +132,10 @@ pub enum ThreadMillForm {
     MultiForm,
 }
 
+/// Largest radial stock a reamer removes. A pilot further undersize, or
+/// none at all, is refused at the reamer's entry.
+pub const MAX_REAM_STOCK_MM: f64 = 0.25;
+
 /// The intended hole operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoleKind {
@@ -421,6 +425,7 @@ impl Holes {
                     .thread
                     .map_or(self.tap_pilot_diameter_mm, |_| Some(hole.diameter_mm)),
                 HoleKind::ThreadMill => Some(hole.diameter_mm),
+                HoleKind::Reaming => Some(hole.diameter_mm - 2.0 * MAX_REAM_STOCK_MM),
                 _ => None,
             };
             if let Some(pilot) = pilot {
@@ -428,7 +433,11 @@ impl Holes {
                     invalid(
                         job,
                         Some(hole.mouth),
-                        "Threading needs incoming stock to verify the pilot.",
+                        if self.kind == HoleKind::Reaming {
+                            "Reaming needs incoming stock to verify the pilot."
+                        } else {
+                            "Threading needs incoming stock to verify the pilot."
+                        },
                     )
                 })?;
                 // Allow the transverse uncertainty of the in-process stock
@@ -451,20 +460,30 @@ impl Holes {
                     )
                 })?;
 
-                let lead = if self.kind == HoleKind::Tapping && hole.thread.is_some() {
-                    self.tap_lead_mm.unwrap_or(self.pitch(job, hole)?)
+                let clearance = if self.kind == HoleKind::Tapping && hole.thread.is_some() {
+                    self.tap_bottom_clearance(job, hole)?
                 } else {
                     0.0
                 };
                 if pilot_levels
                     .surface
-                    .is_some_and(|level| level > tip_level - lead + tol)
+                    .is_some_and(|level| level > tip_level - clearance + tol)
                 {
-                    return Err(invalid(
-                        job,
-                        Some(hole.mouth),
-                        "Drill a pilot to the required diameter and depth before threading.",
-                    ));
+                    let message = match self.kind {
+                        HoleKind::Reaming => format!(
+                            "Drill a pilot within {:.2} mm of the reamed diameter, {:.2} mm deep, before reaming.",
+                            2.0 * MAX_REAM_STOCK_MM,
+                            mouth_level - tip_level,
+                        ),
+                        HoleKind::Tapping if hole.thread.is_some() => format!(
+                            "The tap needs a {pilot:.2} mm pilot {:.2} mm deep: {:.2} mm tip travel plus {clearance:.2} mm bottom clearance.",
+                            mouth_level - tip_level + clearance,
+                            mouth_level - tip_level,
+                        ),
+                        _ => "Drill a pilot to the required diameter and depth before threading."
+                            .into(),
+                    };
+                    return Err(invalid(job, Some(hole.mouth), message));
                 }
             }
             let Some(surface) = levels.surface else {

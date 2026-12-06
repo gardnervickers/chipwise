@@ -30,7 +30,7 @@
   "crates/chipwise-cam/src/engine/facing/tests.rs": 5,
   "crates/chipwise-cam/src/engine/facing/tests/stock.rs": 4,
   "crates/chipwise-cam/src/engine/frame.rs": 14,
-  "crates/chipwise-cam/src/engine/holes.rs": 21,
+  "crates/chipwise-cam/src/engine/holes.rs": 19,
   "crates/chipwise-cam/src/engine/holes/tests.rs": 33,
   "crates/chipwise-cam/src/engine/indexed.rs": 14,
   "crates/chipwise-cam/src/engine/next_floor.rs": 1,

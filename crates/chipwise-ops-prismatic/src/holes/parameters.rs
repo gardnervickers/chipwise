@@ -131,6 +131,21 @@ impl Holes {
         }
     }
 
+    /// Axial length of the tap's chamfered lead, which cuts partial threads.
+    /// Defaults to one pitch, a bottoming tap.
+    pub(super) fn tap_lead(&self, job: &OpInput<'_>, hole: &Hole) -> Result<f64, PlanError> {
+        self.tap_lead_mm.map_or_else(|| self.pitch(job, hole), Ok)
+    }
+
+    /// Open pilot past the tap tip for chips and spindle reversal: one pitch.
+    pub(super) fn tap_bottom_clearance(
+        &self,
+        job: &OpInput<'_>,
+        hole: &Hole,
+    ) -> Result<f64, PlanError> {
+        self.pitch(job, hole)
+    }
+
     fn requires_tool_pitch(&self, hole: &Hole) -> bool {
         self.kind == HoleKind::Tapping && hole.thread.is_some()
             || self
@@ -191,12 +206,15 @@ impl Holes {
                     hole.depth_mm + point_height(self.tool_diameter_mm) + extra
                 }
                 HoleKind::Tapping if hole.thread.is_none() => {
-                    let pitch = self.pitch(job, hole)?;
-                    hole.depth_mm - self.tap_lead_mm.unwrap_or(pitch)
+                    hole.depth_mm - self.tap_lead(job, hole)?
                 }
-                HoleKind::Tapping | HoleKind::ThreadMill => {
+                // The tap's chamfered lead cuts only partial threads. Drive
+                // the tip one lead past the full-form length.
+                HoleKind::Tapping => {
                     hole.thread.map_or(hole.depth_mm, |thread| thread.depth_mm)
+                        + self.tap_lead(job, hole)?
                 }
+                HoleKind::ThreadMill => hole.thread.map_or(hole.depth_mm, |thread| thread.depth_mm),
                 _ => hole.depth_mm,
             }
         } - self.axial_stock_mm;
@@ -207,10 +225,15 @@ impl Holes {
                 "Allowances leave no positive machining depth.",
             ));
         }
+        let full_form = if self.kind == HoleKind::Tapping && hole.thread.is_some() {
+            depth - self.tap_lead(job, hole)?
+        } else {
+            depth
+        };
         if matches!(self.kind, HoleKind::Tapping | HoleKind::ThreadMill)
             && hole
                 .thread
-                .is_some_and(|thread| depth > thread.depth_mm + 1e-8)
+                .is_some_and(|thread| full_form > thread.depth_mm + 1e-8)
         {
             return Err(invalid(
                 job,

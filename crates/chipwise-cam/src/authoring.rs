@@ -17,10 +17,14 @@ use crate::{Job, Operation, OperationTargets};
 /// The job file version this build writes.
 pub const SCHEMA_VERSION: u32 = 2;
 
+/// Largest radial stock a reamer takes. A recipe's pilot drill leaves no
+/// more, and a reamer without such a pilot is refused at its entry.
+pub const MAX_REAM_STOCK_MM: f64 = chipwise_ops_prismatic::holes::MAX_REAM_STOCK_MM;
+
 use crate::engine::spec::commands;
 pub use crate::engine::spec::commands::{
-    Command, CommandId, Method, command, commands, find_method, kind_for, method_for_client,
-    methods_for_kind,
+    Command, CommandId, Method, Recipe, RecipeStep, command, commands, find_method, kind_for,
+    method_for_client, methods_for_kind, recipes, threads_kind,
 };
 
 /// The method an operation carries out, read from its dispatch kind and the

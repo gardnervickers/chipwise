@@ -21,6 +21,8 @@ use super::{
 };
 
 const THREAD_DEPTH: f64 = 1.2;
+/// A bottoming tap's lead defaults to one pitch.
+const TAP_REACH: f64 = THREAD_DEPTH + 1.0;
 const MAJOR: &str = "m6/major-diameter";
 const DEPTH: &str = "m6/thread-depth";
 
@@ -100,10 +102,10 @@ fn m6() -> (Case, DexelStock, Cut, Cut) {
         left_hand: false,
         form: ThreadMillForm::SinglePoint,
     });
-    for spec in [&tap, &mill] {
+    for (spec, depth) in [(&tap, TAP_REACH), (&mill, THREAD_DEPTH)] {
         case.authorized_removal.insert(
             spec.id.into(),
-            RemovalVolumes::from_cylinders(vec![coupon::m6_envelope(THREAD_DEPTH)]),
+            RemovalVolumes::from_cylinders(vec![coupon::m6_envelope(depth)]),
         );
     }
     (case, stock, tap, mill)
@@ -147,7 +149,8 @@ fn m6_tap_depth_pitch_and_finite_envelope_pass_posted_replay() {
         .unwrap();
     assert_eq!(cycle.0.kind, CycleKind::RigidTap);
     assert_eq!(cycle.0.pitch, Some(1.0));
-    assert!((cycle.1.top.z - cycle.1.depth + THREAD_DEPTH).abs() < 1e-9);
+    // The tip runs one lead past the full-form thread.
+    assert!((cycle.1.top.z - cycle.1.depth + TAP_REACH).abs() < 1e-9);
 
     tap.holes.tap_pitch_mm = Some(1.25);
     let error = plan(&case, &tap, &stock, Rigid::identity(), true).unwrap_err();
@@ -160,22 +163,45 @@ fn m6_tap_depth_pitch_and_finite_envelope_pass_posted_replay() {
         }
     );
     tap.holes.tap_pitch_mm = Some(1.0);
-    let mut short_pilot = case.operations[0].path.clone();
-    for span in &mut short_pilot.spans {
-        if let Span::Cycle { holes, .. } = span {
-            holes[0].depth -= 0.7;
+    // A blind pilot must take the tap's tip travel plus one pitch of bottom
+    // clearance. 0.5 mm of full thread with a 0.3 mm lead needs 0.8 mm of
+    // tip travel and a 1.8 mm full-diameter pilot.
+    let mut blind = Cut {
+        holes: tap.holes.clone(),
+        ..tap
+    };
+    blind.holes.tap_lead_mm = Some(0.3);
+    blind.holes.holes[0].thread.as_mut().unwrap().depth_mm = 0.5;
+    let pilot_to = |full_diameter: f64| {
+        let mut pilot = case.operations[0].path.clone();
+        for span in &mut pilot.spans {
+            if let Span::Cycle { holes, .. } = span {
+                // 140 degree point on a 5 mm drill.
+                holes[0].depth = holes[0].top.z + full_diameter + 2.5 / 70_f64.to_radians().tan();
+            }
         }
-    }
-    // This shorter pilot reaches the thread depth but leaves material in
-    // front of the tap lead.
-    let short_stock = commit_pilot(&case, &short_pilot);
-    let pilot_error = plan(&case, &tap, &short_stock, Rigid::identity(), true).unwrap_err();
+        commit_pilot(&case, &pilot)
+    };
+    let blind_path = run(&case, &blind, &pilot_to(1.9), true);
+    let blind_tip = blind_path
+        .spans
+        .iter()
+        .find_map(|span| match span {
+            Span::Cycle { holes, .. } => Some(holes[0].top.z - holes[0].depth),
+            _ => None,
+        })
+        .unwrap();
+    assert!((blind_tip + 0.8).abs() < 1e-9, "{blind_tip}");
+    let pilot_error = plan(&case, &blind, &pilot_to(1.5), Rigid::identity(), true).unwrap_err();
+    assert_eq!(pilot_error.location, Some(Point3::ZERO));
     assert!(
-        pilot_error.message.contains("Drill a pilot"),
+        pilot_error
+            .message
+            .contains("0.80 mm tip travel plus 1.00 mm bottom clearance"),
         "{pilot_error}"
     );
 
-    case.expectations = observations(tap.id);
+    case.expectations = observations(tap.id, TAP_REACH);
     case.operations.push(tap.operation(path));
     assert!(
         post_case(&case, LINUXCNC)
@@ -225,7 +251,7 @@ fn m6_thread_mill_keeps_pitch_and_compensation_through_the_post() {
     for (actual, wanted) in radii.into_iter().zip(expected) {
         assert!((actual - wanted).abs() < 1e-9);
     }
-    case.expectations = observations(mill.id);
+    case.expectations = observations(mill.id, THREAD_DEPTH);
     case.operations.push(mill.operation(path.clone()));
     let text = post_case(&case, LINUXCNC).unwrap().program.text;
     assert!(
@@ -327,7 +353,9 @@ fn verify(case: &Case) {
     super::assert_report(&report);
 }
 
-fn observations(id: &'static str) -> Vec<Expected> {
+/// `depth` is the full-major depth: a plain cylindrical tap model cuts its
+/// lead at the major diameter too.
+fn observations(id: &'static str, depth: f64) -> Vec<Expected> {
     let limits = Comparison::EqualsWithin(Threshold::with_spacing(TOL, 2.0));
     let location = move || Location::at(Point3::ZERO).with_operation(id);
     vec![
@@ -353,13 +381,14 @@ fn observations(id: &'static str) -> Vec<Expected> {
                 location: Some(location()),
             })
         }),
-        Expected::custom(DEPTH, None, THREAD_DEPTH, limits, move |_, _, sweep, _| {
+        Expected::custom(DEPTH, None, depth, limits, move |_, _, sweep, _| {
             let ranges = sweep
                 .simulation
                 .ray_intervals([2.75, 0.0, 0.0], Vec3::Z.to_array())
                 .map_err(chipwise_camcheck::Error::Oracle)?;
             Ok(Measurement {
-                value: ranges.first().map_or(0.0, |range| -range[1]),
+                // No material left on the ray: the cut runs through.
+                value: ranges.first().map_or(-BOTTOM, |range| -range[1]),
                 location: Some(location()),
             })
         }),

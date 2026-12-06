@@ -451,7 +451,17 @@ pub(super) const DRILL: &[(&str, SettingOverride)] = &[
 pub(super) const PECK_DRILL: &[(&str, SettingOverride)] =
     &[("depth", ESSENTIAL), ("dwell", STANDARD)];
 
-pub(super) const SPOT: &[(&str, SettingOverride)] = &[("depth", ESSENTIAL), ("peck", STANDARD)];
+pub(super) const SPOT: &[(&str, SettingOverride)] = &[
+    ("depth", ESSENTIAL),
+    ("peck", STANDARD),
+    (
+        "cycle",
+        SettingOverride {
+            choices: Some(PLUNGE_CYCLES),
+            ..ESSENTIAL
+        },
+    ),
+];
 
 // The complete set covers the tap inspector when a thread-mill alternative exists.
 pub(super) const TAP: &[(&str, SettingOverride)] = &[
@@ -489,6 +499,13 @@ pub(super) const REAMING: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
-    ("cycle", STANDARD),
+    (
+        "cycle",
+        SettingOverride {
+            choices: Some(REAM_CYCLES),
+            default: Some(DefaultValue::Text("G85")),
+            ..STANDARD
+        },
+    ),
     ("dwell", STANDARD),
 ];
