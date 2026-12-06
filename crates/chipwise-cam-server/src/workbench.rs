@@ -172,6 +172,7 @@ workbench_assets!(
     "ui/inspector.js",
     "ui/fields.js",
     "ui/feedtable.js",
+    "ui/jobsum.js",
     "ui/compound.js",
     "ui/planes.js",
     "ui/adder.js",

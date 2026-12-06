@@ -193,6 +193,11 @@ input[type=number]{-moz-appearance:textfield}
 input::-webkit-outer-spin-button,input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 input::placeholder{color:var(--ink-2);opacity:.85}
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+/* The job in one line, in a fixed slot so it never pushes the tree. */
+#jobsum{display:flex;gap:10px;align-items:center;min-height:22px;padding:0 14px 6px;font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden}
+#jobsum:empty{visibility:hidden}
+#jobsum .left{color:#f5a524;font-size:12px;padding:1px 8px;border:1px dashed rgba(245,165,36,.6);border-radius:99px}
+#jobsum .left:hover{background:rgba(245,165,36,.12)}
 .fld{min-width:0}
 .fld.wide{grid-column:1/-1}
 .fld label{display:block;font-size:12.5px;color:var(--ink-2);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
