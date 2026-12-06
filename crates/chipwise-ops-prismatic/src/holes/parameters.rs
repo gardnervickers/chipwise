@@ -137,15 +137,6 @@ impl Holes {
         self.tap_lead_mm.map_or_else(|| self.pitch(job, hole), Ok)
     }
 
-    /// Open pilot past the tap tip for chips and spindle reversal: one pitch.
-    pub(super) fn tap_bottom_clearance(
-        &self,
-        job: &OpInput<'_>,
-        hole: &Hole,
-    ) -> Result<f64, PlanError> {
-        self.pitch(job, hole)
-    }
-
     fn requires_tool_pitch(&self, hole: &Hole) -> bool {
         self.kind == HoleKind::Tapping && hole.thread.is_some()
             || self

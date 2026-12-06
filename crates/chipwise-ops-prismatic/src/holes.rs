@@ -460,25 +460,23 @@ impl Holes {
                     )
                 })?;
 
-                let clearance = if self.kind == HoleKind::Tapping && hole.thread.is_some() {
-                    self.tap_bottom_clearance(job, hole)?
-                } else {
-                    0.0
-                };
+                // The pilot's full diameter must reach the tip: a tap's lead
+                // and a reamer cut at their nominal diameter to the tip. The
+                // drill point beyond is the chip and reversal room.
                 if pilot_levels
                     .surface
-                    .is_some_and(|level| level > tip_level - clearance + tol)
+                    .is_some_and(|level| level > tip_level + tol)
                 {
+                    let depth = mouth_level - tip_level;
                     let message = match self.kind {
                         HoleKind::Reaming => format!(
-                            "Drill a pilot within {:.2} mm of the reamed diameter, {:.2} mm deep, before reaming.",
+                            "Drill a pilot within {:.2} mm of the reamed diameter, {depth:.2} mm deep, before reaming.",
                             2.0 * MAX_REAM_STOCK_MM,
-                            mouth_level - tip_level,
                         ),
                         HoleKind::Tapping if hole.thread.is_some() => format!(
-                            "The tap needs a {pilot:.2} mm pilot {:.2} mm deep: {:.2} mm tip travel plus {clearance:.2} mm bottom clearance.",
-                            mouth_level - tip_level + clearance,
-                            mouth_level - tip_level,
+                            "The tap needs a {pilot:.2} mm pilot {depth:.2} mm deep at full diameter: {:.2} mm of full thread and a {:.2} mm lead.",
+                            depth - self.tap_lead(job, hole)?,
+                            self.tap_lead(job, hole)?,
                         ),
                         _ => "Drill a pilot to the required diameter and depth before threading."
                             .into(),

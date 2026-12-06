@@ -949,9 +949,13 @@ fn replay(
                 let thread = &group["thread"];
                 let pilot_level = if operation.kind == "holes" && thread["optional_thread"] == false
                 {
-                    // The finished thread has replaced the pilot wall above
-                    // its floor. Measure the remaining pilot at the tap lead.
-                    Some(thread["bottom_z"].as_f64().unwrap() - thread["pitch"].as_f64().unwrap())
+                    // The finished thread and the tap's one-pitch lead have
+                    // replaced the pilot wall above the tap tip. Measure the
+                    // remaining pilot just below it.
+                    Some(
+                        thread["bottom_z"].as_f64().unwrap()
+                            - 1.25 * thread["pitch"].as_f64().unwrap(),
+                    )
                 } else {
                     None
                 };
@@ -992,7 +996,17 @@ fn replay(
                         }
                         "tap" | "thread" => {
                             let pilot = group["start_diameter"].as_f64().unwrap();
-                            (q + Point2::new(radius.midpoint(pilot / 2.0), 0.0), floor)
+                            // A plain cylindrical tap model cuts its lead at
+                            // the major diameter, one pitch past the thread.
+                            let lead = if operation.kind == crate::engine::spec::targets::TAP_KIND {
+                                group["pitch"].as_f64().unwrap()
+                            } else {
+                                0.0
+                            };
+                            (
+                                q + Point2::new(radius.midpoint(pilot / 2.0), 0.0),
+                                floor - lead,
+                            )
                         }
                         _ => (q, floor),
                     };

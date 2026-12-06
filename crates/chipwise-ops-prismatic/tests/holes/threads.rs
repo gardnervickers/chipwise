@@ -163,9 +163,8 @@ fn m6_tap_depth_pitch_and_finite_envelope_pass_posted_replay() {
         }
     );
     tap.holes.tap_pitch_mm = Some(1.0);
-    // A blind pilot must take the tap's tip travel plus one pitch of bottom
-    // clearance. 0.5 mm of full thread with a 0.3 mm lead needs 0.8 mm of
-    // tip travel and a 1.8 mm full-diameter pilot.
+    // A blind pilot's full diameter must reach the tap's tip. 0.5 mm of
+    // full thread with a 0.3 mm lead needs 0.8 mm of tip travel.
     let mut blind = Cut {
         holes: tap.holes.clone(),
         ..tap
@@ -182,7 +181,7 @@ fn m6_tap_depth_pitch_and_finite_envelope_pass_posted_replay() {
         }
         commit_pilot(&case, &pilot)
     };
-    let blind_path = run(&case, &blind, &pilot_to(1.9), true);
+    let blind_path = run(&case, &blind, &pilot_to(0.9), true);
     let blind_tip = blind_path
         .spans
         .iter()
@@ -192,12 +191,12 @@ fn m6_tap_depth_pitch_and_finite_envelope_pass_posted_replay() {
         })
         .unwrap();
     assert!((blind_tip + 0.8).abs() < 1e-9, "{blind_tip}");
-    let pilot_error = plan(&case, &blind, &pilot_to(1.5), Rigid::identity(), true).unwrap_err();
+    let pilot_error = plan(&case, &blind, &pilot_to(0.6), Rigid::identity(), true).unwrap_err();
     assert_eq!(pilot_error.location, Some(Point3::ZERO));
     assert!(
-        pilot_error
-            .message
-            .contains("0.80 mm tip travel plus 1.00 mm bottom clearance"),
+        pilot_error.message.contains(
+            "pilot 0.80 mm deep at full diameter: 0.50 mm of full thread and a 0.30 mm lead"
+        ),
         "{pilot_error}"
     );
 
