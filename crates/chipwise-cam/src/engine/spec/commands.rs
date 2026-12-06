@@ -1,0 +1,669 @@
+//! The nine authored commands and the methods that carry each out, over
+//! the workbench kinds declared in this directory. `crate::authoring` reads
+//! this table; every kind spelling it needs lives here.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{StrategySpec, settings};
+use crate::Operation;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandId {
+    FaceStock,
+    ClearMaterial,
+    FinishFaces,
+    Profile,
+    MillSlot,
+    MachineHoles,
+    Thread,
+    Chamfer,
+    Trace,
+}
+
+impl CommandId {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FaceStock => "face_stock",
+            Self::ClearMaterial => "clear_material",
+            Self::FinishFaces => "finish_faces",
+            Self::Profile => "profile",
+            Self::MillSlot => "mill_slot",
+            Self::MachineHoles => "machine_holes",
+            Self::Thread => "thread",
+            Self::Chamfer => "chamfer",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+/// One way of carrying out a command.
+pub struct Method {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// The canonical workbench kind. `None` while the method has no planner.
+    pub kind: Option<&'static str>,
+    pub search: &'static [&'static str],
+}
+
+impl Method {
+    pub fn available(&self) -> bool {
+        self.kind.is_some()
+    }
+
+    /// The strategy that plans this method.
+    pub fn strategy(&self) -> Option<&'static StrategySpec> {
+        super::spec_for_client(self.kind?)
+    }
+}
+
+pub struct Command {
+    pub id: CommandId,
+    pub label: &'static str,
+    pub search: &'static [&'static str],
+    pub methods: &'static [Method],
+}
+
+const fn method(
+    id: &'static str,
+    label: &'static str,
+    kind: &'static str,
+    search: &'static [&'static str],
+) -> Method {
+    Method {
+        id,
+        label,
+        kind: Some(kind),
+        search,
+    }
+}
+
+static COMMANDS: &[Command] = &[
+    Command {
+        id: CommandId::FaceStock,
+        label: "Face stock",
+        search: &["face", "facing", "flatten", "stock top"],
+        methods: &[method("face", "Face", "facing", &["face", "facing"])],
+    },
+    Command {
+        id: CommandId::ClearMaterial,
+        label: "Clear material",
+        search: &["rough", "roughing", "clear", "pocket", "adaptive"],
+        methods: &[
+            method(
+                "adaptive",
+                "Adaptive pocket",
+                "adaptive",
+                &["adaptive", "hsm"],
+            ),
+            method(
+                "wavefront",
+                super::adaptive::EXPERIMENTAL_LABEL,
+                super::adaptive::EXPERIMENTAL,
+                &["wavefront", "adaptive", "trochoidal"],
+            ),
+            method(
+                "classic_adaptive",
+                super::adaptive::CLASSIC_LABEL,
+                super::adaptive::CLASSIC,
+                &["classic", "adaptive", "freecad"],
+            ),
+            method("rough3d", "3D roughing", "rough3d", &["3d", "rough"]),
+            method("pocket", "Pocket", "pocket", &["pocket"]),
+            method("rest", "Rest roughing", "restRough", &["rest", "leftover"]),
+            method(
+                "wrapped_pocket",
+                "Wrapped pocket",
+                super::targets::WRAPPED_POCKET,
+                &["wrapped", "rotary", "4th axis"],
+            ),
+            method(
+                "rotary_rough",
+                "Rotary rough",
+                super::targets::ROTARY_ROUGH,
+                &["rotary", "4th axis", "turn"],
+            ),
+        ],
+    },
+    Command {
+        id: CommandId::FinishFaces,
+        label: "Finish faces",
+        search: &["finish", "finishing", "surface", "floor", "wall"],
+        methods: &[
+            method("flat", "Flat finish", "flatFinish", &["flat", "floor"]),
+            method("wall", "Finish walls", "wallFinish", &["wall", "side"]),
+            method(
+                "parallel",
+                "Parallel finish",
+                "parallel",
+                &["parallel", "raster", "3d"],
+            ),
+            method(
+                "waterline",
+                "Waterline finish",
+                "waterline",
+                &["waterline", "steep"],
+            ),
+            method(
+                "scallop",
+                "Scallop finish",
+                "scallop",
+                &["scallop", "constant"],
+            ),
+            method(
+                "pencil",
+                "Pencil finishing",
+                "pencil",
+                &["pencil", "corner"],
+            ),
+            method("rest", "Rest finishing", "rest", &["rest", "leftover"]),
+            method(
+                "swarf",
+                "Swarf flank finish",
+                super::SWARF_CLIENT,
+                &["swarf", "flank"],
+            ),
+            method(
+                "rotary_finish",
+                "Rotary finish",
+                super::targets::ROTARY_FINISH,
+                &["rotary", "4th axis"],
+            ),
+        ],
+    },
+    Command {
+        id: CommandId::Profile,
+        label: "Profile",
+        search: &["profile", "contour", "outside", "cut out"],
+        methods: &[method(
+            "contour",
+            "Contour",
+            "contour",
+            &["contour", "outline"],
+        )],
+    },
+    Command {
+        id: CommandId::MillSlot,
+        label: "Mill slot",
+        search: &["slot", "keyway", "groove"],
+        methods: &[method("slot", "Slot", "slot", &["slot"])],
+    },
+    Command {
+        id: CommandId::MachineHoles,
+        label: "Machine holes",
+        search: &["hole", "holes", "drill", "bore"],
+        methods: &[
+            method("spot", "Spot drill", "spot", &["spot", "center"]),
+            method("drill", "Drill", "drill", &["drill"]),
+            method("peck", "Peck drill", "peck", &["peck", "deep"]),
+            method("bore", "Helical bore", "bore", &["bore", "helical"]),
+            method("ream", "Ream", "reaming", &["ream"]),
+            method(
+                "counterbore",
+                "Counterbore",
+                "counterbore",
+                &["counterbore", "cbore"],
+            ),
+        ],
+    },
+    Command {
+        id: CommandId::Thread,
+        label: "Thread",
+        search: &["thread", "tap", "threads"],
+        methods: &[
+            method("tap", "Tap", "tap", &["tap"]),
+            method(
+                "thread_mill",
+                "Thread mill",
+                "threadMill",
+                &["thread mill", "helical"],
+            ),
+        ],
+    },
+    Command {
+        id: CommandId::Chamfer,
+        label: "Chamfer",
+        search: &["chamfer", "deburr", "edge"],
+        methods: &[method(
+            "chamfer",
+            "Chamfer / deburr",
+            "chamfer",
+            &["chamfer", "deburr"],
+        )],
+    },
+    Command {
+        id: CommandId::Trace,
+        label: "Trace",
+        search: &["trace", "engrave", "follow"],
+        methods: &[
+            method(
+                "wrapped",
+                "Wrapped engraving",
+                super::targets::WRAPPED_TRACE,
+                &["wrapped", "engrave", "rotary"],
+            ),
+            // Planar trace has a planner but no workbench kind yet.
+            Method {
+                id: "planar",
+                label: "Trace",
+                kind: None,
+                search: &["planar", "engrave", "line"],
+            },
+        ],
+    },
+];
+
+/// Workbench aliases whose strategy's first kind is not their method.
+const CANONICAL: &[(&str, &str)] = &[
+    ("pocket_roughing", "pocket"),
+    ("holes", "drill"),
+    ("drilling", "drill"),
+];
+
+/// Dispatch kinds with no workbench kind of their own.
+const UNLISTED: &[(&str, CommandId, &str)] = &[
+    (super::targets::TRACE, CommandId::Trace, "planar"),
+    ("bore", CommandId::MachineHoles, "bore"),
+];
+
+pub fn commands() -> &'static [Command] {
+    COMMANDS
+}
+
+pub fn command(id: CommandId) -> &'static Command {
+    COMMANDS
+        .iter()
+        .find(|command| command.id == id)
+        .expect("every command is declared")
+}
+
+pub fn find_method(command: CommandId, id: &str) -> Option<&'static Method> {
+    self::command(command)
+        .methods
+        .iter()
+        .find(|method| method.id == id)
+}
+
+/// The command and method of a workbench kind, aliases included.
+pub fn method_for_client(kind: &str) -> Option<(CommandId, &'static Method)> {
+    let direct = |kind: &str| {
+        COMMANDS.iter().find_map(|command| {
+            command
+                .methods
+                .iter()
+                .find(|method| method.kind == Some(kind))
+                .map(|method| (command.id, method))
+        })
+    };
+    if let Some(found) = direct(kind) {
+        return Some(found);
+    }
+    if let Some((_, canonical)) = CANONICAL.iter().find(|(alias, _)| *alias == kind) {
+        return direct(canonical);
+    }
+    let canonical = super::spec_for_client(kind)?.client_kinds.first()?.id;
+    (canonical != kind).then(|| direct(canonical)).flatten()
+}
+
+/// Every method a stored dispatch kind can carry out.
+pub fn methods_for_kind(kind: &str) -> Vec<(CommandId, &'static Method)> {
+    if let Some(&(_, command, id)) = UNLISTED.iter().find(|(native, ..)| *native == kind) {
+        return find_method(command, id)
+            .map(|method| vec![(command, method)])
+            .unwrap_or_default();
+    }
+    let Some(strategy) = super::spec(kind).or_else(|| super::spec_for_client(kind)) else {
+        return Vec::new();
+    };
+    let mut methods = Vec::new();
+    for client in strategy.client_kinds {
+        if let Some(found) = method_for_client(client.id)
+            && !methods
+                .iter()
+                .any(|(_, known): &(CommandId, &Method)| std::ptr::eq(*known, found.1))
+        {
+            methods.push(found);
+        }
+    }
+    methods
+}
+
+/// The dispatch kind for a method with no stored kind.
+pub fn kind_for(command: CommandId, method: &str) -> Option<&'static str> {
+    let method = find_method(command, method)?;
+    match method.kind {
+        Some(_) => Some(method.strategy()?.native_kind),
+        None => UNLISTED
+            .iter()
+            .find(|(_, owner, id)| *owner == command && *id == method.id)
+            .map(|(native, ..)| *native),
+    }
+}
+
+/// The workbench kind an operation's authored choice selects among the
+/// methods its dispatch kind can carry out: the roughing strategy or the
+/// hole cycle.
+pub(crate) fn chosen_client(op: &Operation) -> Option<&'static str> {
+    let strategy = op
+        .overrides
+        .get(settings::STRATEGY.native)
+        .and_then(Value::as_str)
+        .or_else(|| {
+            super::params::STRATEGY.decode(super::params::STRATEGY.get_resolved(&op.params))
+        });
+    super::adaptive::display_kind(op)
+        .or(match strategy {
+            Some("adaptive") => Some("adaptive"),
+            Some("pocket") => Some("pocket"),
+            _ => None,
+        })
+        .or_else(|| {
+            (op.overrides.get("hole_method").and_then(Value::as_str) == Some("bore"))
+                .then_some("bore")
+        })
+        .or_else(|| {
+            let cycles = super::native_spec(&op.kind)?.display.hole_cycles?;
+            let calculated = op.calculated.as_ref()?;
+            Some(cycles.kind(
+                calculated["operation_kind"].as_str(),
+                calculated["peck_mm"].as_f64(),
+            ))
+        })
+        .or_else(|| {
+            let peck = op.overrides.get(settings::PECK.native)?.as_f64()?;
+            (peck > 0. && super::native_spec(&op.kind)?.display.hole_cycles.is_some())
+                .then_some("peck")
+        })
+}
+
+// Inline so the kind spellings stay in this directory.
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::OperationTargets;
+    use crate::authoring::*;
+    use crate::engine::spec;
+
+    fn listed_client_kinds() -> impl Iterator<Item = &'static str> {
+        spec::specs()
+            .iter()
+            .filter(|strategy| strategy.listed)
+            .flat_map(|strategy| strategy.client_kinds)
+            .map(|client| client.id)
+    }
+
+    #[test]
+    fn every_listed_kind_maps_to_one_method_and_back() {
+        for kind in listed_client_kinds() {
+            let (command, method) = method_for_client(kind)
+                .unwrap_or_else(|| panic!("{kind} has no command and method"));
+            // The method's own kind plans with the same native strategy.
+            let canonical = method.kind.expect("a mapped method has a kind");
+            // Drilling keeps its own planner; it is offered as the drill method.
+            if kind == "drilling" {
+                continue;
+            }
+            assert_eq!(
+                spec::spec_for_client(canonical).map(|strategy| strategy.native_kind),
+                spec::spec_for_client(kind).map(|strategy| strategy.native_kind),
+                "{kind} resolves to {}:{} through {canonical}",
+                command.as_str(),
+                method.id,
+            );
+            let owners = commands()
+                .iter()
+                .flat_map(|command| command.methods)
+                .filter(|candidate| candidate.kind == Some(kind))
+                .count();
+            assert!(owners <= 1, "{kind} is the kind of {owners} methods");
+        }
+        for command in commands() {
+            for method in command.methods {
+                let Some(kind) = method.kind else {
+                    assert!(!method.available());
+                    continue;
+                };
+                assert!(
+                    listed_client_kinds().any(|listed| listed == kind),
+                    "{}:{} names unlisted kind {kind}",
+                    command.id.as_str(),
+                    method.id
+                );
+                let (owner, found) = method_for_client(kind).unwrap();
+                assert_eq!(owner, command.id);
+                assert!(std::ptr::eq(found, method));
+            }
+        }
+    }
+
+    #[test]
+    fn aliases_resolve_through_their_canonical_kind() {
+        let resolved = |kind| method_for_client(kind).map(|(command, method)| (command, method.id));
+        assert_eq!(resolved("face"), Some((CommandId::FaceStock, "face")));
+        assert_eq!(
+            resolved("pocket_roughing"),
+            Some((CommandId::ClearMaterial, "pocket"))
+        );
+        assert_eq!(resolved("holes"), Some((CommandId::MachineHoles, "drill")));
+        assert_eq!(
+            resolved("spot_drill"),
+            Some((CommandId::MachineHoles, "spot"))
+        );
+        assert_eq!(resolved("tapping"), Some((CommandId::Thread, "tap")));
+        assert_eq!(
+            resolved("thread_mill"),
+            Some((CommandId::Thread, "thread_mill"))
+        );
+        assert_eq!(resolved("deburr"), Some((CommandId::Chamfer, "chamfer")));
+        assert_eq!(
+            resolved("rest-rough"),
+            Some((CommandId::ClearMaterial, "rest"))
+        );
+        assert_eq!(
+            resolved("rest_pocket"),
+            Some((CommandId::FinishFaces, "rest"))
+        );
+    }
+
+    #[test]
+    fn planar_trace_is_recorded_but_unavailable() {
+        let planar = find_method(CommandId::Trace, "planar").unwrap();
+        assert!(!planar.available());
+        assert_eq!(kind_for(CommandId::Trace, "planar"), Some("trace"));
+        let op = Operation {
+            kind: "trace".into(),
+            ..Operation::default()
+        };
+        assert_eq!(
+            derive_method(&op).map(|(_, method)| method.id),
+            Some("planar")
+        );
+    }
+
+    #[test]
+    fn stored_kinds_derive_the_authored_choice() {
+        let derive = |kind: &str, overrides: Value| {
+            let op = Operation {
+                kind: kind.into(),
+                overrides: overrides.as_object().cloned().unwrap_or_default(),
+                ..Operation::default()
+            };
+            derive_method(&op).map(|(command, method)| (command.as_str(), method.id))
+        };
+        assert_eq!(
+            derive("roughing", json!({})),
+            Some(("clear_material", "rough3d"))
+        );
+        assert_eq!(
+            derive("roughing", json!({"strategy": "adaptive"})),
+            Some(("clear_material", "adaptive"))
+        );
+        assert_eq!(
+            derive(
+                "roughing",
+                json!({"strategy": spec::adaptive::EXPERIMENTAL})
+            ),
+            Some(("clear_material", "wavefront"))
+        );
+        assert_eq!(derive("holes", json!({})), Some(("machine_holes", "drill")));
+        assert_eq!(
+            derive("holes", json!({"peck_mm": 2})),
+            Some(("machine_holes", "peck"))
+        );
+        assert_eq!(
+            derive("holes", json!({"hole_method": "bore"})),
+            Some(("machine_holes", "bore"))
+        );
+        assert_eq!(
+            derive("drilling", json!({})),
+            Some(("machine_holes", "drill"))
+        );
+        assert_eq!(derive("tapping", json!({})), Some(("thread", "tap")));
+        assert_eq!(
+            derive("rest_rough", json!({})),
+            Some(("clear_material", "rest"))
+        );
+        assert_eq!(derive("rest", json!({})), Some(("finish_faces", "rest")));
+        assert_eq!(
+            derive("edge_chamfer", json!({})),
+            Some(("chamfer", "chamfer"))
+        );
+    }
+
+    fn job_file(operation: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "setups": [{"id": "s1", "work_offset": "G54"}],
+            "operations": [operation],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_missing_version_reads_as_version_one_and_writes_the_current_one() {
+        let job = read_job(&job_file(
+            json!({"id": "a", "setup": "s1", "kind": "holes"}),
+        ))
+        .unwrap();
+        assert_eq!(job.schema_version, SCHEMA_VERSION);
+        let op = &job.operations[0];
+        assert_eq!(op.command, Some(CommandId::MachineHoles));
+        assert_eq!(op.method.as_deref(), Some("drill"));
+        let written = serde_json::to_value(&job).unwrap();
+        assert_eq!(written["schema_version"], SCHEMA_VERSION);
+        assert_eq!(written["operations"][0]["command"], "machine_holes");
+        assert_eq!(written["operations"][0]["method"], "drill");
+    }
+
+    #[test]
+    fn kind_is_derived_from_command_and_method_and_a_mismatch_is_refused() {
+        let job = read_job(&job_file(json!({
+            "id": "a", "setup": "s1", "command": "machine_holes", "method": "peck",
+        })))
+        .unwrap();
+        assert_eq!(job.operations[0].kind, "holes");
+
+        let error = read_job(&job_file(json!({
+            "id": "b", "setup": "s1", "kind": "facing", "command": "machine_holes", "method": "drill",
+        })))
+        .unwrap_err();
+        assert!(
+            matches!(error, JobFileError::Malformed(ref reason) if reason.contains("operation b"))
+        );
+
+        let error = read_job(&job_file(json!({
+            "id": "c", "setup": "s1", "kind": "holes", "command": "machine_holes",
+        })))
+        .unwrap_err();
+        assert!(matches!(error, JobFileError::Malformed(_)));
+    }
+
+    #[test]
+    fn pinned_options_round_trip_exactly_including_zero_and_false() {
+        let file = job_file(json!({
+            "id": "a", "setup": "s1", "kind": "holes",
+            "overrides": {"peck_mm": 0, "dwell_s": 0.0, "stepover_mm": 1.5},
+        }));
+        let job = read_job(&file).unwrap();
+        let written = serde_json::to_vec(&job).unwrap();
+        let again = read_job(&written).unwrap();
+        assert_eq!(serde_json::to_vec(&again).unwrap(), written);
+        assert_eq!(
+            Value::Object(again.operations[0].overrides.clone()),
+            json!({"peck_mm": 0, "dwell_s": 0.0, "stepover_mm": 1.5})
+        );
+    }
+
+    #[test]
+    fn invalid_options_are_kept_and_named_on_their_operation() {
+        // The file still reads; the saved value is kept for the planner to
+        // refuse that operation alone.
+        let job = read_job(&job_file(json!({
+            "id": "rough", "setup": "s1", "kind": "roughing",
+            "overrides": {"stepover_mm": 0},
+        })))
+        .unwrap();
+        let op = &job.operations[0];
+        assert_eq!(op.overrides["stepover_mm"], 0);
+        assert_eq!(
+            option_problem(op).as_deref(),
+            Some("Stepover: Enter a positive number.")
+        );
+        let options = |value: Value| value.as_object().cloned().unwrap();
+        let check =
+            |method, value| validate_options(CommandId::ClearMaterial, method, &options(value));
+        assert!(check("adaptive", json!({"stepover": 1, "stepdown": "2"})).is_ok());
+        let errors = check(
+            "adaptive",
+            json!({"stepover": "NaN", "peck": 1, "displayOnly": 2}),
+        )
+        .unwrap_err();
+        let mut fields: Vec<_> = errors.iter().map(|error| error.field.as_str()).collect();
+        fields.sort();
+        assert_eq!(fields, ["peck", "stepover"]);
+        assert!(check("adaptive", json!({"strategy": 3})).is_err());
+        // Selection limits are left to finish_selection's local refusals.
+        assert!(
+            validate_options(
+                CommandId::FinishFaces,
+                "parallel",
+                &options(json!({"slopeMin": 60, "slopeMax": 30})),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn changing_method_keeps_shared_pins_and_sets_aside_unusable_picks() {
+        let mut op = Operation {
+            id: "a".into(),
+            kind: "holes".into(),
+            command: Some(CommandId::MachineHoles),
+            method: Some("drill".into()),
+            overrides: json!({"peck_mm": 1.0, "spindle_rpm": 3000, "tool": "T1"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+            targets: Some(OperationTargets {
+                faces: vec![4],
+                features: vec!["hole-1".into()],
+                ..OperationTargets::default()
+            }),
+            ..Operation::default()
+        };
+        let removed = change_method(&mut op, CommandId::FaceStock, "face");
+        assert_eq!(removed, ["peck_mm"]);
+        assert_eq!(op.kind, "facing");
+        assert_eq!(op.method.as_deref(), Some("face"));
+        assert!(op.overrides.contains_key("spindle_rpm"));
+        assert!(op.overrides.contains_key("tool"));
+        let unresolved = op.unresolved_targets.as_ref().unwrap();
+        assert_eq!(unresolved.features, ["hole-1"]);
+        // Nothing is widened: the kept selection holds only what was picked.
+        let kept = op.targets.as_ref().unwrap();
+        assert_eq!(kept.faces, [4]);
+        assert!(kept.features.is_empty() && kept.filter.is_none());
+    }
+}

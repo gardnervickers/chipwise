@@ -297,7 +297,7 @@ fn library(name: &str) -> Json<&'static Value> {
 #[serde(rename_all = "camelCase")]
 enum Import {
     Sample(String),
-    Saved(Box<Draft>),
+    Saved(Value),
 }
 
 async fn create(
@@ -335,7 +335,7 @@ async fn create(
                         "Saved draft exceeds 2 MiB",
                     ));
                 }
-                saved = Some(serde_json::from_slice(&bytes).map_err(ApiError::internal_json)?);
+                saved = Some(crate::read_saved_draft(&bytes)?);
                 continue;
             }
             if field.name() != Some("file") {
@@ -415,7 +415,13 @@ async fn create(
                 };
                 (session, true)
             }
-            Import::Saved(draft) => (app.reopen(*draft, None)?, false),
+            Import::Saved(draft) => (
+                app.reopen(
+                    crate::draft::read_draft(draft).map_err(ApiError::job_file)?,
+                    None,
+                )?,
+                false,
+            ),
         }
     };
     let earlier = if fresh {
@@ -840,8 +846,7 @@ async fn mutate(
         let mut draft = state.editable_draft().clone();
         let extra = match edit.action {
             "restore" => {
-                draft =
-                    serde_json::from_value::<Draft>(edit.body).map_err(ApiError::internal_json)?;
+                draft = crate::draft::read_draft(edit.body).map_err(ApiError::job_file)?;
                 if draft.engine.step.sha256 != part.sha256 {
                     return Err(ApiError::invalid(
                         "Job file SHA-256 does not match the uploaded STEP",
@@ -906,20 +911,26 @@ async fn mutate(
                         presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
                     ApiError::invalid(labels.text(&error))
                 })?,
-            action => draft
-                .edit(
-                    action,
-                    edit.target.as_deref(),
-                    &edit.body,
-                    state.current_plan(),
-                    &part,
-                )
-                .map_err(|error| {
-                    let labels =
-                        presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
-                    ApiError::invalid(labels.text(&error))
-                })?,
+            action => {
+                draft
+                    .check_options(action, edit.target.as_deref(), &edit.body)
+                    .map_err(ApiError::options)?;
+                draft
+                    .edit(
+                        action,
+                        edit.target.as_deref(),
+                        &edit.body,
+                        state.current_plan(),
+                        &part,
+                    )
+                    .map_err(|error| {
+                        let labels =
+                            presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
+                        ApiError::invalid(labels.text(&error))
+                    })?
+            }
         };
+        draft.stamp_authoring();
         app.persist(&id, rev, &draft)?;
         let prior_draft = state.draft.clone();
         match edit.action {

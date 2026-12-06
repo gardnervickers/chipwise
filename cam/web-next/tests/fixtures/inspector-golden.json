@@ -2328,6 +2328,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "cutOverHoles",
+      "label": "Cut over holes up to",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "50"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "finishPasses",
       "label": "Finish Passes",
       "unit": "",
@@ -7213,6 +7222,15 @@
       "unit": "",
       "type": "checkbox",
       "value": true
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "cutOverHoles",
+      "label": "Cut over holes up to",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "50"
     },
     {
       "section": "More parameters / Strategy",

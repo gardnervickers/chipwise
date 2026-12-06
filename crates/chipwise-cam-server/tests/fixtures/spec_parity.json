@@ -265,6 +265,12 @@
       "finish": false,
       "errors": "8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8"
     },
+    "cut_over_holes_mm": {
+      "client": "cutOverHoles",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
     "cycle": {
       "client": "cycle",
       "unit": "",
@@ -1610,6 +1616,10 @@
           null,
           "TTTTTT"
         ],
+        "cut_over_holes_mm": [
+          null,
+          "TTTTTT"
+        ],
         "cycle": [
           null,
           "TTTTTT"
@@ -2887,6 +2897,10 @@
         ],
         "cut_direction": [
           "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_over_holes_mm": [
+          "cut_over_holes_mm",
           "FFFFFF"
         ],
         "feed": [
@@ -5561,6 +5575,7 @@
         "passAngle",
         "linking",
         "boundaryCleanup",
+        "cutOverHoles",
         "cutDirection",
         "containment",
         "clearance",

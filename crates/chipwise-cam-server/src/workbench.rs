@@ -763,6 +763,27 @@ fn toolpath_stages() -> Value {
         .collect()
 }
 
+/// The nine authored commands and the methods that carry each out.
+fn authored_commands() -> Value {
+    chipwise_cam::authoring::commands()
+        .iter()
+        .map(|command| {
+            json!({
+                "id": command.id,
+                "label": command.label,
+                "search": command.search,
+                "methods": command.methods.iter().map(|method| json!({
+                    "id": method.id,
+                    "label": method.label,
+                    "kind": method.kind,
+                    "search": method.search,
+                    "available": method.available(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn manifest() -> &'static Value {
     static MANIFEST: OnceLock<Value> = OnceLock::new();
     MANIFEST.get_or_init(|| {
@@ -771,6 +792,7 @@ pub(crate) fn manifest() -> &'static Value {
             "version": 1,
             "toolpathKinds": with_picker(with_operation_steps(libraries["operationKinds"].clone())),
             "toolpathStages": toolpath_stages(),
+            "commands": authored_commands(),
             "operationRoute": operation_route(),
             "entityKinds": with_steps(entity_kinds()),
             "setupRoute": setup_route(),

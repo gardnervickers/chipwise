@@ -14,7 +14,7 @@ use chipwise_sim::{motion::interpret_with_kinematics, stock::StockShape};
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
-use crate::{draft::Draft, output, presentation::DiagnosticLabels, program::LoweredSetup};
+use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
 
 const OPERATIONS: [(&str, &str, f64, f64, Vec3); 2] = [
     (
@@ -44,7 +44,7 @@ async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part, machine: &
     draft["settings"]["workholding"] = json!("none");
     draft["settings"]["prefs"]["keepOperationOrder"] = json!(true);
     draft["engine"]["setups"] = json!([{"id":"top","side":"top","fixture":"none"}]);
-    let typed: Draft = serde_json::from_value(draft.clone()).unwrap();
+    let typed = crate::draft::read_draft(draft.clone()).unwrap();
     let recognized = chipwise_cam::Planner::default()
         .plan_preview_with_registry(part, typed.prepare(part).unwrap(), &NextRegistry::default())
         .unwrap();
