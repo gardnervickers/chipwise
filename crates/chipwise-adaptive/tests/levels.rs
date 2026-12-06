@@ -133,3 +133,63 @@ fn empty_input_plans_nothing() {
     let out = level(Vec::new(), Vec::new());
     assert!(out.motions.is_empty());
 }
+
+/// A closed slot too narrow for a round orbit: the entry is a racetrack
+/// along the slot, and the slot is then cleared.
+#[test]
+fn narrow_closed_slot_enters_by_racetrack() {
+    // Slot 14.4 wide and 60 long: tool centres have 2.4 mm of width.
+    let out = plan(&Input {
+        radius: R,
+        width_of_cut: W,
+        domain: vec![rect(6.0, 6.0, 8.4, 54.0)],
+        material: vec![rect(0.0, 0.0, 14.4, 60.0)],
+        cell: None,
+        min_clearing_width: Some(2.0),
+        link_clearance: None,
+    });
+    let entry = &out.motions[0];
+    assert_eq!(entry.kind, Kind::Helix);
+    assert_eq!(entry.points.first(), entry.points.last());
+    let span = |axis: usize| {
+        let values = entry.points.iter().map(|p| p[axis]);
+        values.clone().fold(f64::MIN, f64::max) - values.fold(f64::MAX, f64::min)
+    };
+    assert!(
+        span(0) < 4.0 && span(1) > 2.0 * R,
+        "{} x {}",
+        span(0),
+        span(1)
+    );
+    for p in &entry.points {
+        assert!((6.0..=8.4).contains(&p[0]) && (6.0..=54.0).contains(&p[1]));
+    }
+    let corners = 4.0 * (1.0 - std::f64::consts::FRAC_PI_4) * R * R;
+    assert!(
+        out.left_area < corners + 0.03 * out.target_area,
+        "left {}",
+        out.left_area
+    );
+}
+
+/// A round bore: the spiral out ends on an even skin, with no wedge left
+/// where its last lap began.
+#[test]
+fn bore_spiral_closes_its_last_lap() {
+    let circle = |radius: f64| -> Vec<P> {
+        (0..180)
+            .map(|k| {
+                let a = k as f64 / 180.0 * std::f64::consts::TAU;
+                [20.0 + radius * a.cos(), 20.0 + radius * a.sin()]
+            })
+            .collect()
+    };
+    let out = level(vec![circle(5.0)], vec![circle(11.0)]);
+    assert_eq!(out.rejected_passes, 0);
+    // What stays is the wall margin: a skin under 0.1 mm round the bore.
+    assert!(
+        out.left_area < 0.1 * std::f64::consts::TAU * 11.0,
+        "left {}",
+        out.left_area
+    );
+}

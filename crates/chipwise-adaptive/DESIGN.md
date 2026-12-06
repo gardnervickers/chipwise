@@ -141,6 +141,14 @@ A component of `D` that touches free space starts in air. A closed one gets a
 helix at the point of greatest clearance, and the helix disc joins the
 cleared set.
 
+Where the pocket is too narrow for a round orbit of a quarter of the tool
+radius, the entry is a racetrack along the longest clear line through that
+point. The caller descends along whichever loop it is given.
+
+Where a spiral stops, its last lap leaves a small wedge where that lap
+began. The pass runs on round the same guide until the wedge is cut. This
+applies only to a wedge too small to be a pass of its own.
+
 ## 4. Stronger guarantees, kept separate
 
 - **Engagement near-constant, not only bounded.** Property: width of cut
@@ -181,6 +189,9 @@ independent and are not yet planned in parallel.
   Classic cuts it with short moves. Which is wanted is the owner's call.
 - Where a spiral ends, the held roll-out steps radially back by about one
   width of cut. It is in air, but it is a kink.
+- With the default minimum clearing width the racetrack entry only serves
+  pockets between that width and the smallest round orbit, a band under a
+  millimetre wide for a 10 mm tool.
 - Patent position: this is in the same public family as FreeCAD's adaptive
   (engagement-controlled stepping). No legal analysis has been done. It does
   not use backfill moves, trochoidal loops inserted at corners, or
