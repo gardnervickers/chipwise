@@ -449,10 +449,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -496,10 +492,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -547,10 +539,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -594,10 +582,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -641,10 +625,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -1073,10 +1053,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1120,10 +1096,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1171,10 +1143,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1218,10 +1186,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1265,10 +1229,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -1732,10 +1692,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1779,10 +1735,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1830,10 +1782,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1877,10 +1825,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -1924,10 +1868,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -2356,10 +2296,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2403,10 +2339,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2454,10 +2386,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2501,10 +2429,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2548,10 +2472,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -3006,10 +2926,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3053,10 +2969,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3104,10 +3016,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3151,10 +3059,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3198,10 +3102,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -3710,10 +3610,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3757,10 +3653,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3808,10 +3700,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3855,10 +3743,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -3902,10 +3786,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -4414,10 +4294,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4461,10 +4337,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4512,10 +4384,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4559,10 +4427,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -4606,10 +4470,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -5019,10 +4879,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5066,10 +4922,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5117,10 +4969,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5164,10 +5012,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5211,10 +5055,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -5708,10 +5548,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5755,10 +5591,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5806,10 +5638,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5853,10 +5681,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -5900,10 +5724,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -6389,10 +6209,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6436,10 +6252,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6487,10 +6299,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6534,10 +6342,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -6581,10 +6385,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -7405,10 +7205,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -7452,10 +7248,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -7503,10 +7295,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -7550,10 +7338,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -7597,10 +7381,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -8102,10 +7882,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -8155,10 +7931,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -8216,10 +7988,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -8271,10 +8039,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -8324,10 +8088,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -8831,10 +8591,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -8884,10 +8640,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -8945,10 +8697,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9000,10 +8748,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9053,10 +8797,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -9457,10 +9197,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9510,10 +9246,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -9571,10 +9303,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9626,10 +9354,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -9679,10 +9403,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -10044,10 +9764,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -10097,10 +9813,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -10158,10 +9870,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -10213,10 +9921,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -10266,10 +9970,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -10871,10 +10571,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -10924,10 +10620,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -10985,10 +10677,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -11040,10 +10728,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -11093,10 +10777,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -11698,10 +11378,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -11751,10 +11427,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -11812,10 +11484,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -11867,10 +11535,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -11920,10 +11584,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -12391,10 +12051,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12444,10 +12100,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -12505,10 +12157,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12560,10 +12208,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -12613,10 +12257,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -13026,10 +12666,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -13079,10 +12715,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -13140,10 +12772,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -13195,10 +12823,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -13248,10 +12872,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -13622,10 +13242,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -13669,10 +13285,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -13720,10 +13332,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -13767,10 +13375,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -13814,10 +13418,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -14246,10 +13846,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -14299,10 +13895,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -14360,10 +13952,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -14415,10 +14003,6 @@
                 "label": "Selection"
               },
               {
-                "value": "origin",
-                "label": "Origin (absolute)"
-              },
-              {
                 "value": "holeTop",
                 "label": "Hole top"
               },
@@ -14468,10 +14052,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               },
               {
                 "value": "holeTop",
@@ -14871,10 +14451,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -14918,10 +14494,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -14969,10 +14541,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15016,10 +14584,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15063,10 +14627,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -15417,10 +14977,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15464,10 +15020,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15515,10 +15067,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15562,10 +15110,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -15609,10 +15153,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -16197,10 +15737,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16244,10 +15780,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16295,10 +15827,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16342,10 +15870,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16389,10 +15913,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -16900,10 +16420,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16947,10 +16463,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -16998,10 +16510,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17045,10 +16553,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17092,10 +16596,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -17598,10 +17098,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17645,10 +17141,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17696,10 +17188,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17743,10 +17231,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -17790,10 +17274,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -18062,10 +17542,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18109,10 +17585,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18160,10 +17632,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18207,10 +17675,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18254,10 +17718,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -18514,10 +17974,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18561,10 +18017,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18612,10 +18064,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18659,10 +18107,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -18706,10 +18150,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -18991,10 +18431,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19038,10 +18474,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19089,10 +18521,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19136,10 +18564,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19183,10 +18607,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -19442,10 +18862,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19489,10 +18905,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19540,10 +18952,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19587,10 +18995,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -19634,10 +19038,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }

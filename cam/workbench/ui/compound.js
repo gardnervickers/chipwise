@@ -215,6 +215,9 @@ const heights = {
         <summary><i class="sw"></i><b>${h(row.label)}</b><span class="num">${h(levelText(row))}</span><small>${h(row.source)}</small></summary></details>`;
       const from = p[`${slot.key}.from`];
       const refs = [['', 'Automatic'], ...slot.references.map((r) => [r.value, r.label])];
+      // A saved job may hold a reference no longer offered, such as an
+      // absolute Z; it still reads as what it is until changed.
+      if (from && !refs.some(([v]) => v === from)) refs.push([from, 'Fixed Z']);
       const point = state.value?.[slot.key]?.point;
       const picking = live && ctx.liveSlot === slot.key;
       const shown = row.z == null && row.set ? resolved(now[slot.key]) || '—' : levelText(row);
@@ -226,8 +229,7 @@ const heights = {
       return `<details class="hrow${row.set ? ' set' : ''}${picking ? ' live' : ''}" data-id="h-${h(slot.key)}" data-height="${h(slot.key)}" style="--hc:${row.color}"${picking ? ' open' : ''}>
         <summary><i class="sw"></i><b>${h(slot.label)}</b><span class="num">${h(shown)}</span><small>${h(row.source)}</small></summary>
         <div class="fields">${select(`${slot.key}.from`, 'From', from, refs, !editable)}
-        ${from ? input(`${slot.key}.offset`, 'Offset', p[`${slot.key}.offset`], {disabled:!editable, placeholder:0}) : ''}${extra}${pick}</div>
-        ${picking ? `<p class="note">Picking the ${h(slot.label.toLowerCase())}…</p>` : ''}</details>`;
+        ${from ? input(`${slot.key}.offset`, 'Offset', p[`${slot.key}.offset`], {disabled:!editable, placeholder:0}) : ''}${extra}${pick}</div></details>`;
     }).join('');
     let body = `<div class="hrows">${rows}</div>`;
     if (block.retraction) body += select('retraction', 'Moves between passes', p.retraction, RETRACTION, !editable);
