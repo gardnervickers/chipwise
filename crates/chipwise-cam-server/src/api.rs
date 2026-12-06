@@ -92,6 +92,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/ops/{op}", patch(edit_op).delete(delete_op))
         .route("/api/jobs/{id}/ops/{op}/duplicate", post(duplicate))
         .route("/api/jobs/{id}/ops/{op}/split-indexes", post(split_indexes))
+        .route("/api/jobs/{id}/ops/{op}/method", post(change_method))
         .route("/api/jobs/{id}/suggest", post(suggest))
         .route(
             "/api/jobs/{id}/setups/suggest-indexes",
@@ -905,6 +906,9 @@ async fn mutate(
                 draft = target.clone();
                 json!({"label":label})
             }
+            "method" => draft
+                .change_method(edit.target.as_deref().unwrap_or(""), &edit.body)
+                .map_err(ApiError::invalid)?,
             "batch" => workbench::apply_batch(&mut draft, &edit.body, state.current_plan(), &part)
                 .map_err(|error| {
                     let labels =
@@ -1097,6 +1101,7 @@ macro_rules! targeted_edit {
 targeted_edit!(duplicate, "duplicate", "Duplicate operation");
 targeted_edit!(split_indexes, "split_indexes", "Split into fixed indexes");
 targeted_edit!(delete_op, "delete", "Delete operation");
+targeted_edit!(change_method, "method", "Change operation method");
 targeted_edit!(accept, "accept", "Accept verification note");
 
 #[derive(Clone)]
