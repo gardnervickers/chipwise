@@ -1,0 +1,15 @@
+{
+  "setups": [{"id": "top", "work_offset": "G54"}],
+  "operations": [
+    {
+      "id": "drill-1",
+      "setup": "top",
+      "kind": "holes",
+      "command": "machine_holes",
+      "method": "peck",
+      "name": "Peck drill",
+      "overrides": {"peck_mm": 1.5, "dwell_s": 0, "chip_break_mm": 0.0, "spindle_rpm": 2400},
+      "targets": {"features": ["hole-3"]}
+    }
+  ]
+}

@@ -375,7 +375,7 @@ impl App {
                 ApiError::internal(error)
             }
         })?;
-        let persisted: Saved = serde_json::from_slice(&persisted).map_err(ApiError::internal)?;
+        let persisted = Saved::read(&persisted)?;
         let step = &persisted.draft.engine.step;
         if !valid_sha(&step.sha256) {
             return Err(ApiError::internal("Invalid saved STEP fingerprint"));
@@ -410,8 +410,7 @@ impl App {
                     if id == than || Uuid::parse_str(id).is_err() {
                         return None;
                     }
-                    let saved: Saved =
-                        serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
+                    let saved = Saved::read(&fs::read(entry.path()).ok()?).ok()?;
                     let matches = saved.rev > 1 && saved.draft.engine.step.sha256 == sha;
                     matches.then_some((
                         entry.metadata().ok()?.modified().ok()?,
@@ -1015,9 +1014,25 @@ fn step_error(status: StatusCode, message: &str, name: &str, sha: &str) -> ApiEr
 }
 
 #[derive(Deserialize)]
+struct SavedFile {
+    rev: u64,
+    draft: Value,
+}
+
 struct Saved {
     rev: u64,
     draft: Draft,
+}
+
+impl Saved {
+    /// Read a workspace save; its draft goes through the versioned job reader.
+    fn read(bytes: &[u8]) -> Result<Self, ApiError> {
+        let file: SavedFile = serde_json::from_slice(bytes).map_err(ApiError::internal)?;
+        Ok(Self {
+            rev: file.rev,
+            draft: crate::draft::read_draft(file.draft).map_err(ApiError::job_file)?,
+        })
+    }
 }
 
 #[derive(Serialize)]

@@ -66,6 +66,36 @@ impl ApiError {
         Self::invalid(error.to_string())
     }
 
+    /// A job file this build cannot open, with what the reader found.
+    fn job_file(error: chipwise_cam::authoring::JobFileError) -> Self {
+        use chipwise_cam::authoring::JobFileError;
+        let details = match &error {
+            JobFileError::UnsupportedVersion { found, supported } => json!({
+                "code": "unsupported_job_version", "found": found, "supported": supported,
+            }),
+            JobFileError::Malformed(_) => json!({"code": "malformed_job"}),
+        };
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: error.to_string(),
+            details: Some(details),
+        }
+    }
+
+    /// Pinned options the operation's method refuses, one per field.
+    fn options(errors: Vec<chipwise_cam::authoring::OptionError>) -> Self {
+        let message = errors
+            .iter()
+            .map(|error| format!("{}: {}", error.field, error.reason))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message,
+            details: Some(json!({"code": "invalid_options", "fields": errors})),
+        }
+    }
+
     fn internal(error: impl std::fmt::Display) -> Self {
         eprintln!("chipwise-cam: {error}");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Local CAM service error")
@@ -128,14 +158,20 @@ pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
     read_job_with_draft(part, bytes).map(|(job, _)| job)
 }
 
+/// Read a saved workbench draft upload through the versioned job reader.
+fn read_saved_draft(bytes: &[u8]) -> Result<draft::Draft, ApiError> {
+    let file: Value = serde_json::from_slice(bytes).map_err(ApiError::internal_json)?;
+    draft::read_draft(file).map_err(ApiError::job_file)
+}
+
 fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::Draft>), String> {
     let file: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if !file["engine"].is_object() {
-        return serde_json::from_value(file)
+        return chipwise_cam::authoring::read_job_value(file)
             .map(|job| (job, None))
             .map_err(|error| error.to_string());
     }
-    let draft: draft::Draft = serde_json::from_value(file).map_err(|error| error.to_string())?;
+    let draft = draft::read_draft(file).map_err(|error| error.to_string())?;
     let limitations = draft.limitations_details();
     if !limitations.is_empty() {
         return Err(limitations

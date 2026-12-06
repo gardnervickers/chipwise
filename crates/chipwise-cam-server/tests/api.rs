@@ -3,6 +3,8 @@
 
 #[path = "api/adaptive_experimental.rs"]
 mod adaptive_experimental;
+#[path = "api/authoring.rs"]
+mod authoring;
 #[path = "api/common.rs"]
 mod common;
 #[path = "api/coolant.rs"]

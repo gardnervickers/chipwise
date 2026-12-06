@@ -1,5 +1,6 @@
 //! Native STEP recognition, the job model, and canonical strategy dispatch.
 
+pub mod authoring;
 pub mod auto_index;
 mod catalogs;
 pub mod chain;
@@ -1181,25 +1182,35 @@ fn plan_with_assemblies(
                     "settings":selection_issues.iter().cloned().collect::<BTreeMap<_,_>>()
                 });
             }
-            let operation_index_result = if !operation.enabled
-                || !registry.supports(&operation.kind)
-                || !selection_issues.is_empty()
-            {
-                Ok(None)
-            } else if engine::spec::turns_during_cut(&operation.kind) {
-                // The rotary turns while it cuts, so lowering chooses its
-                // angles along the path instead of holding one index.
-                Ok(None)
-            } else if let Some(mount) = &mount {
-                engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
-            } else if operation.orientation.is_some() {
-                Err(engine::NextPlanError::Input {
-                    operation: id.clone(),
-                    message: "Indexed operations require a rotary profile with TCP".into(),
-                })
-            } else {
-                Ok(None)
-            };
+            // A saved option the method refuses stops only this operation.
+            let option_problem = selection_issues
+                .is_empty()
+                .then(|| authoring::option_problem(operation))
+                .flatten();
+            if let Some(reason) = &option_problem {
+                target["refusal"] = json!(reason);
+                outcome["diagnostic"] = json!({
+                    "code":"invalid_option", "stage":"Selection", "detail":reason,
+                });
+            }
+            let refused_inputs = !selection_issues.is_empty() || option_problem.is_some();
+            let operation_index_result =
+                if !operation.enabled || !registry.supports(&operation.kind) || refused_inputs {
+                    Ok(None)
+                } else if engine::spec::turns_during_cut(&operation.kind) {
+                    // The rotary turns while it cuts, so lowering chooses its
+                    // angles along the path instead of holding one index.
+                    Ok(None)
+                } else if let Some(mount) = &mount {
+                    engine::indexed::resolve(&kinematics, mount, operation, near).map(Some)
+                } else if operation.orientation.is_some() {
+                    Err(engine::NextPlanError::Input {
+                        operation: id.clone(),
+                        message: "Indexed operations require a rotary profile with TCP".into(),
+                    })
+                } else {
+                    Ok(None)
+                };
             let (index, operation_setup) = match operation_index_result {
                 Ok(Some(index)) if !target["refusal"].is_string() => {
                     match engine::indexed::prepare(
@@ -1281,7 +1292,7 @@ fn plan_with_assemblies(
                     outcome["diagnostic"] = json!({"code":kind,"stage":"Stock"});
                     None
                 }
-                _ if operation.enabled && !selection_issues.is_empty() => {
+                _ if operation.enabled && refused_inputs => {
                     outcome["status"] = json!("refused");
                     outcome["reason"] = target["refusal"].clone();
                     None
