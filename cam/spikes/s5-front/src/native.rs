@@ -322,16 +322,17 @@ impl LivePattern<'_> {
             settled(&prepared.stream);
         }
         // Stock left only in fragments too small to be worth a cut, or only
-        // where no pass may go by design, is nothing left to rough, not a
-        // planning failure.
+        // where this tool cannot go, is nothing left to rough, not a
+        // planning failure. Stock in regions narrower than the planner's
+        // minimum clearing width is not: the tool fits there, and the
+        // refusal reports it.
         if pass_count == 0
             && (!removable
                 || prepared.gaps.iter().all(|gap| {
                     gap.area_mm2 < FRAGMENT_REMOVAL_MM2
                         || matches!(
                             gap.reason,
-                            AdaptiveGapReason::NarrowerThanMinimumClearingWidth
-                                | AdaptiveGapReason::OutsideToolReach
+                            AdaptiveGapReason::OutsideToolReach
                                 | AdaptiveGapReason::CentreClearanceMargin
                         )
                 }))
