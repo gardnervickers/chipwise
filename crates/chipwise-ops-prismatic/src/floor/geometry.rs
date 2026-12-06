@@ -133,6 +133,7 @@ impl<'a> Floors<'a> {
         tip: f64,
         corner: f64,
         wall: f64,
+        fill_openings: bool,
         options: OffsetOptions,
     ) -> Result<Region2, PlanError> {
         let mut region = Region2::from_projected_triangles(
@@ -142,6 +143,9 @@ impl<'a> Floors<'a> {
             options.tolerance_mm,
         )
         .map_err(|error| planar_at(ctx, "selected floor outline", error))?;
+        if fill_openings {
+            region = fill_openings_in(ctx, &region, options)?;
+        }
 
         // Free edges stay open: only the part that stands above the tip
         // gets a cutter offset. Vertical faces have zero projected area.
@@ -265,6 +269,29 @@ impl<'a> Floors<'a> {
     }
 }
 
+/// Each component's outer boundary, filled. Openings in the flat become
+/// tool-centre area; anything standing above the floor is subtracted after.
+fn fill_openings_in(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    options: OffsetOptions,
+) -> Result<Region2, PlanError> {
+    if region.components().iter().all(|c| c.holes.is_empty()) {
+        return Ok(region.clone());
+    }
+    let mut filled: Option<Region2> = None;
+    for component in region.components() {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let outer = Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)
+            .map_err(|error| planar_at(ctx, "filled floor outline", error))?;
+        filled = Some(match filled {
+            None => outer,
+            Some(acc) => combine(ctx, &acc, &outer, BooleanOp::Union, options)?,
+        });
+    }
+    Ok(filled.unwrap_or_else(|| region.clone()))
+}
+
 fn has_area([a, b, c]: [Point2; 3]) -> bool {
     (b - a).perp_dot(c - a).abs()
         > 64.0 * f64::EPSILON * (b - a).length_squared().max((c - a).length_squared())
@@ -350,7 +377,7 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(&ctx, level, axial, 0.5, 0.15, OffsetOptions::default())
+                .region(&ctx, level, axial, 0.5, 0.15, false, OffsetOptions::default())
                 .unwrap();
             assert!(region.signed_clearance(Point2::new(x_boundary - 0.002, 5.0)) > 0.0);
             assert!(region.signed_clearance(Point2::new(x_boundary + 0.002, 5.0)) < 0.0);
@@ -360,4 +387,101 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn cut_over_holes_fills_openings_but_still_avoids_material_above() {
+        // A 20 mm square flat with a 4 mm square opening in the middle.
+        let ring = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(20.0, 0.0, 0.0),
+            Point3::new(20.0, 20.0, 0.0),
+            Point3::new(0.0, 20.0, 0.0),
+            Point3::new(8.0, 8.0, 0.0),
+            Point3::new(12.0, 8.0, 0.0),
+            Point3::new(12.0, 12.0, 0.0),
+            Point3::new(8.0, 12.0, 0.0),
+        ];
+        let ring_triangles = vec![
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mesh = |island: bool| {
+            let mut vertices = ring.clone();
+            let mut triangles = ring_triangles.clone();
+            let mut face_of = vec![FaceId(1); triangles.len()];
+            let mut faces = vec![FaceId(1)];
+            if island {
+                // The opening is the foot of a boss whose top stands 5 mm up.
+                vertices.extend([
+                    Point3::new(8.0, 8.0, 5.0),
+                    Point3::new(12.0, 8.0, 5.0),
+                    Point3::new(12.0, 12.0, 5.0),
+                    Point3::new(8.0, 12.0, 5.0),
+                ]);
+                triangles.extend([[8, 9, 10], [8, 10, 11]]);
+                face_of.extend([FaceId(2), FaceId(2)]);
+                faces.push(FaceId(2));
+            }
+            TriMesh::new(
+                vertices,
+                triangles,
+                face_of,
+                faces
+                    .into_iter()
+                    .map(|id| FaceInfo {
+                        id,
+                        hint: SurfaceHint::Freeform,
+                    })
+                    .collect(),
+                Default::default(),
+            )
+            .unwrap()
+        };
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
+        let budget = ToleranceBudget::finishing();
+        let ctx = PatternCtx {
+            op: &OpId("test-floor-holes".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &budget,
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        let centre = Point2::new(10.0, 10.0);
+        for (island, fill, open) in [
+            (false, false, false),
+            (false, true, true),
+            (true, true, false),
+        ] {
+            let mesh = mesh(island);
+            let geometry = Floors::new(&mesh, frame.inverse());
+            let level = geometry
+                .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+                .unwrap()
+                .remove(0);
+            let region = geometry
+                .region(&ctx, level, 0.0, 0.0, 0.0, fill, OffsetOptions::default())
+                .unwrap();
+            assert_eq!(
+                region.signed_clearance(centre) > 0.0,
+                open,
+                "island {island}, fill {fill}"
+            );
+            assert!(region.signed_clearance(Point2::new(4.0, 10.0)) > 0.0);
+            if fill && !island {
+                assert!(region.components().iter().all(|c| c.holes.is_empty()));
+            }
+        }
+    }
+
 }

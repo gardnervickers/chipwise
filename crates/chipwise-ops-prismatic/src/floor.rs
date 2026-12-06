@@ -69,6 +69,11 @@ pub struct FloorOptions {
     pub direction: FloorDirection,
     /// Optional setup-local Z at which to detect flats.
     pub detect_z: Option<f64>,
+    /// Treat openings inside a flat (holes, bores, lower pockets) as filled,
+    /// so passes run straight across them at the floor height instead of
+    /// breaking, tracing their edges or linking around them. Material that
+    /// stands above the floor is still avoided.
+    pub cut_over_holes: bool,
 }
 
 /// Plan on a plane chart normal to the setup's fixed tool axis. Use zero
@@ -198,6 +203,7 @@ impl FloorFinish {
                 depth,
                 corner,
                 options.wall_allowance_mm,
+                options.cut_over_holes,
                 geom_options,
             )?;
             if region.components().is_empty() {
@@ -460,6 +466,9 @@ impl Pattern for FloorFinish {
         h.write_f64(options.floor_allowance_mm);
         h.write_value(&options.detect_z);
         h.write_value(&options.boundary_cleanup);
+        if options.cut_over_holes {
+            h.write_str("cut-over-holes");
+        }
         h.write_str(match options.direction {
             FloorDirection::Climb => "climb",
             FloorDirection::Conventional => "conventional",
@@ -660,6 +669,7 @@ mod tests {
                 boundary_cleanup: false,
                 direction,
                 detect_z: None,
+                cut_over_holes: false,
             })
             .fill(&ctx, &region, OffsetOptions::default(), &mut passes)
             .unwrap();

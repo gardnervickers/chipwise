@@ -152,6 +152,7 @@ fn parallel_one_way_posts_only_straight_strokes_before_optional_boundary_cleanup
                 zigzag: false,
             },
             boundary_cleanup,
+            cut_over_holes: false,
         };
         let error = replan_with_options(&case, options, false)
             .expect_err("the enclosed coupon has no forward entry below the stock skin");
@@ -278,6 +279,7 @@ fn replan(case: &Case, kind: Coupon) -> Result<(Operation, f64), Error> {
                 Coupon::TwoLevels => FloorPattern::Offset { inside_out: true },
             },
             boundary_cleanup: false,
+            cut_over_holes: false,
         },
         false,
     )

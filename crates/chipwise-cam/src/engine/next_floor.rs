@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::{Operation, finish_selection::flat_target_faces};
 
 use super::spec::params::{
-    BOUNDARY_CLEANUP, CUT_DIRECTION, FEED, FLOOR_SKIN, LEAVE_FLOORS, LEAVE_WALLS, LINKING,
+    BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_SKIN, LEAVE_FLOORS, LEAVE_WALLS, LINKING,
     PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
 };
 use super::{
@@ -147,6 +147,11 @@ impl NextPlanner for Planner {
                 .decode(Some(value))
                 .ok_or_else(|| error("Choose whether to include a boundary cleanup pass.".into()))
         })?;
+        let cut_over_holes = parameter(op, &CUT_OVER_HOLES).map_or(Ok(true), |value| {
+            CUT_OVER_HOLES
+                .decode(Some(value))
+                .ok_or_else(|| error("Choose whether to cut straight over holes.".into()))
+        })?;
         let pattern = FloorFinish::new(FloorOptions {
             stepover_mm: step,
             wall_allowance_mm: wall,
@@ -155,6 +160,7 @@ impl NextPlanner for Planner {
             boundary_cleanup,
             direction,
             detect_z,
+            cut_over_holes,
         });
         let nominal_skin = crate::cutting::DEFAULT_FLOOR_SKIN_MM;
         let max_depth = number(&STEPDOWN, nominal_skin)?;
