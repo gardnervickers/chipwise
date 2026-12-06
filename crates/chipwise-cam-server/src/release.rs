@@ -207,7 +207,8 @@ mod tests {
         let size: [f64; 3] = std::array::from_fn(|i| part.bbox.max[i] - part.bbox.min[i]);
         bar.stock = chipwise_cam::Stock::Bar {
             axis: chipwise_cam::BarAxis::Z,
-            diameter: size[0].hypot(size[1]) + 2.,
+            // 1.5 × the wider side exceeds the diagonal of the square section.
+            diameter: 1.5 * size[0].max(size[1]),
             ends: 1.,
         };
         let warm_bar = checked(&part, &mut warm, bar.clone());
@@ -310,7 +311,7 @@ mod tests {
             .job
             .operations
             .iter()
-            .find(|op| op.kind == "flat_finish")
+            .find(|op| op.kind == chipwise_cam::spec::targets::FLAT_FINISH)
             .expect("the cube finishes its top face")
             .id
             .clone();
