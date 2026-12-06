@@ -751,7 +751,12 @@ pub(crate) fn run(
                 if source.kind == PlanErrorKind::CollisionUnresolved
                     && source.stage == Stage::Clearance
         );
-        let planned = if collided && op.collision_response == CollisionResponse::Fail {
+        // A custom chain such as roughing cannot link a trimmed path until
+        // the linker can leave out a piece; retrying would only double its time.
+        let planned = if collided
+            && op.collision_response == CollisionResponse::Fail
+            && !matches!(dispatch, Chain::Custom(_))
+        {
             let trimming = OpInput {
                 collision_response: CollisionResponse::Trim,
                 ..op.clone()
