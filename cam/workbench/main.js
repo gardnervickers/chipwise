@@ -14,7 +14,7 @@ import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
-import { adderHtml, adderModel, kindCardHtml, opIsExperimental, pickerName } from './ui/adder.js';
+import { adderHtml, adderModel, kindCardHtml, openWork, opIsExperimental, pickerName } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
@@ -669,7 +669,14 @@ function renderTree() {
   $('#left').classList.remove('routing');
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
-  $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h);
+  // The job line and the outlines of what no toolpath cuts change only with
+  // the job or its features, not as playback moves along.
+  const features = [...S.features.values()];
+  if (S.jobLine?.job !== S.job || S.jobLine.features.some((f, i) => f !== features[i]) || S.jobLine.features.length !== features.length) {
+    S.jobLine = {job:S.job, features};
+    $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h);
+    for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}) => feature.faces ?? []));
+  }
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
     chips:(id) => setupChips({manifest:S.manifest, doc:S.doc, job:S.job, setupId:id})});
