@@ -816,6 +816,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "cutDirection",
       "label": "Cut direction",
       "unit": "",
@@ -1018,6 +1027,15 @@
       "unit": "",
       "type": "text",
       "value": "adaptive_classic"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",

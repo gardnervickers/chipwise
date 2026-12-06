@@ -24,6 +24,18 @@ use serde_json::Value;
 
 use crate::{clearance::ClearedColumns, plan::Planned, section::Level};
 
+/// How far below a plane the incoming stock must end before the enclosure
+/// treats a column as open down to that plane.
+const OPEN_GUARD_MM: f64 = 0.25;
+
+fn open_guard() -> f64 {
+    // Diagnostic override, for reproducing what the guard prevents.
+    std::env::var("CHIPWISE_CAM_OPEN_GUARD_MM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(OPEN_GUARD_MM)
+}
+
 /// One chronological level in physical chart millimetres. The adapter
 /// validates links and commits the certified swept output after each level.
 pub trait LevelPlanner: Send + Sync {
@@ -131,7 +143,7 @@ impl NextPlanner for NativeAdapter {
                 cut: recipe.cut_feed,
                 lead: recipe.cut_feed,
                 plunge: recipe.entry_feed,
-                ramp: recipe.entry_feed,
+                ramp: recipe.ramp_feed,
                 link: recipe.cut_feed,
                 retract: recipe.cut_feed,
                 rapid: None,
@@ -235,12 +247,17 @@ impl LivePattern<'_> {
                 .as_mut()
                 .ok_or("Live stock enclosure exceeds adapter limits")?;
             // The enclosure starts as a full box. Open the columns the real
-            // stock leaves empty above this level's top and floor: the
-            // corners round a bar, and what earlier operations cut away.
-            // Entries then start from the real stock, not the blank top.
-            // Without the projection the box stands, which is safe.
+            // stock leaves empty at this level's top and floor: the corners
+            // round a bar, and what earlier operations cut away. Without
+            // the projection the box stands, which is safe.
+            //
+            // A column is opened down to a plane only when the stock ends a
+            // guard below it. A plane that coincides with a stock face (the
+            // level top on a faced blank) has a skin of real stock within
+            // the stock model's tolerance of it; the projection at the plane
+            // itself can miss that skin, and travel placed on it grazes.
             for plane in [level.top, level.depth] {
-                if let Ok((above, error)) = self.recipe.stock_above(ctx, plane) {
+                if let Ok((above, error)) = self.recipe.stock_above(ctx, plane - open_guard()) {
                     stock.open_above(&above, plane, error);
                 }
             }

@@ -49,7 +49,9 @@ fn snap(
 }
 
 fn sight(w: usize, a: P, b: P, free: &impl Fn(usize, usize) -> bool) -> bool {
-    let steps = (chipwise_trig::hypot(a[0] - b[0], a[1] - b[1]) * 2.0).ceil().max(1.0) as usize;
+    let steps = (chipwise_trig::hypot(a[0] - b[0], a[1] - b[1]) * 2.0)
+        .ceil()
+        .max(1.0) as usize;
     (0..=steps).all(|s| {
         let t = s as f64 / steps as f64;
         let x = a[0] + t * (b[0] - a[0]) - 0.5;

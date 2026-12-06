@@ -31,6 +31,7 @@
       "stickout_mm",
       "tool",
       "plunge_mm_min",
+      "ramp_mm_min",
       "stepdown_mm",
       "stepover_mm",
       "floor_z_mm",

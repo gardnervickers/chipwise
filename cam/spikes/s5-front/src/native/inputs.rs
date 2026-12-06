@@ -27,6 +27,8 @@ pub(super) struct Recipe<'a> {
     pub params: RoughingParams,
     pub cut_feed: f64,
     pub entry_feed: f64,
+    /// Feed for helix and ramp entries.
+    pub ramp_feed: f64,
     part: &'a chipwise_geom::TriMesh,
     floors: Vec<PlanarFloor>,
     bores: Vec<PlanarBore>,
@@ -76,6 +78,12 @@ impl<'a> Recipe<'a> {
         if cut_feed <= 0.0 || entry_feed <= 0.0 {
             return Err("Cut and entry feed must be positive".into());
         }
+        // A ramp feed set on the toolpath; without one it ramps at the
+        // plunge feed, as before.
+        let ramp_feed = parameter("ramp_mm_min")
+            .as_f64()
+            .filter(|feed| feed.is_finite() && *feed > 0.0)
+            .unwrap_or(entry_feed);
         let floors = input
             .geometry
             .get("flat_floor_levels")
@@ -89,6 +97,7 @@ impl<'a> Recipe<'a> {
             params,
             cut_feed,
             entry_feed,
+            ramp_feed,
             part,
             floors,
             bores,

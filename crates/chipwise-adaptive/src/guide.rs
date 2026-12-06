@@ -150,7 +150,10 @@ pub fn smooth(guide: &Guide, spacing: f64) -> Guide {
     for n in 0..=count {
         let target = n as f64 * step;
         loop {
-            let seg = chipwise_trig::hypot(source[k + 1][0] - source[k][0], source[k + 1][1] - source[k][1]);
+            let seg = chipwise_trig::hypot(
+                source[k + 1][0] - source[k][0],
+                source[k + 1][1] - source[k][1],
+            );
             if walked + seg >= target || k + 2 >= source.len() {
                 let t = if seg > 0.0 {
                     ((target - walked) / seg).clamp(0.0, 1.0)

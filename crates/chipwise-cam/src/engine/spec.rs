@@ -680,6 +680,9 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
+                // Read by Wavefront and Classic Adaptive, whose helix and
+                // ramp entries are fed at it.
+                &[&RAMP],
                 &[
                     &STEPDOWN,
                     &STEPOVER,

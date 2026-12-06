@@ -665,6 +665,7 @@
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "floorZ",
@@ -957,6 +958,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "floorZ",
@@ -1285,6 +1299,7 @@
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "floorZ",
@@ -1599,6 +1614,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stepover",
@@ -1940,6 +1968,7 @@
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "floorZ",
@@ -2096,6 +2125,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "radialEngagementPct",
@@ -2356,10 +2398,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2403,10 +2441,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2454,10 +2488,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2501,10 +2531,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2548,10 +2574,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -2571,6 +2593,7 @@
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "floorZ",
@@ -2727,6 +2750,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "radialEngagementPct",
@@ -3182,6 +3218,7 @@
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "floorZ",
@@ -3478,6 +3515,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stepover",

@@ -69,6 +69,7 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
 // Wavefront Adaptive and Classic Adaptive are roughing with the strategy fixed,
 // so the strategy is not one of their settings.
 pub(super) const FIXED_ROUGHING_FIELDS: &[&Setting] = &[
+    &RAMP,
     &ENGAGEMENT,
     &STEPDOWN,
     &STEPOVER,

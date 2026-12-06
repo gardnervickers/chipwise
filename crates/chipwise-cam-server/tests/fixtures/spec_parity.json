@@ -4253,6 +4253,10 @@
           "ramp_angle_deg",
           "FFFFFF"
         ],
+        "ramp_mm_min": [
+          "ramp_mm_min",
+          "FFFFFF"
+        ],
         "rpm": [
           "spindle_rpm",
           "FFFFFF"
@@ -5279,6 +5283,7 @@
         "stickout",
         "toolId",
         "plunge",
+        "ramp",
         "stepdown",
         "stepover",
         "floorZ",
@@ -5302,6 +5307,7 @@
         "stickout",
         "toolId",
         "plunge",
+        "ramp",
         "stepdown",
         "stepover",
         "floorZ",
@@ -5325,6 +5331,7 @@
         "stickout",
         "toolId",
         "plunge",
+        "ramp",
         "stepdown",
         "stepover",
         "floorZ",
@@ -5348,6 +5355,7 @@
         "stickout",
         "toolId",
         "plunge",
+        "ramp",
         "stepdown",
         "stepover",
         "floorZ",
@@ -5371,6 +5379,7 @@
         "stickout",
         "toolId",
         "plunge",
+        "ramp",
         "stepdown",
         "stepover",
         "floorZ",

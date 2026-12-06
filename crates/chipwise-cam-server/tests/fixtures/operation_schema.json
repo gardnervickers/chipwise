@@ -918,6 +918,19 @@
           "widget": "tool"
         },
         {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
           "key": "floorZ",
           "native": "floor_z_mm",
           "label": "Depth limit Z",
@@ -1540,6 +1553,19 @@
           "widget": "tool"
         },
         {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
           "key": "stepover",
           "native": "stepover_mm",
           "label": "Stepover",
@@ -2017,6 +2043,19 @@
           "family": "coolant"
         },
         {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
           "key": "radialEngagementPct",
           "native": "max_engagement_pct",
           "label": "Radial engagement",
@@ -2275,10 +2314,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2322,10 +2357,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2373,10 +2404,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2420,10 +2447,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           },
@@ -2467,10 +2490,6 @@
               {
                 "value": "selection",
                 "label": "Selection"
-              },
-              {
-                "value": "origin",
-                "label": "Origin (absolute)"
               }
             ]
           }
@@ -2626,6 +2645,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "radialEngagementPct",
@@ -3357,6 +3389,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stepover",
