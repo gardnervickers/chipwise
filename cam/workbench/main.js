@@ -381,6 +381,7 @@ function apply(job) {
   // plan itself: it would start the sim waiting for a plan that is done.
   if (S.job?.jobId === job.jobId && S.published >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
+  syncLeft();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
@@ -1100,17 +1101,23 @@ function pickOrientation(opId, aim) {
   const body = edge ? {edge} : face ? {face:face.startsWith('face-') ? face : `face-${face}`} : null;
   if (!body) return;
   S.orientPick = null;
-  enqueue('Set the tool orientation', async (id) => {
+  orient(opId, body, 'Set the tool direction');
+}
+
+// Checks a tool direction against the machine's reach, then keeps it. A
+// request is a pick ({face} or {edge}) or a whole orientation.
+function orient(opId, request, label) {
+  const body = request.kind ? {orientation:request} : request;
+  enqueue(label, async (id) => {
     const preview = await api.axisPreview(id, opId, body);
-    const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round(v * 10) / 10}°`).join(', ');
     if (!preview.inTravel) {
-      toast(preview.codes?.includes('rotary_required') ? 'This orientation needs a rotary axis.'
-        : `The machine can't point the tool that way. The nearest it reaches is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+      const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round(v * 10) / 10}°`).join(', ');
+      toast(preview.codes?.includes('rotary_required') ? 'Out of reach: this machine has no rotary axis.'
+        : `Out of reach: the nearest is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+      renderInspector();
       return preview;
     }
-    const result = await api.editOp(id, opId, {orientation:preview.orientation});
-    toast(`Tool points along the pick, at ${angles}. Undo takes it back.`, false, 6000);
-    return result;
+    return api.editOp(id, opId, {orientation:preview.orientation});
   });
   renderInspector();
 }
@@ -1426,11 +1433,82 @@ async function loadIssues() {
   try {
     const result = await api.issues(S.jobId);
     if (S.job?.rev !== rev) return;
-    S.issues = {issues:result.issues, rev:result.rev};
+    S.issues = {issues:result.issues, rev:result.rev, asked:rev};
   } catch (error) {
-    S.issues = {issues:[], error:error.message};
+    S.issues = {issues:[], error:error.message, asked:rev};
   }
   if (S.menu === 'issues') renderMenu();
+  syncLeft();
+}
+
+// ---------- stock left ----------
+
+// Places a toolpath leaves material, from the issues once the check is
+// done: a solid amber mark at each. A click on one adds a rest toolpath
+// kept to that place, after the toolpath that left it.
+function leftPatches() {
+  if (!S.issues?.issues || S.issues.asked !== S.job?.rev) return [];
+  const out = [];
+  for (const issue of S.issues.issues) {
+    if (issue.kind !== 'left') continue;
+    for (const item of issue.items?.length ? issue.items : [issue]) {
+      const at = item.at ?? issue.at;
+      if (!at?.xyz || !at.setup) continue;
+      out.push({key:`${at.setup}:${at.xyz.join()}`, setup:at.setup, xyz:at.xyz, op:item.target?.op ?? issue.op?.id ?? null,
+        text:item.text ?? issue.title, title:issue.title});
+    }
+  }
+  return out;
+}
+
+function syncLeft() {
+  const v = S.job?.verification;
+  if (v?.current && v.pct >= 100 && S.issues?.asked !== S.job.rev && !S.issues?.loading) void loadIssues();
+  S.patches = leftPatches();
+  for (const {id} of S.job?.setups ?? []) {
+    viewport.setLeft(id, S.patches.filter((p) => p.setup === id).map((p) => ({xyz:p.xyz, hot:S.hotLeft === p.key})));
+  }
+}
+
+// The stock-left mark under the cursor on the setup in view, if any.
+function patchAt(detail) {
+  const here = (S.patches ?? []).filter((p) => p.setup === viewport.active);
+  if (!here.length) return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  const x = detail.x - r.left, y = detail.y - r.top;
+  let best = null;
+  viewport.projectAll(here.map((p) => p.xyz)).forEach((at, i) => {
+    const d = Math.hypot(at.x - x, at.y - y);
+    if (!at.behind && d <= 12 && (!best || d < best.d)) best = {d, patch:here[i]};
+  });
+  return best?.patch ?? null;
+}
+
+function hoverPatch(detail, patch) {
+  if (S.hotLeft !== patch?.key) { S.hotLeft = patch?.key ?? null; syncLeft(); }
+  if (!patch) return;
+  const lens = $('#lens');
+  const r = viewport.canvas.getBoundingClientRect();
+  lens.hidden = false;
+  lens.className = '';
+  lens.innerHTML = `<div class="left"><b>${h(patch.text)}</b></div><div class="what"><span class="rung">${h(patch.title)}</span></div>`;
+  lens.style.left = `${detail.x - r.left + 16}px`;
+  lens.style.top = `${detail.y - r.top + 14}px`;
+  viewport.setHighlight(selectionFaces());
+  viewport.setLines();
+  viewport.canvas.style.cursor = 'pointer';
+}
+
+function fixLeft(patch) {
+  enqueue('Add a rest toolpath', async (id) => {
+    const {proposals} = await api.proposals(id, {setup:patch.setup, left:{xyz:patch.xyz, op:patch.op}});
+    const pick = proposals.find((p) => p.available);
+    if (!pick) { toast(proposals[0]?.why ?? 'No toolpath can reach it.', true); return null; }
+    const result = await api.commands(id, pick.commands);
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; }
+    return result;
+  });
 }
 
 // Turns the view to a setup: the playhead moves to its first toolpath, so
@@ -1581,12 +1659,24 @@ function action(target, name, data) {
     if (result?.op) S.selected = result.op.id ?? result.op;
     return result;
   });
-  else if (name === 'orientation-pick') {
-    S.orientPick = S.orientPick === op.id ? null : op.id;
+  else if (name === 'direction') {
+    const o = op.orientation;
+    S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
+    if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+    // Angles start from where the plan already turns the part.
+    if (data.value === 'angles' && o?.kind !== 'rotary') {
+      const index = op.readouts?.rotaryIndex ?? {};
+      const angles = Object.fromEntries((S.job.rotaryAxes ?? []).map((axis) => [axis.toLowerCase(), Number(index[axis] ?? 0)]));
+      orient(op.id, {kind:'rotary', ...angles}, 'Set rotary angles');
+    }
     renderInspector();
-  } else if (name === 'orientation-setup') {
-    S.orientPick = null;
-    enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+  } else if (name === 'direction-flip' && op.orientation?.axis) {
+    orient(op.id, {...op.orientation, axis:op.orientation.axis.map((v) => -v + 0)}, 'Flip the tool direction');
+  } else if (name === 'direction-angle') {
+    const value = Number(String(data.value).replace(',', '.').trim() || 0);
+    if (!Number.isFinite(value)) { renderInspector(); return; }
+    const was = op.orientation?.kind === 'rotary' ? op.orientation : {kind:'rotary'};
+    orient(op.id, {...was, [data.axis.toLowerCase()]:value}, `Set ${data.axis}`);
   } else if (name === 'auto-index') {
     const setup = S.doc.opSetup.get(op.id);
     const faces = facesOf(setup, targetsOf(op)).map((f) => Number(String(f).replace(/^face-/, '')));
@@ -1805,6 +1895,7 @@ function hover(detail) {
   if (!detail) {
     $('#lens').hidden = true;
     if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
+    if (S.hotLeft) { S.hotLeft = null; syncLeft(); }
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); viewport.setLines(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
@@ -1828,6 +1919,9 @@ function hover(detail) {
     viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
     return;
   }
+  const patch = patchAt(detail);
+  hoverPatch(detail, patch);
+  if (patch) { S.hover = null; return; }
   const aim = aimAtCursor(detail);
   const {feature} = aim;
   const tag = showTag(detail, aim);
@@ -1858,6 +1952,8 @@ function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
+  const patch = patchAt(detail);
+  if (patch) { fixLeft(patch); return; }
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
   const live = op && liveField(op);

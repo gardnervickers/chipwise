@@ -606,6 +606,7 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             feed_rows(&id, fields);
             linking_rows(fields);
         }
+        height_band(kind);
         for field in kind["schema"]["fields"]
             .as_array_mut()
             .into_iter()
@@ -638,6 +639,26 @@ fn with_operation_steps(mut kinds: Value) -> Value {
         }
     }
     kinds
+}
+
+/// A toolpath whose top and bottom heights can be set takes its height band
+/// from them: each is a pick on the part plus an offset. The typed band of
+/// absolute Z levels is left out.
+fn height_band(kind: &mut Value) {
+    use chipwise_cam::spec::settings::HEIGHT;
+    let settable = |slot: &str| {
+        kind["schema"]["heights"]["heights"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["key"] == slot && row["supported"] == true)
+    };
+    if !(settable("top") && settable("bottom")) {
+        return;
+    }
+    if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
+        fields.retain(|field| field["key"] != HEIGHT.client);
+    }
 }
 
 /// Linking has three controls: stay down within, entry and ramp angle, each
@@ -793,6 +814,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A toolpath that sets its top and bottom heights has no typed band of
+    /// absolute Z levels as well.
+    #[test]
+    fn the_height_band_comes_from_the_top_and_bottom_heights() {
+        let manifest = manifest();
+        let mut banded = 0;
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let settable = |slot: &str| {
+                kind["schema"]["heights"]["heights"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| row["key"] == slot && row["supported"] == true)
+            };
+            if !(settable("top") && settable("bottom")) {
+                continue;
+            }
+            banded += 1;
+            let fields = kind["schema"]["fields"].as_array().unwrap();
+            assert!(
+                !fields.iter().any(|field| field["key"] == "height"),
+                "{}",
+                kind["id"]
+            );
+        }
+        assert!(banded >= 5, "the 3D finishing kinds set top and bottom");
     }
 
     /// Feeds are one table in the Tool step, always shown, and every

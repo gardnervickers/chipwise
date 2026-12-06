@@ -25,6 +25,7 @@ export class Inspector {
     this.drafts = new Map();
     this.body.addEventListener('change', (e) => {
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
+      if (e.target.dataset.angle && this.target) return this.onAction(this.target, 'direction-angle', {axis:e.target.dataset.angle, value:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
       const field = this.fields.get(key);
@@ -263,14 +264,8 @@ export class Inspector {
     if (stops.length) targets += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
     // On a machine that turns the part, what it cuts can be divided among
     // the fewest fixed rotary positions that reach it.
-    // Or it is pointed one way: setup Z, or the way a picked face or edge points.
-    if (job.rotaryAxes?.length && indexes(kind)) {
-      const picking = ctx.orientPick === op.id;
-      targets += `<div class="sec"><span class="label">Tool orientation</span><p class="note">${h(orientationText(op))}</p>
-        <div class="acts"><button class="btn quiet" data-action="orientation-pick" aria-pressed="${picking}">${picking ? 'Stop picking' : 'Point along a face or edge'}</button>
-        ${op.orientation ? '<button class="btn quiet" data-action="orientation-setup">Use setup Z</button>' : ''}
-        ${cuts ? '<button class="btn quiet" data-action="auto-index">Choose rotary positions</button>' : ''}</div></div>`;
-    }
+    const tilts = Boolean(job.rotaryAxes?.length && indexes(kind));
+    if (tilts && cuts) targets += '<div class="sec"><div class="acts"><button class="btn quiet" data-action="auto-index">Choose rotary positions</button></div></div>';
     // The settings, as stacked steps.
     const visible = fields.filter((f) => (f.editable || stateOf(values[f.key]).value != null) &&
       !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
@@ -292,6 +287,7 @@ export class Inspector {
       const lead = core.filter(isTool);
       if (lead.length) body += `<div class="sec"><div class="fields">${renderFields(lead, values, fctx)}</div>
         <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
+      if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id);
       const feeds = [...core, ...more].filter(inFeedTable);
       if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}</div>`;
       const rest = core.filter((f) => !lead.includes(f) && !feeds.includes(f));
@@ -388,17 +384,29 @@ function setupActions({manifest, job}, entity) {
   return out;
 }
 
-// Which way the tool points while this toolpath cuts.
-function orientationText(op) {
-  const index = op.readouts?.rotaryIndex;
-  const angles = index ? Object.entries(index).map(([axis, v]) => `${axis} ${Math.round(v * 1000) / 1000}°`).join(', ') : '';
+// Which way the tool points while this toolpath cuts: setup Z, along a face
+// or edge picked on the part (kept linked to it, and flippable), or typed
+// rotary angles. Under it, the rotary position the plan used.
+export function directionRow(op, rotaryAxes, picking) {
   const o = op.orientation;
-  const vector = o?.axis?.map((v) => Math.round(v * 1000) / 1000 + 0).join(', ');
-  // A picked face or edge stays linked: the direction follows the part.
-  const [picked, id] = Object.entries(o?.from ?? {})[0] ?? [];
-  const how = !o ? 'Setup Z' : o.kind !== 'tool_axis' ? 'Set by rotary angles'
-    : picked ? `Along picked ${picked} ${id} [${vector}]` : `Along [${vector}]`;
-  return angles ? `${how} · ${angles}` : how;
+  const mode = picking ? 'part' : !o ? 'setup' : o.kind === 'tool_axis' ? 'part' : 'angles';
+  const seg = [['setup', 'Setup Z'], ['part', 'From part'], ['angles', 'Angles']].map(([value, label]) =>
+    `<button data-action="direction" data-value="${value}" aria-pressed="${mode === value}">${label}</button>`).join('');
+  let detail = '';
+  if (picking) detail = '<div class="chips"><span class="empty">None picked</span></div>';
+  else if (mode === 'part') {
+    const [what, id] = Object.entries(o.from ?? {})[0] ?? [];
+    const label = what ? `${sentence(what)} ${id}` : `Along ${o.axis.map((v) => num(v, 3)).join(', ')}`;
+    detail = `<div class="chips"><span class="chip"><button tabindex="-1">${h(label)}</button><button class="x" data-action="direction-flip" aria-label="Flip" title="Flip">⇅</button></span></div>`;
+  } else if (mode === 'angles') {
+    detail = `<div class="fields">${rotaryAxes.map((axis) => {
+      const value = o[axis.toLowerCase()] ?? 0;
+      return `<div class="fld"><label for="dir-${h(axis)}">${h(axis)}</label><div class="box unit"><input type="text" inputmode="decimal" id="dir-${h(axis)}" data-angle="${h(axis)}" value="${h(num(value, 3))}"><span class="u">°</span></div></div>`;
+    }).join('')}</div>`;
+  }
+  const index = op.readouts?.rotaryIndex;
+  const at = index ? Object.entries(index).map(([axis, v]) => `${axis} ${num(v, 1)}°`).join(' · ') : '';
+  return `<div class="sec dir"><span class="label">Tool direction</span><div class="seg" role="group" aria-label="Tool direction">${seg}</div>${detail}${at ? `<p class="ro">${h(at)}</p>` : ''}</div>`;
 }
 
 // Whether the app plans this kind at a fixed rotary index away from the setup's axis.
