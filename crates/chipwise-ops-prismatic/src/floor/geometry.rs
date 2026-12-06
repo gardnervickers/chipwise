@@ -411,15 +411,7 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(
-                    &ctx,
-                    level,
-                    axial,
-                    0.5,
-                    0.15,
-                    false,
-                    OffsetOptions::default(),
-                )
+                .region(&ctx, level, axial, 0.5, 0.15, 0.0, OffsetOptions::default())
                 .unwrap();
             assert!(region.signed_clearance(Point2::new(x_boundary - 0.002, 5.0)) > 0.0);
             assert!(region.signed_clearance(Point2::new(x_boundary + 0.002, 5.0)) < 0.0);

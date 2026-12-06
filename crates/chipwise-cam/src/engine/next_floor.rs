@@ -149,7 +149,10 @@ impl NextPlanner for Planner {
         })?;
         let cut_over_holes_mm = number(&CUT_OVER_HOLES, crate::cutting::DEFAULT_CUT_OVER_HOLES_MM)?;
         if cut_over_holes_mm < 0.0 {
-            return Err(error(format!("{} must be nonnegative.", CUT_OVER_HOLES.key())));
+            return Err(error(format!(
+                "{} must be nonnegative.",
+                CUT_OVER_HOLES.key()
+            )));
         }
         let pattern = FloorFinish::new(FloorOptions {
             stepover_mm: step,
