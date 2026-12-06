@@ -1,0 +1,312 @@
+use super::common::*;
+
+fn engine_op<'a>(file: &'a Value, id: &str) -> &'a Value {
+    file["engine"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap_or_else(|| panic!("operation {id} in the saved file"))
+}
+
+fn pins<'a>(file: &'a Value, id: &str) -> &'a Value {
+    &file["ops"][id]["params"]
+}
+
+/// Reopen a saved file with its STEP, the way the workbench imports one.
+async fn reopen(file: Value) -> Job {
+    let permit = ACTIVE_JOBS.acquire().await.unwrap();
+    let mut data = format!(
+        "--step-boundary\r\nContent-Disposition: form-data; name=\"saved\"\r\nContent-Type: application/json\r\n\r\n{file}\r\n--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test-cube.step\"\r\nContent-Type: application/step\r\n\r\n"
+    )
+    .into_bytes();
+    data.extend_from_slice(CUBE);
+    data.extend_from_slice(b"\r\n--step-boundary--\r\n");
+    let response = request(
+        "POST",
+        "/api/jobs",
+        "multipart/form-data; boundary=step-boundary",
+        data,
+        None,
+    )
+    .await;
+    let bytes = response_bytes(response, StatusCode::ACCEPTED).await;
+    Job::created(serde_json::from_slice(&bytes).unwrap(), permit, None)
+}
+
+#[tokio::test]
+async fn manifest_lists_the_nine_commands_and_their_methods() {
+    let manifest = get("/api/manifest").await;
+    let commands = manifest["commands"].as_array().unwrap();
+    let ids: Vec<_> = commands.iter().map(|command| command["id"].clone()).collect();
+    assert_eq!(
+        ids,
+        [
+            "face_stock",
+            "clear_material",
+            "finish_faces",
+            "profile",
+            "mill_slot",
+            "machine_holes",
+            "thread",
+            "chamfer",
+            "trace"
+        ]
+    );
+    let trace = &commands[8]["methods"];
+    assert!(trace.as_array().unwrap().iter().any(|method| {
+        method["id"] == "planar" && method["available"] == false && method["kind"].is_null()
+    }));
+    let holes = commands[5]["methods"].as_array().unwrap();
+    assert!(holes
+        .iter()
+        .any(|method| method["id"] == "peck" && method["kind"] == "peck" && method["available"] == true));
+    assert!(manifest["toolpathKinds"].is_array());
+}
+
+#[tokio::test]
+async fn authored_pins_survive_edits_history_and_reopen() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap();
+
+    // Planning a fresh job pins nothing: suggestions carry no overrides.
+    let file = get(&job.path("/file")).await;
+    assert_eq!(file["engine"]["schema_version"], 2);
+    for op in file["engine"]["operations"].as_array().unwrap() {
+        assert_eq!(op["overrides"], json!({}), "{op}");
+        assert!(op["command"].is_string(), "{op}");
+    }
+
+    let drill = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind": "peck", "setup": setup, "params": {"peck": 1.5, "dwell": 0}}),
+            rev(&initial),
+        )
+        .await;
+    let drill_id = drill["op"]["id"].as_str().unwrap().to_owned();
+    let rough = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind": "adaptive", "setup": setup,
+                "params": {"leaveFloors": 0, "leaveWalls": 0.0, "stepover": 1.2}}),
+            rev(&drill),
+        )
+        .await;
+    let rough_id = rough["op"]["id"].as_str().unwrap().to_owned();
+    let planned = job.plan(rev(&rough)).await;
+
+    let authored_drill = json!({"peck": 1.5, "dwell": 0});
+    // The Adaptive create alias still records its strategy as a pin; the
+    // add path belongs to the adaptive branch (see #65).
+    let authored_rough =
+        json!({"leaveFloors": 0, "leaveWalls": 0.0, "stepover": 1.2, "strategy": "adaptive"});
+    let file = get(&job.path("/file")).await;
+    assert_eq!(pins(&file, &drill_id), &authored_drill);
+    assert_eq!(pins(&file, &rough_id), &authored_rough);
+    assert_eq!(engine_op(&file, &drill_id)["command"], "machine_holes");
+    assert_eq!(engine_op(&file, &drill_id)["method"], "peck");
+    assert_eq!(engine_op(&file, &rough_id)["command"], "clear_material");
+    assert_eq!(engine_op(&file, &rough_id)["method"], "adaptive");
+    // Planning resolved heights but wrote none of them into the pins.
+    assert_eq!(engine_op(&file, &rough_id)["overrides"], json!({}));
+
+    // Reset removes one pin and leaves the others as they were.
+    let reset = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{rough_id}"),
+            json!({"reset": ["stepover"]}),
+            rev(&planned),
+        )
+        .await;
+    let duplicate = job
+        .edit(
+            "POST",
+            &format!("/ops/{drill_id}/duplicate"),
+            json!({}),
+            rev(&reset),
+        )
+        .await;
+    let copy_id = duplicate["op"]["id"].as_str().unwrap().to_owned();
+    let disabled = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{drill_id}"),
+            json!({"enabled": false}),
+            rev(&duplicate),
+        )
+        .await;
+    let snapshot = job.plan(rev(&disabled)).await;
+    let mut order: Vec<_> = snapshot["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["id"].clone())
+        .collect();
+    order.reverse();
+    let reordered = job
+        .edit(
+            "POST",
+            "/ops/reorder",
+            json!({"setup": setup, "order": order}),
+            rev(&disabled),
+        )
+        .await;
+    job.plan(rev(&reordered)).await;
+
+    let check = |file: &Value| {
+        assert_eq!(pins(file, &drill_id), &authored_drill);
+        assert_eq!(pins(file, &copy_id), &authored_drill);
+        assert_eq!(
+            pins(file, &rough_id),
+            &json!({"leaveFloors": 0, "leaveWalls": 0.0, "strategy": "adaptive"})
+        );
+        assert_eq!(engine_op(file, &drill_id)["enabled"], false);
+        assert_eq!(engine_op(file, &copy_id)["method"], "peck");
+    };
+    let saved = get(&job.path("/file")).await;
+    check(&saved);
+
+    let undo = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId": job.id, "rev": rev(&reordered)}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    job.plan(rev(&undo)).await;
+    let redo = json_request(
+        "POST",
+        "/api/redo",
+        json!({"jobId": job.id}),
+        Some(rev(&undo)),
+        StatusCode::OK,
+    )
+    .await;
+    job.plan(rev(&redo)).await;
+    check(&get(&job.path("/file")).await);
+    drop(job);
+
+    let reopened = reopen(saved.clone()).await;
+    reopened.plan(1).await;
+    let file = get(&reopened.path("/file")).await;
+    check(&file);
+    for op in file["engine"]["operations"].as_array().unwrap() {
+        assert_eq!(
+            op["overrides"],
+            engine_op(&saved, op["id"].as_str().unwrap())["overrides"],
+            "{op}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_options_are_refused_with_each_field() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let id = facing(&initial)["id"].as_str().unwrap();
+    let refused = json_request(
+        "PATCH",
+        &job.path(&format!("/ops/{id}")),
+        json!({"params": {"stepover": 0, "feed": "fast", "peck": 1}}),
+        Some(rev(&initial)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(refused["details"]["code"], "invalid_options");
+    let mut fields: Vec<_> = refused["details"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["field"].as_str().unwrap().to_owned())
+        .collect();
+    fields.sort();
+    assert_eq!(fields, ["feed", "peck", "stepover"]);
+    // Nothing was applied and the revision did not move.
+    assert_eq!(rev(&get(&job.route).await), rev(&initial));
+}
+
+#[tokio::test]
+async fn missing_selection_stays_unresolved_after_reopen() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap();
+    let mut file = get(&job.path("/file")).await;
+    // A pick of a face this part does not have, as left by an edited STEP.
+    let id = "missing-pick";
+    file["engine"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": id, "setup": setup, "kind": "flat_finish",
+            "command": "finish_faces", "method": "flat", "targets": {"faces": [9999]}}));
+    file["ops"][id] = json!({"targets": {"faces": [9999]}});
+    let restored = job.edit("PUT", "/file", file, rev(&initial)).await;
+    job.plan(rev(&restored)).await;
+    let saved = get(&job.path("/file")).await;
+    assert_eq!(engine_op(&saved, id)["targets"]["faces"], json!([9999]));
+    drop(job);
+
+    let reopened = reopen(saved).await;
+    let snapshot = reopened.plan(1).await;
+    let file = get(&reopened.path("/file")).await;
+    assert_eq!(engine_op(&file, id)["targets"]["faces"], json!([9999]));
+    assert_eq!(engine_op(&file, id)["targets"]["filter"], Value::Null);
+    let op = op_by_id(&snapshot, id);
+    assert_ne!(op["status"], "generated", "{op}");
+}
+
+#[tokio::test]
+async fn unsupported_version_and_stale_revision_are_distinct_errors() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let mut newer = get(&job.path("/file")).await;
+    newer["engine"]["schema_version"] = json!(99);
+
+    let refused = json_request(
+        "PUT",
+        &job.path("/file"),
+        newer.clone(),
+        Some(rev(&initial)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(refused["details"]["code"], "unsupported_job_version");
+    assert_eq!(refused["details"]["found"], 99);
+    assert_eq!(refused["details"]["supported"], 2);
+    assert!(refused["error"].as_str().unwrap().contains("Update Chipwise"), "{refused}");
+
+    let imported = json_request(
+        "POST",
+        "/api/jobs",
+        json!({"saved": newer}),
+        None,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(imported["details"]["code"], "unsupported_job_version");
+
+    let renamed = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", facing(&initial)["id"].as_str().unwrap()),
+            json!({"name": "Top face"}),
+            rev(&initial),
+        )
+        .await;
+    let stale = json_request(
+        "PATCH",
+        &job.path(&format!("/ops/{}", facing(&initial)["id"].as_str().unwrap())),
+        json!({"name": "A stale edit"}),
+        Some(rev(&initial)),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(stale["details"]["rev"], rev(&renamed));
+    assert!(stale["error"].as_str().unwrap().contains("Refresh"), "{stale}");
+    assert_ne!(stale["details"]["code"], refused["details"]["code"]);
+}

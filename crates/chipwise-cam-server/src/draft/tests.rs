@@ -32,7 +32,7 @@ fn rotary_orientation_can_be_authored_restored_and_cleared() {
             &part,
         )
         .unwrap();
-    let mut restored: Draft = serde_json::from_value(serde_json::to_value(draft).unwrap()).unwrap();
+    let mut restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
     let job = restored.prepare(&part).unwrap();
     assert_eq!(job.operations.len(), 1);
     assert_eq!(
@@ -175,7 +175,7 @@ fn workholding_picker_projects_native_modes_and_preserves_setup_overrides() {
         )
         .unwrap();
     assert_eq!(draft.engine.workholding, Some(Workholding::Plate));
-    let mut restored: Draft = serde_json::from_value(serde_json::to_value(draft).unwrap()).unwrap();
+    let mut restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
     let native = restored.prepare(&part).unwrap();
     assert!(native.default_setup_fixture.is_none());
     assert_eq!(
@@ -216,7 +216,7 @@ fn legacy_workholding_stays_migrated_after_planning() {
     let prepared = draft.prepare(&part).unwrap();
     let planned = crate::plan_for_part(&part, "bracket.step", prepared).unwrap();
     draft.reconcile(&planned);
-    let restored: Draft = serde_json::from_value(serde_json::to_value(draft).unwrap()).unwrap();
+    let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
     let prepared = restored.prepare(&part).unwrap();
     assert_eq!(
         prepared.workholding_setting(Some(&prepared.setups[0])),
@@ -281,7 +281,7 @@ fn spindle_override_round_trips_and_readiness_reflects_engine_support() {
             &part,
         )
         .unwrap();
-    let draft: Draft = serde_json::from_value(serde_json::to_value(draft).unwrap()).unwrap();
+    let draft = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
     assert_eq!(draft.settings["machine"]["powerKw"], 0.8);
     let projected = serde_json::to_value(draft.prepare(&part).unwrap()).unwrap();
     let blocked = draft

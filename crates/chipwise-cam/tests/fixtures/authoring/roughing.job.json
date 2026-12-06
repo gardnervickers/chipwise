@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "setups": [{"id": "top", "work_offset": "G54"}],
+  "operations": [
+    {
+      "id": "rough-1",
+      "setup": "top",
+      "kind": "roughing",
+      "command": "clear_material",
+      "method": "adaptive",
+      "name": "Adaptive pocket",
+      "enabled": false,
+      "overrides": {"strategy": "adaptive", "bottom_allowance_mm": 0, "radial_allowance_mm": 0.0, "stepover_mm": 1.2},
+      "targets": {"faces": [12, 14]}
+    },
+    {
+      "id": "floor-1",
+      "setup": "top",
+      "kind": "flat_finish",
+      "name": "Flat finish",
+      "overrides": {"boundary_cleanup": false, "bottom_allowance_mm": 0}
+    }
+  ]
+}

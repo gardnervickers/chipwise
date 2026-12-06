@@ -413,11 +413,21 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
         .await;
     let op = added["op"]["id"].as_str().unwrap();
     let op_path = format!("/ops/{op}");
+    // An invalid option is refused with its field and changes nothing.
+    let refused = json_request(
+        "PATCH",
+        &job.path(&op_path),
+        json!({"name": "Proof pass", "params": {"feed": -5}}),
+        Some(rev(&added)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(refused["details"]["fields"][0]["field"], "feed");
     let patched = job
         .edit(
             "PATCH",
             &op_path,
-            json!({"name": "Proof pass", "enabled": false, "params": {"feed": -5}}),
+            json!({"name": "Proof pass", "enabled": false, "params": {"feed": 500}}),
             rev(&added),
         )
         .await;
@@ -425,9 +435,7 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
     let proof = op_by_id(&snapshot, op);
     assert_eq!(proof["name"], "Proof pass");
     assert_eq!(proof["enabled"], false);
-    assert_params(proof, &json!({"feed": -5}));
-    assert_eq!(proof["params"]["feed"]["valid"], false);
-    assert!(proof["params"]["feed"]["message"].as_str().is_some());
+    assert_params(proof, &json!({"feed": 500}));
 
     let stale = json_request(
         "PATCH",

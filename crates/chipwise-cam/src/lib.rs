@@ -1,5 +1,6 @@
 //! Native STEP recognition, the job model, and canonical strategy dispatch.
 
+pub mod authoring;
 pub mod auto_index;
 mod catalogs;
 pub mod chain;
