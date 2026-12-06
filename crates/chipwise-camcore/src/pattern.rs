@@ -178,6 +178,30 @@ impl PatternCtx<'_> {
     }
 }
 
+/// The chronological audit of prepared motion, offered to the planner that
+/// generates it. The stock it judges against is the operation's incoming
+/// stock after every accepted leg, in order.
+pub trait PreparedJudge {
+    /// Audit `legs` as the motion that follows everything accepted so far.
+    /// Accepted legs advance the stock. A refusal changes nothing.
+    fn offer(
+        &mut self,
+        axis: chipwise_geom::Unit3,
+        legs: &[crate::link::PreparedLeg],
+    ) -> Result<(), PreparedRefusal>;
+
+    /// The stock after the accepted legs.
+    fn stock(&self) -> &dyn chipwise_stockview::StockView;
+}
+
+/// Why an offer was refused.
+pub struct PreparedRefusal {
+    /// Index, within the offer, of the first refused leg.
+    pub leg: usize,
+    /// The audit's finding for that leg.
+    pub error: PlanError,
+}
+
 /// A reusable operation pattern. Results have stable IDs and traversal order.
 pub trait Pattern: Send + Sync {
     /// Generate the passes for the operation.
@@ -200,13 +224,14 @@ pub trait Pattern: Send + Sync {
     }
 
     /// Supply the complete motion as [`Pattern::generate_prepared`] does,
-    /// reporting the stream whenever its legs so far are settled. Settled legs
-    /// must remain an unchanged prefix of the final stream, so the caller may
-    /// audit them while generation continues.
-    fn generate_prepared_settling(
+    /// with the chronological audit at hand. A planner may offer motion to
+    /// the judge as it goes and choose another way when a leg is refused.
+    /// When the accepted legs are an unchanged prefix of the final stream
+    /// they are not audited again.
+    fn generate_prepared_judged(
         &self,
         ctx: &PatternCtx<'_>,
-        _settled: &mut dyn FnMut(&crate::link::PreparedStream),
+        _judge: &mut dyn PreparedJudge,
     ) -> Result<crate::link::PreparedStream, PlanError> {
         self.generate_prepared(ctx)
     }

@@ -1,7 +1,10 @@
 //! Preserve the spike's certified connectors at the prepared native boundary.
 
 use chipwise_cam::engine::{AdaptiveGap, OperationFrame};
-use chipwise_camcore::link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream};
+use chipwise_camcore::{
+    link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream},
+    pattern::PreparedJudge,
+};
 use chipwise_geom::{Point3, PointIn, Unit3};
 use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
 
@@ -16,6 +19,8 @@ pub(super) struct Schedule {
     pub(super) stream: PreparedStream,
     pub(super) gaps: Vec<AdaptiveGap>,
     tail: Option<(PathPoint, PreparedSource)>,
+    /// Running chord id for motion offered to the judge.
+    chord: u32,
 }
 
 impl Schedule {
@@ -29,6 +34,7 @@ impl Schedule {
             },
             gaps: Vec::new(),
             tail: None,
+            chord: 0,
         }
     }
 
@@ -123,6 +129,75 @@ impl Schedule {
                 },
             ));
         }
+        self.add_gaps(frame, gaps);
+        Ok(())
+    }
+
+    /// Offers `path`, which continues from `from`, to the judge. Accepted
+    /// motion joins the stream. On refusal the index of the first refused
+    /// point comes back and the stream is unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn offer(
+        &mut self,
+        judge: &mut dyn PreparedJudge,
+        from: Option<PathPoint>,
+        path: &[PathPoint],
+        level: usize,
+        pass: usize,
+        frame: &OperationFrame,
+        model: PostedModel,
+    ) -> Result<(), usize> {
+        let start = self.stream.legs.len();
+        let chord = self.chord;
+        let mut ends = Vec::with_capacity(path.len());
+        let mut previous = from;
+        for (index, &point) in path.iter().enumerate() {
+            if let Some(previous) = previous {
+                let before = self.stream.legs.len();
+                self.push(
+                    previous,
+                    point,
+                    frame,
+                    model,
+                    PreparedSource {
+                        level: level as u32,
+                        pass: pass as u32,
+                        chord: self.chord,
+                    },
+                );
+                if self.stream.legs.len() > before {
+                    ends.push(index);
+                    self.chord = self.chord.wrapping_add(1);
+                }
+            }
+            previous = Some(point);
+        }
+        let legs = self.stream.legs.split_off(start);
+        match judge.offer(self.stream.axis, &legs) {
+            Ok(()) => {
+                self.stream.legs.extend(legs);
+                Ok(())
+            }
+            Err(refusal) => {
+                self.chord = chord;
+                if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
+                    eprintln!(
+                        "judge refused level={level} pass={pass} leg={} of {}: {}",
+                        refusal.leg,
+                        legs.len(),
+                        refusal.error
+                    );
+                }
+                Err(ends.get(refusal.leg).copied().unwrap_or(0))
+            }
+        }
+    }
+
+    pub(super) fn add_gaps(
+        &mut self,
+        frame: &OperationFrame,
+        gaps: impl Iterator<Item = LevelGap>,
+    ) {
         self.gaps.extend(gaps.map(|gap| {
             AdaptiveGap {
                 reason: gap.reason,
@@ -145,7 +220,6 @@ impl Schedule {
                     .collect(),
             }
         }));
-        Ok(())
     }
 
     pub(super) fn retract(

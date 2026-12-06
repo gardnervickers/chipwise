@@ -1,7 +1,7 @@
 # One stock model for adaptive roughing
 
-Status: proposal, 2026-12-06. Nothing here is built. Section 7 lists what I
-have not verified.
+Status: stage 1 built 2026-12-06 (section 8). Stages 2 and 3 are not. Section 7
+lists what I have not verified.
 
 ## 1. What exists today
 
@@ -157,3 +157,34 @@ with pictures, before the next starts.
 - How the standard linker behaves on these paths (section 5).
 - Whether the old experimental cores (offset, field) should be ported or
   removed. They depend on the private grid. I would remove them.
+
+## 8. Stage 1 as built
+
+The proposal had the adapter hold its own rolling snapshot and ask it. What
+is built is simpler: the audit itself is the stock the adapter asks.
+
+- `PreparedJudge` (camcore `pattern.rs`): `offer(axis, legs)` audits the legs
+  as the motion after everything accepted so far. Accepted legs advance the
+  stock. A refusal changes nothing and names the first refused leg.
+- The prepared audit (`pipeline/prepared.rs`) runs on the planning thread
+  and implements the judge. Legs the planner had accepted are not audited
+  again; anything else in the final stream is audited at the end as before.
+- The adapter (`native/drive.rs`) offers each pass with its arrival, in
+  order: the planner's floor route when it is not much slower than a
+  retract, a hop just above the level, a retract. A pass no arrival reaches
+  is skipped and reported, and so is a later pass that would take a skipped
+  pass's load.
+
+Consequences for the requirements: C1 and C2 hold by construction for
+arrivals, because the predicate and the stock are the audit's own. S1
+changes meaning: the audit is no longer a second opinion after the fact, it
+is the only opinion. The private grid is still stamped, but only as the
+planners' record of earlier cuts (stage 2 removes that use).
+
+Measured on Bracket, Mold and Manifold with Wavefront: no pass skipped for
+want of an arrival (before: 44 mm2 on Mold, 241 mm2 on Mold's upper floor
+rest). Plan time under load: about 10% more than the private-grid path on
+Manifold; not yet measured on a quiet machine.
+
+Diagnostics: `CHIPWISE_CAM_PRIVATE_LINKS=1` restores the private-grid
+links; `CHIPWISE_CAM_LINK_DEBUG=1` prints each refusal.
