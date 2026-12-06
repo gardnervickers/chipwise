@@ -2420,19 +2420,7 @@
     },
     "adaptive": {
       "native": "roughing",
-      "display": "rough3d",
-      "supported": false,
-      "params": {}
-    },
-    "adaptive_classic": {
-      "native": "roughing",
-      "display": "rough3d",
-      "supported": false,
-      "params": {}
-    },
-    "adaptive_experimental": {
-      "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": false,
       "params": {}
     },
@@ -3649,13 +3637,13 @@
     },
     "pocket": {
       "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": false,
       "params": {}
     },
     "pocket_roughing": {
       "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": false,
       "params": {}
     },
@@ -4220,13 +4208,13 @@
     },
     "rough3d": {
       "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": false,
       "params": {}
     },
     "roughing": {
       "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": true,
       "params": {
         "bottom_allowance_mm": [
