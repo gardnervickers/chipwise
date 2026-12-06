@@ -6777,6 +6777,19 @@
               }
             ]
           }
+        },
+        {
+          "key": "cutOverHoles",
+          "native": "cut_over_holes_mm",
+          "label": "Cut over holes up to",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 50.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         }
       ],
       "capabilities": {
