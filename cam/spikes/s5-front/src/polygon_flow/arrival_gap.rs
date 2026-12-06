@@ -66,3 +66,26 @@ fn flush_sweep(cleared: &mut Paths64, run: &mut Path64, radius: f64) {
     }
     run.clear();
 }
+
+/// Whether `pass` would cut what an earlier, skipped pass was planned to
+/// remove. `earlier` are the level's passes before the skipped ones, in
+/// order; a pass planned after a skipped neighbour would take its width too.
+pub(crate) fn takes_skipped_load(
+    radius: f64,
+    earlier: &[&[Point]],
+    skipped: &[&[Point]],
+    pass: &[Point],
+) -> bool {
+    let swept = |paths: &[&[Point]]| -> Paths64 {
+        paths
+            .iter()
+            .flat_map(|path| sweep(&path.iter().copied().map(scaled).collect(), radius))
+            .collect()
+    };
+    let missing = difference_64(&swept(skipped), &swept(earlier), FillRule::NonZero);
+    let taken = intersect_64(&swept(&[pass]), &missing, FillRule::NonZero);
+    area_paths(&taken) / GRID.powi(2) > SKIPPED_LOAD_MM2
+}
+
+/// Overlap with a skipped pass's own removal that counts as taking its load.
+const SKIPPED_LOAD_MM2: f64 = 0.5;

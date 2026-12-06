@@ -2,11 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     time::Instant,
 };
 
@@ -74,108 +70,65 @@ pub(super) fn finish(
         timing,
     };
     let generate = Instant::now();
-    let abort = AtomicBool::new(false);
-    // Settled legs never change, so the chronological audit walks them while
-    // the planner generates later levels. Its verdict is only consulted after
-    // the complete stream passes assembly and validation, as before.
-    let (path, stream, run) = std::thread::scope(|threads| {
-        let (sender, receiver) = mpsc::channel::<(Unit3, Vec<PreparedLeg>)>();
-        let (shared, stopped) = (&scope, &abort);
-        // The audit thread is outside the caller's Rayon pool. Give it a pool
-        // of the caller's size when that differs from the global one.
-        let workers = rayon::current_num_threads();
-        let auditor = threads.spawn(move || {
-            let audit = || shared.run(receiver, stopped);
-            if workers == rayon::current_num_threads() {
-                return audit();
-            }
-            match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
-                Ok(pool) => pool.install(audit),
-                Err(_) => audit(),
-            }
-        });
-        let stop = |sender: mpsc::Sender<_>, auditor: std::thread::ScopedJoinHandle<'_, _>| {
-            abort.store(true, Ordering::Relaxed);
-            drop(sender);
-            let _: AuditRun = auditor.join().expect("prepared audit thread");
-        };
-        let mut sent = Vec::new();
-        let generated = job.pattern.generate_prepared_settling(
-            &PatternCtx {
-                op: &job.op,
-                chart: job.chart,
-                region: None,
-                cutter: env.assembly.cutter(),
-                tolerance: &env.tolerance,
-                stock: env.stock,
-                depth: job.depth,
-                cancellation: &env.cancellation,
-            },
-            &mut |stream: &PreparedStream| {
-                if let Some(settled) = stream.legs.get(sent.len()..)
-                    && !settled.is_empty()
-                {
-                    sent.extend_from_slice(settled);
-                    let _ = sender.send((stream.axis, settled.to_vec()));
-                }
-            },
-        );
-        let checked = generated.and_then(|stream| {
-            let path = stream.assemble(&job.op, &job.tool)?;
-            let validation = super::validation_options(env);
-            path.validate(&validation).map_err(|errors| {
-                let first = &errors[0];
-                PlanError::new(
-                    &job.op,
-                    Stage::Validation,
-                    first.location,
-                    PlanErrorKind::Validation,
-                    first.to_string(),
-                )
-            })?;
-            if !env
-                .admissible
-                .contains(stream.axis, validation.axis_continuity)
-            {
-                return Err(invalid("The machine cannot reach the prepared tool axis."));
-            }
-            Ok((path, stream))
-        });
-        let (path, stream) = match checked {
-            Ok(checked) => checked,
-            Err(error) => {
-                stop(sender, auditor);
-                return Err(error);
-            }
-        };
-        if timing {
-            eprintln!(
-                "prepared audit: generated {} legs in {:.3} ms",
-                stream.legs.len(),
-                generate.elapsed().as_secs_f64() * 1000.0,
-            );
+    let mut judge = Judge::new(&scope);
+    let generated = job.pattern.generate_prepared_judged(
+        &PatternCtx {
+            op: &job.op,
+            chart: job.chart,
+            region: None,
+            cutter: env.assembly.cutter(),
+            tolerance: &env.tolerance,
+            stock: env.stock,
+            depth: job.depth,
+            cancellation: &env.cancellation,
+        },
+        &mut judge,
+    );
+    let (path, stream) = generated.and_then(|stream| {
+        let path = stream.assemble(&job.op, &job.tool)?;
+        let validation = super::validation_options(env);
+        path.validate(&validation).map_err(|errors| {
+            let first = &errors[0];
+            PlanError::new(
+                &job.op,
+                Stage::Validation,
+                first.location,
+                PlanErrorKind::Validation,
+                first.to_string(),
+            )
+        })?;
+        if !env
+            .admissible
+            .contains(stream.axis, validation.axis_continuity)
+        {
+            return Err(invalid("The machine cannot reach the prepared tool axis."));
         }
-        let settled = stream
-            .legs
-            .get(..sent.len())
-            .is_some_and(|legs| legs.iter().zip(&sent).all(|(a, b)| same_leg(a, b)));
-        if !settled {
-            // A planner revised motion it had reported as settled. Audit the
-            // final stream from the incoming stock instead.
-            stop(sender, auditor);
-            let (sender, receiver) = mpsc::channel();
-            let _ = sender.send((stream.axis, stream.legs.clone()));
-            drop(sender);
-            let run = scope.run(receiver, &AtomicBool::new(false));
-            return Ok((path, stream, run));
-        }
-        if sent.len() < stream.legs.len() {
-            let _ = sender.send((stream.axis, stream.legs[sent.len()..].to_vec()));
-        }
-        drop(sender);
-        let run = auditor.join().expect("prepared audit thread");
-        Ok((path, stream, run))
+        Ok((path, stream))
     })?;
+    if timing {
+        eprintln!(
+            "prepared audit: generated {} legs in {:.3} ms, {} accepted from {} offers, {} refused",
+            stream.legs.len(),
+            generate.elapsed().as_secs_f64() * 1000.0,
+            judge.accepted.len(),
+            judge.offers,
+            judge.refused,
+        );
+    }
+    let settled = stream.legs.get(..judge.accepted.len()).is_some_and(|legs| {
+        legs.iter()
+            .zip(&judge.accepted)
+            .all(|(a, b)| same_leg(a, b))
+    });
+    if !settled {
+        // The planner returned motion other than what it had accepted.
+        // Audit the final stream from the incoming stock instead.
+        judge = Judge::new(&scope);
+    }
+    // What the planner did not offer is audited now. A refusal here keeps
+    // the attempted prefix in the report.
+    let verdict = judge.walk(stream.axis, &stream.legs[judge.accepted.len()..], false);
+    let run = judge.finish(verdict);
     let AuditRun {
         verdict,
         mut report,
@@ -241,45 +194,106 @@ struct AuditRun {
     stock_timings: Option<BTreeMap<u32, StockTimingSummary>>,
 }
 
-impl AuditScope<'_> {
-    /// Audit legs in arrival order until the sender closes or `abort` is set.
-    fn run(&self, legs: mpsc::Receiver<(Unit3, Vec<PreparedLeg>)>, abort: &AtomicBool) -> AuditRun {
-        let mut run = AuditRun {
-            verdict: Ok(()),
-            report: PreparedAudit::default(),
-            stock_timings: self.timing.then(BTreeMap::new),
-        };
-        let mut walk = None;
-        let mut elapsed = 0.0;
-        for (axis, batch) in legs {
-            if abort.load(Ordering::Relaxed) {
-                break;
-            }
-            if run.verdict.is_err() {
-                continue;
-            }
-            let start = Instant::now();
-            let walk = match &mut walk {
-                Some(walk) => walk,
-                None => match self.walk() {
-                    Ok(created) => walk.insert(created),
-                    Err(error) => {
-                        run.verdict = Err(error);
-                        continue;
-                    }
-                },
-            };
-            run.verdict = walk.audit(self, axis, &batch, &mut run, abort);
-            elapsed += start.elapsed().as_secs_f64() * 1_000.0;
+/// The audit as the planner sees it while generating: one walk over the
+/// accepted legs, which a refused offer leaves where it was.
+struct Judge<'a> {
+    scope: &'a AuditScope<'a>,
+    walk: Option<Walk<'a>>,
+    run: AuditRun,
+    accepted: Vec<PreparedLeg>,
+    offers: usize,
+    refused: usize,
+    elapsed_ms: f64,
+}
+
+impl<'a> Judge<'a> {
+    fn new(scope: &'a AuditScope<'a>) -> Self {
+        Self {
+            scope,
+            walk: None,
+            run: AuditRun {
+                verdict: Ok(()),
+                report: PreparedAudit::default(),
+                stock_timings: scope.timing.then(BTreeMap::new),
+            },
+            accepted: Vec::new(),
+            offers: 0,
+            refused: 0,
+            elapsed_ms: 0.0,
         }
-        if let Some(walk) = walk {
-            walk.retire();
-        }
-        run.report.audit_ms = elapsed;
-        run
     }
 
-    fn walk(&self) -> Result<Walk<'_>, PlanError> {
+    /// Audit `legs` after the accepted ones. On refusal, the first refused
+    /// leg's index comes back with the error, and with `tentative` the walk
+    /// and its report are put back as they were.
+    fn walk(
+        &mut self,
+        axis: Unit3,
+        legs: &[PreparedLeg],
+        tentative: bool,
+    ) -> Result<(), (usize, PlanError)> {
+        if legs.is_empty() {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let scope = self.scope;
+        let walk = match &mut self.walk {
+            Some(walk) => walk,
+            None => self.walk.insert(scope.walk().map_err(|error| (0, error))?),
+        };
+        let before = (walk.successor.clone(), walk.index);
+        let report = tentative.then(|| self.run.report.clone());
+        let result = walk.audit(scope, axis, legs, &mut self.run);
+        self.elapsed_ms += start.elapsed().as_secs_f64() * 1_000.0;
+        match result {
+            Ok(()) => {
+                self.accepted.extend_from_slice(legs);
+                Ok(())
+            }
+            Err(error) => {
+                let leg = (walk.index - before.1).saturating_sub(1);
+                if let Some(report) = report {
+                    (walk.successor, walk.index) = before;
+                    self.run.report = report;
+                }
+                Err((leg, error))
+            }
+        }
+    }
+
+    fn finish(mut self, verdict: Result<(), (usize, PlanError)>) -> AuditRun {
+        if let Some(walk) = self.walk.take() {
+            walk.retire();
+        }
+        self.run.verdict = verdict.map_err(|(_, error)| error);
+        self.run.report.audit_ms = self.elapsed_ms;
+        self.run
+    }
+}
+
+impl crate::pattern::PreparedJudge for Judge<'_> {
+    fn offer(
+        &mut self,
+        axis: Unit3,
+        legs: &[PreparedLeg],
+    ) -> Result<(), crate::pattern::PreparedRefusal> {
+        self.offers += 1;
+        self.walk(axis, legs, true).map_err(|(leg, error)| {
+            self.refused += 1;
+            crate::pattern::PreparedRefusal { leg, error }
+        })
+    }
+
+    fn stock(&self) -> &dyn StockView {
+        self.walk
+            .as_ref()
+            .and_then(|walk| walk.successor.as_deref())
+            .unwrap_or(self.scope.incoming)
+    }
+}
+
+impl<'a> AuditScope<'a> {
+    fn walk(&self) -> Result<Walk<'a>, PlanError> {
         let init_error = |detail: &str| {
             PlanError::new(
                 self.op,
@@ -372,7 +386,6 @@ impl Walk<'_> {
         axis: Unit3,
         legs: &[PreparedLeg],
         run: &mut AuditRun,
-        abort: &AtomicBool,
     ) -> Result<(), PlanError> {
         let curve = |leg: &PreparedLeg| FixedAxisCurve::new(leg.curve(), axis);
         let (checker, sweep) = (&self.checker, self.sweep);
@@ -380,9 +393,6 @@ impl Walk<'_> {
         // stock. Certify each batch in parallel, then walk the stock in order
         // so the first failing leg and its witness are unchanged.
         for chunk in legs.chunks(SCENE_BATCH) {
-            if abort.load(Ordering::Relaxed) {
-                return Ok(());
-            }
             scope.cancellation.check(scope.op, Stage::Linking)?;
             let fixed: Vec<_> = chunk
                 .par_iter()

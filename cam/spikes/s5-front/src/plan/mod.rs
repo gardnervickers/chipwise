@@ -8,7 +8,7 @@ mod link;
 mod tests;
 
 pub(crate) use helix::HelixEntry;
-pub(super) use link::{lifted_path, path_seconds};
+pub(crate) use link::{lifted_path, path_seconds};
 
 use crate::{
     certification::TravelDomain,
@@ -30,6 +30,8 @@ pub struct Planned {
     /// Per pass, a floor route from the previous pass end to this pass
     /// start that the planner believes is clear. The certificate checks it.
     proposed_links: Vec<Option<Vec<Point>>>,
+    /// The planner proposes its links and leaves the decision to the audit.
+    judged: bool,
 }
 
 pub(crate) struct LevelGap {
@@ -92,11 +94,13 @@ impl Planned {
             pocket_shortcuts: Vec::new(),
             field_links: false,
             proposed_links: Vec::new(),
+            judged: false,
         }
     }
 
     pub(crate) fn with_proposed_links(mut self, links: Vec<Option<Vec<Point>>>) -> Self {
         self.proposed_links = links;
+        self.judged = true;
         self
     }
 
@@ -124,8 +128,29 @@ impl Planned {
         self.gaps.take().into_iter().flatten()
     }
 
+    /// The ordered passes as chart points, the entries that precede them
+    /// and the floor route proposed to each pass start.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn into_passes(
+        self,
+    ) -> Result<(Vec<Vec<Point>>, Vec<HelixEntry>, Vec<Option<Vec<Point>>>), String> {
+        let mut passes = Vec::with_capacity(self.pass_tags.len());
+        for tag in &self.pass_tags {
+            let cut = (tag.first_chord > 0 && tag.first_chord <= tag.last_chord)
+                .then(|| self.points.get(tag.first_chord - 1..=tag.last_chord))
+                .flatten()
+                .ok_or("Invalid level pass chord range")?;
+            passes.push(cut.iter().map(|point| point.xy()).collect());
+        }
+        Ok((passes, self.entries, self.proposed_links))
+    }
+
     pub(super) fn anchor(&self) -> Option<PathPoint> {
         self.points.first().copied()
+    }
+
+    pub(super) fn asks_judge(&self) -> bool {
+        self.judged
     }
 
     pub(super) fn uses_field_links(&self) -> bool {

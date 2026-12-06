@@ -27,7 +27,7 @@ mod open_exit;
 mod pocket;
 mod region_index;
 
-pub(crate) use arrival_gap::missed_arrival_gaps;
+pub(crate) use arrival_gap::{missed_arrival_gaps, takes_skipped_load};
 use pocket::Gap;
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;

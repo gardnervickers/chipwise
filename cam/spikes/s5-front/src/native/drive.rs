@@ -1,0 +1,372 @@
+//! Connect a level's planned passes by asking the audit about each move.
+//!
+//! The planner proposes; the judge, which holds the real stock after every
+//! accepted leg, decides. Each pass is offered with the cheapest arrival
+//! first. A refused arrival is replaced by the next one, down to a full
+//! retract. A pass no arrival reaches is skipped and reported.
+
+use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
+
+use crate::{
+    clearance::ClearedColumns,
+    plan::{HelixEntry, LINK_MARGIN, LevelGap, path_seconds},
+    polygon_flow::{missed_arrival_gaps, takes_skipped_load},
+    section::{Level, MoveKind, PathPoint, Point},
+};
+
+/// Cutting air beats retracting: a stay-down route may take this much
+/// longer than a retract and still be tried first.
+const STAY_DOWN_BIAS: f64 = 1.5;
+
+/// The heights travel may use, in chart depth.
+#[derive(Clone, Copy)]
+pub(super) struct Heights {
+    /// Above the blank by the linking clearance.
+    pub(super) above_blank: f64,
+    /// Rapids across are allowed at or above this.
+    pub(super) rapid_floor: f64,
+}
+
+pub(super) struct Driven {
+    pub(super) passes: usize,
+    pub(super) gaps: Vec<LevelGap>,
+}
+
+/// Offers `path`, which starts where the tool is, and reports the index of
+/// the first refused point on refusal. Accepted motion is kept.
+pub(super) type Offer<'a> =
+    dyn FnMut(Option<PathPoint>, &[PathPoint], usize) -> Result<(), usize> + 'a;
+
+fn at([x, y]: Point, z_chart_depth: f64, kind: MoveKind) -> PathPoint {
+    PathPoint {
+        x,
+        y,
+        z_chart_depth,
+        kind,
+    }
+}
+
+/// Up to `travel`, across, and down to `to` at `depth`, feeding below
+/// `approach`.
+fn lift(
+    from: Option<PathPoint>,
+    to: Point,
+    depth: f64,
+    travel: f64,
+    approach: f64,
+    heights: Heights,
+) -> Vec<PathPoint> {
+    let mut path: Vec<PathPoint> = Vec::with_capacity(4);
+    let mut last = from;
+    let mut push = |point: PathPoint, path: &mut Vec<PathPoint>| {
+        if last.is_none_or(|l| l.xy() != point.xy() || l.z_chart_depth != point.z_chart_depth) {
+            path.push(point);
+            last = Some(point);
+        }
+    };
+    let travel = from
+        .map_or(travel, |from| travel.max(from.z_chart_depth))
+        .max(depth);
+    if let Some(from) = from {
+        push(at(from.xy(), travel, MoveKind::Retract), &mut path);
+    }
+    let across = if travel >= heights.rapid_floor {
+        MoveKind::Rapid
+    } else {
+        MoveKind::Link
+    };
+    push(at(to, travel, across), &mut path);
+    push(
+        at(to, approach.clamp(depth, travel), MoveKind::Rapid),
+        &mut path,
+    );
+    push(at(to, depth, MoveKind::Link), &mut path);
+    path
+}
+
+/// Ways to bring the tool from `from` to `to` at `depth`, cheapest first.
+fn arrivals(
+    from: Option<PathPoint>,
+    to: Point,
+    depth: f64,
+    level: &Level,
+    heights: Heights,
+    stay_down: Option<&[Point]>,
+    stock: &ClearedColumns,
+) -> Vec<Vec<PathPoint>> {
+    if from.is_some_and(|from| from.xy() == to && from.z_chart_depth == depth) {
+        // Already there: the pass carries straight on.
+        return vec![Vec::new()];
+    }
+    let just_above = level.top + LINK_MARGIN;
+    let seconds = |path: &[PathPoint]| {
+        from.or(path.first().copied())
+            .map_or(0.0, |anchor| path_seconds(anchor, path, stock))
+    };
+    let mut lifts: Vec<Vec<PathPoint>> = Vec::new();
+    let mut travels = vec![heights.above_blank];
+    if heights.rapid_floor > heights.above_blank {
+        travels.push(heights.rapid_floor);
+    }
+    for travel in travels {
+        for approach in [just_above, heights.above_blank] {
+            lifts.push(lift(from, to, depth, travel, approach, heights));
+        }
+    }
+    let retract = lifts
+        .iter()
+        .map(|path| seconds(path))
+        .fold(f64::INFINITY, f64::min);
+    if from.is_some_and(|from| from.z_chart_depth <= just_above) {
+        // Across just above this level: clear wherever the levels above
+        // have been cut away.
+        lifts.push(lift(from, to, depth, just_above, just_above, heights));
+    }
+    lifts.sort_by(|a, b| seconds(a).total_cmp(&seconds(b)));
+    lifts.dedup_by(|a, b| {
+        a.len() == b.len()
+            && a.iter().zip(b.iter()).all(|(a, b)| {
+                a.xy() == b.xy() && a.z_chart_depth == b.z_chart_depth && a.kind == b.kind
+            })
+    });
+    // The floor route is measured against a retract, not against a hop
+    // just above the level: staying down is preferred to any lift it is
+    // not much slower than.
+    let floor = stay_down
+        .zip(from)
+        .filter(|(route, from)| from.z_chart_depth == depth && route.last() == Some(&to))
+        .map(|(route, _)| {
+            route
+                .iter()
+                .map(|&point| at(point, depth, MoveKind::Link))
+                .collect::<Vec<_>>()
+        });
+    if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
+        eprintln!(
+            "arrival level={} proposed={} ends_at_start={:?} from_depth={:?} floor_s={:?} retract_s={retract:.2}",
+            level.level,
+            stay_down.is_some(),
+            stay_down.map(|route| route.last() == Some(&to)),
+            from.map(|from| from.z_chart_depth == depth),
+            floor.as_deref().map(seconds),
+        );
+    }
+    match floor {
+        Some(route) if seconds(&route) <= STAY_DOWN_BIAS * retract => {
+            lifts.insert(0, route);
+        }
+        Some(route) => lifts.push(route),
+        None => {}
+    }
+    lifts
+}
+
+/// The descent along `orbit` from `top` to the level, within the ramp
+/// angle, followed by one lap on the floor.
+fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String> {
+    if orbit.len() < 4
+        || orbit.first() != orbit.last()
+        || orbit.iter().flatten().any(|x| !x.is_finite())
+        || orbit.windows(2).any(|edge| edge[0] == edge[1])
+    {
+        return Err("Invalid pocket entry orbit".into());
+    }
+    let length = |edge: &[Point]| (edge[1][0] - edge[0][0]).hypot(edge[1][1] - edge[0][1]);
+    let run = (top - depth) / DEFAULT_RAMP_ANGLE.tan();
+    let lap: f64 = orbit.windows(2).map(length).sum();
+    let segments = orbit.len() - 1;
+    let budget = segments.saturating_mul(1_000).min(200_000);
+    if !(run.is_finite() && run > 0.0 && lap > 0.0) || run > lap * (budget / segments) as f64 {
+        return Err("Pocket entry exceeds the entry motion budget".into());
+    }
+    // Work backwards from the landing, taking whole chords until the
+    // depth change fits within the ramp angle.
+    let mut reverse = vec![(orbit[0], 0.0)];
+    let mut travelled = 0.0;
+    for edge in orbit.windows(2).rev().cycle().take(budget) {
+        travelled += length(edge);
+        reverse.push((edge[0], travelled));
+        if travelled >= run {
+            break;
+        }
+    }
+    let mut path: Vec<PathPoint> = reverse
+        .into_iter()
+        .rev()
+        .map(|(point, remaining)| {
+            at(
+                point,
+                depth + (top - depth) * remaining / travelled,
+                MoveKind::Ramp,
+            )
+        })
+        .collect();
+    path.extend(
+        orbit[1..]
+            .iter()
+            .map(|&point| at(point, depth, MoveKind::Ramp)),
+    );
+    Ok(path)
+}
+
+/// Records accepted cutting motion in the planners' view of the stock.
+fn commit(from: Option<PathPoint>, path: &[PathPoint], stock: &mut ClearedColumns) {
+    let mut previous = from;
+    for &point in path {
+        if let Some(previous) = previous
+            && !matches!(
+                point.kind,
+                MoveKind::Rapid | MoveKind::Retract | MoveKind::Link
+            )
+        {
+            stock.stamp(previous, point);
+        }
+        previous = Some(point);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn level(
+    level: &Level,
+    passes: Vec<Vec<Point>>,
+    entries: Vec<HelixEntry>,
+    proposed: Vec<Option<Vec<Point>>>,
+    stock: &mut ClearedColumns,
+    tail: &mut Option<PathPoint>,
+    heights: Heights,
+    first_pass: usize,
+    offer: &mut Offer<'_>,
+) -> Result<Driven, String> {
+    let depth = level.depth;
+    let mut entries = entries.into_iter().peekable();
+    let mut accepted = 0;
+    let mut skipped: Vec<usize> = Vec::new();
+    let mut skipped_orbits: Vec<Vec<Point>> = Vec::new();
+    // Whether the tool stands where the planner's own route to the next
+    // pass begins.
+    let mut on_plan = false;
+    for index in 0..=passes.len() {
+        while let Some(entry) = entries.next_if(|entry| entry.before_pass == index) {
+            on_plan = false;
+            let mut entered = false;
+            // Start just above this level where the levels above opened the
+            // pocket, else from above the blank.
+            for top in [level.top, stock.model.blank_max[2]].map(|z| z + LINK_MARGIN) {
+                let descent = helix(&entry.orbit, top, depth)?;
+                let start = descent[0];
+                let mut refused_descent = false;
+                for mut path in arrivals(
+                    *tail,
+                    start.xy(),
+                    start.z_chart_depth,
+                    level,
+                    heights,
+                    None,
+                    stock,
+                ) {
+                    let arrival = path.len();
+                    path.extend_from_slice(&descent[1..]);
+                    match offer(*tail, &path, first_pass + accepted) {
+                        Ok(()) => {
+                            commit(*tail, &path, stock);
+                            *tail = path.last().copied();
+                            entered = true;
+                            break;
+                        }
+                        Err(refused) if refused >= arrival => {
+                            refused_descent = true;
+                            break;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if entered || !refused_descent {
+                    break;
+                }
+            }
+            if entered {
+                accepted += 1;
+                on_plan = true;
+            } else {
+                skipped_orbits.push(entry.orbit);
+            }
+        }
+        let Some(cut) = passes.get(index) else {
+            break;
+        };
+        if cut.len() < 2 || cut.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(format!("Invalid level {} removing chord", level.level));
+        }
+        if !skipped.is_empty() || !skipped_orbits.is_empty() {
+            let earlier: Vec<&[Point]> = (0..index)
+                .filter(|n| !skipped.contains(n))
+                .map(|n| passes[n].as_slice())
+                .collect();
+            let missed: Vec<&[Point]> = skipped
+                .iter()
+                .map(|&n| passes[n].as_slice())
+                .chain(skipped_orbits.iter().map(Vec::as_slice))
+                .collect();
+            if takes_skipped_load(level.tool_radius, &earlier, &missed, cut) {
+                skipped.push(index);
+                on_plan = false;
+                continue;
+            }
+        }
+        let stay_down = proposed
+            .get(index)
+            .and_then(|route| route.as_deref())
+            .filter(|_| on_plan);
+        let mut cut_ok = false;
+        for mut path in arrivals(*tail, cut[0], depth, level, heights, stay_down, stock) {
+            let arrival = path.len();
+            path.extend(
+                cut[1..]
+                    .iter()
+                    .map(|&point| at(point, depth, MoveKind::Cut)),
+            );
+            match offer(*tail, &path, first_pass + accepted) {
+                Ok(()) => {
+                    commit(*tail, &path, stock);
+                    *tail = path.last().copied();
+                    cut_ok = true;
+                    break;
+                }
+                // The cut itself was refused: no other arrival changes that.
+                Err(refused) if refused >= arrival => break,
+                Err(_) => {}
+            }
+        }
+        if cut_ok {
+            accepted += 1;
+        } else {
+            if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
+                eprintln!(
+                    "pass skipped level={} index={index} start={:?} tail={:?} points={}",
+                    level.level,
+                    cut[0],
+                    tail.map(|t| (t.x, t.y, t.z_chart_depth)),
+                    cut.len()
+                );
+            }
+            skipped.push(index);
+        }
+        on_plan = cut_ok;
+    }
+    if entries.next().is_some() {
+        return Err("Level entry order does not match its passes".into());
+    }
+    let mut missed: Vec<Vec<Point>> = skipped.into_iter().map(|n| passes[n].clone()).collect();
+    missed.extend(skipped_orbits);
+    Ok(Driven {
+        passes: accepted,
+        gaps: missed_arrival_gaps(level, stock, &missed),
+    })
+}
+
+/// The final retract, as far as the judge allows it.
+pub(super) fn retract(tail: Option<PathPoint>, heights: Heights) -> Option<Vec<PathPoint>> {
+    let from = tail?;
+    (from.z_chart_depth < heights.above_blank)
+        .then(|| vec![at(from.xy(), heights.above_blank, MoveKind::Retract)])
+}

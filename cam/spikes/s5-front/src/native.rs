@@ -1,4 +1,5 @@
 //! Production bridge from live roughing inputs to the prepared connector audit.
+mod drive;
 mod inputs;
 mod prepared;
 mod region;
@@ -14,7 +15,7 @@ use chipwise_cam::{
 };
 use chipwise_camcore::{
     link::{OrderingMode, PreparedStream, StockLinking},
-    pattern::{Pass, Pattern, PatternCtx},
+    pattern::{Pass, Pattern, PatternCtx, PreparedJudge},
     pipeline::{
         CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
     },
@@ -204,22 +205,15 @@ impl Pattern for LivePattern<'_> {
     }
 
     fn generate_prepared(&self, ctx: &PatternCtx<'_>) -> Result<PreparedStream, PlanError> {
-        self.generate_prepared_settling(ctx, &mut |_| {})
+        self.generate(ctx, None)
     }
 
-    fn generate_prepared_settling(
+    fn generate_prepared_judged(
         &self,
         ctx: &PatternCtx<'_>,
-        settled: &mut dyn FnMut(&PreparedStream),
+        judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, PlanError> {
-        self.prepare(ctx, settled).map_err(|message| {
-            let kind = if message == NO_MATERIAL {
-                PlanErrorKind::NoMaterialRemaining
-            } else {
-                PlanErrorKind::InvalidInput
-            };
-            PlanError::new(ctx.op, Stage::Pattern, None, kind, message)
-        })
+        self.generate(ctx, Some(judge))
     }
 }
 
@@ -229,11 +223,33 @@ const NO_MATERIAL: &str = "Nothing left to rough.";
 const FRAGMENT_REMOVAL_MM2: f64 = 0.5;
 
 impl LivePattern<'_> {
+    fn generate(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: Option<&mut dyn PreparedJudge>,
+    ) -> Result<PreparedStream, PlanError> {
+        self.prepare(ctx, judge).map_err(|message| {
+            let kind = if message == NO_MATERIAL {
+                PlanErrorKind::NoMaterialRemaining
+            } else {
+                PlanErrorKind::InvalidInput
+            };
+            PlanError::new(ctx.op, Stage::Pattern, None, kind, message)
+        })
+    }
+
     fn prepare(
         &self,
         ctx: &PatternCtx<'_>,
-        settled: &mut dyn FnMut(&PreparedStream),
+        mut judge: Option<&mut dyn PreparedJudge>,
     ) -> Result<PreparedStream, String> {
+        // Diagnostic: link with the adapter's own stock model, as before
+        // the judge existed.
+        if std::env::var_os("CHIPWISE_CAM_PRIVATE_LINKS").is_some() {
+            judge = None;
+        }
+        let mut tail = None;
+        let mut judged = false;
         let mut prepared =
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
         let schedule = self.recipe.schedule(ctx)?;
@@ -276,6 +292,33 @@ impl LivePattern<'_> {
                 scheduled.source != "additional"
                     || gap.reason != AdaptiveGapReason::OutsideToolReach
             });
+            if let Some(judge) = judge.as_deref_mut().filter(|_| plan.asks_judge()) {
+                // The judge holds the real stock after every accepted leg
+                // and decides each arrival. The enclosure only records the
+                // cuts for the planner's next level.
+                judged = true;
+                let heights = drive::Heights {
+                    above_blank: model.blank_max[2] + self.clearance_margin,
+                    rapid_floor: self.rapid_floor,
+                };
+                let (passes, entries, proposed) = plan.into_passes()?;
+                let driven = drive::level(
+                    &level,
+                    passes,
+                    entries,
+                    proposed,
+                    stock,
+                    &mut tail,
+                    heights,
+                    pass_count,
+                    &mut |from, path, pass| {
+                        prepared.offer(judge, from, path, index, pass, &self.recipe.frame, model)
+                    },
+                )?;
+                prepared.add_gaps(&self.recipe.frame, gaps.chain(driven.gaps));
+                pass_count += driven.passes;
+                continue;
+            }
             let mut certified = if plan.uses_field_links() {
                 // Connect the first actual cut to the preceding certified
                 // pose. A failed first station can then be skipped by the
@@ -318,8 +361,6 @@ impl LivePattern<'_> {
                 gaps.chain(skipped),
             )?;
             pass_count += certified.pass_ends.len();
-            // Later levels only append, after their own bridge.
-            settled(&prepared.stream);
         }
         // Stock left only in fragments too small to be worth a cut, or only
         // where this tool cannot go, is nothing left to rough, not a
@@ -344,7 +385,17 @@ impl LivePattern<'_> {
                 Some(GapReport::NoCuts(prepared.gaps));
             return Err("Native adapter did not generate a cutting pass".into());
         }
-        if let Some(stock) = incoming.as_ref() {
+        if let (true, Some(judge)) = (judged, judge) {
+            let heights = drive::Heights {
+                above_blank: model.blank_max[2] + self.clearance_margin,
+                rapid_floor: self.rapid_floor,
+            };
+            if let Some(path) = drive::retract(tail, heights) {
+                prepared
+                    .offer(judge, tail, &path, 0, pass_count, &self.recipe.frame, model)
+                    .map_err(|_| "Prepared terminal retract has no clear axial column")?;
+            }
+        } else if let Some(stock) = incoming.as_ref() {
             prepared.retract(&self.recipe.frame, stock, self.clearance_margin)?;
         }
         *self.gaps.lock().expect("prepared gap collection") =

@@ -1012,6 +1012,12 @@ impl Planner {
                             points: travel,
                         });
                     }
+                } else if let Some(from) = pos.filter(|_| carried) {
+                    // Carrying on from an entry: the march began where the
+                    // tool stood, so that first move is part of the cut.
+                    if points.first() != Some(&from) {
+                        points.insert(0, from);
+                    }
                 } else if let Some(from) = pos {
                     let link = self.link(from, points[0], dm, free_level, before);
                     if link.kind == Kind::Link
