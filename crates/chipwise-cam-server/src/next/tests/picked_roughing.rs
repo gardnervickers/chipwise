@@ -131,7 +131,7 @@ async fn manifold_bottom_pocket_post_ops() {
 }
 
 #[tokio::test]
-async fn manifold_smoke_wb1_recovery_reports_holder_contact_and_cuts_shallow_pocket() {
+async fn manifold_smoke_wb1_recovery_keeps_the_colliding_path_and_cuts_shallow_pocket() {
     // Leila's v4 save, reduced to the facing and two roughing operations.
     // The attempted pocket edit was rejected and did not alter the saved scope.
     const RECOVERY: &str = "c6d83f9d-14d7-4d95-8c19-8f7ce25af024";
@@ -142,7 +142,9 @@ async fn manifold_smoke_wb1_recovery_reports_holder_contact_and_cuts_shallow_poc
     let state = App::open_with_registry(None, None).unwrap();
     let app = router_for(state.clone());
     let job = submit_step(&app, DEEP.filename, DEEP.step, Some(&draft)).await;
-    let plan = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(300)).await;
+    // Keeping this path re-plans the deep roughing with its holder collisions
+    // trimmed, which checks every buried pose: several minutes of clearance.
+    let plan = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(900)).await;
     let top = plan["setups"]
         .as_array()
         .unwrap()
@@ -157,33 +159,37 @@ async fn manifold_smoke_wb1_recovery_reports_holder_contact_and_cuts_shallow_poc
         .unwrap();
     assert_eq!(op["toolId"], "em6", "{op}");
     assert_eq!(op["params"]["stickout"]["value"], 28.0, "{op}");
-    assert_eq!(op["status"], "refused", "{op}");
-    let refusal = &op["refusal"];
-    assert_eq!(refusal["code"], "tool_clearance", "{refusal}");
-    // The refusal states the length that would clear the holder.
+    // A collision never rejects the whole toolpath: the path is kept with
+    // the colliding stretches left out, each one an error, and posting is
+    // blocked until it is resolved.
+    assert_eq!(op["status"], "generated", "{op}");
+    assert!(op["refusal"].is_null(), "{op}");
+    let errors = op["errors"].as_array().expect("collision errors");
     assert!(
-        refusal["detail"]
+        errors.iter().any(|error| error["code"] == "collision"
+            && error["text"]
+                .as_str()
+                .unwrap()
+                .contains("the tool holder would hit the part")),
+        "{op}"
+    );
+    for error in errors {
+        assert_eq!(error["at"]["frame"], "setup", "{error}");
+        assert!(error["t"].as_f64().is_some_and(|t| t >= 0.0), "{error}");
+    }
+    let blocker = plan["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|blocker| blocker["kind"] == "collision" && blocker["target"]["op"] == RECOVERY)
+        .expect("collision blocks posting");
+    // The blocker says how long a tool would clear the holder.
+    assert!(
+        blocker["text"]
             .as_str()
             .unwrap()
             .contains("would lift it clear; this tool allows 28.0 mm"),
-        "{refusal}"
-    );
-    assert_eq!(refusal["component"], "holder", "{refusal}");
-    assert_eq!(
-        refusal["contactAt"],
-        json!({"frame":"setup", "xyz":[2.0, 2.0, -1.0]}),
-        "{refusal}"
-    );
-    assert!(
-        refusal["penetrationMm"].as_f64().unwrap() > 0.0,
-        "{refusal}"
-    );
-    assert!(
-        refusal["detail"]
-            .as_str()
-            .unwrap()
-            .contains("limit this cut to shallower pockets"),
-        "{refusal}"
+        "{blocker}"
     );
     let (_, planned) = committed(&state, &job);
     assert!(
@@ -191,7 +197,7 @@ async fn manifold_smoke_wb1_recovery_reports_holder_contact_and_cuts_shallow_poc
             .programs
             .iter()
             .flat_map(|setup| &setup.toolpaths)
-            .all(|path| path.op.0 != RECOVERY)
+            .any(|path| path.op.0 == RECOVERY)
     );
 
     let target = json!({"features":[CLOSED.feature]});

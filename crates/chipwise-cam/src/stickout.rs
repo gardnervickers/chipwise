@@ -88,8 +88,11 @@ pub(crate) fn lengthened_operation(
     machine: &str,
     setup: &Value,
 ) -> Option<Lengthen> {
-    let Err(NextPlanError::Pipeline { source, .. }) = result else {
-        return None;
+    // A path kept around its collisions still gets a chance to clear them.
+    let source = match result {
+        Err(NextPlanError::Pipeline { source, .. }) => source.as_ref(),
+        Ok(planned) => planned.collision_refusal.as_deref()?,
+        Err(_) => return None,
     };
     if operation.overrides.contains_key("stickout_mm") {
         return None;

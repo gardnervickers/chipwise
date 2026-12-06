@@ -288,6 +288,13 @@ pub struct LinkOptions {
     /// stock, so a later piece cannot depend on material the omission leaves.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_partial_coverage: bool,
+    /// Leave out a piece that cannot be entered, linked or cleared, after
+    /// any retry against the stock its accepted predecessors leave, and
+    /// record where it starts with a [`LEFT_OUT_NOTE`](super::LEFT_OUT_NOTE)
+    /// comment. Later pieces are still checked against the material the
+    /// omission leaves. Default is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_unlinkable: bool,
     /// Clearance surface selection. Default is automatic.
     pub clearance: ClearanceChoice,
     /// Point on the minimum transfer plane for automatic fixed-axis links.
@@ -368,6 +375,7 @@ impl Default for LinkOptions {
             full_retract_between_pieces: false,
             disable_fixture_ramps: false,
             allow_partial_coverage: false,
+            skip_unlinkable: false,
             clearance: ClearanceChoice::Auto,
             minimum_transfer_plane_point: None,
             safe_distance: 2.0,

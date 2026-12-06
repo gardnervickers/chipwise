@@ -290,6 +290,10 @@ pub struct PlannedOperation {
     /// refuse. Each trimmed stretch is an error that blocks posting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) collisions_kept: bool,
+    /// The refusal the kept path replaced, for responses such as a longer
+    /// stickout that could remove the collision instead.
+    #[serde(skip)]
+    pub(crate) collision_refusal: Option<Box<chipwise_camcore::pipeline::PlanError>>,
     #[serde(
         default,
         skip_serializing_if = "chipwise_geom::removal::RemovalVolumes::is_empty"
@@ -751,16 +755,15 @@ pub(crate) fn run(
                 if source.kind == PlanErrorKind::CollisionUnresolved
                     && source.stage == Stage::Clearance
         );
-        // A custom chain such as roughing cannot link a trimmed path until
-        // the linker can leave out a piece; retrying would only double its time.
-        let planned = if collided
-            && op.collision_response == CollisionResponse::Fail
-            && !matches!(dispatch, Chain::Custom(_))
-        {
+        let planned = if collided && op.collision_response == CollisionResponse::Fail {
             let trimming = OpInput {
                 collision_response: CollisionResponse::Trim,
                 ..op.clone()
             };
+            // A piece the trims leave with no safe entry, link or holder
+            // clearance is left out and reported, not the whole toolpath.
+            let mut link_options = link_options;
+            link_options.skip_unlinkable = true;
             let retried = attempt(&trimming, link_options);
             match retried {
                 Ok(mut kept)
@@ -771,6 +774,9 @@ pub(crate) fn run(
                             .any(|entry| entry.action == AvoidanceAction::Trimmed) =>
                 {
                     kept.collisions_kept = true;
+                    if let Err(NextPlanError::Pipeline { source, .. }) = &first {
+                        kept.collision_refusal = Some(source.clone());
+                    }
                     Ok(kept)
                 }
                 _ => first,

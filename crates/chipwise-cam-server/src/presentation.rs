@@ -635,6 +635,7 @@ pub(crate) fn snapshot(
                                     | "flip_workholding_refused"
                                     | "workholding_adequacy_refused"
                                     | "machine_fit"
+                                    | "collision"
                             )
                         )
                     })

@@ -60,6 +60,9 @@ use self::{
 
 /// Prefix of the path note emitted when an operation retains partial coverage.
 pub const PARTIAL_COVERAGE_NOTE: &str = "Partial surface coverage";
+/// Start of the comment for each piece `skip_unlinkable` leaves out,
+/// followed by ` at X Y Z: ` with its part-frame start in mm and the reason.
+pub const LEFT_OUT_NOTE: &str = "Cut left out";
 
 const BATCH_PIECES: usize = 16;
 const LOCAL_BATCH_PIECES: usize = 64;
@@ -484,6 +487,7 @@ impl<'a> StandardLinker<'a> {
         };
         let mut stock_certificates = StockCertificates::default();
         let mut cursor = 0;
+        let mut last_piece = None;
         while cursor < schedule.len() {
             let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
@@ -614,7 +618,11 @@ impl<'a> StandardLinker<'a> {
                         }
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
+                    let mark = self.options.skip_unlinkable.then(|| state.checkpoint());
                     let result = state.piece(&checks, surface, pass.as_ref(), *item);
+                    if result.is_ok() && mark.is_some() {
+                        last_piece = mark;
+                    }
                     let profile = link_profile
                         .as_mut()
                         .zip(before)
@@ -641,6 +649,21 @@ impl<'a> StandardLinker<'a> {
                             }
                             break;
                         }
+                        // Any retry with the accepted prefix committed has
+                        // already run, so this piece cannot be linked here.
+                        Err(error)
+                            if self.options.skip_unlinkable
+                                && probe.is_none()
+                                && error.stage == Stage::Linking
+                                && matches!(
+                                    error.kind,
+                                    PlanErrorKind::NoAdmissibleEntry
+                                        | PlanErrorKind::CollisionUnresolved
+                                ) =>
+                        {
+                            state.left_out.push(error);
+                            linked += 1;
+                        }
                         Err(error) => {
                             if let Some(probe) = probe
                                 && error.kind == PlanErrorKind::NoAdmissibleEntry
@@ -656,13 +679,27 @@ impl<'a> StandardLinker<'a> {
                     return Err(inconclusive());
                 }
                 if cursor == schedule.len() {
-                    state.finish(&checks, surface)?;
+                    // A last piece with no clear final retract is taken back
+                    // and left out, so the one before it finishes the path.
+                    loop {
+                        match state.finish(&checks, surface) {
+                            Ok(()) => break,
+                            Err(error)
+                                if error.stage == Stage::Linking
+                                    && let Some(mark) = last_piece.take() =>
+                            {
+                                state.restore(mark);
+                                state.left_out.push(error);
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                 }
                 if let Some(check) = finish_stock {
                     // Check every emitted cutting approach and departure before
                     // it can contribute to the next stock snapshot.
                     let start = link_profile.as_ref().map(|_| Instant::now());
-                    check.entries(&state.spans[from..])?;
+                    check.entries(&state.spans[from.min(state.spans.len())..])?;
                     if let Some((profile, start)) = link_profile.as_mut().zip(start) {
                         profile.finish_time += start.elapsed();
                     }
@@ -680,7 +717,7 @@ impl<'a> StandardLinker<'a> {
                     let path = Toolpath {
                         op: job.op.clone(),
                         tool: job.tool.clone(),
-                        spans: state.spans[from..].to_vec(),
+                        spans: state.spans[from.min(state.spans.len())..].to_vec(),
                         tolerance: ToleranceUse::default(),
                     };
                     let start = link_profile.as_ref().map(|_| Instant::now());
@@ -727,6 +764,23 @@ impl<'a> StandardLinker<'a> {
             }
         }
 
+        if !state.left_out.is_empty() {
+            if state.reports.is_empty() {
+                return Err(state.left_out.swap_remove(0));
+            }
+            let notes: Vec<_> = state
+                .left_out
+                .iter()
+                .map(|error| {
+                    let [x, y, z] = error.location.unwrap_or_default().to_array();
+                    Span::Event(MachineEvent::Comment(format!(
+                        "{LEFT_OUT_NOTE} at {x} {y} {z}: {}",
+                        error.message
+                    )))
+                })
+                .collect();
+            state.spans.splice(0..0, notes);
+        }
         if state.skipped_entries > 0 {
             if state.reports.is_empty() {
                 return Err(state.first_entry_refusal.expect("entry refusal"));

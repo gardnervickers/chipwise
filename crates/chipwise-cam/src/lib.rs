@@ -1400,6 +1400,11 @@ fn plan_with_assemblies(
                         lengthened = Some(retry);
                     }
                     lengthened_operation = lengthened.filter(|_| result.is_ok());
+                    if let (Ok(planned), Some(text)) = (&result, &shortfall)
+                        && planned.collisions_kept
+                    {
+                        outcome["collision_advice"] = json!(text);
+                    }
                     if let (Err(engine::NextPlanError::Pipeline { message, .. }), Some(text)) =
                         (&mut result, &shortfall)
                     {
@@ -1952,7 +1957,7 @@ fn plan_with_assemblies(
         if count == 0 {
             continue;
         }
-        let text = format!(
+        let mut text = format!(
             "{}: {} where the tool would collide. Change the toolpath or the setup before posting.",
             outcome["name"].as_str().unwrap_or("Toolpath"),
             if count == 1 {
@@ -1961,6 +1966,10 @@ fn plan_with_assemblies(
                 format!("{count} stretches were left out")
             }
         );
+        if let Some(advice) = outcome["collision_advice"].as_str() {
+            text.push(' ');
+            text.push_str(advice);
+        }
         blocking_reasons.push(text.clone());
         blockers.push(json!({
             "kind":"collision", "severity":"error", "text":text,
@@ -3271,28 +3280,44 @@ fn avoidance_json(
             .iter()
             .map(|entry| {
                 let [x, y, z] = to_setup(entry.start.to_array()).map(plan::r);
-                let what = match entry.obstacle {
-                    Some(ObstacleKind::Machine) => format!(
-                        "the {} would hit the {}",
-                        entry.machine_body, entry.obstacle_name
-                    ),
+                let obstacle = match entry.obstacle {
+                    Some(ObstacleKind::Machine) => match entry.obstacle_name.as_str() {
+                        "target" => "the part".to_owned(),
+                        "in-process stock" => "the stock".to_owned(),
+                        name => format!("the {name}"),
+                    },
                     Some(ObstacleKind::Fixture) => format!("fixture {}", entry.obstacle_name),
                     Some(ObstacleKind::Stock) => "uncut stock".into(),
                     Some(ObstacleKind::Avoid) => "an avoid zone".into(),
                     Some(ObstacleKind::Part) | None => "the part".into(),
                     Some(_) => "an obstacle".into(),
                 };
+                let subject = if entry.obstacle == Some(ObstacleKind::Machine) {
+                    format!("the {}", entry.machine_body)
+                } else {
+                    use chipwise_cutter::ComponentKind;
+                    match entry.component {
+                        Some(ComponentKind::Holder) => "the tool holder",
+                        Some(ComponentKind::Shank) => "the tool shank",
+                        Some(ComponentKind::Neck) => "the tool neck",
+                        Some(ComponentKind::SpindleNose) => "the spindle nose",
+                        Some(ComponentKind::Cutter) => "the cutter",
+                        None => "the tool",
+                    }
+                    .to_owned()
+                };
+                let what = format!("{subject} would hit {obstacle}");
                 let text = match entry.action {
                     AvoidanceAction::Trimmed => format!(
-                        "{:.1} mm of cut left near setup X{x}, Y{y}, Z{z}: {what} blocks it.",
+                        "{:.1} mm of cut left near setup X{x}, Y{y}, Z{z}: {what}.",
                         entry.length_mm
                     ),
                     AvoidanceAction::Lifted => format!(
-                        "Tool lifted {:.2} mm over {:.1} mm of cut near setup X{x}, Y{y}, Z{z} to clear {what}.",
+                        "Tool lifted {:.2} mm over {:.1} mm of cut near setup X{x}, Y{y}, Z{z}, where {what}.",
                         entry.max_lift_mm, entry.length_mm
                     ),
                     _ => format!(
-                        "Tool tilted up to {:.1}° near setup X{x}, Y{y}, Z{z} to clear {what}.",
+                        "Tool tilted up to {:.1}° near setup X{x}, Y{y}, Z{z}, where {what}.",
                         entry.max_tilt_rad.to_degrees()
                     ),
                 };
@@ -3328,13 +3353,30 @@ fn collision_errors(
         .collect();
     // Cut pieces the linker could not reach once the collisions were cut out.
     for span in &path.spans {
-        if let chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) = span
-            && let Some(rest) = note.strip_prefix(chipwise_camcore::link::PARTIAL_COVERAGE_NOTE)
-        {
+        let chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) = span
+        else {
+            continue;
+        };
+        if let Some(rest) = note.strip_prefix(chipwise_camcore::link::PARTIAL_COVERAGE_NOTE) {
             errors.push(json!({
                 "code":"no_entry",
                 "text":format!("Cuts left out:{}", rest.trim_start_matches('.')),
             }));
+        } else if let Some(rest) = note.strip_prefix(chipwise_camcore::link::LEFT_OUT_NOTE)
+            && let Some((place, reason)) = rest.trim_start_matches(" at ").split_once(": ")
+        {
+            let xyz: Vec<f64> = place.split(' ').filter_map(|v| v.parse().ok()).collect();
+            let mut error = json!({
+                "code":"left_out",
+                "text":format!("A cut was left out: {reason}"),
+            });
+            if let [x, y, z] = xyz[..] {
+                let at = chipwise_geom::Point3::new(x, y, z);
+                let [x, y, z] = to_setup(at.to_array()).map(plan::r);
+                error["at"] = json!({"frame":"setup", "xyz":[x, y, z]});
+                error["fraction"] = json!(path_fraction(path, at));
+            }
+            errors.push(error);
         }
     }
     Value::Array(errors)
@@ -3413,13 +3455,13 @@ mod avoidance_tests {
         );
         assert_eq!(
             published[0]["text"],
-            "3.0 mm of cut left near setup X11, Y2, Z-23: fixture clamp blocks it."
+            "3.0 mm of cut left near setup X11, Y2, Z-23: the tool would hit fixture clamp."
         );
         assert!(
             published[1]["text"]
                 .as_str()
                 .unwrap()
-                .contains("the Spindle housing would hit the clamp")
+                .contains("where the Spindle housing would hit the clamp")
         );
         let outcome: OperationOutcome = serde_json::from_value(json!({
             "id":"op", "setup":"top", "status":"planned", "avoidance": published,
@@ -3448,6 +3490,10 @@ mod avoidance_tests {
                 Span::Event(MachineEvent::Comment(format!(
                     "{}. No clear entry for 2 cutting pieces.",
                     chipwise_camcore::link::PARTIAL_COVERAGE_NOTE
+                ))),
+                Span::Event(MachineEvent::Comment(format!(
+                    "{} at 20 0 0: No admissible entry reaches this piece.",
+                    chipwise_camcore::link::LEFT_OUT_NOTE
                 ))),
                 Span::ConstantAxis {
                     axis: Unit3::Z,
@@ -3488,6 +3534,16 @@ mod avoidance_tests {
             "id":"op", "setup":"top", "status":"planned", "errors": errors,
         }))
         .unwrap();
-        assert_eq!(outcome.collision_errors().count(), 2);
+        assert_eq!(errors[2]["code"], "left_out");
+        assert_eq!(
+            errors[2]["text"],
+            "A cut was left out: No admissible entry reaches this piece."
+        );
+        assert_eq!(
+            errors[2]["at"],
+            json!({"frame":"setup","xyz":[20.0, 0.0, 0.0]})
+        );
+        assert!((errors[2]["fraction"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(outcome.collision_errors().count(), 3);
     }
 }
