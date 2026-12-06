@@ -4,7 +4,7 @@
 # usage: scripts/integrate.sh [--push] [--no-check] BRANCH...
 #
 # Merges each origin BRANCH (--no-ff) onto the latest origin/main in this
-# checkout, runs the full scripts/check.sh once, and on red bisects by
+# checkout, runs scripts/preflight.sh and then the full scripts/check.sh once, and on red bisects by
 # dropping branches until the green subset is found. With --push, the green
 # result fast-forwards origin/main. Run it from a dedicated integration worktree.
 set -euo pipefail
@@ -62,9 +62,11 @@ stamp="$(date +%Y%m%d-%H%M%S)"
 run=0
 landed=() conflicted=() failed=()
 
-# Wall-clock plan budgets, enforced one test at a time after the full check.
+# Preflight first: stale goldens, ratchets and test-build errors go red in
+# about two minutes instead of after the full check. Then the full check, then
+# the wall-clock plan budgets, enforced one test at a time.
 full_check() {
-    scripts/check.sh && scripts/timing.sh
+    scripts/preflight.sh && scripts/check.sh && scripts/timing.sh
 }
 
 # Merge the branches onto $accepted; set $merge_result to the ones that merged cleanly.

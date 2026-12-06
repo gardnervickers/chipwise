@@ -77,3 +77,12 @@ chipwise-cam-server bracket_blocker # 71
 chipwise-gate sphere_contours_on_all_three_five_axis_profiles # 65
 chipwise-cam-server setup_rotary_axis_is_suggested_set_and_seats_the_zero # 65
 chipwise-cam-server drilling_takes_hole_relative_retract_and_tip_through_bottom # 65
+chipwise-cam-server preview_adaptives_rough_the_picked_closed_pocket # 114
+chipwise-cam-server adaptive_ramp_angle_is_a_user_setting # 103
+chipwise-cam-server wavefront_roughs_the_generated_floor_rest # 90
+chipwise-cam-server experimental_adaptive_is_preview_only # 89
+chipwise-cam-server bracket_picked_15_mm_counterbore_post_ops # 87
+chipwise-cam-server the_resumed_job_on_screen_plans_before_background_tabs_jobs # 85
+chipwise-cam-server bracket_heights_follow_each_setups_own_axis_through_the_flip # 84
+chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83
+chipwise-cam faced_mold_generates_cross_finish_and_explains_entry_refusals # 81
