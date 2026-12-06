@@ -41,6 +41,9 @@ pub struct OperationPreferences {
     pub auto_flip: bool,
     pub plastic_finish: Option<bool>,
     pub keep_operation_order: bool,
+    /// How hard automatic feeds and speeds push: "gentle", "normal" or
+    /// "push", through the feeds engine's intent presets.
+    pub feeds_feel: Option<String>,
 }
 
 impl Default for OperationPreferences {
@@ -54,11 +57,21 @@ impl Default for OperationPreferences {
             auto_flip: true,
             plastic_finish: None,
             keep_operation_order: false,
+            feeds_feel: None,
         }
     }
 }
 
 impl OperationPreferences {
+    /// The feeds engine's intent for this job's feeds feel, or `None` for Normal.
+    pub(crate) fn cut_intent(&self) -> Option<&'static str> {
+        match self.feeds_feel.as_deref() {
+            Some("gentle") => Some("conservative"),
+            Some("push") => Some("aggressive"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn full_depth_finish(&self, material: &str) -> bool {
         self.plastic_finish.unwrap_or(material == "acetal")
     }
@@ -84,6 +97,9 @@ impl OperationPreferences {
                 "cutDirection",
                 &["climb", "conventional"],
             )?;
+        }
+        if let Some(feel) = &self.feeds_feel {
+            enum_value(&json!(feel), "feedsFeel", &["gentle", "normal", "push"])?;
         }
         if let Some(percent) = self.max_engagement_pct {
             engagement_percent(&json!(percent))?;

@@ -279,6 +279,16 @@ fn entity_kinds() -> Value {
                     "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59")])})),
             ],
         },
+        // The job as a whole: how hard its automatic feeds push.
+        "job": {
+            "label": "Job",
+            "summary": "Feeds {feedsFeel}",
+            "fields": [
+                with(field("feedsFeel","Feeds","choice","prefs.feedsFeel",settings("prefs.feedsFeel")), json!({"scope":"job",
+                    "default":"normal",
+                    "choices":choices(&[("gentle","Gentle"),("normal","Normal"),("push","Push")])})),
+            ],
+        },
         "fixture": {
             "label": "Workholding",
             "summary": "{kind} · grips {gripDepth} mm",

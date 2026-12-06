@@ -1534,6 +1534,9 @@ impl CutContext<'_> {
             tool
         });
         let tool = mounted_tool.as_ref().unwrap_or(&choice.tool);
+        if let Some(intent) = self.preferences.cut_intent() {
+            cut["cut_intent"] = json!(intent);
+        }
         let data = cutting::calculate_for_job(
             self.job_material,
             self.machine.clone(),

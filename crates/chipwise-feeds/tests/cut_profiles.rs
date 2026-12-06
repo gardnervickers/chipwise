@@ -686,3 +686,70 @@ fn exact_depth_boundary_is_general_and_never_replaces_an_infeasible_cut() {
         "no_feasible_candidate_found"
     );
 }
+
+#[test]
+fn feeds_feel_keeps_automatic_speed_and_chip_in_its_part_of_the_range() {
+    let mut p = profiles("roughing");
+    // A spindle fast enough that the material, not the machine, sets the speed.
+    p.machine.min_rpm = 1_000.0;
+    p.machine.max_rpm = 30_000.0;
+    p.machine.speed_ranges.clear();
+    let at = |intent| {
+        let options = ProfiledOptions {
+            intent,
+            ..options("roughing")
+        };
+        let calculation = calculate_profiled(&p, &options).unwrap().calculation;
+        let constraints = calculation.request.constraints.clone();
+        (calculation.result.expect("cut fits"), constraints)
+    };
+    let (gentle, gentle_bounds) = at(CutIntent::Conservative);
+    let (normal, normal_bounds) = at(CutIntent::Normal);
+    let (push, push_bounds) = at(CutIntent::Aggressive);
+    assert!(gentle_bounds.chipload_mm.maximum < normal_bounds.chipload_mm.maximum);
+    assert!(push_bounds.chipload_mm.minimum > normal_bounds.chipload_mm.minimum);
+    assert!(gentle_bounds.surface_speed_m_min.maximum < push_bounds.surface_speed_m_min.minimum);
+    assert!(
+        gentle.feed_mm_min < normal.feed_mm_min,
+        "{} < {}",
+        gentle.feed_mm_min,
+        normal.feed_mm_min
+    );
+    assert!(push.rpm > normal.rpm);
+    // Push may meet the machine's feed limit, where Normal already sits.
+    assert!(push.feed_mm_min >= normal.feed_mm_min * 0.99);
+    // Normal is the calculation as it was before feeds feel existed.
+    let plain = calculate_profiled(&p, &options("roughing"))
+        .unwrap()
+        .calculation;
+    assert_eq!(plain.result.unwrap().feed_mm_min, normal.feed_mm_min);
+}
+
+#[test]
+fn a_feel_that_leaves_no_valid_cut_runs_the_cut_as_normal() {
+    let mut p = profiles("roughing");
+    // A feed limit low enough that only the bottom of the chip range fits.
+    let open = calculate_profiled(&p, &options("roughing"))
+        .unwrap()
+        .calculation;
+    let chip = open.request.constraints.chipload_mm;
+    let rpm = open.result.unwrap().rpm;
+    let flutes = p.tool.flutes as f64;
+    p.machine.max_feed_mm_min = rpm * flutes * (chip.minimum + chip.span() * 0.3);
+    let normal = calculate_profiled(&p, &options("roughing"))
+        .unwrap()
+        .calculation;
+    let push = calculate_profiled(
+        &p,
+        &ProfiledOptions {
+            intent: CutIntent::Aggressive,
+            ..options("roughing")
+        },
+    )
+    .unwrap()
+    .calculation;
+    let normal = normal.result.expect("normal fits under the feed limit");
+    let push = push.result.expect("push falls back to a valid cut");
+    assert!(push.valid);
+    assert_eq!(push.feed_mm_min, normal.feed_mm_min);
+}
