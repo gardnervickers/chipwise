@@ -873,6 +873,47 @@ impl Draft {
         Ok(())
     }
 
+    /// Change an operation to another method in place. It keeps its ID,
+    /// place and enabled state. Pins the new method also owns are kept and
+    /// the rest are dropped, from the engine job and from the authored params
+    /// alike. Picks the new method cannot use wait as unresolved and are never
+    /// widened. Returns the dropped pins in workbench spelling.
+    pub fn change_method(&mut self, id: &str, body: &Value) -> Result<Value, String> {
+        object(body, "request")?;
+        let command: authoring::CommandId = serde_json::from_value(body["command"].clone())
+            .map_err(|_| "Choose a known command for the operation.".to_owned())?;
+        let method_id = string(&body["method"], "method")?;
+        let label = authoring::command(command).label;
+        let method = authoring::find_method(command, method_id)
+            .ok_or_else(|| format!("{label} has no method {method_id:?}."))?;
+        let kind = method
+            .kind
+            .filter(|_| authoring::kind_for(command, method.id).is_some())
+            .ok_or_else(|| format!("{} is not available yet.", method.label))?;
+        let index = self.operation_index(id)?;
+        let op = &mut self.engine.operations[index];
+        let mut removed: BTreeSet<String> = authoring::change_method(op, command, method.id)
+            .iter()
+            .map(|key| client_param(key).to_owned())
+            .collect();
+        let owned = authoring::owned_settings(command, method.id);
+        let edit = self.ops.entry(id.into()).or_default();
+        edit.params.retain(|key, _| {
+            let keep = authoring::keeps_pin(&owned, key);
+            if !keep {
+                removed.insert(client_param(key).to_owned());
+            }
+            keep
+        });
+        edit.kind = Some(kind.into());
+        // The authored picks are applied over the engine's on every plan, so
+        // they follow the split or the unusable picks would come back.
+        if let (Some(_), Some(kept)) = (&edit.targets, &op.targets) {
+            edit.targets = Some(serde_json::to_value(kept).map_err(|error| error.to_string())?);
+        }
+        Ok(json!({"removed": removed}))
+    }
+
     fn edit_op(&mut self, part: Option<&Part>, id: &str, body: &Value) -> Result<(), String> {
         for key in ["boundary", "avoid", "height", "containment"] {
             if body.get(key).is_some() {

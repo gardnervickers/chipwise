@@ -353,3 +353,144 @@ async fn an_invalid_saved_option_refuses_only_its_operation_on_reopen() {
     let saved = get(&reopened.path("/file")).await;
     assert_eq!(pins(&saved, &face_id)["feed"], -5);
 }
+
+fn position(job: &Value, id: &str) -> usize {
+    job["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|op| op["id"] == id)
+        .unwrap_or_else(|| panic!("operation {id} in the first setup"))
+}
+
+#[tokio::test]
+async fn changing_method_keeps_shared_pins_in_place_and_undoes() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap();
+    // Flat finishing owns a pass angle; parallel finishing does not. Both
+    // own a stepover.
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind": "flatFinish", "setup": setup,
+                "params": {"stepover": 2, "passAngle": 45}}),
+            rev(&initial),
+        )
+        .await;
+    let id = added["op"]["id"].as_str().unwrap().to_owned();
+    let disabled = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"enabled": false}),
+            rev(&added),
+        )
+        .await;
+    let before = job.plan(rev(&disabled)).await;
+    let place = position(&before, &id);
+
+    let changed = job
+        .edit(
+            "POST",
+            &format!("/ops/{id}/method"),
+            json!({"command": "finish_faces", "method": "parallel"}),
+            rev(&disabled),
+        )
+        .await;
+    assert_eq!(changed["removed"], json!(["passAngle"]));
+    let after = job.plan(rev(&changed)).await;
+    assert_eq!(position(&after, &id), place);
+    let file = get(&job.path("/file")).await;
+    assert_eq!(pins(&file, &id), &json!({"stepover": 2}));
+    assert_eq!(file["ops"][&id]["kind"], "parallel");
+    let op = engine_op(&file, &id);
+    assert_eq!(op["command"], "finish_faces");
+    assert_eq!(op["method"], "parallel");
+    assert_eq!(op["enabled"], false);
+    assert!(op["overrides"].get("pass_angle").is_none(), "{op}");
+
+    let undo = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId": job.id}),
+        Some(rev(&changed)),
+        StatusCode::OK,
+    )
+    .await;
+    let restored = job.plan(rev(&undo)).await;
+    assert_eq!(position(&restored, &id), place);
+    let file = get(&job.path("/file")).await;
+    assert_eq!(pins(&file, &id), &json!({"stepover": 2, "passAngle": 45}));
+    assert_eq!(engine_op(&file, &id)["method"], "flat");
+}
+
+#[tokio::test]
+async fn changing_method_sets_aside_picks_it_cannot_use() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap();
+    let mut file = get(&job.path("/file")).await;
+    let id = "picked-hole";
+    file["engine"]["operations"].as_array_mut().unwrap().push(
+        json!({"id": id, "setup": setup, "kind": "holes", "command": "machine_holes",
+            "method": "drill", "targets": {"features": ["hole-9999"]}}),
+    );
+    file["ops"][id] = json!({"kind": "drill", "targets": {"features": ["hole-9999"]}});
+    let restored = job.edit("PUT", "/file", file, rev(&initial)).await;
+    job.plan(rev(&restored)).await;
+
+    // Facing takes faces, not hole features.
+    let changed = job
+        .edit(
+            "POST",
+            &format!("/ops/{id}/method"),
+            json!({"command": "face_stock", "method": "face"}),
+            rev(&restored),
+        )
+        .await;
+    let snapshot = job.plan(rev(&changed)).await;
+    let file = get(&job.path("/file")).await;
+    let op = engine_op(&file, id);
+    assert_eq!(op["method"], "face");
+    assert_eq!(
+        op["unresolved_targets"]["features"],
+        json!(["hole-9999"]),
+        "{op}"
+    );
+    // Nothing is widened to automatic targets.
+    let targets = &op["targets"];
+    for key in ["faces", "edges", "features", "filter"] {
+        assert!(
+            targets[key].is_null() || targets[key] == json!([]),
+            "{targets}"
+        );
+    }
+    assert_eq!(file["ops"][id]["targets"], *targets);
+    let planned = op_by_id(&snapshot, id);
+    assert_ne!(planned["status"], "generated", "{planned}");
+}
+
+#[tokio::test]
+async fn changing_to_an_unknown_or_unplanned_method_is_refused() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let id = facing(&initial)["id"].as_str().unwrap();
+    for body in [
+        json!({"command": "face_stock", "method": "nonesuch"}),
+        json!({"command": "nonesuch", "method": "face"}),
+        json!({"command": "trace", "method": "planar"}),
+    ] {
+        let refused = json_request(
+            "POST",
+            &job.path(&format!("/ops/{id}/method")),
+            body.clone(),
+            Some(rev(&initial)),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+        assert!(refused["error"].is_string(), "{body}: {refused}");
+    }
+    assert_eq!(rev(&get(&job.route).await), rev(&initial));
+}
