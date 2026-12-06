@@ -742,6 +742,7 @@ function openAdder(setupId, switching = null) {
   S.adding = setupId;
   S.switching = switching;
   S.addFilter = '';
+  S.addOpen = new Set();
   S.selected = `add:${setupId}`;
   showSetup(setupId);
   renderTree();
@@ -774,7 +775,7 @@ function saveAddView() {
 function adderArgs(setup) {
   const switching = S.switching && S.doc.ops.get(S.switching);
   return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab,
-    current:switching ? kindChoice(S.manifest, switching) : null};
+    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null};
 }
 
 // The card beside the pane for the toolpath row under the pointer or focus.
@@ -918,6 +919,16 @@ $('#rbody').addEventListener('click', (e) => {
   const view = e.target.closest('[data-add-view]');
   if (view) { S.addView = view.dataset.addView; saveAddView(); renderAdder(); return; }
   if (e.target.closest('[data-add-lab]')) { S.addLab = !S.addLab; saveAddView(); renderAdder(); return; }
+  // A command opens to its methods, or closes again.
+  const expand = e.target.closest('[data-add-expand]');
+  if (expand) {
+    const id = expand.dataset.addExpand;
+    S.addOpen = new Set(S.addOpen);
+    if (!S.addOpen.delete(id)) S.addOpen.add(id);
+    renderAdder();
+    $(`#rbody [data-add-expand="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
+    return;
+  }
   const b = e.target.closest('[data-add-kind]');
   if (!b || b.disabled) return;
   hideKindCard();
@@ -1615,29 +1626,49 @@ function edit(target, field, value, reset) {
 // every setting the new kind takes.
 function switchKind(op, kind) {
   if (!kind || kind === kindChoice(S.manifest, op)) return;
+  const from = S.manifest.kind(kindChoice(S.manifest, op));
+  const to = S.manifest.kind(kind);
+  // Another method of the same command changes in place.
+  if (to?.command && to.command === from?.command) {
+    enqueue(`Change to ${to.name}`, async (id) => {
+      let result;
+      try { result = await api.changeMethod(id, op.id, {command:to.command, method:to.method}); } catch (error) {
+        if (error.status !== 404) throw error;
+        return replaceKind(op, kind, id);
+      }
+      const labels = (result?.removed ?? []).map((key) => from.schema?.fields?.find((f) => f.key === key)?.label ?? key);
+      toast(`Now ${to.name}.${labels.length ? ` Back to defaults: ${list(labels)}.` : ''}`, false, 9000);
+      return result;
+    });
+    return;
+  }
+  enqueue(`Change to ${S.manifest.kindLabel(kind)}`, (id) => replaceKind(op, kind, id));
+}
+
+// A toolpath replaced by one of another kind: added in its place with what
+// they share, then the old one removed, in one batch.
+async function replaceKind(op, kind, id) {
   const setup = S.doc.opSetup.get(op.id);
   const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, kind, S.features.get(setup));
   const to = S.manifest.kindLabel(kind);
-  enqueue(`Change to ${to}`, async (id) => {
-    let result, carried = kept, lost = '';
-    try { result = await api.commands(id, commands); } catch (error) {
-      // The new kind cannot reach what the old one cut: it keeps the kind
-      // and cuts what it would by default, rather than the change failing.
-      const bare = error.status === 422 && withoutCarriedTargets(commands);
-      if (!bare) throw error;
-      result = await api.commands(id, bare);
-      carried = kept.filter((k) => !/^what it/.test(k));
-      lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
-    }
-    const added = result?.op?.id;
-    if (added) { S.selected = added; S.fresh = added; }
-    // Which way the tool points carries over where the new kind can tilt.
-    if (added && op.orientation) {
-      try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
-    }
-    toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
-    return result;
-  });
+  let result, carried = kept, lost = '';
+  try { result = await api.commands(id, commands); } catch (error) {
+    // The new kind cannot reach what the old one cut: it keeps the kind
+    // and cuts what it would by default, rather than the change failing.
+    const bare = error.status === 422 && withoutCarriedTargets(commands);
+    if (!bare) throw error;
+    result = await api.commands(id, bare);
+    carried = kept.filter((k) => !/^what it/.test(k));
+    lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
+  }
+  const added = result?.op?.id;
+  if (added) { S.selected = added; S.fresh = added; }
+  // Which way the tool points carries over where the new kind can tilt.
+  if (added && op.orientation) {
+    try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
+  }
+  toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
+  return result;
 }
 
 function action(target, name, data) {

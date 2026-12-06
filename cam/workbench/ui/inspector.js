@@ -6,6 +6,8 @@ import { readField, renderFields, stateOf, widgetOf } from './fields.js';
 import { feedTable, inFeedTable, readFeed } from './feedtable.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
+import { kindChoice } from '../contracts/proposals.js';
+import { machineNeed } from './adder.js';
 import { depthLine } from './planes.js';
 import { changedFrom, firstOpen, groupSteps, nextNeeding, problemStep, remembered, stepHead, stepLine } from './opsteps.js';
 
@@ -25,6 +27,7 @@ export class Inspector {
     this.drafts = new Map();
     this.body.addEventListener('change', (e) => {
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
+      if (e.target.dataset.method != null && this.target?.type === 'toolpath') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       if (e.target.dataset.angle && this.target) return this.onAction(this.target, 'direction-angle', {axis:e.target.dataset.angle, value:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
@@ -276,6 +279,7 @@ export class Inspector {
     const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
     const cutCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
     const cutLine = cutCount ? `${cutCount} ${cutCount === 1 ? what.replace(/s$/, '') : what}` : '';
+    out += methodRow(manifest, job, kindChoice(manifest, op));
     groups.forEach((group, i) => {
       const {step, core} = group;
       let {more} = group;
@@ -382,6 +386,22 @@ function setupActions({manifest, job}, entity) {
       `<button class="chip" data-action="add-setup" data-value="${h(c.value)}">${h(c.label)}</button>`).join('')}</div></div>`;
   }
   return out;
+}
+
+// The methods that carry out this toolpath's command, the one it uses
+// chosen. Changing it carries the settings the new method shares over.
+// Only methods this job's machine can plan are offered.
+export function methodRow(manifest, job, current) {
+  const id = manifest.kind(current)?.command;
+  const command = (manifest.data?.commands ?? []).find((c) => c.id === id);
+  if (!command) return '';
+  const choices = (command.methods ?? []).filter((m) => {
+    const kind = m.available !== false && manifest.kind(m.kind);
+    return kind && (m.kind === current || manifest.availability(m.kind).available && !machineNeed(kind, job.rotaryAxes));
+  });
+  if (choices.length < 2) return '';
+  return `<div class="sec method"><div class="fields"><div class="fld wide"><label for="method-pick">${h(command.label)}</label>
+    <select id="method-pick" data-method="">${choices.map((m) => `<option value="${h(m.kind)}" ${m.kind === current ? 'selected' : ''}>${h(m.label)}</option>`).join('')}</select></div></div></div>`;
 }
 
 // Which way the tool points while this toolpath cuts: setup Z, along a face

@@ -487,9 +487,7 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
     let owned = owned_settings(command, new_method);
     let mut removed = Vec::new();
     op.overrides.retain(|key, _| {
-        let keep = INTERNAL_KEYS.contains(&key.as_str())
-            || owned.iter().any(|setting| names(setting, key))
-            || !declared(key);
+        let keep = keeps_pin(&owned, key);
         if !keep {
             removed.push(key.clone());
         }
@@ -520,6 +518,14 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
         }
     }
     removed
+}
+
+/// Whether a pin, in either spelling, survives a change to the method that
+/// owns these settings: the method owns it, or no declared setting spells it.
+pub fn keeps_pin(owned: &[&Setting], key: &str) -> bool {
+    INTERNAL_KEYS.contains(&key)
+        || owned.iter().any(|setting| names(setting, key))
+        || !declared(key)
 }
 
 fn split_targets(

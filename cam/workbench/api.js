@@ -95,6 +95,8 @@ export const api = {
   addOp: (id, body) => request(job(id, '/ops'), { method: 'POST', body }),
   editOp: (id, opId, body) => request(op(id, opId), { method: 'PATCH', body }),
   deleteOp: (id, opId) => request(op(id, opId), { method: 'DELETE' }),
+  // Another method of the same command, in place: the id, order and shared settings stay.
+  changeMethod: (id, opId, body) => request(op(id, opId, '/method'), { method: 'POST', body }),
   duplicateOp: (id, opId) => request(op(id, opId, '/duplicate'), { method: 'POST', body: {} }),
   suggestIndexes: (id, body) => request(job(id, '/setups/suggest-indexes'), { method: 'POST', body }),
   axisPreview: (id, opId, body) => request(op(id, opId, '/axis-preview'), { method: 'POST', body }),

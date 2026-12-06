@@ -958,7 +958,14 @@ async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
     for path in operations {
         let op = op_by_id(&snapshot, path["id"].as_str().unwrap());
         let playback = path["t1"].as_f64().unwrap() - path["t0"].as_f64().unwrap();
-        assert_eq!(op["playbackTime"].as_f64().unwrap(), playback);
+        // Playback replays the posted NC, whose coordinates and arcs are
+        // rounded to the controller's precision: within 0.01% of the plan.
+        assert!(
+            (op["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-4 * playback.max(1.),
+            "{} {} {playback}",
+            op["id"],
+            op["playbackTime"]
+        );
         let change = op["timeBreakdown"]["toolChange"].as_f64().unwrap();
         let cycle = op["time"].as_f64().unwrap();
         assert!((playback + change - cycle).abs() < 0.01, "{op}");
@@ -967,7 +974,7 @@ async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
     assert!(tool_changes > 0.);
     assert_eq!(setup["toolChangeTime"], tool_changes);
     let total = manifest["total"].as_f64().unwrap();
-    assert_eq!(setup["playbackTime"], manifest["total"]);
+    assert!((setup["playbackTime"].as_f64().unwrap() - total).abs() < 1e-4 * total);
     assert!((total + tool_changes - setup["time"].as_f64().unwrap()).abs() < 0.01);
 }
 
@@ -1126,15 +1133,41 @@ fn cli_post_refuses_operations_without_a_strategy() {
 /// Post the saved job through the web workbench and the CLI library entry
 /// and require one decision: the same blocked reasons, or the same NC.
 async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
-    job.verify(revision).await;
+    let report = job.verify(revision).await;
+    // Post as the workbench does: its program number, file name and the
+    // post's option defaults.
+    let snapshot = get(&job.route).await;
+    let post = snapshot["settings"]["post"].as_str().unwrap_or("linuxcnc");
+    let posts = get("/api/posts").await;
+    let defaults: serde_json::Map<String, Value> = posts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == post)
+        .and_then(|entry| entry["optionsSchema"]["properties"].as_object())
+        .into_iter()
+        .flatten()
+        .filter(|(_, property)| !property["default"].is_null())
+        .map(|(key, property)| (key.clone(), property["default"].clone()))
+        .collect();
     let web = json_request(
         "POST",
         &job.path("/post"),
-        json!({}),
+        json!({"programNumber":"O1001", "fileName":"test-cube", "split":"perSetup",
+            "post":post, "options":defaults}),
         Some(revision),
         StatusCode::OK,
     )
     .await;
+    // Each released file is the program the replay checked.
+    for file in web["files"].as_array().unwrap() {
+        let setup = file["setup"].as_str().unwrap();
+        assert_eq!(
+            report["programs"][setup], file["programIdentity"],
+            "{setup}: {}",
+            web["export"]
+        );
+    }
     let saved = serde_json::to_vec(&get(&job.path("/file")).await).unwrap();
     let part = chipwise_cam::analyse_step(CUBE).unwrap();
     let cli = chipwise_cam_server::post_job_file_for_part(&part, "test-cube.step", &saved, None);
@@ -1188,4 +1221,34 @@ async fn web_and_cli_export_share_one_release_decision() {
     job.plan(1).await;
     let posted = assert_web_and_cli_release_agree(&job, 1).await;
     assert_eq!(posted["export"]["eligible"], true, "{}", posted["export"]);
+}
+
+#[tokio::test]
+async fn export_refuses_a_program_verification_did_not_replay() {
+    let job = Job::cube().await;
+    job.plan(1).await;
+    job.verify(1).await;
+    // Finer coordinates make a different program from the one replayed.
+    let posted = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({"options": {"linear_decimals": 5}}),
+        Some(1),
+        StatusCode::OK,
+    )
+    .await;
+    let export = &posted["export"];
+    assert_eq!(export["eligible"], false, "{export}");
+    assert_eq!(export["canPostAnyway"], false, "{export}");
+    assert!(
+        export["mustResolveReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason
+                .as_str()
+                .unwrap()
+                .contains("differs from the one verification replayed")),
+        "{export}"
+    );
 }
