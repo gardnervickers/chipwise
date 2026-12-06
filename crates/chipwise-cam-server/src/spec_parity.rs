@@ -394,7 +394,6 @@ fn snapshot() -> Value {
         "messages": messages,
         "keys": by_key,
         "kinds": by_kind,
-        "operationKinds": presentation::operation_kinds(),
     })
 }
 

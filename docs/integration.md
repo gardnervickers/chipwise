@@ -5,8 +5,14 @@ full suite runs once per batch instead of once per branch.
 
 ## Workers
 
-1. Review your own change and run `nix develop -c scripts/check.sh --fast` plus
-   focused tests. Do not run the full suite.
+1. Review your own change, run focused tests for what you changed, then run
+   `nix develop -c scripts/preflight.sh` (about two minutes). Preflight runs
+   every golden and ratchet test in the workspace, builds every test binary
+   and runs the Node tests, which is where most red gates came from. If a
+   golden moved on purpose, `scripts/preflight.sh --bless` regenerates every
+   golden in one go (Rust first, then the Node fixtures that read them) and
+   lists what changed; review that diff before committing. Ratchet
+   allowlists are never blessed. Do not run the full suite.
 2. Push to a side branch: `robo-git push origin HEAD:<branch>`. Never push `main`.
 3. Report the branch name as ready. Keep it rebased or mergeable onto current
    `main`; a branch that conflicts is returned, not resolved by the integrator.
@@ -27,7 +33,7 @@ The script:
   checkout has tracked changes or another run holds the lock;
 - merges each branch onto the latest `main` with `--no-ff` (skipping branches
   already on `main` and reporting those that conflict);
-- runs the full `scripts/check.sh` once (`CARGO_BUILD_JOBS=8` and `RUST_TEST_THREADS=8` unless set), with
+- runs `scripts/preflight.sh` and then the full `scripts/check.sh` once (`CARGO_BUILD_JOBS=8` and `RUST_TEST_THREADS=8` unless set), with
   logs under `../integration-logs/`, then runs `scripts/timing.sh`, which
   enforces the gate tier of the per-strategy plan budgets one test at a time
   with `CHIPWISE_ENFORCE_PLAN_BUDGET=1`. It runs at once, because load only
@@ -49,8 +55,16 @@ It exits non-zero when any branch conflicted or failed, after landing the
 green subset. Report each culprit branch with its log to the branch's owner.
 `--no-check` only previews the merges and cannot be combined with `--push`.
 
-Batch every 20 to 30 minutes, or sooner once two branches are ready. Hold at
-most one full check at a time.
+Merge continuously, like a merge queue: whenever the gate is free, gate every
+branch that is ready at that moment together in one run, and let a red run
+bisect. Do not wait for a batch to fill, and do not gate ready branches one at
+a time. Preflight keeps batches from going red on cheap failures, so one
+batched run costs about the same as one single-branch run. Hold at most one
+full check at a time.
+
+After each gate, `scripts/rust_tests.py` lists any gate test that took over
+60 s (`CHIPWISE_GATE_TEST_LIMIT`) as ready-to-paste `slow-tests.txt` lines.
+Move them, or ask the owner to speed them up, so the gate stays near 8 minutes.
 
 ## Check tiers
 
