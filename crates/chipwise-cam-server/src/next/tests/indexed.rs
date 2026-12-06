@@ -14,7 +14,7 @@ use chipwise_sim::{motion::interpret_with_kinematics, stock::StockShape};
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;
-use crate::{draft::Draft, output, presentation::DiagnosticLabels, program::LoweredSetup};
+use crate::{output, presentation::DiagnosticLabels, program::LoweredSetup};
 
 const OPERATIONS: [(&str, &str, f64, f64, Vec3); 2] = [
     (

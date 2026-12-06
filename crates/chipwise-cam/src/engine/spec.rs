@@ -12,6 +12,7 @@ use crate::chain::{PlanInput, plan_roughing};
 
 pub mod adaptive;
 mod capabilities;
+pub mod commands;
 mod cutting;
 mod display;
 pub mod heights;
