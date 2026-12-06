@@ -64,7 +64,10 @@ pub(crate) fn roughing_alias(kind: &str, overrides: &mut Map<String, Value>) {
     let strategy = match kind {
         "adaptive" => "adaptive",
         "pocket" | "pocket_roughing" => "pocket",
-        _ => return,
+        other => match spec::adaptive::kind_strategy(other) {
+            Some(strategy) => strategy,
+            None => return,
+        },
     };
     overrides.entry("strategy").or_insert(json!(strategy));
 }

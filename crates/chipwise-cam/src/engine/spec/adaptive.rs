@@ -25,6 +25,25 @@ pub(crate) fn selected(op: &Operation) -> bool {
     matches!(strategy(op), Some(EXPERIMENTAL | CLASSIC))
 }
 
+/// The toolpath a roughing operation is shown as when its strategy is one of
+/// the two that are toolpaths of their own.
+pub fn display_kind(op: &Operation) -> Option<&'static str> {
+    match strategy(op)? {
+        EXPERIMENTAL => Some(EXPERIMENTAL),
+        CLASSIC => Some(CLASSIC),
+        _ => None,
+    }
+}
+
+/// The strategy a toolpath kind fixes, for the two kinds that fix one.
+pub fn kind_strategy(kind: &str) -> Option<&'static str> {
+    match kind {
+        EXPERIMENTAL => Some(EXPERIMENTAL),
+        CLASSIC => Some(CLASSIC),
+        _ => None,
+    }
+}
+
 /// Whether the operation asks for Classic Adaptive, not the new planner.
 pub fn classic(op: &Operation) -> bool {
     strategy(op) == Some(CLASSIC)

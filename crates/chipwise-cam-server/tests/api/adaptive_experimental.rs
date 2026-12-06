@@ -79,6 +79,8 @@ async fn experimental_adaptive_is_preview_only() {
     let revision = rev(&update);
     let preview = job.plan(revision).await;
     let operation = ops(&preview).find(|op| op["id"] == id).unwrap();
+    // It is shown as its own toolpath, not as 3D roughing with a strategy.
+    assert_eq!(operation["kind"], adaptive::EXPERIMENTAL, "{operation}");
     assert!(
         preview["readiness"]["blockers"]
             .as_array()

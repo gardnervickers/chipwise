@@ -470,7 +470,7 @@ impl Draft {
                 if let Some(strategy) = match kind {
                     "adaptive" => Some("adaptive"),
                     "pocket" | "pocket_roughing" => Some("pocket"),
-                    _ => None,
+                    other => chipwise_cam::spec::adaptive::kind_strategy(other),
                 } {
                     self.ops
                         .get_mut(&id)

@@ -2025,6 +2025,11 @@ fn geometry_targets(geometry: &Value) -> Value {
 }
 
 fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
+    // Front Adaptive and Classic Adaptive are roughing with a fixed
+    // strategy, shown as toolpaths of their own.
+    if let Some(kind) = spec::adaptive::display_kind(op) {
+        return kind;
+    }
     let cycles = spec::native_spec(&op.kind).and_then(|strategy| strategy.display.hole_cycles);
     cycles.map_or_else(
         || display_kind_id(&op.kind),
