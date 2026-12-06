@@ -170,6 +170,17 @@ pub fn post(
             &override_comments,
         ) {
             Ok(posted) => {
+                let identity = program_identity(&posted.text);
+                // Release only the program the replay checked.
+                if verified
+                    && verification.and_then(|report| report["programs"][&setup.setup].as_str())
+                        != Some(identity.as_str())
+                {
+                    blockers.insert(format!(
+                        "Setup {}: this program differs from the one verification replayed. Verify again.",
+                        setup.setup
+                    ));
+                }
                 let facts = extract_program_facts(&posted.text, &posted.readback);
                 sections.extend(post_sections(setup, &posted, &tools, &name, &facts));
                 skipped_setups.remove(&setup.setup);
@@ -182,6 +193,7 @@ pub fn post(
                     "url":format!("{}/{name}", file_base.trim_end_matches('/')),
                     "cycleTimeJerkS":posted.cycle_time_jerk_s,
                     "approachZMm":facts.approach_z_mm, "toolNumbers":facts.tool_numbers,
+                    "programIdentity":identity,
                 }));
                 checks.push(json!({
                     "id":format!("{}-readback", setup.setup), "status":"pass", "setup":setup.setup,
@@ -363,20 +375,93 @@ pub(crate) fn post_setup_with_lowering(
     program: &SetupProgram,
     dialect: &dyn tcp::Dialect,
     options: &tcp::Options,
+    header: PostHeader<'_>,
+) -> Result<(tcp::Posted, LoweredSetup), String> {
+    if let Some(reason) = planned.experimental_export_blocker() {
+        return Err(reason.into());
+    }
+    post_lowered_setup(part, planned, program, dialect, options, header, None)
+}
+
+/// Post a setup program for replay with the default export options. Preview
+/// strategies post here too: replay shows them, only their export is blocked.
+pub(crate) fn post_setup_for_replay(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+    canceled: &std::sync::atomic::AtomicBool,
+) -> Result<(tcp::Posted, LoweredSetup), String> {
+    let dialect = lookup(&planned.job.postprocessor)?;
+    let options = tcp_options(planned, None)?;
+    let number = program_number(
+        planned.effective_post_options.program_number,
+        setup_index(planned, program),
+    )?;
+    let labels = DiagnosticLabels::new(None, Some(planned));
+    post_lowered_setup(
+        part,
+        planned,
+        program,
+        dialect.as_ref(),
+        &options,
+        PostHeader {
+            number,
+            labels: &labels,
+            override_comments: &[],
+        },
+        Some(canceled),
+    )
+}
+
+/// Identity of a posted program's machine instructions: its NC text without
+/// comments, which carry only names, notes and review records.
+pub(crate) fn program_identity(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for line in text.lines() {
+        let mut code = String::with_capacity(line.len());
+        let mut depth = 0usize;
+        for character in line.chars() {
+            match character {
+                ';' if depth == 0 => break,
+                '(' => depth += 1,
+                ')' if depth > 0 => depth -= 1,
+                _ if depth == 0 => code.push(character),
+                _ => {}
+            }
+        }
+        let code = code.trim();
+        if !code.is_empty() {
+            hash.update(code.as_bytes());
+            hash.update(b"\n");
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
+fn post_lowered_setup(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+    dialect: &dyn tcp::Dialect,
+    options: &tcp::Options,
     PostHeader {
         number,
         labels,
         override_comments,
     }: PostHeader<'_>,
+    canceled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(tcp::Posted, LoweredSetup), String> {
-    if let Some(reason) = planned.experimental_export_blocker() {
-        return Err(reason.into());
-    }
     let mut options = options.clone();
     if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
         options.path_mode = Some(chipwise_post::PathMode::Off);
     }
-    let lowered = LoweredSetup::build_for_post(part, planned, program, &mut options)?;
+    let lowered = match canceled {
+        Some(canceled) => {
+            LoweredSetup::build_for_post_until(part, planned, program, &mut options, canceled)?
+        }
+        None => LoweredSetup::build_for_post(part, planned, program, &mut options)?,
+    };
     let work_offset = post_work_offset(planned, program)?;
     let names = program
         .toolpaths

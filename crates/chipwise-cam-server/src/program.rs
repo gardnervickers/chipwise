@@ -47,6 +47,17 @@ impl LoweredSetup {
         Self::build_inner(part, planned, program, None, Some(post))
     }
 
+    /// [Self::build_for_post] that stops once `canceled` is set.
+    pub(crate) fn build_for_post_until(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+        post: &mut tcp::Options,
+        canceled: &AtomicBool,
+    ) -> Result<Self, String> {
+        Self::build_inner(part, planned, program, Some(canceled), Some(post))
+    }
+
     fn build_inner(
         part: &Part,
         planned: &Planned,

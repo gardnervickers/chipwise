@@ -90,7 +90,7 @@ pub(crate) fn simulation_evidence(
             Ok(simulation) => {
                 problems.extend(simulation.issues.iter().cloned());
                 json!({
-                    "setup":setup.setup, "problems":problems,
+                    "setup":setup.setup, "problems":problems, "program":simulation.program,
                     "leftover":{"tolerance_mm":simulation.tolerance},
                     "finalStock":simulation.flip_stock,
                 })
@@ -295,8 +295,13 @@ pub(crate) fn format_verification(
     let mut deviation_tolerance = None;
     let mut final_stock = None;
     let mut problems = Vec::new();
+    // The replayed program of each setup. Export releases only these.
+    let mut programs = serde_json::Map::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
+        if let Some(program) = setup["program"].as_str() {
+            programs.insert(setup_id.to_owned(), json!(program));
+        }
         if Some(&setup["setup"]) == display_setup {
             deviation_tolerance = setup["leftover"]["tolerance_mm"].as_f64();
         }
@@ -504,6 +509,7 @@ pub(crate) fn format_verification(
     let mut report = json!({
         "rev":rev, "current":true, "pct":100, "problems":problems,
         "deviationMesh":deviation_mesh, "deviationTolerance":deviation_tolerance,
+        "programs":programs,
     });
     if let Some(final_stock) = final_stock {
         report["finalStock"] = final_stock.clone();
@@ -723,7 +729,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
     }
     let mut response = json!({
         "rev":report["rev"], "current":report["current"], "pct":report["pct"], "deviationMesh":report["deviationMesh"],
-        "deviationTolerance":report["deviationTolerance"],
+        "deviationTolerance":report["deviationTolerance"], "programs":report["programs"],
         "problems":summaries, "problemGroups":groups, "leftoverCount":leftover_count(problems),
     });
     if let Some(final_stock) = report.get("finalStock") {

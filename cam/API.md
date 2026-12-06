@@ -388,7 +388,15 @@ is a separate property and comes from `GET /api/next/kinds`.
 ## Canonical replay and posting
 
 The workbench lowers canonical toolpaths through the `xyz` kinematics
-profile and replays the lowered program in the simulator. The setup's part,
+profile, posts each setup with the job's post and default options, and
+replays the decoded NC in the simulator (`/sim` manifest `source: "posted"`).
+A setup the post refuses replays its lowered motion (`source: "lowered"`)
+with an error finding, so it stays viewable but cannot export. Each
+verification report lists `programs`: the identity of every replayed setup
+program, a SHA-256 of its NC without comments. `POST /post` returns each
+file's `programIdentity` and blocks a file whose identity differs from the
+verified one, for example after changing post options. `chipwise-cam post`
+makes the same release decision. The setup's part,
 fixture and initial stock meshes remain independently available. The
 standalone G-code checker and simulator can still read existing controller
 files. For TCP post capabilities and differences from the retired XYZ

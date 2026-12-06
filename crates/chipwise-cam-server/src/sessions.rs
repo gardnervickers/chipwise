@@ -908,7 +908,7 @@ impl App {
                             }
                         }
                     }
-                    worker_app.publish_verification(&progress_job, rev, Ok(result));
+                    worker_app.publish_checked(&progress_job, rev, &plan, &worker_run, result);
                     Some(())
                 })
                 .await;
@@ -923,11 +923,44 @@ impl App {
         true
     }
 
+    /// Publish a finished report only while its run and the plan it replayed
+    /// are still the job's own, so a late worker cannot replace newer findings.
+    fn publish_checked(
+        &self,
+        job: &Session,
+        rev: u64,
+        plan: &Arc<Planned>,
+        run: &VerificationRun,
+        report: Value,
+    ) {
+        self.publish(job, rev, Some((plan, run)), Ok(report));
+    }
+
     fn publish_verification(&self, job: &Session, rev: u64, result: Result<Value, String>) {
+        self.publish(job, rev, None, result);
+    }
+
+    fn publish(
+        &self,
+        job: &Session,
+        rev: u64,
+        source: Option<(&Arc<Planned>, &VerificationRun)>,
+        result: Result<Value, String>,
+    ) {
         let Ok(mut state) = job.lock() else {
             return;
         };
         if state.rev != rev || !state.verifying {
+            return;
+        }
+        if let Some((plan, run)) = source
+            && (!run.is_current()
+                || !Arc::ptr_eq(&state.verification_run.canceled, &run.canceled)
+                || !state
+                    .plan
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, plan)))
+        {
             return;
         }
         state.verifying = false;

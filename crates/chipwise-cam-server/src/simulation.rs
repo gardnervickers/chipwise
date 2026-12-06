@@ -1,8 +1,9 @@
-//! Lowered canonical replay and playback artifacts.
+//! Replay of the posted setup programs and their playback artifacts.
 //!
-//! Replay uses the configured kinematics in the zero-angle setup work frame.
-//! Lowering certifies index sweeps against fixture geometry. The TCP post
-//! separately checks its output with the independent controller decoder.
+//! Each setup is posted with the default export options and its NC decoded
+//! as the controller reads it, in the zero-angle setup work frame. Export
+//! releases only a program whose identity matches the replayed one. A setup
+//! the post refuses replays its lowered motion and reports the refusal.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -15,10 +16,11 @@ use std::{
 
 use axum::body::Bytes;
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned, SetupProgram};
+use chipwise_gcode::contract::Severity;
 use chipwise_kinematics::{Kinematics, Setup};
 use chipwise_sim::{
     lowered,
-    motion::{MotionProgram, MoveKind, Timing},
+    motion::{MotionProgram, MoveKind, OperationLines, Timing, decode_with_tools},
     playback,
     stock::{
         RegionKind, RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
@@ -29,7 +31,7 @@ use chipwise_sim::{
 use serde_json::{Value, json};
 
 use crate::{
-    geometry, presentation::DiagnosticLabels, program::LoweredSetup, sessions::log_timing,
+    geometry, output, presentation::DiagnosticLabels, program::LoweredSetup, sessions::log_timing,
 };
 
 pub(crate) mod flip_stock;
@@ -194,6 +196,9 @@ pub(crate) struct SetupSimulation {
     pub(crate) tolerance: f64,
     pub(crate) issues: Vec<Value>,
     pub(crate) flip_stock: Option<flip_stock::Coverage>,
+    /// [output::program_identity] of the replayed NC; `None` when the setup
+    /// could not be posted and its planned motion was replayed instead.
+    pub(crate) program: Option<String>,
     transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
@@ -234,64 +239,84 @@ impl SetupSimulation {
             .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
             .ok_or(NO_TOOLPATHS)?;
         let started = Instant::now();
-        let lowered = LoweredSetup::build(part, planned, program, Some(canceled))?;
-        log_timing(rev, "simulation lowering", started);
+        let mut issues = Vec::new();
+        // Replay the program the post writes, decoded the way the controller
+        // reads it. A setup that cannot be posted still replays its planned
+        // motion so it stays viewable; the post failure blocks export.
+        let replay = match output::post_setup_for_replay(part, planned, program, canceled) {
+            Ok((posted, lowered)) => Ok((posted, lowered)),
+            Err(_) if canceled.load(Ordering::Relaxed) => {
+                return Err("Simulation revision was superseded".into());
+            }
+            Err(reason) => Err(reason),
+        };
+        log_timing(rev, "simulation posting", started);
         let simulation_mesh = geometry::simulation_mesh(part, planned, setup_id)?;
         // Lowered moves carry part-frame tips, while setup meshes and stock
         // volumes are in the setup work frame. Transform all geometry once.
         let frame = geometry::display_frame(planned, Some(setup_id))?;
+        let (lowered, mut motion, program_identity) = match replay {
+            Ok((posted, lowered)) => {
+                let machine = lowered
+                    .lowering
+                    .machine
+                    .kinematics(&Setup::default())
+                    .map_err(|error| error.to_string())?;
+                let lines: Vec<_> = posted
+                    .move_lines
+                    .iter()
+                    .filter_map(|entry| {
+                        let lines = entry.lines?;
+                        Some(OperationLines {
+                            first: lines.first,
+                            last: lines.last,
+                            op: entry.operation,
+                            planned_feed: None,
+                        })
+                    })
+                    .collect();
+                let motion = decode_with_tools(
+                    &posted.text,
+                    &posted.machine_config,
+                    machine.as_ref(),
+                    &lines,
+                    None,
+                    &posted.gauge_lengths,
+                );
+                for finding in motion
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.severity == Severity::Error)
+                {
+                    issues.push(json!({
+                        "kind":"limit", "severity":"error", "message":finding.message,
+                        "line":finding.line, "t":finding.t, "xyz":finding.location,
+                        "op":finding.op.and_then(|op| program.toolpaths.get(op)).map(|path| &path.op.0),
+                    }));
+                }
+                (
+                    lowered,
+                    motion,
+                    Some(output::program_identity(&posted.text)),
+                )
+            }
+            Err(reason) => {
+                issues.push(json!({
+                    "kind":"limit", "severity":"error", "t":0., "line":null,
+                    "message":format!("The setup program could not be posted: {reason}"),
+                }));
+                let lowered = LoweredSetup::build(part, planned, program, Some(canceled))?;
+                let motion = lowered_motion(&lowered, &frame);
+                (lowered, motion, None)
+            }
+        };
         let machine = lowered
             .lowering
             .machine
             .kinematics(&Setup::default())
             .map_err(|error| error.to_string())?;
-        let moves = lowered::joint_moves(&lowered.lowering.lowered)
-            .into_iter()
-            .map(|mut movement| {
-                let work = |joints: &mut chipwise_kinematics::Joints| {
-                    let [x, y, z, ..] = *joints;
-                    joints[..3].copy_from_slice(&frame.work([x, y, z]));
-                };
-                work(&mut movement.from);
-                work(&mut movement.to);
-                movement.kind = match movement.kind {
-                    MoveKind::Arc {
-                        center,
-                        normal,
-                        sweep,
-                    } => MoveKind::Arc {
-                        center: frame.work(center),
-                        normal: frame.direction(normal),
-                        sweep,
-                    },
-                    MoveKind::Spline(mut curve) => {
-                        curve.controls_work = curve.controls_work.map(|point| frame.work(point));
-                        MoveKind::Spline(curve)
-                    }
-                    kind => kind,
-                };
-                movement
-            })
-            .collect();
-        let mut motion = MotionProgram {
-            moves,
-            tools: lowered
-                .lowering
-                .lowered
-                .tools
-                .iter()
-                .map(|tool| lowered.assignments[&tool.id.0].number)
-                .collect(),
-            findings: Vec::new(),
-            total: lowered.lowering.lowered.total_time_s,
-            timing: Timing::Feed,
-            max_tip_feed_ratio: 1.0,
-            winding_turns: 0.0,
-            winding_turns_by_axis: BTreeMap::new(),
-        };
         let tools = playback::bind_tools(&mut motion, simulation_tools(&lowered)?)?;
         let ops = operations(program, &motion);
-        let mut issues = Vec::new();
         let transferred = transfer.is_some();
         let removal: Option<RemovalAuthorization> = if program.authorized_removal.is_empty() {
             None
@@ -417,6 +442,7 @@ impl SetupSimulation {
             tolerance,
             issues,
             flip_stock,
+            program: program_identity,
             transferred,
             motion,
             machine,
@@ -449,7 +475,7 @@ impl SetupSimulation {
             })
             .collect();
         json!({
-            "rev":rev,"setup":setup,"source":"lowered","joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
+            "rev":rev,"setup":setup,"source":if self.program.is_some() { "posted" } else { "lowered" },"joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":ops,
             "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "timing":self.motion.timing,
@@ -498,6 +524,54 @@ impl SetupSimulation {
             .count();
         cache.truncate(count);
         Ok(bytes)
+    }
+}
+
+/// The planned motion in the setup work frame, for a setup the post refused.
+fn lowered_motion(lowered: &LoweredSetup, frame: &geometry::Frame) -> MotionProgram {
+    let moves = lowered::joint_moves(&lowered.lowering.lowered)
+        .into_iter()
+        .map(|mut movement| {
+            let work = |joints: &mut chipwise_kinematics::Joints| {
+                let [x, y, z, ..] = *joints;
+                joints[..3].copy_from_slice(&frame.work([x, y, z]));
+            };
+            work(&mut movement.from);
+            work(&mut movement.to);
+            movement.kind = match movement.kind {
+                MoveKind::Arc {
+                    center,
+                    normal,
+                    sweep,
+                } => MoveKind::Arc {
+                    center: frame.work(center),
+                    normal: frame.direction(normal),
+                    sweep,
+                },
+                MoveKind::Spline(mut curve) => {
+                    curve.controls_work = curve.controls_work.map(|point| frame.work(point));
+                    MoveKind::Spline(curve)
+                }
+                kind => kind,
+            };
+            movement
+        })
+        .collect();
+    MotionProgram {
+        moves,
+        tools: lowered
+            .lowering
+            .lowered
+            .tools
+            .iter()
+            .map(|tool| lowered.assignments[&tool.id.0].number)
+            .collect(),
+        findings: Vec::new(),
+        total: lowered.lowering.lowered.total_time_s,
+        timing: Timing::Feed,
+        max_tip_feed_ratio: 1.0,
+        winding_turns: 0.0,
+        winding_turns_by_axis: BTreeMap::new(),
     }
 }
 
