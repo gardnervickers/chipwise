@@ -601,10 +601,21 @@ pub fn validate_options(
     let owned = owned_settings(command, method);
     let mut errors = Vec::new();
     for (key, value) in overrides {
+        // Finishing selection limits are checked, and refused only for
+        // their operation, by `finish_selection`, including inverted slopes
+        // and containment bounds.
+        if is_selection_limit(key) {
+            continue;
+        }
         let reason = match owned.iter().find(|setting| names(setting, key)) {
             Some(setting) => value_error(setting, key, value),
-            None if INTERNAL_KEYS.contains(&key.as_str()) => None,
-            None => Some(format!("not an option of {}", method_label(command, method))),
+            None if declared(key) => Some(format!(
+                "not an option of {}",
+                method_label(command, method)
+            )),
+            // A key no setting declares is a saved display value that does
+            // not reach the planner.
+            None => None,
         };
         if let Some(reason) = reason {
             errors.push(OptionError {
@@ -613,21 +624,22 @@ pub fn validate_options(
             });
         }
     }
-    let slope = |setting: &Setting| {
-        overrides
-            .get(setting.native)
-            .or_else(|| overrides.get(setting.client))
-            .and_then(Value::as_f64)
-    };
-    if let (Some(min), Some(max)) = (slope(&settings::SLOPE_MIN), slope(&settings::SLOPE_MAX))
-        && min > max
-    {
-        errors.push(OptionError {
-            field: settings::SLOPE_MIN.client.into(),
-            reason: "The slope minimum is above the maximum.".into(),
-        });
-    }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn is_selection_limit(key: &str) -> bool {
+    let native = crate::finish_selection::native_key(key);
+    settings::FINISH_LIMITS
+        .iter()
+        .any(|setting| setting.client == key || setting.native == native)
+}
+
+/// Whether any declared setting spells this key.
+fn declared(key: &str) -> bool {
+    settings::mapped()
+        .chain(settings::HOLDING_TABS.iter().copied())
+        .any(|setting| names(setting, key))
+        || settings::by_client(key).is_some()
 }
 
 /// Whether a pinned key spells this setting. Holding tab members are
@@ -751,7 +763,8 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
     let mut removed = Vec::new();
     op.overrides.retain(|key, _| {
         let keep = INTERNAL_KEYS.contains(&key.as_str())
-            || owned.iter().any(|setting| names(setting, key));
+            || owned.iter().any(|setting| names(setting, key))
+            || !declared(key);
         if !keep {
             removed.push(key.clone());
         }

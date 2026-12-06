@@ -206,18 +206,20 @@ fn invalid_options_name_the_operation_and_field() {
     let options = |value: Value| value.as_object().cloned().unwrap();
     let check = |method, value| validate_options(CommandId::ClearMaterial, method, &options(value));
     assert!(check("adaptive", json!({"stepover": 1, "stepdown": "2"})).is_ok());
-    let errors = check("adaptive", json!({"stepover": "NaN", "peck": 1, "nonsense": 2})).unwrap_err();
+    let errors = check("adaptive", json!({"stepover": "NaN", "peck": 1, "displayOnly": 2})).unwrap_err();
     let mut fields: Vec<_> = errors.iter().map(|error| error.field.as_str()).collect();
     fields.sort();
-    assert_eq!(fields, ["nonsense", "peck", "stepover"]);
+    assert_eq!(fields, ["peck", "stepover"]);
     assert!(check("adaptive", json!({"strategy": 3})).is_err());
-    let finish = validate_options(
-        CommandId::FinishFaces,
-        "parallel",
-        &options(json!({"slopeMin": 60, "slopeMax": 30})),
-    )
-    .unwrap_err();
-    assert_eq!(finish[0].field, "slopeMin");
+    // Selection limits are left to finish_selection's local refusals.
+    assert!(
+        validate_options(
+            CommandId::FinishFaces,
+            "parallel",
+            &options(json!({"slopeMin": 60, "slopeMax": 30})),
+        )
+        .is_ok()
+    );
 }
 
 #[test]
