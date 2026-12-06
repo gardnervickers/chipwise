@@ -788,7 +788,7 @@ async fn registered_strategy_flows_through_workbench_endpoints() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(sim["source"], "lowered");
+    assert_eq!(sim["source"], "posted");
     assert!(sim["segments"]["count"].as_u64().unwrap() > 0);
     assert_eq!(sim["ops"][0]["id"], id);
     assert!(sim["summary"]["remainingMm3"].as_f64().unwrap() > 0.);
