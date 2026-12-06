@@ -1554,6 +1554,22 @@ fn operation_view(
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
     }
+    // Collisions on a path the planner still made: the path stays, each
+    // collision is one plain line with where and when it happens.
+    if op.enabled && !working {
+        let errors: Vec<Value> = rows(&outcome["errors"])
+            .map(|error| {
+                let mut error = error.clone();
+                if let Some(text) = error["text"].as_str() {
+                    error["text"] = json!(crate::api::round_numbers(&labels.text(text)));
+                }
+                error
+            })
+            .collect();
+        if !errors.is_empty() {
+            view["errors"] = json!(errors);
+        }
+    }
     if !working
         && !op.enabled
         && !edit.is_some_and(|edit| edit.enabled_edited)

@@ -214,11 +214,21 @@ export class Inspector {
     if (op.enabled === false) out += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
     if (op.refusal && op.enabled !== false) {
       const r = op.refusal;
-      out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b><br>${h(r.detail || op.reason || '')}</p>
-        ${r.actions?.length ? `<div class="acts">${r.actions.map((a, i) => a.patch
-          ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('')}</div>` : ''}</div>`;
+      // One plain line, where it happened on the part, and the planner's own
+      // words only behind Details.
+      const where = r.at?.xyz ? '<button class="btn" data-action="refusal-where">Show where</button>' : '';
+      const fixes = (r.actions ?? []).map((a, i) => a.patch ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('');
+      out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b>${r.detail ? `<br>${h(r.detail)}` : ''}</p>
+        ${where || fixes ? `<div class="acts">${where}${fixes}</div>` : ''}
+        ${r.technical ? `<details data-id="refusal-details"><summary>Details</summary><p class="note">${h(r.technical)}</p></details>` : ''}</div>`;
     } else if (op.reason && op.enabled !== false && op.status !== 'generated') {
       out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
+    }
+    // Collisions on a path it still made: one line each, which puts the
+    // playhead on that move and lights its mark.
+    if (op.errors?.length && op.enabled !== false) {
+      out += `<div class="sec errs"><div class="stack">${op.errors.map((e, i) => `<button class="opt err" data-action="collision" data-index="${i}">
+        <span class="n">!</span><span><b>${h(e.text)}</b></span></button>`).join('')}</div></div>`;
     }
     // What it cuts is the live field: clicks on the part add to it or take
     // away from it while this toolpath is open.

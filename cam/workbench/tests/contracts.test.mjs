@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
-import { issues, pill, rechecking } from '../contracts/status.js';
+import { collisions, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
 import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
 import { clock, template } from '../format.js';
 
@@ -149,6 +149,22 @@ test('status pill shows the worst open issue without gating on verification', ()
   assert.equal(rechecking(job({verification:{pct:40, current:false}})), true);
   assert.equal(rechecking(job()), false);
   assert.deepEqual(issues(job()).map((i) => i.target), [{op:'d'}]);
+});
+
+test('collisions land on the job clock and playback stops at the first one it reaches', () => {
+  const doc = {ops:new Map([
+    ['a', {id:'a', errors:[{text:'A rapid move would touch stock', t:4, at:{frame:'setup', xyz:[1, 2, 3]}}, {text:'Later', t:99}]}],
+    ['b', {id:'b', enabled:false, errors:[{text:'Off', t:1}]}],
+    ['c', {id:'c', errors:[{text:'No time'}]}],
+  ]), opSetup:new Map([['a', 's1'], ['b', 's1'], ['c', 's2']])};
+  const clock = {span:(id) => ({a:{t0:10, t1:20}, c:{t0:30, t1:40}})[id]};
+  const list = collisions(doc, clock);
+  assert.deepEqual(list.map((c) => [c.op, c.index, c.t, c.setup]), [['a', 0, 14, 's1'], ['a', 1, 20, 's1'], ['c', 0, null, 's2']]);
+  assert.equal(stopBetween(list, 12, 15).index, 0);
+  assert.equal(stopBetween(list, 14, 15), null, 'resuming from a stop goes on past it');
+  assert.equal(stopBetween(list, 0, 13), null);
+  const job = {setups:[{id:'s1', ops:[{id:'a', name:'Rough', errors:[{text:'Hit', at:{xyz:[1, 2, 3]}}]}]}]};
+  assert.deepEqual(issues(job).map((i) => [i.severity, i.text, i.at.setup]), [['blocks-post', 'Rough: Hit', 's1']]);
 });
 
 test('status pill words the server readiness state and adds no rules of its own', () => {

@@ -198,17 +198,28 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             "No toolpath generated"
         }
     };
-    // Without a known code, the planner's own words say more than a generic
-    // title: "not available in this build" rather than "No toolpath".
+    // Without a known code, a short plain reason is the title ("not
+    // available in this build" says more than "No toolpath"). A long
+    // planner message gets a plain title and stays only behind Details.
     let reason = labels.text(unnamed(outcome["reason"].as_str().unwrap_or("")));
+    let mut technical = String::new();
     let title = if code == "unspecified" && !reason.is_empty() {
         detail.clear();
-        reason
+        match plain_title(&reason) {
+            Some(plain) => {
+                technical = crate::api::round_numbers(&reason);
+                plain.to_owned()
+            }
+            None => reason,
+        }
     } else {
         title.to_owned()
     };
     let mut result =
         json!({"code":code,"stage":stage,"title":title,"detail":detail,"actions":actions});
+    if !technical.is_empty() {
+        result["technical"] = json!(technical);
+    }
     for key in ["at", "contactAt", "component", "penetrationMm", "bodies"] {
         if let Some(value) = diagnostic.get(key) {
             result[key] = value.clone();
@@ -217,9 +228,52 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
     result
 }
 
+/// A plain title for a planner message too technical to show as it is, or
+/// `None` when the message is short and plain enough to be the title.
+fn plain_title(reason: &str) -> Option<&'static str> {
+    let rapid = reason.contains("(Rapid)") || reason.contains("rapid");
+    let stock = reason.contains("stock");
+    if rapid && stock {
+        return Some("A rapid move would touch stock");
+    }
+    if rapid {
+        return Some("A rapid move would hit the part");
+    }
+    let technical = reason.len() > 90
+        || reason.contains('[')
+        || reason.chars().filter(char::is_ascii_digit).count() > 8;
+    technical.then_some(if stock {
+        "A move would run into stock"
+    } else {
+        "This toolpath couldn't be made"
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_planner_message_gets_a_plain_title_and_keeps_its_words_as_details() {
+        let reason = "Wavefront Adaptive (Link): Wavefront Adaptive (Linking) at [24.86245353159852, 1.2020202020202007, 35.1770767654423] mm — Prepared level 0 pass 26, source chord 2653, move 2649 (Rapid): dexel stock cutter contact (depth is a certified lower bound), contact depth 0.001381717 mm";
+        let info = refusal(
+            &json!({"status":"refused","reason":reason}),
+            "x",
+            &DiagnosticLabels::new(None, None),
+        );
+        assert_eq!(info["title"], "A rapid move would touch stock");
+        assert_eq!(info["detail"], "");
+        let technical = info["technical"].as_str().unwrap();
+        assert!(technical.starts_with("Wavefront Adaptive (Linking) at [24.86, 1.2, 35.18] mm"));
+        // A short plain reason is still the title, with nothing behind it.
+        let info = refusal(
+            &json!({"status":"refused","reason":"Rough: not available in this build"}),
+            "x",
+            &DiagnosticLabels::new(None, None),
+        );
+        assert_eq!(info["title"], "not available in this build");
+        assert!(info.get("technical").is_none());
+    }
 
     #[test]
     fn roughing_entry_refusal_keeps_the_witness_and_offers_stepdown() {
