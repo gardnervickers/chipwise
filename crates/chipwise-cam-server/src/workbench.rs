@@ -606,6 +606,7 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             feed_rows(&id, fields);
             linking_rows(fields);
         }
+        height_band(kind);
         for field in kind["schema"]["fields"]
             .as_array_mut()
             .into_iter()
@@ -638,6 +639,26 @@ fn with_operation_steps(mut kinds: Value) -> Value {
         }
     }
     kinds
+}
+
+/// A toolpath whose top and bottom heights can be set takes its height band
+/// from them: each is a pick on the part plus an offset. The typed band of
+/// absolute Z levels is left out.
+fn height_band(kind: &mut Value) {
+    use chipwise_cam::spec::settings::HEIGHT;
+    let settable = |slot: &str| {
+        kind["schema"]["heights"]["heights"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["key"] == slot && row["supported"] == true)
+    };
+    if !(settable("top") && settable("bottom")) {
+        return;
+    }
+    if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
+        fields.retain(|field| field["key"] != HEIGHT.client);
+    }
 }
 
 /// Linking has three controls: stay down within, entry and ramp angle, each
@@ -792,6 +813,41 @@ mod tests {
                     field["key"]
                 );
             }
+        }
+    }
+
+    /// A toolpath that sets its top and bottom heights has no typed band of
+    /// absolute Z levels as well.
+    #[test]
+    fn the_height_band_comes_from_the_top_and_bottom_heights() {
+        let manifest = manifest();
+        let kinds = manifest["toolpathKinds"].as_array().unwrap();
+        let kind = |id: &str| kinds.iter().find(|kind| kind["id"] == id).unwrap();
+        let has_band = |id: &str| {
+            kind(id)["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field["key"] == "height")
+        };
+        for id in [
+            "parallel",
+            "waterline",
+            "scallop",
+            "pencil",
+            "rest",
+            "restRough",
+        ] {
+            let slots = kind(id)["schema"]["heights"]["heights"].as_array().unwrap();
+            for slot in ["top", "bottom"] {
+                assert!(
+                    slots
+                        .iter()
+                        .any(|row| row["key"] == slot && row["supported"] == true),
+                    "{id} {slot}"
+                );
+            }
+            assert!(!has_band(id), "{id}");
         }
     }
 
