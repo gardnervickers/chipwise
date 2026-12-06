@@ -8,7 +8,7 @@ import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { collisions, pill, rechecking, stopBetween, subscribe } from './contracts/status.js';
-import { jobSummary, summaryHtml } from './ui/jobsum.js';
+import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
@@ -703,7 +703,8 @@ function renderTree() {
   const features = [...S.features.values()];
   if (S.jobLine?.job !== S.job || S.jobLine.features.some((f, i) => f !== features[i]) || S.jobLine.features.length !== features.length) {
     S.jobLine = {job:S.job, features};
-    $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h);
+    $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h,
+      S.job ? jobControlsHtml(S.manifest, S.job.settings, h) : '');
     for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}) => feature.faces ?? []));
     renderErrors();
   }
@@ -850,6 +851,17 @@ $('#addbtn').addEventListener('click', () => {
 // "N not machined yet" opens Add a toolpath on the first setup with open
 // features, showing the toolpaths that fit them.
 $('#jobsum').addEventListener('click', (e) => {
+  const choice = e.target.closest('[data-job-field]');
+  if (choice && S.job) {
+    const field = S.manifest.entity('job').fields.find((f) => f.key === choice.dataset.jobField);
+    // Shown at once; the plan catches up in the background.
+    for (const b of choice.parentElement.querySelectorAll('button')) {
+      b.classList.toggle('on', b === choice);
+      b.setAttribute('aria-pressed', String(b === choice));
+    }
+    edit({type:'job'}, field, choice.dataset.value);
+    return;
+  }
   const b = e.target.closest('[data-unmachined]');
   if (!b || !S.job) return;
   S.addView = 'fits';
