@@ -57,34 +57,6 @@ impl PostedModel {
         (0.0..cells).contains(&row)
             && (coordinate - (low + (row + 0.5) * pitch)).abs() <= POSTED_TOLERANCE_MM
     }
-
-    /// Move a cut's terminal station back along its own chord if the posted
-    /// endpoint would leave a transverse dexel tangent to the tool cap.
-    pub(crate) fn floor_exit(self, previous: Point, mut end: Point, radius: f64) -> Point {
-        let start = previous.map(posted_coordinate);
-        for _ in 0..4 {
-            let posted = end.map(posted_coordinate);
-            let mut retreat = 0.0_f64;
-            for axis in 0..2 {
-                let direction = posted[axis] - start[axis];
-                if direction != 0.0
-                    && self
-                        .on_transverse_replay_ray(axis, posted[axis] + radius.copysign(direction))
-                {
-                    retreat =
-                        retreat.max(2.0 * POSTED_TOLERANCE_MM / (end[axis] - previous[axis]).abs());
-                }
-            }
-            if retreat == 0.0 {
-                return end;
-            }
-            if retreat >= 1.0 {
-                break;
-            }
-            end = std::array::from_fn(|axis| end[axis] + retreat * (previous[axis] - end[axis]));
-        }
-        previous
-    }
 }
 
 #[derive(Clone)]
@@ -1161,12 +1133,6 @@ mod tests {
         let prior = [2.0, 0.0];
         stock.stamp(cut(prior), cut(from));
         assert!(!stock.posted_strip_caps_stable(from, to, depth));
-
-        let exit = model.floor_exit(prior, from, 1.0);
-        assert!((prior[0]..from[0]).contains(&exit[0]));
-        assert!((exit[1] - 2.0 * (exit[0] - prior[0])).abs() <= 4.0 * f64::EPSILON);
-        assert!(!model.on_transverse_replay_ray(0, posted_coordinate(exit[0]) + 1.0));
-        assert_eq!(model.floor_exit(prior, exit, 1.0), exit);
 
         stock.stamp(cut(from), cut([2.3, 0.25]));
         assert!(stock.posted_strip_caps_stable(from, to, depth));
