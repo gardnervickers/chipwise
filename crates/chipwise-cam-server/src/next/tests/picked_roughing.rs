@@ -3,8 +3,9 @@ use chipwise_sim::stock::{PlaneGrid, Simulation};
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::{
-    BRACKET, Body, Duration, Request, ServiceExt, bottom_roughing::posted_replay, call, create_job,
-    request, submit_step, timeout, to_bytes, upload, wait_for_plan_with_deadline,
+    BRACKET, Body, Duration, Request, ServiceExt,
+    bottom_roughing::{canonical_replay, posted_replay},
+    call, create_job, request, submit_step, timeout, to_bytes, upload, wait_for_plan_with_deadline,
 };
 use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
@@ -860,7 +861,31 @@ fn check_bore_stock(
     bottom_allowance: Option<f64>,
     context: &str,
 ) {
+    check_bore_wall(
+        bore,
+        stock,
+        start,
+        radial_allowance,
+        bottom_allowance,
+        0.0,
+        context,
+    );
+}
+
+/// Like [check_bore_stock], allowing up to `scallop` mm more wall stock
+/// than the allowance where clearing leaves its own scallop on the wall.
+/// Returns the most wall stock found.
+fn check_bore_wall(
+    bore: Bore,
+    stock: &Simulation,
+    start: f64,
+    radial_allowance: f64,
+    bottom_allowance: Option<f64>,
+    scallop: f64,
+    context: &str,
+) -> f64 {
     const TOL: f64 = 0.10;
+    let mut most = f64::NEG_INFINITY;
     let grid = stock.sampling_grid();
     let [nx, ny, nz] = grid.dims;
     let [cx, cy] = bore.center;
@@ -941,8 +966,10 @@ fn check_bore_stock(
                 );
                 for boundary in [left, right] {
                     let remaining = bore.radius - (boundary - center).hypot(offset);
+                    most = most.max(remaining);
                     assert!(
-                        (remaining - radial_allowance).abs() <= TOL,
+                        remaining >= radial_allowance - TOL
+                            && remaining <= radial_allowance + scallop + TOL,
                         "{context}: {remaining:.3} mm radial stock at Z{z} (axis {axis}, offset {offset:.3}), expected {radial_allowance:.3} mm",
                     );
                 }
@@ -953,4 +980,217 @@ fn check_bore_stock(
         removed > 0 && checked_layers > 0,
         "{context}: bore removed no stock"
     );
+    most
+}
+
+/// The preview-only adaptives plan picks through the same region bound.
+const PREVIEW_ADAPTIVES: [&str; 2] = [
+    chipwise_cam::spec::adaptive::EXPERIMENTAL,
+    chipwise_cam::spec::adaptive::CLASSIC,
+];
+
+#[tokio::test]
+async fn preview_adaptives_rough_the_picked_closed_pocket() {
+    let pocket = &CLOSED;
+    let draft = draft_without_cutting(pocket).await;
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    for strategy in PREVIEW_ADAPTIVES {
+        let (job, plan) = upload(&app, pocket.filename, pocket.step, Some(&draft)).await;
+        let (revision, after) = prepare_stock(&app, &job, &plan, pocket, Prior::Facing).await;
+        let result = call(
+            &app,
+            "POST",
+            &format!("{job}/ops"),
+            json!({
+                "rev":revision, "kind":strategy, "setup":pocket.setup, "toolId":pocket.tool,
+                "targets":{"features":[pocket.feature]}, "after":after,
+            }),
+            StatusCode::OK,
+        )
+        .await;
+        let op = &result["op"];
+        if !cfg!(feature = "prepared-native") {
+            assert_eq!(op["status"], "refused", "{strategy}: {op}");
+            continue;
+        }
+        assert_eq!(op["status"], "generated", "{strategy}: {op}");
+        let (_, planned) = committed(&state, &job);
+        let id = op["id"].as_str().unwrap();
+        // An 8 mm tool in a closed pocket keeps every centre inside it.
+        let (reach, depth) = cuts_within_region(&planned, pocket.setup, id);
+        assert!(reach <= 0.05, "{strategy}: centre {reach} mm outside");
+        let allowance = op["params"]["leaveFloors"]["value"].as_f64().unwrap();
+        assert!(
+            (depth - allowance).abs() < 0.01,
+            "{strategy}: deepest cut {depth} mm above the picked floor"
+        );
+    }
+}
+
+#[tokio::test]
+async fn preview_adaptives_rough_the_picked_20_mm_bore() {
+    let bore = BORE_20;
+    let draft = draft_without_cutting(&OPEN).await;
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    for strategy in PREVIEW_ADAPTIVES {
+        let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
+        let (revision, after) = prepare_stock(&app, &job, &plan, &OPEN, Prior::Facing).await;
+        let result = call(
+            &app,
+            "POST",
+            &format!("{job}/ops"),
+            json!({
+                "rev":revision, "kind":strategy, "setup":OPEN.setup, "toolId":"em8",
+                "targets":{"features":[bore.feature]}, "after":after,
+            }),
+            StatusCode::OK,
+        )
+        .await;
+        let op = &result["op"];
+        if !cfg!(feature = "prepared-native") {
+            assert_eq!(op["status"], "refused", "{strategy}: {op}");
+            continue;
+        }
+        assert_eq!(op["status"], "generated", "{strategy}: {op}");
+        let param = |key: &str| op["params"][key]["value"].as_f64().unwrap();
+        assert!((param("floorZ") - bore.work_floor).abs() < 0.01, "{op}");
+        let (part, planned) = committed(&state, &job);
+        let id = op["id"].as_str().unwrap();
+        let (reach, depth) = cuts_within_region(&planned, OPEN.setup, id);
+        assert!(
+            reach <= 0.05,
+            "{strategy}: centre {reach} mm outside the bore"
+        );
+        assert!(
+            (depth - param("leaveFloors")).abs() < 0.01,
+            "{strategy}: deepest cut {depth} mm above the bore floor"
+        );
+        let program = planned
+            .programs
+            .iter()
+            .find(|p| p.setup == OPEN.setup)
+            .unwrap();
+        let index = program
+            .toolpaths
+            .iter()
+            .position(|path| path.op.0 == id)
+            .unwrap();
+        // Preview-only toolpaths cannot be posted; replay them as planned.
+        let sweep = canonical_replay(&part, &planned, program, 0.35);
+        let (stock, start) = check_bore_replay(&sweep, index, strategy);
+        // Neither follows the wall with a finishing pass. Wavefront's last
+        // ring leaves up to about 0.35 mm over the allowance on this bore.
+        let most = check_bore_wall(
+            bore,
+            stock,
+            start,
+            param("leaveWalls"),
+            Some(param("leaveFloors")),
+            0.4,
+            strategy,
+        );
+        eprintln!("{strategy}: most wall stock {most:.3} mm");
+    }
+}
+
+#[tokio::test]
+async fn wavefront_roughs_the_generated_floor_rest() {
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    let (job, plan) = upload(&app, OPEN.filename, OPEN.step, None).await;
+    let rest = plan["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+        .find(|op| {
+            op["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("top-roughing-rest-"))
+        })
+        .expect("generated floor rest roughing");
+    let id = rest["id"].as_str().unwrap();
+    let edited = call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{id}"),
+        json!({
+            "rev":plan["rev"],
+            "params":{"strategy":chipwise_cam::spec::adaptive::EXPERIMENTAL},
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let op = &edited["op"];
+    if !cfg!(feature = "prepared-native") {
+        assert_eq!(op["status"], "refused", "{op}");
+        return;
+    }
+    assert_eq!(op["status"], "generated", "{op}");
+    let (_, planned) = committed(&state, &job);
+    let target = rest_target(&planned, "top", id);
+    assert_eq!(target["generated_rest"], true, "{target}");
+    let radius = target["max_tool_diameter"].as_f64().unwrap() / 2.0;
+    let (reach, depth) = cuts_within_region(&planned, "top", id);
+    assert!(reach <= radius + 0.05, "centre {reach} mm outside the rest");
+    let allowance = op["params"]["leaveFloors"]["value"].as_f64().unwrap();
+    assert!(
+        (depth - allowance).abs() < 0.01,
+        "deepest cut {depth} mm above the rest floor"
+    );
+}
+
+fn rest_target<'a>(planned: &'a Planned, setup: &str, id: &str) -> &'a Value {
+    crate::geometry::display_setup(planned, Some(setup)).unwrap()["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|target| target["id"] == id)
+        .unwrap_or_else(|| panic!("{id} has no target geometry"))
+}
+
+/// How far, in mm, the farthest cutting centre lies outside the picked
+/// footprint, and the height of the deepest cut above the picked floor,
+/// both in the setup frame. Arc cuts are judged at their ends.
+fn cuts_within_region(planned: &Planned, setup: &str, id: &str) -> (f64, f64) {
+    use chipwise_geom::{Point2, Region2};
+    let target = rest_target(planned, setup, id);
+    let region: Region2 = serde_json::from_value(target["roughing_region"].clone()).unwrap();
+    let floor = target["selected_floor_z"].as_f64().unwrap();
+    let frame = crate::geometry::display_setup(planned, Some(setup)).unwrap();
+    let origin: [f64; 3] = serde_json::from_value(frame["origin_model"].clone()).unwrap();
+    let rotation: [[f64; 3]; 3] = serde_json::from_value(frame["rotation"].clone()).unwrap();
+    let local = |p: chipwise_geom::Point3| {
+        let d = [p.x - origin[0], p.y - origin[1], p.z - origin[2]];
+        rotation.map(|row| row[0] * d[0] + row[1] * d[1] + row[2] * d[2])
+    };
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .find(|path| path.op.0 == id)
+        .unwrap_or_else(|| panic!("{id} has no toolpath"));
+    let mut reach = f64::NEG_INFINITY;
+    let mut depth = f64::INFINITY;
+    let mut cuts = 0;
+    for motion in path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|motion| motion.kind == MoveKind::Cut)
+    {
+        cuts += 1;
+        for point in [motion.curve.start(), motion.curve.end()].map(local) {
+            reach = reach.max(-region.signed_clearance(Point2::new(point[0], point[1])));
+            depth = depth.min(point[2] - floor);
+        }
+    }
+    assert!(cuts > 0, "{id} has no cutting moves");
+    (reach.max(0.0), depth)
 }

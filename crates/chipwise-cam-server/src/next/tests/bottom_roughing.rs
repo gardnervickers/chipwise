@@ -279,11 +279,57 @@ pub(super) fn posted_replay(
     (case, replay)
 }
 
+/// Replay a setup's planned toolpaths in the part frame, without posting
+/// them. Preview-only toolpaths cannot be posted.
+pub(super) fn canonical_replay(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+    spacing_mm: f64,
+) -> chipwise_camcheck::sweep::Sweep {
+    let (case, _, _) = replay_case(part, planned, program);
+    chipwise_camcheck::sweep::sweep(&case, chipwise_camcheck::sweep::Level::L3, spacing_mm).unwrap()
+}
+
 pub(super) fn posted_evidence(
     part: &Part,
     planned: &Planned,
     program: &SetupProgram,
 ) -> (Case, PostedCase) {
+    let (case, lowered, levers) = replay_case(part, planned, program);
+    let setup = geometry::display_setup(planned, Some(&program.setup)).unwrap();
+    let dialect = output::lookup(&planned.job.postprocessor).unwrap();
+    let options = output::tcp_options(planned, None).unwrap();
+    let index = output::setup_index(planned, program);
+    let number =
+        output::program_number(planned.effective_post_options.program_number, index).unwrap();
+    let checked = output::post_setup(
+        part,
+        planned,
+        program,
+        dialect.as_ref(),
+        &options,
+        number,
+        &DiagnosticLabels::new(None, Some(planned)),
+        &[],
+    )
+    .unwrap();
+    let evidence = PostedCase::from_program(
+        lowered.lowering.machine,
+        setup_mount(setup).unwrap(),
+        lowered.lowering.lowered,
+        checked,
+        levers,
+    )
+    .unwrap();
+    (case, evidence)
+}
+
+fn replay_case(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+) -> (Case, LoweredSetup, BTreeMap<String, f64>) {
     let setup = geometry::display_setup(planned, Some(&program.setup)).unwrap();
     let ids: Vec<_> = program
         .toolpaths
@@ -339,29 +385,5 @@ pub(super) fn posted_evidence(
             tool_number: lowered.assignments[id].number,
         });
     }
-    let dialect = output::lookup(&planned.job.postprocessor).unwrap();
-    let options = output::tcp_options(planned, None).unwrap();
-    let index = output::setup_index(planned, program);
-    let number =
-        output::program_number(planned.effective_post_options.program_number, index).unwrap();
-    let checked = output::post_setup(
-        part,
-        planned,
-        program,
-        dialect.as_ref(),
-        &options,
-        number,
-        &DiagnosticLabels::new(None, Some(planned)),
-        &[],
-    )
-    .unwrap();
-    let evidence = PostedCase::from_program(
-        lowered.lowering.machine,
-        setup_mount(setup).unwrap(),
-        lowered.lowering.lowered,
-        checked,
-        levers,
-    )
-    .unwrap();
-    (case, evidence)
+    (case, lowered, levers)
 }
