@@ -9363,7 +9363,11 @@
           "default": "bottom_up",
           "tier": "standard",
           "editable": true,
-          "family": "threads"
+          "family": "threads",
+          "visibleWhen": {
+            "key": "tapMode",
+            "equals": "threadMill"
+          }
         },
         {
           "key": "threadHand",
@@ -9398,7 +9402,11 @@
           "default": 1.0,
           "tier": "standard",
           "editable": true,
-          "family": "threads"
+          "family": "threads",
+          "visibleWhen": {
+            "key": "tapMode",
+            "equals": "threadMill"
+          }
         },
         {
           "key": "springPasses",
@@ -9411,7 +9419,11 @@
           "default": 0.0,
           "tier": "standard",
           "editable": true,
-          "family": "threads"
+          "family": "threads",
+          "visibleWhen": {
+            "key": "tapMode",
+            "equals": "threadMill"
+          }
         },
         {
           "key": "mode",
