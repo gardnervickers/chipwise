@@ -16,7 +16,7 @@ use crate::{
 
 /// Cutting air beats retracting: a stay-down route may take this much
 /// longer than a retract and still be tried first.
-const STAY_DOWN_BIAS: f64 = 1.5;
+const STAY_DOWN_BIAS: f64 = 4.0;
 
 /// The heights travel may use, in chart depth.
 #[derive(Clone, Copy)]
