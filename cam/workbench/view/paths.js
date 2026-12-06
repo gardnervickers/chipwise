@@ -1,8 +1,10 @@
 // The segments layer: toolpaths as scribed lines. The path in focus is drawn
-// faint ahead of the playhead and bright behind it; rapids stay quiet.
+// faint ahead of the playhead and bright behind it, each move in the colour
+// of its type; rapids stay quiet.
 import * as THREE from 'three';
+import { moveColor } from './moves.js';
 
-const SCRIBE = new THREE.Color(0xe6f3ff), RAPID = new THREE.Color(0x3d5a85), GHOST = new THREE.Color(0x8fd6ff);
+const GHOST = new THREE.Color(0x8fd6ff);
 const RAPID_FEED = 5000;
 
 export class PathLayer {
@@ -38,13 +40,17 @@ export class PathLayer {
     const cumulative = new Float64Array(n+1);
     // Each display segment's share of its op's time, from its length and feed.
     const feeds = new Float32Array(n).fill(1000);
+    const moves = new Array(n);
     let s = 0;
     for (const motion of motions ?? []) {
-      for (let k = 0; k < motion.segments && s < n; k++, s++) feeds[s] = motion.feed > 0 ? motion.feed : RAPID_FEED;
+      for (let k = 0; k < motion.segments && s < n; k++, s++) {
+        feeds[s] = motion.feed > 0 ? motion.feed : RAPID_FEED;
+        moves[s] = motion.move;
+      }
     }
     for (let i = 0; i < n; i++) {
       const rapid = kinds?.[i] === 'rapid';
-      const c = this.ghost ? GHOST : rapid ? RAPID : SCRIBE;
+      const c = this.ghost ? GHOST : moveColor(moves[i] ?? kinds?.[i]);
       colors.set([c.r,c.g,c.b,c.r,c.g,c.b],i*6);
       const o = i*6;
       const len = Math.hypot(positions[o+3]-positions[o],positions[o+4]-positions[o+1],positions[o+5]-positions[o+2]);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { atTime, buildTimeline, decodeVolume, jointsAt, poseAt, sweepAt } from '../sim.js';
+import { atTime, buildTimeline, decodeVolume, jointsAt, motionAt, poseAt, sweepAt } from '../sim.js';
 
 const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 const rotary = (name = 'A', axis = [1,0,0], center = [0,0,0], sign = 1, moves) =>
@@ -361,3 +361,25 @@ function stockFixture({canRenderVolume = true, download, idle} = {}) {
   };
   return {cache,calls,select,volumes};
 }
+
+test('motionAt names the move type, feed and spindle speed at the playhead', () => {
+  const timeline = timelineFor([
+    segment(0, 1, [0,0,5,0], [0,0,2,0], { kind:0 }),
+    segment(1, 3, [0,0,2,0], [10,0,2,0]),
+  ]);
+  // Old manifests without move data play with no readout.
+  assert.deepEqual(motionAt(timeline, atTime(timeline, .5)), { move:null, feed:0, rpm:0 });
+  const typed = buildTimeline({
+    total:3, joints:['x','y','z','a'], kinematics:{ kind:'xyz', workFromPart:identity, rotary:[] },
+    tools:[{ id:'T7', number:7 }], problems:[], ops:[{ id:'op-1', t0:0, t1:3 }],
+    segments:{
+      count:2, arc:{ index:[], center:[], normal:[], sweep:[] },
+      t0:[0,1], t1:[1,3], kind:[0,1], op:[0,0], tool:[0,0], line:[1,2],
+      from:[0,0,5,0, 0,0,2,0], to:[0,0,2,0, 10,0,2,0],
+      move:[0,4], moves:['rapid','lead','plunge','ramp','cut','link','retract'],
+      feed:[0,1200], rpm:[9500,9500],
+    },
+  });
+  assert.deepEqual(motionAt(typed, atTime(typed, .5)), { move:'rapid', feed:0, rpm:9500 });
+  assert.deepEqual(motionAt(typed, atTime(typed, 2)), { move:'cut', feed:1200, rpm:9500 });
+});

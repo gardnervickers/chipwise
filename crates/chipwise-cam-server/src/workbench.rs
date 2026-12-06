@@ -168,6 +168,7 @@ workbench_assets!(
     "ui/snaps.js",
     "view/viewport.js",
     "view/volume.js",
+    "view/moves.js",
     "view/paths.js",
     "ui/tree.js",
     "ui/inspector.js",
