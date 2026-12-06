@@ -5,7 +5,7 @@ import test from 'node:test';
 import { Manifest } from '../contracts/manifest.js';
 import { buildDocument } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
-import { changeKind, withoutCarriedTargets } from '../contracts/proposals.js';
+import { changeKind, kindChoice, withoutCarriedTargets } from '../contracts/proposals.js';
 
 const manifest = new Manifest({
   toolpathKinds: [
@@ -55,6 +55,40 @@ test('changing kind leaves an automatic tool and empty targets to the new kind',
   const {commands, kept} = changeKind(manifest, 's1', {id:'a', kind:'k1', toolId:'t1', toolSource:'auto', targets:{}}, 'k2');
   assert.deepEqual(commands[0].body, {kind:'k2', setup:'s1', after:'a'});
   assert.deepEqual(kept, []);
+});
+
+test('a setting carries over only where it means the same thing in the new kind', () => {
+  const m = new Manifest({
+    toolpathKinds: [
+      {id:'mill', name:'Mill', schema:{fields:[{key:'feed', label:'Cutting', editable:true}, {key:'heights', label:'Heights', editable:true}]}},
+      {id:'drill', name:'Drill', schema:{fields:[{key:'feed', label:'Plunge', editable:true}, {key:'heights', label:'Heights', editable:true}]}},
+    ],
+    featureKinds:[], entityKinds:{setup:{label:'Setup', fields:[]}},
+  });
+  const heights = {bottom:{from:'modelBottom', offset:0}};
+  const op = {id:'a', kind:'mill', targets:{}, params:{feed:{value:4200, source:'override'}, heights:{value:heights, source:'override'}}};
+  const {commands, kept, reset} = changeKind(m, 's1', op, 'drill');
+  assert.deepEqual(commands[0].body.params, {heights});
+  assert.deepEqual(kept, ['Heights']);
+  assert.deepEqual(reset, ['Cutting']);
+});
+
+test('a preset is its kind with its own settings, which stay with it when you leave', () => {
+  const m = new Manifest({
+    toolpathKinds: [
+      {id:'clear', name:'Clear', schema:{fields:[{key:'strategy', label:'Strategy', editable:true}, {key:'stepdown', label:'Stepdown', editable:true}]}},
+      {id:'clear_new', name:'Clear (new)', create:{kind:'clear', params:{strategy:'new'}}, schema:{fields:[]}},
+    ],
+    featureKinds:[], entityKinds:{setup:{label:'Setup', fields:[]}},
+  });
+  const plain = {id:'a', kind:'clear', targets:{}, params:{stepdown:{value:2, source:'override'}}};
+  assert.equal(kindChoice(m, plain), 'clear');
+  const into = changeKind(m, 's1', plain, 'clear_new');
+  assert.deepEqual(into.commands[0].body, {kind:'clear', setup:'s1', after:'a', params:{stepdown:2, strategy:'new'}});
+  const preset = {id:'b', kind:'clear', targets:{}, params:{strategy:{value:'new', source:'override'}, stepdown:{value:2, source:'override'}}};
+  assert.equal(kindChoice(m, preset), 'clear_new');
+  const out = changeKind(m, 's1', preset, 'clear');
+  assert.deepEqual(out.commands[0].body.params, {stepdown:2});
 });
 
 test('while planning, made toolpaths play and the rest wait behind a fence', () => {

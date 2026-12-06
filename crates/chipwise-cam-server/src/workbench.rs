@@ -589,6 +589,10 @@ const DEPTH_FIELDS: &[&str] = &[
 /// of the few always shown (the rest sit behind More in their step).
 fn with_operation_steps(mut kinds: Value) -> Value {
     for kind in kinds.as_array_mut().into_iter().flatten() {
+        let id = kind["id"].as_str().unwrap_or_default().to_owned();
+        if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
+            feed_rows(&id, fields);
+        }
         for field in kind["schema"]["fields"]
             .as_array_mut()
             .into_iter()
@@ -621,6 +625,26 @@ fn with_operation_steps(mut kinds: Value) -> Value {
         }
     }
     kinds
+}
+
+/// Keeps only the feeds a toolpath really uses. A feed the toolpath can't
+/// take is dropped rather than shown off. A drill cycle feeds straight down,
+/// so its feed is its plunge and it has no separate plunge or ramp.
+fn feed_rows(kind: &str, fields: &mut Vec<Value>) {
+    use chipwise_cam::spec::{HoleCycle, operation_report};
+    let cycle = matches!(
+        operation_report(kind).hole_cycle,
+        HoleCycle::Drill | HoleCycle::Peck | HoleCycle::Spot | HoleCycle::Ream
+    );
+    fields.retain(|field| {
+        field["family"] != SettingFamily::Feeds.as_str()
+            || field["editable"] == true && !(cycle && field["key"] == "plunge")
+    });
+    if cycle {
+        for field in fields.iter_mut().filter(|field| field["key"] == "feed") {
+            field["label"] = json!("Plunge");
+        }
+    }
 }
 
 /// Adds what the "Add a toolpath" picker shows for each kind: its stage,
@@ -731,15 +755,47 @@ mod tests {
                 .iter()
                 .filter_map(|row| row["label"].as_str())
                 .collect();
-            assert!(labels.contains(&"Spindle"), "{}: {labels:?}", kind["id"]);
-            assert!(
-                labels
-                    .iter()
-                    .any(|label| *label == "Cutting" || label.ends_with("feed")),
-                "{}: {labels:?}",
-                kind["id"]
-            );
+            assert_eq!(labels.first(), Some(&"Spindle"), "{}", kind["id"]);
+            for row in &rows {
+                assert_eq!(row["editable"], true, "{} {}", kind["id"], row["key"]);
+            }
         }
+    }
+
+    /// A drill cycle shows its spindle and its plunge; a tap only its
+    /// spindle, since its feed follows the pitch; milling shows cutting and
+    /// plunge.
+    #[test]
+    fn each_toolpath_shows_only_the_feeds_it_uses() {
+        use chipwise_cam::spec::{HoleCycle, operation_report};
+        let manifest = manifest();
+        let mut seen = [false; 3];
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let id = kind["id"].as_str().unwrap();
+            let labels: Vec<&str> = kind["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["table"] == "feeds")
+                .filter_map(|field| field["label"].as_str())
+                .collect();
+            match operation_report(id).hole_cycle {
+                HoleCycle::Drill | HoleCycle::Peck | HoleCycle::Spot | HoleCycle::Ream => {
+                    assert_eq!(labels, ["Spindle", "Plunge"], "{id}");
+                    seen[0] = true;
+                }
+                HoleCycle::Tap => {
+                    assert_eq!(labels, ["Spindle"], "{id}");
+                    seen[1] = true;
+                }
+                HoleCycle::None if labels.contains(&"Cutting") => {
+                    assert!(labels.contains(&"Plunge / ramp"), "{id}: {labels:?}");
+                    seen[2] = true;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen, [true; 3]);
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is

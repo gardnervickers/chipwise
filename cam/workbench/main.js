@@ -8,7 +8,7 @@ import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
@@ -1432,7 +1432,7 @@ function action(target, name, data) {
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
   if (name === 'grow') { grow(op); return; }
   if (name === 'change-kind') {
-    if (!data.kind || data.kind === op.kind) return;
+    if (!data.kind || data.kind === kindChoice(S.manifest, op)) return;
     const setup = S.doc.opSetup.get(op.id);
     const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, data.kind, S.features.get(setup));
     const to = S.manifest.kindLabel(data.kind);
@@ -1449,7 +1449,7 @@ function action(target, name, data) {
       }
       const added = result?.op?.id;
       if (added) { S.selected = added; S.fresh = added; }
-      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 9000);
+      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
       return result;
     });
     return;

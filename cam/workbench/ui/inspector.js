@@ -7,6 +7,8 @@ import { feedTable, inFeedTable } from './feedtable.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
 import { depthLine } from './planes.js';
+import { isExperimental, pickerName } from './adder.js';
+import { kindChoice } from '../contracts/proposals.js';
 import { changedFrom, firstOpen, groupSteps, nextNeeding, problemStep, remembered, stepHead, stepLine } from './opsteps.js';
 
 // The field that picks the cutter, drawn with the job's tool list.
@@ -204,7 +206,7 @@ export class Inspector {
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
-    let out = '';
+    let out = kindPicker(manifest, op);
     const {available, why} = manifest.availability(op.kind);
     if (!available) out += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
     if (op.enabled === false) out += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
@@ -216,7 +218,6 @@ export class Inspector {
     } else if (op.reason && op.enabled !== false && op.status !== 'generated') {
       out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
     }
-    out += kindPicker(manifest, op);
     // What it cuts is the live field: clicks on the part add to it or take
     // away from it while this toolpath is open.
     const cuts = cutChips(manifest, features, op);
@@ -362,23 +363,23 @@ const indexes = (kind) => kind?.schema?.app_supported?.some((c) => c.chart === '
 
 const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="11" width="18" height="13" rx="1.5" stroke-dasharray="3 3"/></svg>';
 
-// The kind of toolpath, changeable in place: by family where the manifest
-// gives one, with the kinds that can't be planned here shown but disabled.
+// The kind of toolpath, changeable in place from the same list "Add a
+// toolpath" offers, grouped by stage, with the kinds that can't be planned
+// here shown but off.
 function kindPicker(manifest, op) {
-  const groups = new Map();
-  for (const k of manifest.kinds.values()) {
-    // A preset is a setting of another kind, changed in that kind's steps.
-    if (k.create) continue;
-    const family = k.family ?? k.schema?.family ?? '';
-    if (!groups.has(family)) groups.set(family, []);
-    groups.get(family).push(k);
-  }
+  const current = kindChoice(manifest, op);
+  const stages = [...(manifest.data?.toolpathStages ?? []), {id:'', label:'Other'}];
+  const known = new Set(stages.map((s) => s.id));
+  const groups = new Map(stages.map((s) => [s.id, []]));
+  for (const k of manifest.kinds.values()) groups.get(known.has(k.picker?.stage) ? k.picker.stage : '').push(k);
   const option = (k) => {
     const {available, why} = manifest.availability(k.id);
-    return `<option value="${h(k.id)}"${k.id === op.kind ? ' selected' : ''}${available || k.id === op.kind ? '' : ` disabled title="${h(why)}"`}>${h(k.name)}</option>`;
+    const name = `${pickerName(k)}${isExperimental(k) ? ' · experimental' : ''}`;
+    return `<option value="${h(k.id)}"${k.id === current ? ' selected' : ''}${available || k.id === current ? '' : ` disabled title="${h(why)}"`}>${h(name)}</option>`;
   };
-  const list = [...groups].map(([family, kinds]) => family ? `<optgroup label="${h(family)}">${kinds.map(option).join('')}</optgroup>` : kinds.map(option).join('')).join('');
-  return `<div class="sec"><div class="fields"><div class="fld wide"><label for="opkind">Toolpath</label><div class="box"><select id="opkind" title="Change the kind of toolpath. What it cuts, its tool and matching settings carry over.">${list}</select></div></div></div></div>`;
+  const list = stages.filter((s) => groups.get(s.id).length)
+    .map((s) => `<optgroup label="${h(s.label)}">${groups.get(s.id).map(option).join('')}</optgroup>`).join('');
+  return `<div class="sec"><div class="fields"><div class="fld wide opkind"><label for="opkind">Toolpath</label><div class="box"><select id="opkind" title="Its tool, what it cuts, its heights and the settings both kinds share carry over">${list}</select></div></div></div></div>`;
 }
 
 // The toolpath's tool as one row; choosing another opens the tool library.
