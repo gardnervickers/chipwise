@@ -18,6 +18,8 @@ pub enum AdaptiveGapReason {
     OutsideToolReach,
     #[serde(rename = "no_certified_arrival")]
     NoCertifiedArrival,
+    #[serde(rename = "narrower_than_minimum_clearing_width")]
+    NarrowerThanMinimumClearingWidth,
 }
 
 impl AdaptiveGapReason {
@@ -32,6 +34,7 @@ impl AdaptiveGapReason {
             Self::CentreClearanceMargin => "cutter clearance margin",
             Self::OutsideToolReach => "area outside tool reach",
             Self::NoCertifiedArrival => "no stock-checked arrival to the cutting pass",
+            Self::NarrowerThanMinimumClearingWidth => "narrower than the minimum clearing width",
         }
     }
 }
