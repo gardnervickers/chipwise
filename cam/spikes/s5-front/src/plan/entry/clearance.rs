@@ -216,7 +216,9 @@ impl ClearedColumns {
             .iter()
             .map(|ring| {
                 ring.iter()
-                    .map(|p| Point64::new((p[0] * SCALE).round() as i64, (p[1] * SCALE).round() as i64))
+                    .map(|p| {
+                        Point64::new((p[0] * SCALE).round() as i64, (p[1] * SCALE).round() as i64)
+                    })
                     .collect::<Path64>()
             })
             .filter(|ring| ring.len() >= 3)
@@ -1115,7 +1117,12 @@ mod tests {
         assert!(!stock.clear_arrival([12.0, 0.0], depth));
 
         // Stock above the plane fills only x <= 0.
-        let above = vec![vec![[-20.0, -20.0], [0.0, -20.0], [0.0, 20.0], [-20.0, 20.0]]];
+        let above = vec![vec![
+            [-20.0, -20.0],
+            [0.0, -20.0],
+            [0.0, 20.0],
+            [-20.0, 20.0],
+        ]];
         stock.open_above(&above, depth, 0.1);
 
         // Well clear of the outline the column is open down to the plane,

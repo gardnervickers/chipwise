@@ -35,10 +35,21 @@ fn max_load(out: &Output) -> f32 {
 /// A block standing in air: one spiral in from the edge clears it all.
 #[test]
 fn open_block_clears_as_one_spiral() {
-    let out = level(vec![rect(-9.0, -9.0, 49.0, 39.0)], vec![rect(0.0, 0.0, 40.0, 30.0)]);
-    assert!(out.left_area < 0.01 * out.target_area, "left {}", out.left_area);
+    let out = level(
+        vec![rect(-9.0, -9.0, 49.0, 39.0)],
+        vec![rect(0.0, 0.0, 40.0, 30.0)],
+    );
+    assert!(
+        out.left_area < 0.01 * out.target_area,
+        "left {}",
+        out.left_area
+    );
     assert!(max_load(&out) <= 1.25, "load {}", max_load(&out));
-    assert!(out.motions.iter().all(|m| m.kind != Kind::Lift && m.kind != Kind::Helix));
+    assert!(
+        out.motions
+            .iter()
+            .all(|m| m.kind != Kind::Lift && m.kind != Kind::Helix)
+    );
     let cut_motions = out.motions.iter().filter(|m| m.kind == Kind::Cut).count();
     assert!(cut_motions <= 3, "{cut_motions} cut motions");
 }
@@ -47,14 +58,24 @@ fn open_block_clears_as_one_spiral() {
 #[test]
 fn closed_pocket_enters_by_helix() {
     // Pocket 60 x 44 with the tool-centre domain inset by the radius.
-    let out = level(vec![rect(6.0, 6.0, 54.0, 38.0)], vec![rect(0.0, 0.0, 60.0, 44.0)]);
+    let out = level(
+        vec![rect(6.0, 6.0, 54.0, 38.0)],
+        vec![rect(0.0, 0.0, 60.0, 44.0)],
+    );
     assert_eq!(out.motions[0].kind, Kind::Helix);
     // The corners beyond the tool's reach stay: 4 * (1 - pi/4) * R^2.
     let corners = 4.0 * (1.0 - std::f64::consts::FRAC_PI_4) * R * R;
-    assert!(out.left_area < corners + 0.02 * out.target_area, "left {}", out.left_area);
+    assert!(
+        out.left_area < corners + 0.02 * out.target_area,
+        "left {}",
+        out.left_area
+    );
     assert!(max_load(&out) <= 1.25, "load {}", max_load(&out));
     for p in cuts(&out) {
-        assert!((6.0..=54.0).contains(&p[0]) && (6.0..=38.0).contains(&p[1]), "{p:?}");
+        assert!(
+            (6.0..=54.0).contains(&p[0]) && (6.0..=38.0).contains(&p[1]),
+            "{p:?}"
+        );
     }
 }
 
@@ -67,7 +88,11 @@ fn island_is_never_entered() {
         // Material is the block minus the boss itself, as even-odd rings.
         vec![rect(0.0, 0.0, 80.0, 50.0), rect(30.0, 20.0, 50.0, 30.0)],
     );
-    assert!(out.left_area < 0.02 * out.target_area, "left {}", out.left_area);
+    assert!(
+        out.left_area < 0.02 * out.target_area,
+        "left {}",
+        out.left_area
+    );
     for p in cuts(&out) {
         let inside = p[0] > 24.01 && p[0] < 55.99 && p[1] > 14.01 && p[1] < 35.99;
         assert!(!inside, "{p:?} is inside the keep-out");
@@ -79,14 +104,22 @@ fn island_is_never_entered() {
 #[test]
 fn narrow_slot_is_left() {
     // 13 mm slot for a 12 mm tool: 1 mm of free width.
-    let out = level(vec![rect(6.0, 6.0, 54.0, 7.0)], vec![rect(0.0, 0.0, 60.0, 13.0)]);
+    let out = level(
+        vec![rect(6.0, 6.0, 54.0, 7.0)],
+        vec![rect(0.0, 0.0, 60.0, 13.0)],
+    );
     assert!(cuts(&out).next().is_none());
     assert!(out.left_area > 0.99 * out.target_area);
 }
 
 #[test]
 fn same_input_gives_the_same_path() {
-    let run = || level(vec![rect(-9.0, -9.0, 49.0, 39.0)], vec![rect(0.0, 0.0, 40.0, 30.0)]);
+    let run = || {
+        level(
+            vec![rect(-9.0, -9.0, 49.0, 39.0)],
+            vec![rect(0.0, 0.0, 40.0, 30.0)],
+        )
+    };
     let (a, b) = (run(), run());
     assert_eq!(a.motions.len(), b.motions.len());
     for (m, n) in a.motions.iter().zip(&b.motions) {

@@ -6,7 +6,9 @@
 use chipwise_adaptive::{Input, Kind, P, plan};
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: adaptive-drv LEVEL.txt");
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: adaptive-drv LEVEL.txt");
     let text = std::fs::read_to_string(path).expect("readable level file");
     let mut lines = text.lines();
     let head: Vec<f64> = lines
@@ -34,13 +36,21 @@ fn main() {
         domain,
         material,
         cell: None,
-        link_clearance: std::env::var("ADAPTIVE_LINK_CLEARANCE").ok().map(|v| v.parse().expect("number")),
-        min_clearing_width: std::env::var("ADAPTIVE_MIN_WIDTH").ok().map(|v| v.parse().expect("number")),
+        link_clearance: std::env::var("ADAPTIVE_LINK_CLEARANCE")
+            .ok()
+            .map(|v| v.parse().expect("number")),
+        min_clearing_width: std::env::var("ADAPTIVE_MIN_WIDTH")
+            .ok()
+            .map(|v| v.parse().expect("number")),
     });
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut load = out.load.clone();
     load.sort_by(f32::total_cmp);
-    let q = |f: f64| load.get(((load.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
+    let q = |f: f64| {
+        load.get(((load.len() as f64 - 1.0) * f) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
     let mut json = format!(
         "{{\"ms\":{ms:.3},\"target_mm2\":{:.3},\"left_mm2\":{:.3},\"passes\":{},\"rejected\":{},\"lifted_for_contact\":{},\"load_p50\":{:.3},\"load_p95\":{:.3},\"load_max\":{:.3},\"paths\":[",
         out.target_area,

@@ -157,7 +157,9 @@ impl<'a> Recipe<'a> {
         };
         let (top, bottom) = (first.top, last.depth);
         let tolerance = ctx.tolerance.total();
-        let merge = (tolerance / 5.0).min(self.params.bottom_allowance / 4.0).max(1e-6);
+        let merge = (tolerance / 5.0)
+            .min(self.params.bottom_allowance / 4.0)
+            .max(1e-6);
         let mut stops: Vec<f64> = self
             .floors
             .iter()
@@ -170,14 +172,18 @@ impl<'a> Recipe<'a> {
         let mut levels = Vec::new();
         let mut from = top;
         for stop in stops {
-            let steps = ((from - stop) / self.params.stepdown - 1e-9).ceil().max(1.0);
+            let steps = ((from - stop) / self.params.stepdown - 1e-9)
+                .ceil()
+                .max(1.0);
             for k in 1..=steps as usize {
                 let depth = if k == steps as usize {
                     stop
                 } else {
                     from - (from - stop) * k as f64 / steps
                 };
-                let top = levels.last().map_or(top, |level: &RoughingLevel| level.depth);
+                let top = levels
+                    .last()
+                    .map_or(top, |level: &RoughingLevel| level.depth);
                 levels.push(RoughingLevel { depth, top });
             }
             from = stop;

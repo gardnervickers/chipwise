@@ -6,8 +6,8 @@ mod guide;
 mod link;
 
 use bitmap::Bitmap;
-use field::{Domain, Field, distance};
 pub use field::P;
+use field::{Domain, Field, distance};
 use guide::Guide;
 
 /// Coarse cells are this many fine cells wide.
@@ -138,7 +138,11 @@ fn dist(a: P, b: P) -> f64 {
 
 fn unit(v: P) -> P {
     let l = v[0].hypot(v[1]);
-    if l > 0.0 { [v[0] / l, v[1] / l] } else { [0.0, 0.0] }
+    if l > 0.0 {
+        [v[0] / l, v[1] / l]
+    } else {
+        [0.0, 0.0]
+    }
 }
 
 /// Drops points that lie within `tolerance` of the line through their kept
@@ -272,15 +276,24 @@ pub fn plan(input: &Input) -> Output {
 
 impl Planner {
     fn fine(&self, p: P) -> P {
-        [(p[0] - self.origin[0]) / self.c, (p[1] - self.origin[1]) / self.c]
+        [
+            (p[0] - self.origin[0]) / self.c,
+            (p[1] - self.origin[1]) / self.c,
+        ]
     }
 
     fn coarse(&self, p: P) -> P {
-        [(p[0] - self.origin[0]) / self.cg, (p[1] - self.origin[1]) / self.cg]
+        [
+            (p[0] - self.origin[0]) / self.cg,
+            (p[1] - self.origin[1]) / self.cg,
+        ]
     }
 
     fn world(&self, p: P) -> P {
-        [p[0] * self.cg + self.origin[0], p[1] * self.cg + self.origin[1]]
+        [
+            p[0] * self.cg + self.origin[0],
+            p[1] * self.cg + self.origin[1],
+        ]
     }
 
     fn guide_valid(&self, i: usize, j: usize) -> bool {
@@ -521,7 +534,10 @@ impl Planner {
                 self.material = keep;
                 self.out.rejected_passes += 1;
                 if std::env::var_os("ADAPTIVE_DEBUG").is_some() {
-                    eprintln!("  rejected area={area:.2} cut_length={cut_length:.2} samples={}", samples.len());
+                    eprintln!(
+                        "  rejected area={area:.2} cut_length={cut_length:.2} samples={}",
+                        samples.len()
+                    );
                 }
                 for p in &chosen.points {
                     let (i, j) = ((p[0] - 0.5).round() as i64, (p[1] - 0.5).round() as i64);
@@ -655,7 +671,11 @@ impl Planner {
             }
             // Wall clamp: the deepest legal depth at or below `hi`.
             if !self.clear_at(at(hi)) {
-                let (mut ok, mut bad) = if self.clear_at(at(lo)) { (lo, hi) } else { (0.0, lo) };
+                let (mut ok, mut bad) = if self.clear_at(at(lo)) {
+                    (lo, hi)
+                } else {
+                    (0.0, lo)
+                };
                 for _ in 0..8 {
                     let mid = 0.5 * (ok + bad);
                     if self.clear_at(at(mid)) {
@@ -673,7 +693,8 @@ impl Planner {
                     let excess = |l: f64, factor: f64, this: &Self| {
                         let p = at(l);
                         this.material
-                            .crescent_count(this.fine(p), this.fine(prev), rc) as f64
+                            .crescent_count(this.fine(p), this.fine(prev), rc)
+                            as f64
                             * cell_area
                             - factor * this.w * dist(p, prev)
                     };
@@ -710,14 +731,22 @@ impl Planner {
                     if (-slack..=0.0).contains(&at_guess) {
                         guess
                     } else if at_guess < 0.0 {
-                        let at_hi = if guess < hi { excess(hi, 1.0, self) } else { at_guess };
+                        let at_hi = if guess < hi {
+                            excess(hi, 1.0, self)
+                        } else {
+                            at_guess
+                        };
                         if at_hi <= 0.0 {
                             hi
                         } else {
                             solve(guess, at_guess, hi, at_hi, self)
                         }
                     } else {
-                        let at_lo = if guess > lo { excess(lo, 1.0, self) } else { at_guess };
+                        let at_lo = if guess > lo {
+                            excess(lo, 1.0, self)
+                        } else {
+                            at_guess
+                        };
                         if at_lo < 0.0 {
                             solve(lo, at_lo, guess, at_guess, self)
                         } else if lo > 0.0 && excess(lo, OVER, self) > 0.0 {
@@ -800,9 +829,7 @@ impl Planner {
             }
             let last = k - 1;
             match runs.last_mut() {
-                Some(run)
-                    if marched.advance[run.1 + 1..first].iter().sum::<f64>() <= air_gap =>
-                {
+                Some(run) if marched.advance[run.1 + 1..first].iter().sum::<f64>() <= air_gap => {
                     run.1 = last;
                 }
                 _ => runs.push((first, last)),
@@ -840,7 +867,11 @@ impl Planner {
             }
             let carried = n == 0 && carry;
             let mut points = Vec::with_capacity(last - first + 2 * roll + 2);
-            let head = if carried { 0 } else { first.saturating_sub(roll) };
+            let head = if carried {
+                0
+            } else {
+                first.saturating_sub(roll)
+            };
             if carried {
                 points.extend_from_slice(&marched.points[..first]);
             } else {
@@ -960,7 +991,11 @@ impl Planner {
                 k += 1;
             }
             let seg = dist(raw[k], raw[k + 1]);
-            let t = if seg > 0.0 { ((target - walked) / seg).clamp(0.0, 1.0) } else { 0.0 };
+            let t = if seg > 0.0 {
+                ((target - walked) / seg).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             points.push([
                 raw[k][0] + t * (raw[k + 1][0] - raw[k][0]),
                 raw[k][1] + t * (raw[k + 1][1] - raw[k][1]),

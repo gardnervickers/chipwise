@@ -25,7 +25,13 @@ impl Ord for Open {
 }
 
 /// The free node nearest `p`, searched within `reach` cells.
-fn snap(w: usize, h: usize, p: P, reach: i64, free: &impl Fn(usize, usize) -> bool) -> Option<usize> {
+fn snap(
+    w: usize,
+    h: usize,
+    p: P,
+    reach: i64,
+    free: &impl Fn(usize, usize) -> bool,
+) -> Option<usize> {
     let (ci, cj) = ((p[0] - 0.5).round() as i64, (p[1] - 0.5).round() as i64);
     let mut best: Option<(f64, usize)> = None;
     for j in cj - reach..=cj + reach {
@@ -109,13 +115,26 @@ pub fn route(
             break;
         }
         let (i, j) = ((n % w) as i64, (n / w) as i64);
-        for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+        for (di, dj) in [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+        ] {
             let (x, y) = (i + di, j + dj);
             if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 || !free(x as usize, y as usize) {
                 continue;
             }
             let m = y as usize * w + x as usize;
-            let step = if di != 0 && dj != 0 { std::f32::consts::SQRT_2 } else { 1.0 };
+            let step = if di != 0 && dj != 0 {
+                std::f32::consts::SQRT_2
+            } else {
+                1.0
+            };
             let next = cost[n] + step;
             if stamp[m] != generation || next < cost[m] {
                 stamp[m] = generation;

@@ -74,8 +74,8 @@ pub fn contours(field: &Field, level: f32, valid: impl Fn(usize, usize) -> bool)
                 let (mut a, mut b) = (cross(e0), cross(e1));
                 let (mut ka, mut kb) = (keys[e0], keys[e1]);
                 // Keep the near (material) side on the right of a -> b.
-                let turn = (b[0] - a[0]) * (corner[c][1] - a[1])
-                    - (b[1] - a[1]) * (corner[c][0] - a[0]);
+                let turn =
+                    (b[0] - a[0]) * (corner[c][1] - a[1]) - (b[1] - a[1]) * (corner[c][0] - a[0]);
                 let on_right = turn < 0.0;
                 if on_right != near[c] {
                     std::mem::swap(&mut a, &mut b);

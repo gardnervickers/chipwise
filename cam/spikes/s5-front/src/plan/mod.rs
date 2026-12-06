@@ -235,7 +235,9 @@ impl Planned {
                     start,
                     active,
                     pocket_shortcut,
-                    self.proposed_links.get(index).and_then(|link| link.as_deref()),
+                    self.proposed_links
+                        .get(index)
+                        .and_then(|link| link.as_deref()),
                 )
                 || arrival::recover_open_lead(
                     &mut path,
@@ -265,7 +267,11 @@ impl Planned {
             link_time += link_started.elapsed();
             if !connected {
                 if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
-                    eprintln!("adapter-skip level={} pass={index} reason=no-connection start={:?}", level.level, start.xy());
+                    eprintln!(
+                        "adapter-skip level={} pass={index} reason=no-connection start={:?}",
+                        level.level,
+                        start.xy()
+                    );
                 }
                 skipped.push(cut.iter().map(|point| point.xy()).collect());
                 continue;
@@ -280,7 +286,11 @@ impl Planned {
             });
             if !accepted {
                 if std::env::var_os("CHIPWISE_CAM_OFFSET_DEBUG").is_some() {
-                    eprintln!("adapter-skip level={} pass={index} reason=recheck start={:?}", level.level, start.xy());
+                    eprintln!(
+                        "adapter-skip level={} pass={index} reason=recheck start={:?}",
+                        level.level,
+                        start.xy()
+                    );
                 }
                 path.truncate(checkpoint);
                 connections.rewind();

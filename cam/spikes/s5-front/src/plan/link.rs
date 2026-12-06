@@ -172,7 +172,12 @@ impl<'a> Connections<'a> {
             domain: self.domain,
         };
         let stay_down = proposed.and_then(|route| choice::proposed(request(), route));
-        let chosen = choice::choose(request(), &mut self.router, pocket_shortcut, self.field_links);
+        let chosen = choice::choose(
+            request(),
+            &mut self.router,
+            pocket_shortcut,
+            self.field_links,
+        );
         if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
             eprintln!(
                 "proposed-link level={} offered={} certified={} seconds={:?} other={:?}",
@@ -180,7 +185,9 @@ impl<'a> Connections<'a> {
                 proposed.is_some(),
                 stay_down.is_some(),
                 stay_down.as_ref().map(|s| s.1),
-                chosen.as_ref().map(|other| path_seconds(from, other, stock)),
+                chosen
+                    .as_ref()
+                    .map(|other| path_seconds(from, other, stock)),
             );
         }
         let path = match (stay_down, chosen) {

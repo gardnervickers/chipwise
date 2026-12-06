@@ -131,11 +131,11 @@ impl Domain {
         let mut rows = vec![Vec::new(); height + 1];
         for (index, [a, b]) in segments.iter().enumerate() {
             let x0 = (a[0].min(b[0]) / BUCKET as f64).floor().max(0.0) as usize;
-            let x1 = ((a[0].max(b[0]) / BUCKET as f64).floor().max(0.0) as usize)
-                .min(bucket_width - 1);
+            let x1 =
+                ((a[0].max(b[0]) / BUCKET as f64).floor().max(0.0) as usize).min(bucket_width - 1);
             let y0 = (a[1].min(b[1]) / BUCKET as f64).floor().max(0.0) as usize;
-            let y1 = ((a[1].max(b[1]) / BUCKET as f64).floor().max(0.0) as usize)
-                .min(bucket_height - 1);
+            let y1 =
+                ((a[1].max(b[1]) / BUCKET as f64).floor().max(0.0) as usize).min(bucket_height - 1);
             for by in y0..=y1 {
                 for bx in x0..=x1 {
                     buckets[by * bucket_width + bx].push(index as u32);
@@ -181,7 +181,11 @@ impl Domain {
             let p = [(n % width) as f64 + 0.5, (n / width) as f64 + 0.5];
             values[n] = match domain.exact_unsigned(p) {
                 Some(exact) if rough.abs() < 3.0 => {
-                    if inside[n] { exact as f32 } else { -exact as f32 }
+                    if inside[n] {
+                        exact as f32
+                    } else {
+                        -exact as f32
+                    }
                 }
                 _ => rough,
             };
@@ -218,10 +222,7 @@ impl Domain {
         let mut best = f64::INFINITY;
         for y in by - 1..=by + 1 {
             for x in bx - 1..=bx + 1 {
-                if x < 0
-                    || y < 0
-                    || x >= self.bucket_width as i64
-                    || y >= self.bucket_height as i64
+                if x < 0 || y < 0 || x >= self.bucket_width as i64 || y >= self.bucket_height as i64
                 {
                     continue;
                 }

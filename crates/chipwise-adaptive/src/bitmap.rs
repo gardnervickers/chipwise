@@ -92,14 +92,16 @@ impl Bitmap {
 
     /// Row spans of the disc at `c` that lie outside the same disc at `prev`.
     fn crescent_rows(c: [f64; 2], prev: [f64; 2], r: f64, mut each: impl FnMut(i64, i64, i64)) {
-        Self::disc_rows(c[0], c[1], r, |j, a0, a1| match Self::disc_span(prev[0], prev[1], r, j) {
-            None => each(j, a0, a1),
-            Some((b0, b1)) => {
-                if a0 < b0 {
-                    each(j, a0, a1.min(b0 - 1));
-                }
-                if a1 > b1 {
-                    each(j, a0.max(b1 + 1), a1);
+        Self::disc_rows(c[0], c[1], r, |j, a0, a1| {
+            match Self::disc_span(prev[0], prev[1], r, j) {
+                None => each(j, a0, a1),
+                Some((b0, b1)) => {
+                    if a0 < b0 {
+                        each(j, a0, a1.min(b0 - 1));
+                    }
+                    if a1 > b1 {
+                        each(j, a0.max(b1 + 1), a1);
+                    }
                 }
             }
         });

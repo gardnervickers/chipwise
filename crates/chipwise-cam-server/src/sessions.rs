@@ -2174,10 +2174,9 @@ pub(crate) fn application_registry() -> &'static NextRegistry {
     static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
         let mut registry = NextRegistry::with_builtin_strategies();
-        registry
-            .register_experimental_adaptive(
-                NativeAdapter::new(PolygonFlow, Settings::default()).with_classic(ClassicFlow),
-            );
+        registry.register_experimental_adaptive(
+            NativeAdapter::new(PolygonFlow, Settings::default()).with_classic(ClassicFlow),
+        );
         registry
     })
 }

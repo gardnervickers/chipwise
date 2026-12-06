@@ -303,9 +303,7 @@ pub(super) const ROUGH3D_STRATEGY: &[(&str, SettingOverride)] = &[(
 pub(super) const ADAPTIVE_STRATEGY: &[(&str, SettingOverride)] = &[(
     "strategy",
     SettingOverride {
-        choices: Some(&[
-            super::SettingChoice::new("adaptive", "Adaptive"),
-        ]),
+        choices: Some(&[super::SettingChoice::new("adaptive", "Adaptive")]),
         ..ESSENTIAL
     },
 )];

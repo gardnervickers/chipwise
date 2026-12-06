@@ -20,10 +20,7 @@ async fn experimental_adaptive_is_preview_only() {
             }
         }
     }
-    let strategy = kinds
-        .iter()
-        .find(|kind| kind["id"] == "rough3d")
-        .unwrap()["schema"]["fields"]
+    let strategy = kinds.iter().find(|kind| kind["id"] == "rough3d").unwrap()["schema"]["fields"]
         .as_array()
         .unwrap()
         .iter()
@@ -31,9 +28,13 @@ async fn experimental_adaptive_is_preview_only() {
         .expect("roughing strategy field");
     assert_eq!(strategy["editable"], true);
     assert!(
-        !strategy["choices"].as_array().unwrap().iter().any(|choice| {
-            choice["value"] == adaptive::EXPERIMENTAL || choice["value"] == adaptive::CLASSIC
-        }),
+        !strategy["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| {
+                choice["value"] == adaptive::EXPERIMENTAL || choice["value"] == adaptive::CLASSIC
+            }),
         "{strategy}"
     );
 
@@ -165,7 +166,12 @@ async fn front_and_classic_adaptive_are_added_as_their_own_toolpaths() {
         (adaptive::CLASSIC, adaptive::CLASSIC_LABEL),
     ] {
         let added = job
-            .edit("POST", "/ops", json!({"kind": kind, "setup": setup}), revision)
+            .edit(
+                "POST",
+                "/ops",
+                json!({"kind": kind, "setup": setup}),
+                revision,
+            )
             .await;
         revision = rev(&added);
         // Shown as that toolpath from the moment it is added, and named
