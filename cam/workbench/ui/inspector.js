@@ -3,7 +3,7 @@
 // use this one component.
 import { $, clock, get, h, num, sentence, template } from '../format.js';
 import { readField, renderFields, stateOf, widgetOf } from './fields.js';
-import { feedTable, inFeedTable } from './feedtable.js';
+import { feedTable, inFeedTable, readFeed } from './feedtable.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
 import { depthLine } from './planes.js';
@@ -30,7 +30,9 @@ export class Inspector {
       if (e.target.id === 'opkind') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
-      this.onEdit(this.targetOf(key), this.fields.get(key), readField(this.fields.get(key), e.target));
+      const field = this.fields.get(key);
+      const params = this.target?.op?.params ?? {};
+      this.onEdit(this.targetOf(key), field, inFeedTable(field) ? readFeed(field, e.target, params) : readField(field, e.target));
     });
     // Opening or closing a section, and the height row under the pointer,
     // change what the viewport shows.

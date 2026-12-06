@@ -646,6 +646,34 @@ fn feed_rows(kind: &str, fields: &mut Vec<Value>) {
             field["label"] = json!("Plunge");
         }
     }
+    // Next to a cutting feed, a typed share of a ramp or plunge row is a
+    // share of the cutting feed.
+    if !cycle && fields.iter().any(|field| field["key"] == "feed") {
+        for field in fields
+            .iter_mut()
+            .filter(|field| matches!(field["key"].as_str(), Some("ramp" | "plunge")))
+        {
+            field["shareOf"] = json!("feed");
+        }
+    }
+    // With its own Ramp row, the plunge feed is only the plunge, and the rows
+    // read spindle, the cutting feeds, then ramp and plunge.
+    if fields.iter().any(|field| field["key"] == "ramp") {
+        for field in fields.iter_mut().filter(|field| field["key"] == "plunge") {
+            field["label"] = json!("Plunge");
+        }
+        let mut entry = Vec::new();
+        for key in ["ramp", "plunge"] {
+            if let Some(at) = fields.iter().position(|field| field["key"] == key) {
+                entry.push(fields.remove(at));
+            }
+        }
+        let after = fields
+            .iter()
+            .rposition(|field| field["family"] == SettingFamily::Feeds.as_str())
+            .map_or(0, |at| at + 1);
+        fields.splice(after..after, entry);
+    }
 }
 
 /// Adds what the "Add a toolpath" picker shows for each kind: its stage,
@@ -770,7 +798,7 @@ mod tests {
     fn each_toolpath_shows_only_the_feeds_it_uses() {
         use chipwise_cam::spec::{HoleCycle, operation_report};
         let manifest = manifest();
-        let mut seen = [false; 3];
+        let mut seen = [false; 4];
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
             let id = kind["id"].as_str().unwrap();
             let labels: Vec<&str> = kind["schema"]["fields"]
@@ -789,14 +817,19 @@ mod tests {
                     assert_eq!(labels, ["Spindle"], "{id}");
                     seen[1] = true;
                 }
+                HoleCycle::None if labels.contains(&"Ramp") => {
+                    assert_eq!(labels.first(), Some(&"Spindle"), "{id}");
+                    assert!(labels.ends_with(&["Ramp", "Plunge"]), "{id}: {labels:?}");
+                    seen[2] = true;
+                }
                 HoleCycle::None if labels.contains(&"Cutting") => {
                     assert!(labels.contains(&"Plunge / ramp"), "{id}: {labels:?}");
-                    seen[2] = true;
+                    seen[3] = true;
                 }
                 _ => {}
             }
         }
-        assert_eq!(seen, [true; 3]);
+        assert_eq!(seen, [true; 4]);
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is

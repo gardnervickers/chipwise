@@ -290,6 +290,11 @@ impl NextPlanner for Planner {
         }
         let feed = sizing(&params::FEED)?;
         let plunge = sizing(&params::PLUNGE)?;
+        // A ramp feed set on the toolpath; without one it ramps as before.
+        let ramp = params::RAMP
+            .get(&settings)
+            .map(|_| sizing(&params::RAMP))
+            .transpose()?;
         let rpm = sizing(&params::SPINDLE_RPM)?;
         if rpm <= 0. {
             return Err(invalid("Spindle speed must be positive".into()));
@@ -336,7 +341,7 @@ impl NextPlanner for Planner {
         let from_stock = cutting.map(|cutting| {
             pattern
                 .from_stock(cutting)
-                .with_feeds(finish_feed, plunge.min(cutting.slot_feed))
+                .with_feeds(finish_feed, ramp.unwrap_or(plunge.min(cutting.slot_feed)))
                 .with_lateral_leads(lateral_leads)
         });
         let strategy = from_stock
@@ -358,7 +363,7 @@ impl NextPlanner for Planner {
                 cut: feed,
                 lead: feed,
                 plunge,
-                ramp: plunge,
+                ramp: ramp.unwrap_or(plunge),
                 link: feed,
                 retract: feed,
                 rapid: None,

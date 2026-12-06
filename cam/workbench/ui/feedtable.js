@@ -4,7 +4,7 @@
 // says which fields belong here and in what order; a toolpath that has no
 // ramp or plunge simply sends no such row.
 import { h, num } from '../format.js';
-import { stateOf } from './fields.js';
+import { readField, stateOf } from './fields.js';
 
 export const inFeedTable = (field) => field.table === 'feeds';
 
@@ -28,4 +28,19 @@ export function feedTable(fields, values, {scope = '', readOnly = false} = {}) {
       <span class="u">${h(unit)}</span>${chip}${message}</div>`;
   }).join('');
   return `<div class="ftable" role="group" aria-label="Feeds">${rows}</div>`;
+}
+
+// A typed share such as "50%" becomes mm/min: a share of the row the server
+// names in shareOf (ramp and plunge take a share of cutting), or else of the
+// row's own automatic value. It is then a plain number, shown as what it
+// came to.
+export function readFeed(field, element, params = {}) {
+  const raw = element.value.trim();
+  const share = /^(\d+(?:[.,]\d+)?)\s*%$/.exec(raw);
+  if (!share) return readField(field, element);
+  const pct = Number(share[1].replace(',', '.')) / 100;
+  const own = stateOf(params[field.key]);
+  const base = field.shareOf ? stateOf(params[field.shareOf]).value : own.calc ?? (own.source === 'override' ? null : own.value);
+  if (!(base > 0) || !(pct > 0)) return raw;
+  return Math.round(base * pct * 10) / 10;
 }
