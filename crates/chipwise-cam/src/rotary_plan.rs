@@ -632,7 +632,10 @@ pub(crate) fn outer_finish(job: &Job, part: &Part) -> Result<Vec<Value>, String>
     let vector = |value: &Value| serde_json::from_value::<[f64; 3]>(value.clone()).ok();
     let distance = |point: [f64; 3]| {
         let on = bar.nearest(point);
-        (0..3).map(|i| (point[i] - on[i]).powi(2)).sum::<f64>().sqrt()
+        (0..3)
+            .map(|i| (point[i] - on[i]).powi(2))
+            .sum::<f64>()
+            .sqrt()
     };
     // A corner rounds off the outside when it runs along the bar and its
     // surface lies farther from the bar's axis than its own axis does.
@@ -650,7 +653,7 @@ pub(crate) fn outer_finish(job: &Job, part: &Part) -> Result<Vec<Value>, String>
             (parallel.abs() >= 1.0 - AXIS_TOLERANCE
                 && distance(origin) > AXIS_OFFSET_MM
                 && distance(centroid) > distance(origin))
-                .then_some(id)
+            .then_some(id)
         });
     let faces: Vec<u64> = flats.iter().map(|(id, _)| *id).chain(corners).collect();
     Ok(vec![json!({
@@ -739,7 +742,7 @@ fn outer_flats(job: &Job, part: &Part) -> Result<Vec<(u64, [f64; 3])>, String> {
             (dot(normal, bar.direction).abs() <= AXIS_TOLERANCE
                 && dot(normal, outward) >= FLAT_FACING
                 && reach(id, normal).is_none_or(|reach| out >= reach - FLAT_DEPTH_MM))
-                .then_some((id, normal))
+            .then_some((id, normal))
         })
         .collect())
 }
