@@ -102,9 +102,11 @@ function opRow(op, {selected, current, done, plan, took, lab}) {
   const off = op.enabled === false;
   if (plan && !off) return planRow(op, plan, selected === op.id, took);
   const refused = !off && (op.refusal || op.status === 'refused' || op.status === 'unavailable');
-  const cls = ['op', lab ? 'exp' : '', current === op.id || selected === op.id ? 'on' : '', done.has(op.id) ? 'done' : '', off ? 'off' : '', refused ? 'warn' : ''];
+  const errors = off ? 0 : op.errors?.length ?? 0;
+  const cls = ['op', lab ? 'exp' : '', current === op.id || selected === op.id ? 'on' : '', done.has(op.id) ? 'done' : '', off ? 'off' : '', refused ? 'warn' : '', errors ? 'err' : ''];
   const time = op.playbackTime ?? (op.time > 0 ? op.time : null);
   const sub = refused ? `<small class="why">${h(op.refusal?.title ?? op.reason ?? 'No toolpath')}</small>`
+    : errors ? `<small class="why">${errors === 1 ? h(op.errors[0].text) : `${errors} collisions`}</small>`
     : `<small>${lab ? badgeHtml() : ''}${op.toolNumber != null ? `T${h(op.toolNumber)} · ` : ''}${h(op.toolDescription ?? '')}</small>`;
   return `<button class="${cls.filter(Boolean).join(' ')}" data-select="${h(op.id)}" data-type="toolpath" aria-current="${current === op.id}" draggable="true" title="Drag to change the order">
     <span class="n">${h(op.n)}</span><span class="fade" style="min-width:0"><b>${h(op.name)}${op.isNew ? '<span class="new">NEW</span>' : ''}</b>${sub}</span>

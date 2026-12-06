@@ -470,6 +470,26 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
+  // Collisions on a setup's toolpaths: a red mark at each, drawn over the
+  // part, the hot one larger. Marks are [{xyz, hot}] in the setup frame.
+  setErrors(id, marks = []) {
+    const s = this.setup(id);
+    const key = JSON.stringify(marks);
+    if (key === s.errorKey) return;
+    s.errorKey = key;
+    if (s.errors) { s.group.remove(s.errors); dispose(s.errors); }
+    s.errors = new THREE.Group();
+    for (const mark of marks) {
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(mark.hot ? 2.4 : 1.5, 16, 10),
+        new THREE.MeshBasicMaterial({color:0xff4d4f, depthTest:false, transparent:true, opacity:mark.hot ? 1 : .8}));
+      dot.position.fromArray(mark.xyz);
+      dot.renderOrder = 13;
+      s.errors.add(dot);
+    }
+    s.group.add(s.errors);
+    this.dirty();
+  }
+
   // Outlines the faces of features no toolpath cuts yet on one setup; they
   // show with that setup. An empty list clears them.
   setOpen(id, faces = []) {

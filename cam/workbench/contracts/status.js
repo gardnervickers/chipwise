@@ -7,6 +7,7 @@ export function issues(job) {
   for (const setup of job.setups) for (const op of setup.ops) {
     if (op.enabled === false) continue;
     if (op.refusal) out.push({severity:'warn', text:`${op.name}: ${op.refusal.title}`, target:{op:op.id}, refusal:op.refusal});
+    for (const error of op.errors ?? []) out.push({severity:'blocks-post', text:`${op.name}: ${error.text}`, target:{op:op.id}, at:error.at ? {...error.at, setup:setup.id} : null});
   }
   for (const n of job.readiness?.notes ?? []) out.push({severity:'info', text:n.text, target:n.targets?.[0], count:n.count});
   return out;
@@ -65,4 +66,25 @@ export function subscribe(source, onEvent) {
     try { onEvent(JSON.parse(event.data)); } catch { /* ignore malformed */ }
   };
   return () => source.close();
+}
+
+// A toolpath's collisions: errors the planner found on a path it still
+// made. Each with a time on it lands on the job clock at its toolpath's
+// start plus that time, in clock order, so playback can stop there.
+export function collisions(doc, clock) {
+  const out = [];
+  for (const [id, op] of doc.ops) {
+    if (op.enabled === false) continue;
+    (op.errors ?? []).forEach((error, index) => {
+      const span = clock?.span(id);
+      const t = span && error.t >= 0 ? Math.min(span.t1, span.t0 + error.t) : null;
+      out.push({op:id, setup:doc.opSetup.get(id), index, t, at:error.at ?? null, text:error.text ?? ''});
+    });
+  }
+  return out.sort((a, b) => (a.t ?? Infinity) - (b.t ?? Infinity));
+}
+
+// The first collision playback reaches going from t0 to t1, if any.
+export function stopBetween(stops, t0, t1) {
+  return stops.find((stop) => stop.t != null && stop.t > t0 + 1e-9 && stop.t <= t1) ?? null;
 }

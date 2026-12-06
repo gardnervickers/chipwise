@@ -43,6 +43,7 @@ mod auto_index;
 mod next;
 #[path = "workbench.rs"]
 mod workbench;
+pub(crate) use workbench::round_numbers;
 
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
 

@@ -134,6 +134,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 .op b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .op small{display:block;color:var(--ink-2);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .op small.why{color:var(--amber-ink)}
+.op.err .n{border-color:var(--bad);color:var(--bad)} .op.err small.why{color:var(--bad)}
+.errs .opt.err .n{border-color:var(--bad);color:var(--bad)} .errs .opt.err b{color:var(--bad);font-weight:500}
 .op .new{font:600 10px var(--f-label);letter-spacing:.1em;color:#0b1d38;background:var(--amber);border-radius:4px;padding:1px 5px;margin-left:6px;vertical-align:1px}
 .op.plan-queued{opacity:.5}
 .op.plan-queued .n{border-style:dashed}

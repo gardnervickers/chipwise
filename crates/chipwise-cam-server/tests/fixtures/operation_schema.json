@@ -3259,6 +3259,19 @@
           "family": "coolant"
         },
         {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
           "key": "stepover",
           "native": "stepover_mm",
           "label": "Stepover",
@@ -3941,6 +3954,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepover",
@@ -5212,6 +5238,19 @@
           "family": "coolant"
         },
         {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
           "key": "stepover",
           "native": "stepover_mm",
           "label": "Stepover",
@@ -5881,6 +5920,19 @@
           "family": "coolant"
         },
         {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
           "key": "ra",
           "native": "surface_finish_ra",
           "label": "Surface finish Ra",
@@ -6540,6 +6592,19 @@
           "tier": "standard",
           "editable": true,
           "family": "feeds"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "side",
@@ -13071,6 +13136,19 @@
           "family": "feeds"
         },
         {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
           "key": "stepdown",
           "native": "stepdown_mm",
           "label": "Stepdown",
@@ -14251,6 +14329,19 @@
           "family": "coolant"
         },
         {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
           "key": "cutDirection",
           "native": "cut_direction",
           "label": "Cut direction",
@@ -15414,6 +15505,19 @@
           "family": "rest"
         },
         {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
           "key": "restSource",
           "native": "rest_source",
           "label": "Rest source",
@@ -16122,6 +16226,19 @@
           "family": "cut"
         },
         {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
           "key": "restSource",
           "native": "rest_source",
           "label": "Rest source",
@@ -16803,6 +16920,19 @@
           "tier": "standard",
           "editable": true,
           "family": "rest"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "restSource",
